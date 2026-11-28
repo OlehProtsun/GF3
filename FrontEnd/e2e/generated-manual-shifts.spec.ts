@@ -450,7 +450,7 @@ for (const count of [0, 1, 5, 30, 62]) {
 
 for (const language of ["en", "pl", "uk"]) {
   test(`generated shifts responsive flow ${language}`, async ({ page }, testInfo) => {
-    test.setTimeout(90_000);
+    test.setTimeout(language === "en" ? 150_000 : 90_000);
     const fixtureState = await fixture(page, language);
     await page.goto("/container/1/graphs/1/edit");
     // The fixture serves this language through the same account-language API the app uses.

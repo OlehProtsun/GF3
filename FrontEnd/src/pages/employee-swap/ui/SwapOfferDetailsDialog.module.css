@@ -89,6 +89,7 @@
   .transferMeta { padding-left: 8px; }
   .transferMeta > strong { font-size: 14px; }
   .timeControls { padding: 8px; }
+  .timeCards { grid-template-columns: minmax(0, 1fr); }
   .timeCard { padding: 7px; }
   .timeButtons button { width: 36px; min-height: 40px; }
 }

@@ -187,14 +187,20 @@ for (const locale of [
       await expect(accept).toBeInViewport({ ratio: 1 });
       expect(await dialog.locator("header").first().boundingBox()).toEqual(headerBox);
       expect(await dialog.locator("footer").boundingBox()).toEqual(footerBox);
-      expect(await dialog.evaluate(element => {
+      const overflow = await dialog.evaluate(element => {
         const box = element.getBoundingClientRect();
-        return box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight &&
-          element.scrollWidth <= element.clientWidth && [...element.querySelectorAll<HTMLElement>("input, button, dl, section")].every(node => {
+        return {
+          outsideViewport: box.left < 0 || box.right > innerWidth || box.top < 0 || box.bottom > innerHeight,
+          dialogOverflow: element.scrollWidth > element.clientWidth,
+          elements: [...element.querySelectorAll<HTMLElement>("input, button, dl, section")].flatMap(node => {
             const rect = node.getBoundingClientRect();
-            return node.scrollWidth <= node.clientWidth + 1 && rect.left >= box.left && rect.right <= box.right;
-          });
-      })).toBeTruthy();
+            return node.scrollWidth > node.clientWidth + 1 || rect.left < box.left || rect.right > box.right
+              ? [{ tag: node.tagName, width: node.clientWidth, scrollWidth: node.scrollWidth, left: rect.left, right: rect.right }]
+              : [];
+          }),
+        };
+      });
+      expect(overflow).toEqual({ outsideViewport: false, dialogOverflow: false, elements: [] });
       await body.evaluate(element => { element.scrollTop = 0; });
       await page.screenshot({ path: test.info().outputPath("redesigned-details.png") });
       await close.click();
@@ -261,7 +267,7 @@ async function sourceSteps(page: Page) {
   await expect(page.locator("dialog:modal")).toHaveCount(1);
   await page.getByRole("radio", { name: /09:00.*16:30/ }).click();
   await page.getByRole("button", { name: "Confirm shift" }).click();
-  await expect(page.getByText("Thu 01 Oct · 09:00–16:30")).toBeVisible();
+  await expect(page.getByText(/^Thu,? 01 Oct · 09:00–16:30$/)).toBeVisible();
   await page.getByRole("button", { name: "Continue", exact: true }).click();
 }
 
@@ -825,7 +831,7 @@ for (const width of [320, 375, 390, 430]) {
     expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1)).toBeTruthy();
     await page.screenshot({ path: test.info().outputPath("picker-custom.png") });
     await dialog.getByRole("button", { name: "Confirm shift" }).click();
-    await expect(dialog.getByText(/Thu 01 Oct.*09:15/)).toBeVisible();
+    await expect(dialog.getByText(/^Thu,? 01 Oct · 09:15–16:30$/)).toBeVisible();
     await dialog.getByRole("button", { name: "Change shift" }).click();
     await expect(dialog.locator('input[type="time"]').first()).toHaveValue("09:15");
     await dialog.getByRole("button", { name: "Back", exact: true }).click();
@@ -1079,26 +1085,41 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 375, height: 667 }
   { width: 430, height: 932 }, { width: 1280, height: 800 }, { width: 667, height: 375 }]) {
   test(`compact offers and review details ${viewport.width}x${viewport.height}`, async ({ page }) => {
     await page.setViewportSize(viewport);
-    const state = { offers: [offer({ id: 1, requestKind: "give", targetEmployeeName: null }),
+    const state = { offers: [
       offer({ id: 2, requestKind: "exchange", targetEmployeeId: 2, returnFromTime: "10:00", returnToTime: "14:15", returnShiftHours: 4.25, returnShopName: "North Store" }),
+      offer({ id: 1, requestKind: "give", targetEmployeeName: null }),
       offer({ id: 3, requestKind: "give", targetEmployeeId: 2 })] };
     await mockApi(page, 2, state); await page.goto("/swap");
     const cards = page.locator('article[class*="offerCard_"]'); await expect(cards).toHaveCount(3);
-    await expect(cards.first()).toHaveCSS("opacity", "1");
-    const initialHeight = await cards.first().evaluate(el => el.offsetHeight);
+    const giveCard = page.locator('article[data-swap-id="1"]');
+    const exchangeCard = page.locator('article[data-swap-id="2"]');
+    await expect(giveCard).toHaveCSS("opacity", "1");
+    await giveCard.scrollIntoViewIfNeeded();
+    const initialHeight = await giveCard.evaluate(el => el.offsetHeight);
     await page.screenshot({ path: test.info().outputPath("compact-give.png") });
-    await expect(cards.nth(1).getByText("Swap shifts", { exact: true })).toBeVisible();
-    await expect(cards.nth(1).getByText("F35", { exact: true })).toHaveCount(0);
-    await cards.nth(1).scrollIntoViewIfNeeded();
-    await page.locator('[data-swap-offers-scroll]').evaluate(el => { el.scrollTop += 120; });
+    await expect(exchangeCard.getByText("Swap shifts", { exact: true })).toBeVisible();
+    await expect(exchangeCard.getByText("F35", { exact: true })).toHaveCount(0);
+    await exchangeCard.scrollIntoViewIfNeeded();
     await page.screenshot({ path: test.info().outputPath("compact-exchange.png") });
     const area = page.locator('[data-swap-offers-scroll]');
-    const launcher = cards.first().getByRole("button", { name: "View offer details for F27" });
-    await launcher.evaluate((button: HTMLButtonElement) => button.focus({ preventScroll: true }));
-    const scrollTop = await area.evaluate(el => el.scrollTop);
+    const launcher = giveCard.getByRole("button", { name: "View offer details for F27" });
+    await launcher.evaluate(button => button.scrollIntoView({ block: "center", behavior: "instant" }));
+    await area.evaluate(el => { el.scrollTop = 120; });
+    await expect(launcher).toBeInViewport();
+    await launcher.evaluate((button: HTMLButtonElement) => {
+      const scroller = button.closest<HTMLElement>("[data-swap-offers-scroll]")!;
+      button.focus({ preventScroll: true });
+      button.addEventListener("click", () => {
+        scroller.dataset.scrollAtActivation = String(scroller.scrollTop);
+      }, { capture: true, once: true });
+    });
     await page.keyboard.press("Enter");
     const details = page.getByRole("dialog", { name: "Offer details", exact: true });
     await expect(details).toBeVisible(); await expect(page.locator("dialog:modal")).toHaveCount(1);
+    const activatedAt = await area.getAttribute("data-scroll-at-activation");
+    expect(activatedAt).not.toBeNull();
+    const scrollTop = Number(activatedAt);
+    if (viewport.width === 375) expect(scrollTop).toBeGreaterThan(0);
     await expect(details.getByRole("region", { name: "Shift you receive" })).toContainText("09:00–16:30");
     await expect(details.getByText("Public", { exact: true })).toBeVisible();
     await expect(details.getByRole("button", { name: "Accept shift" })).toBeInViewport({ ratio: 1 });
@@ -1111,9 +1132,9 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 375, height: 667 }
     expect(await details.evaluate(el => el.contains(document.activeElement))).toBeTruthy();
     await page.keyboard.press("Escape"); await expect(details).toHaveCount(0); await expect(launcher).toBeFocused();
     expect(await area.evaluate(el => el.scrollTop)).toBe(scrollTop);
-    expect(await cards.first().evaluate(el => el.offsetHeight)).toBe(initialHeight);
-    await expect(cards.first()).not.toHaveAttribute("data-expanded");
-    await cards.nth(1).getByRole("button", { name: "View offer details for F27" }).click();
+    expect(await giveCard.evaluate(el => el.offsetHeight)).toBe(initialHeight);
+    await expect(giveCard).not.toHaveAttribute("data-expanded");
+    await exchangeCard.getByRole("button", { name: "View offer details for F27" }).click();
     const sourceCard = details.getByRole("region", { name: "Shift you receive" });
     const returnCard = details.getByRole("region", { name: "Your shift (you give)" });
     await expect(sourceCard).toContainText("7.5h"); await expect(sourceCard.getByText("Receive", { exact: true })).toHaveCSS("color", "rgb(0, 132, 95)");

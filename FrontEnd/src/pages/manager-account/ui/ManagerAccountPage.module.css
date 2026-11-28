@@ -131,7 +131,7 @@
   .roleBadge { grid-column: 2 / -1; justify-self: start; }
   .profileHeader { grid-template-columns: auto minmax(0, 1fr); }
   .cardHeader { gap: 9px; }
-  .cardHeader h2 { font-size: 0.91rem; }
+  .cardHeader h2 { font-size: 0.91rem; overflow-wrap: anywhere; }
   .badge { max-width: 90px; padding-inline: 8px; }
   .managerItem { grid-template-columns: auto minmax(0, 1fr); }
   .managerActions { grid-column: 2; justify-self: start; }

@@ -209,7 +209,9 @@ isolatedTest("an unenrolled employee joins a public schedule only when Home appr
     const next = wizard.getByRole("button", { name: "Continue", exact: true });
     await wizard.getByRole("button", { name: /^Catalog schedule/ }).click();
     await next.click();
-    await wizard.getByRole("radio", { name: /^Saturday, 12 December 2026.*Day off/ }).click();
+    const day = wizard.getByRole("radio", { name: /^Saturday,? 12 December 2026 Day off/ });
+    await expect(day).toBeVisible();
+    await day.click();
     await next.click();
     await wizard.getByLabel("Start time", { exact: true }).fill("08:00");
     await wizard.getByLabel("End time", { exact: true }).fill("12:00");

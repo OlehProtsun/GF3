@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Route } from "@playwright/test";
 import { dismissEmployeeInstallPrompt } from "./helpers";
 
 test.use({ reducedMotion: "reduce" });
@@ -11,14 +11,12 @@ test("account language defaults to Polish, persists English and Ukrainian and st
   const accountKey = () => `${identity.role}:${identity.managerId ?? identity.employeeId}`;
   const manager = () => ({ id: identity.managerId, userName: identity.userName, displayName: identity.displayName, recoveryEmail: "chief@example.com", isOnline: true, isSystem: false, createdAtUtc: "2026-09-01T12:00:00Z" });
   const errors: string[] = [];
-  page.on("pageerror", error => errors.push(error.message));
+  page.on("pageerror", error => errors.push(error.stack ?? error.message));
   await page.addInitScript(() => {
     localStorage.setItem("gf3.auth.access-token", "language-test-token");
     sessionStorage.setItem("gf3.pwa.install.dismissed", "1");
   });
-  await page.route("**/*", async route => {
-    const path = new URL(route.request().url()).pathname;
-    if (!path.startsWith("/api/")) return route.continue();
+  const fulfillApiRoute = async (route: Route, path: string) => {
     let body: unknown = [];
     if (path === "/api/auth/session") body = identity;
     else if (path === "/api/auth/logout") return route.fulfill({ status: 204 });
@@ -40,11 +38,35 @@ test("account language defaults to Polish, persists English and Ukrainian and st
       body = { language: languages.get(accountKey()) ?? "pl" };
     } else if (path === "/api/manager-profile/me") body = manager();
     else if (path === "/api/manager-profile/managers") body = [manager()];
+    else if (path === "/api/manager-home/activity") body = { items: [], allActivityCount: 0, requiresApprovalCount: 0, categoryCounts: {}, hasMore: false, nextOffset: 0 };
     else if (path === "/api/employee-profile/me") body = { employeeId: identity.employeeId, username: identity.userName, displayName: identity.displayName, recoveryEmail: "worker@example.com", phone: "+48 123 456 789" };
     else if (path.includes("negotiate")) return route.fulfill({ status: 503 });
     else if (path.includes("notepad")) body = { notes: [], state: { isExpanded: false, isPinned: false, height: 400 } };
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
+  };
+  let pendingApiRoutes = 0;
+  let lastApiActivity = 0;
+  await page.route("**/api/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (!path.startsWith("/api/")) return route.continue();
+    pendingApiRoutes++;
+    lastApiActivity = Date.now();
+    try {
+      await fulfillApiRoute(route, path);
+    } finally {
+      pendingApiRoutes--;
+      lastApiActivity = Date.now();
+    }
   });
+  const waitForApi = () => expect.poll(() => ({
+    pending: pendingApiRoutes,
+    quiet: Date.now() - lastApiActivity >= 300,
+  }), { timeout: 15_000 }).toEqual({ pending: 0, quiet: true });
+  const navigate = async (path?: string) => {
+    await waitForApi();
+    if (path) await page.goto(path);
+    else await page.reload();
+  };
   const languageCodes = { Polski: "pl", English: "en", Українська: "uk" } as const;
   const languageLabels = { pl: "Język aplikacji", en: "Application language", uk: "Мова застосунку" };
   const collapseLabels = { pl: "Zwiń pasek boczny", en: "Collapse sidebar", uk: "Згорнути бічну панель" };
@@ -73,11 +95,11 @@ test("account language defaults to Polish, persists English and Ukrainian and st
     await page.getByRole("option", { name: next, exact: true }).click();
     await expect(page.locator("html")).toHaveAttribute("lang", languageCodes[next]);
   };
-  await page.goto("/manager-profile");
+  await navigate("/manager-profile");
   await expect(page.getByRole("heading", { name: "Profil menedżera", exact: true })).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("lang", "pl");
   await expect(page.getByRole("button", { name: "Język aplikacji", exact: true })).toHaveCount(0);
-  await page.goto("/settings");
+  await navigate("/settings");
   await expect(page.getByRole("button", { name: "Język Polski", exact: true })).toBeVisible();
   await choose("pl", "English");
   await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
@@ -88,19 +110,20 @@ test("account language defaults to Polish, persists English and Ukrainian and st
   await choose("uk", "Polski");
   await expect(page.getByRole("heading", { name: "Ustawienia", exact: true })).toBeVisible();
   await choose("pl", "English");
-  await page.reload();
+  await navigate();
   await expect(page.getByRole("button", { name: "Language English", exact: true })).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
   await expect(page.locator('section[aria-labelledby="public-holiday-heading"]').getByRole("switch")).not.toBeChecked();
   await choose("en", "Українська");
-  await page.reload();
+  await navigate();
   await expect(page.getByRole("button", { name: "Мова Українська", exact: true })).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("lang", "uk");
   await choose("uk", "English");
-  await page.goto("/manager-profile");
+  await navigate("/manager-profile");
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
   const sidebar = page.getByRole("button", { name: "Collapse sidebar", exact: true });
   if (await sidebar.isVisible()) await sidebar.click();
+  await waitForApi();
   await page.locator('section[aria-labelledby="manager-account-actions-heading"]').getByRole("button", { name: "Log out", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Zaloguj się", exact: true })).toBeVisible();
   await page.getByRole("textbox", { name: "Nazwa użytkownika", exact: true }).fill("chief");
@@ -108,15 +131,17 @@ test("account language defaults to Polish, persists English and Ukrainian and st
   await page.getByRole("textbox", { name: "Hasło", exact: true }).fill("123456");
   await page.getByRole("button", { name: "Zaloguj się", exact: true }).click();
   await page.getByRole("button", { name: /^PC/ }).click();
-  await page.goto("/settings");
+  await navigate("/settings");
   await expect(page.getByRole("button", { name: "Language English", exact: true })).toBeVisible();
   await expect(page.locator('section[aria-labelledby="public-holiday-heading"]').getByRole("switch")).not.toBeChecked();
+  await waitForApi();
   identity = { ...identity, managerId: 2, userName: "second" };
   await page.reload();
   await expect(page.getByRole("button", { name: "Język Polski", exact: true })).toBeVisible();
   await expect(page.locator('section[aria-labelledby="public-holiday-heading"]').getByRole("switch")).not.toBeChecked();
-  identity = { ...identity, role: "employee", managerId: null, employeeId: 1, userName: "worker" };
   await page.setViewportSize({ width: 320, height: 900 });
+  await waitForApi();
+  identity = { ...identity, role: "employee", managerId: null, employeeId: 1, userName: "worker" };
   await page.goto("/profile");
   await dismissEmployeeInstallPrompt(page);
   await expect(page.getByRole("button", { name: "Język aplikacji", exact: true })).toHaveText("Polski");
@@ -146,7 +171,7 @@ test("account language defaults to Polish, persists English and Ukrainian and st
   }
 
   await choose("pl", "English");
-  await page.reload();
+  await navigate();
   await expect(page.getByRole("button", { name: "Application language", exact: true })).toHaveText("English");
   {
     const row = page.locator('[class*="languageRow_"]');
@@ -173,7 +198,7 @@ test("account language defaults to Polish, persists English and Ukrainian and st
   }
 
   await choose("en", "Українська");
-  await page.reload();
+  await navigate();
   await expect(page.getByRole("button", { name: "Мова застосунку", exact: true })).toHaveText("Українська");
   await expect(page.getByRole("heading", { name: "Дані акаунту", exact: true })).toBeVisible();
   {
@@ -201,9 +226,10 @@ test("account language defaults to Polish, persists English and Ukrainian and st
   }
 
   await choose("uk", "Polski");
-  await page.reload();
+  await navigate();
   await expect(page.getByRole("button", { name: "Język aplikacji", exact: true })).toHaveText("Polski");
   await page.setViewportSize({ width: 1280, height: 900 });
+  await waitForApi();
   identity = { ...identity, role: "manager", managerId: 1, employeeId: null, userName: "chief" };
   await page.goto("/settings");
   await expect(page.getByRole("button", { name: "Language English", exact: true })).toBeVisible();

@@ -260,6 +260,7 @@ test("custom month selection, paging and unavailable destinations remain safe", 
 
 const viewports = [[1694, 864], [1920, 1080], [1366, 768], [1024, 768], [768, 1024], [390, 844]] as const;
 for (const [width, height] of viewports) test(`balanced dashboard and header geometry at ${width}×${height}`, async ({ page }) => {
+ await page.emulateMedia({ reducedMotion: "reduce" });
  await page.setViewportSize({ width, height }); const f = await fixture(page); await page.goto("/");
  const heading = page.getByRole("heading", { name: "Home", exact: true }); await expect(heading).toBeVisible();
  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

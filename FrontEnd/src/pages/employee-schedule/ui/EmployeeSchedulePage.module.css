@@ -451,7 +451,7 @@
 .scheduleSelectNameRow { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .scheduleSelectName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #0f172a; font-size: 0.95rem; font-weight: 900; }
 .scheduleSelectChevron { flex: 0 0 6px; height: 6px; border-right: 2px solid #64748b; border-bottom: 2px solid #64748b; transform: rotate(45deg); margin-top: -4px; }
-.scheduleSelectPeriod { color: #64748b; font-size: 0.76rem; font-weight: 600; }
+.scheduleSelectPeriod { color: #64748b; font-size: 0.76rem; font-weight: 600; overflow-wrap: anywhere; }
 .scheduleSelectUpdated { color: #3b82f6; font-size: 0.72rem; font-weight: 600; overflow-wrap: anywhere; white-space: normal; }
 
 .openScheduleHeader.openScheduleHeader {

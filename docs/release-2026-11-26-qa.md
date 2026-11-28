@@ -1,6 +1,6 @@
 # GF3 release QA · 2026-11-26
 
-**Local qualification passed. Production readiness remains open.** The exact PR and PROD2 CI gates, independent review and authorized host checks are required before deployment.
+**Local qualification passed.** The corrected snapshot passed all four browser profiles on Windows. Exact-context Ubuntu PR CI, independent review and the production gates remain pending.
 
 ## Baseline and environment
 
@@ -104,7 +104,27 @@ Authorized staging and physical iOS and Android devices were unavailable. Native
 
 Independent release review, protected tool installation, host rehearsal, deployment and live smoke checks remain pending.
 
-The final source gate verified every blob in the candidate manifest, coverage assignments for 168 pinned daily paths and 76 additional source and test paths, both migration source pins and `git diff --check`. The QA record is the only additional file outside the tested source manifest.
+The first candidate's source gate verified every blob in its manifest, coverage assignments for 168 pinned daily paths and 76 additional source and test paths, both migration source pins and `git diff --check`. The QA record is the only additional file outside the tested source manifest.
+
+## Ubuntu CI follow-up
+
+- PR #201 attempt 1 tested development `6d67f387c5213700817540f5c80dd6e9b2351281` in merge context `582ba4f3dcf2e60f800578898aba4e09d6e5d907`. The merge simulation's tree matched the locally qualified commit. `Build and test` passed. Full Playwright on Ubuntu reported 1,894 passes, 114 failures and 72 intentional skips. The dependent `Docker image` job was skipped. [GitHub Actions attempt 1](https://github.com/OlehProtsun/GF3/actions/runs/46142963425/attempts/1)
+- The verified failure artifact established that 80 cases required the browser to render a date without WebKit's locale-dependent comma. Both original failures reproduced on the archived candidate in Ubuntu 24.04. The assertions now accept the observed punctuation while still requiring the exact date and time range. Three scoped CSS changes keep the worker availability tab, schedule month and active manager heading readable at 320px. All 88 selected Ubuntu checks passed after these changes. `pr201-dates-linux-baseline.log`, `pr201-linux-first-corrected.log`
+- Among the other 26 CI cases, 15 passed on the first local Ubuntu repeat. Exact dialog measurements showed two native time inputs requiring 137px each at a width of 108px. The narrow layout stacks the cards and all six matching WebKit cases passed on repeat. The same repeat passed the individual manager route and generated-shift case deadlines, the Phone back-navigation test after the fixture's API requests settled, and both holiday-marker cases after waiting for fonts. It finished with 23 passes. `pr201-linux-other.log`, `pr201-linux-geometry.log`, `pr201-linux-other-corrected.log`
+- The account-language trace showed the Home request immediately before a render failure. The fixture now returns the existing empty Home activity response used in the workspace tests. All four profiles passed twice after this correction. The enrollment trace placed its timeout on the pre-approval date selector. Ubuntu WebKit omitted the comma after `Saturday`. That selector now accepts either punctuation style while requiring the exact date and day-off state. The unchanged workflow and teardown passed twice each in WebKit laptop and Chromium. `pr201-linux-account-language-trace.zip`, `pr201-linux-final-focus.log`, `pr201-linux-enrollment-trace.zip`, `pr201-linux-enrollment-corrected.log`
+- The disposable Ubuntu 24.04 environment used .NET SDK 10.0.404, Node 22.23.5, npm 10.9.9, Python 3.12.3, Playwright 1.59.1 and the exact configured Chromium and WebKit installations. The follow-up source manifest `pr201-followup-source-blobs.txt` has SHA-256 `1b4c9085e9c5651ea36d0d3175b2cbcf8f711fc552531caa47e49345e02c5006`. The container independently verified all 83 candidate blobs. `pr201-linux-bootstrap-retry.log`, `pr201-linux-final-source.log`
+- Fresh Ubuntu ESLint passed with 23 warnings and no errors. Vitest passed 1,626 tests with the existing private-fixture skip. The production build and isolated API publish passed. The first smoke run reported one WebKit employee reload timeout. The unchanged communication case passed three traced repeats, followed by a fresh smoke result of 12 passed. `pr201-linux-final-lint.log`, `pr201-linux-final-vitest.log`, `pr201-linux-final-build.log`, `pr201-linux-final-prepare.log`, `pr201-linux-final-smoke.log`, `pr201-linux-communication-smoke-repeat.log`, `pr201-linux-final-smoke-repeat.log`
+- The full local Ubuntu run was interrupted after 514 passes, 29 intentional skips and three isolated Web API startup timeouts. Two cases were interrupted and 1,532 did not run. The three test bodies were never reached, and the partial JSON attributes all three errors to the existing 25-second startup limit while the disposable API was still applying migrations. The final full local check moved to native Windows using the same verified source, and Ubuntu remains a required PR CI gate. `pr201-linux-final-e2e.log`, `pr201-linux-diagnostic/final-e2e.json`
+- The Windows isolated API preparation and all 12 smoke tests passed. The first WebKit laptop repeat exposed an entrance animation between the static Home card coordinate samples. The geometry case uses reduced motion and retains every existing bound. ESLint passed for the revised spec, and all 48 repeats passed across six viewports and four browser profiles. `pr201-windows-followup-prepare.log`, `pr201-windows-followup-smoke.log`, `pr201-windows-followup-webkit-laptop.log`, `pr201-home-geometry-lint.log`, `pr201-home-geometry.json`
+- The Windows source manifest for the geometry correction is `pr201-windows-final-source-blobs.txt` with SHA-256 `4a14769b1f9532fb8a143b1a321ec2fa120069858676b5de37441527caa8feab`. Its sole source difference from the Ubuntu-verified manifest is the Home geometry test setup.
+- A WebKit laptop run again reported canceled graph requests in the contract fixture during the multi-role workflow. Four traced repeats of that fixture passed. The local router's `navigate(0)` is a no-op, so a proposed reload wait was dropped. The final fixture assigns the next role and mode after the outgoing route handlers have settled and verifies the rendered approved request on both review paths. Its original zero-page-error assertion remains. ESLint and eight repeats across the four profiles passed. `pr201-windows-final-webkit-laptop.log`, `pr201-contract-abort-traced.json`, `pr201-contract-workspace-lint.log`, `pr201-contract-workspace.json`
+- The source manifest for the contract fixture is `pr201-workspace-source-blobs.txt` with SHA-256 `de5453abfaf6b82e888d9cf988bdf68a42627f6b3f15cee62185ef7c462791fc`. Its sole further difference is the contract fixture. The four full Windows runs on this snapshot recorded 2,007 passes, 72 intentional skips and one WebKit laptop failure. The final contract case passed in the full run. The remaining failure was the 375×667 offer-detail case, whose fixture focused a first card it had scrolled out of view. The case now opens a visible card from the scrolled list and retains exact scroll and focus restoration assertions. `pr201-workspace-final-*.json`, `playwright/5278/` under test results.
+- The offer-detail test takes its scroll sample at the actual keyboard activation event and requires a nonzero offset at 375×667. All 48 focused cases passed across six viewports and four profiles, with two repeats. ESLint passed for the revised spec. The latest manifest `pr201-swap-activation-source-blobs.txt` has SHA-256 `074a016c8c38ccefc5d9c5b7e349cdac13d60f973c7ee9dd9bcc78bac2ca2fb3`. The sole further source change is this test fixture. `pr201-swap-activation.json`, `pr201-swap-activation-lint.log`
+- WebKit laptop on the latest source passed 513 cases with seven intentional skips and zero failures in 38.7 minutes. This run passed the full contract workflow and all six offer-detail viewports. `pr201-activation-final-webkit-laptop.json`
+- WebKit iPhone X passed 490 cases with 30 intentional skips in 39.5 minutes. Chromium passed 514 with six intentional skips in 22.0 minutes. Both reports recorded zero failures and the same skipped test identities as the prior complete snapshot. `pr201-activation-final-webkit-iphone-x.json`, `pr201-activation-final-chromium.json`
+- Mobile Chrome's first run on this source passed 490 cases with 29 intentional skips and one failure in 22.7 minutes. Chromium reported `ERR_NETWORK_ACCESS_DENIED` to the isolated loopback origin during navigation, before the empty Swap History case reached any application assertion. The adjacent one- and four-entry variants reached the same page and passed. `pr201-activation-final-mobile-chrome.json`, `pr201-activation-final-mobile-chrome.log`, `playwright/5287/` under test results.
+- All 18 traced short History cases passed on port 5288, including six repeats of the empty case. The full Mobile Chrome run on port 5289 then passed 491 cases with 29 intentional skips in 22.9 minutes. Both repeats used the same tested source. `pr201-activation-network-focus.json`, `pr201-activation-network-repeat-mobile-chrome.json`
+- The four complete qualifying reports contain 2,008 passes, 72 intentional skips and zero failures or flaky cases. Each process exited successfully. The skipped test identities exactly matched the previous four-profile run. The final source gate verified all 83 source and test blobs in the latest manifest, both migration source pins, coverage assignments for all 168 original daily paths and all additional changes, and `git diff --check`. The QA record is the sole changed file outside the manifest.
 
 ## Pinned daily delta by coverage
 
@@ -339,6 +359,19 @@ The final source gate verified every blob in the candidate manifest, coverage as
 </details>
 
 ## Additional candidate changes by coverage
+
+<details>
+<summary>Ubuntu CI follow-up (7 additional paths)</summary>
+
+- `M FrontEnd/e2e/account-language.spec.ts` exercises localized account transitions and the Home activity response.
+- `M FrontEnd/e2e/manager-critical-pages.spec.ts` checks all manager routes with a case-specific deadline.
+- `M FrontEnd/e2e/public-holiday-settings.spec.ts` measures label and marker edges after the font settles.
+- `M FrontEnd/src/pages/employee-availability/ui/EmployeeAvailabilityPage.module.css` keeps the Polish availability tab label visible at 320px.
+- `M FrontEnd/src/pages/employee-schedule/ui/EmployeeSchedulePage.module.css` wraps the localized month within its selector.
+- `M FrontEnd/src/pages/employee-swap/ui/SwapOfferDetailsDialog.module.css` fits the native time controls on narrow screens.
+- `M FrontEnd/src/pages/manager-account/ui/ManagerAccountPage.module.css` wraps the active manager heading.
+
+</details>
 
 <details>
 <summary>Release tooling, CI and runbook (9)</summary>

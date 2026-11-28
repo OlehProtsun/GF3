@@ -1,5 +1,5 @@
 import { writeFile } from "node:fs/promises";
-import { expect, test, type Page, type Locator, type TestInfo } from "@playwright/test";
+import { expect, test, type Page, type Locator, type Route, type TestInfo } from "@playwright/test";
 import pl from "../src/shared/i18n/pl.json" with { type: "json" };
 import { test as isolatedTest } from "./fixtures/isolatedBackend";
 import { createEmployeeAccount, loginAsManager } from "./helpers";
@@ -86,9 +86,8 @@ async function fixture(page: Page, initialMode: "choose" | "pc" | "phone" | "gue
   const graph = { id: 3, containerId: 1, shopId: 4, name: "Private schedule", note: options.manualColumn ? `[[GF3_GRAPH_META:${JSON.stringify({ manualColumns: [{ id: 1, label: "Manual coverage", cells: { "1": "Reserve coverage" } }] })}]]` : "", year: 2026, month: 10, publicationStatus: "private", peoplePerShift: 1, shift1Time: "08:00 - 16:00", shift2Time: "16:00 - 20:00", maxHoursPerEmpMonth: 160, maxConsecutiveDays: 5, maxConsecutiveFull: 3, maxFullPerMonth: 10 };
   const graphs = [graph, { ...graph, id: 6, name: "Public schedule", publicationStatus: "public" }];
   const group = { id: 5, name: "Private dispo", year: 2026, month: 10, publicationStatus: "private" };
-  await page.route("**/api/**", async route => {
-    const request = route.request(); const path = new URL(request.url()).pathname; const method = request.method();
-    if (!path.startsWith("/api/")) return route.continue();
+  const fulfillApiRoute = async (route: Route, path: string) => {
+    const request = route.request(); const method = request.method();
     const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     if (path === "/api/auth/login") { mode = role === "manager" ? "choose" : "pc"; return json({ accessToken: `fixture-${mode}`, expiresAtUtc: "2099-01-01T00:00:00Z", session: session() }); }
     if (path === "/api/auth/manager-mode") {
@@ -128,8 +127,26 @@ async function fixture(page: Page, initialMode: "choose" | "pc" | "phone" | "gue
     else if (path === "/api/employee-profile/me") data = { employeeId: 12, username: "worker", displayName: "Worker", recoveryEmail: "worker@example.com" };
     else if (path.includes("negotiate")) return route.fulfill({ status: 503 });
     return json(data);
+  };
+  let pendingApiRoutes = 0;
+  let lastApiActivity = 0;
+  await page.route("**/api/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (!path.startsWith("/api/")) return route.continue();
+    pendingApiRoutes++;
+    lastApiActivity = Date.now();
+    try {
+      await fulfillApiRoute(route, path);
+    } finally {
+      pendingApiRoutes--;
+      lastApiActivity = Date.now();
+    }
   });
-  return { unsafe, errors, failExchange: (value: boolean) => { failExchange = value; }, requireLegal: () => { pending = true; } };
+  const waitForApi = () => expect.poll(() => ({
+    pending: pendingApiRoutes,
+    quiet: Date.now() - lastApiActivity >= 300,
+  }), { timeout: 15_000 }).toEqual({ pending: 0, quiet: true });
+  return { unsafe, errors, waitForApi, failExchange: (value: boolean) => { failExchange = value; }, requireLegal: () => { pending = true; } };
 }
 
 async function collapseSidebarIfOpen(page: Page) {
@@ -476,18 +493,29 @@ test("Phone switches both ways, refresh persists and back never exposes an edito
   await expect(page.locator("[data-manager-phone]")).toBeVisible();
   await (await holidaySettings).finished();
   await page.waitForLoadState("networkidle");
+  await f.waitForApi();
   await page.reload();
   await expect(page.locator("[data-manager-phone]")).toBeVisible();
   await page.waitForLoadState("networkidle"); await page.getByRole("link", { name: "More", exact: true }).click(); await page.waitForLoadState("networkidle"); await page.getByRole("button", { name: /Switch to Desktop/ }).click(); await expect(page.locator("[data-manager-phone]")).toHaveCount(0); await page.waitForLoadState("networkidle");
   await page.evaluate(() => { history.pushState({}, "", "/employee/2/edit"); dispatchEvent(new PopStateEvent("popstate")); });
   await expect(page.getByRole("heading", { name: "Edit Employee", exact: true })).toBeVisible();
+  await f.waitForApi();
   const profile = page.getByRole("link", { name: "Open manager profile", exact: true });
   if (!await profile.isVisible()) await page.getByRole("button", { name: "Open sidebar", exact: true }).click();
   await profile.click();
   await expect(page).toHaveURL(/\/manager-profile$/);
   await collapseSidebarIfOpen(page);
+  await f.waitForApi();
   await page.getByRole("button", { name: /Switch to Phone/ }).click();
-  await expect(page.locator("[data-manager-phone]")).toBeVisible(); await page.waitForLoadState("networkidle"); await page.goBack(); await expect(page.locator("[data-manager-phone]")).toBeVisible(); await page.waitForLoadState("networkidle"); expect(new URL(page.url()).pathname).not.toContain("/edit"); await noManagement(page); expect(f.errors).toEqual([]);
+  await expect(page.locator("[data-manager-phone]")).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  await f.waitForApi();
+  await page.goBack();
+  await expect(page.locator("[data-manager-phone]")).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  expect(new URL(page.url()).pathname).not.toContain("/edit");
+  await noManagement(page);
+  expect(f.errors).toEqual([]);
 });
 for (const width of [320, 375, 390, 430, 768, 1440]) {
   test(`Phone all manager data, matrix scrolling and shell at ${width}px`, async ({ page }, testInfo) => {

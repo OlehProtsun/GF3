@@ -156,12 +156,16 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
       lastApiActivity = Date.now();
     }
   });
-  const navigate = async (path: string) => {
+  const navigate = async (path: string, workspace?: "pc" | "phone" | "employee") => {
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await expect.poll(() => ({
       requests: [...activeRoutes.values()],
       quiet: Date.now() - lastApiActivity >= 300,
     }), { timeout: 15_000 }).toEqual({ requests: [], quiet: true });
+    if (workspace) {
+      actor = workspace === "employee" ? "employee" : "manager";
+      if (workspace !== "employee") managerMode = workspace;
+    }
     await page.goto(path);
     await page.getByRole("main").first().waitFor({state:"visible"});
     const collapse = page.getByRole("button",{name:"Collapse sidebar",exact:true});
@@ -193,10 +197,10 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
   expect(availabilitySlots.every(slot => slot.kind === 1)).toBe(true);
   const managerCell = (day: number) => page.locator("tbody tr").nth(day - 1).locator("td").nth(1);
   await expect(managerCell(1)).toHaveText("+"); await expect(managerCell(5)).toHaveText("-");
-  managerMode = "phone"; await page.setViewportSize({ width: 390, height: 844 }); await navigate("/availability/1");
+  await page.setViewportSize({ width: 390, height: 844 }); await navigate("/availability/1", "phone");
   await expect(managerCell(1)).toHaveText("+"); await expect(managerCell(5)).toHaveText("-");
-  managerMode = "pc"; await page.setViewportSize({ width: 1440, height: 1000 });
-  actor="employee"; await navigate("/swap");
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await navigate("/swap", "employee");
   await page.getByRole("button",{name:"View offer details for Contract graph"}).click();
   await page.getByRole("button",{name:"Request manager approval",exact:true}).click();
   await page.getByRole("dialog",{name:"Request manager approval?"}).getByRole("button",{name:"Request manager approval",exact:true}).click();
@@ -205,7 +209,7 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
   await page.getByRole("button", { name: "View offer details for Contract graph" }).click();
   await expect(page.getByRole("button", { name: "Awaiting manager approval", exact: true })).toBeDisabled();
   await page.getByRole("dialog", { name: "Offer details" }).getByRole("button", { name: "Close", exact: true }).click();
-  actor="manager"; await navigate("/container/1/graphs/1/edit");
+  await navigate("/container/1/graphs/1/edit", "pc");
   await page.getByRole("button", { name: "Expand Publication", exact: true }).waitFor({ state: "visible", timeout: 30_000 });
   const preview = page.locator("section").filter({ has: page.getByText("Availability Preview", { exact: true }) });
   await expect(preview.getByRole("button", { name: "Ada Synthetic day 1", exact: true })).toHaveText("+");
@@ -232,7 +236,8 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
   await reviews.getByRole("button",{name:"Approve",exact:true}).click();
   await page.getByRole("dialog",{name:"Approve shift transfer?"}).getByRole("button",{name:"Approve",exact:true}).click();
   await expect.poll(()=>slots[0].employeeId).toBe(1); expect(versionWrites-versionsBeforeApproval).toBe(1);
-  actor="employee"; await navigate("/swap"); await page.getByRole("button",{name:"Create offer",exact:true}).click();
+  await expect(reviews.getByRole("article", { name: "Request from Ada Synthetic" }).getByText("Approved", { exact: true })).toBeVisible();
+  await navigate("/swap", "employee"); await page.getByRole("button",{name:"Create offer",exact:true}).click();
   await page.getByRole("button",{name:/Contract graph/}).click();
   await page.getByRole("radio",{name:/02\.12\.2026.*09:00.*17:00/}).click();
   await page.getByRole("button",{name:"Confirm shift",exact:true}).click();
@@ -242,20 +247,22 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
   await page.getByRole("button",{name:"Request exception",exact:true}).click();
   await expect.poll(()=>approvals.length).toBe(2); expect(directGiveWrites).toBe(0); expect(offers).toHaveLength(1);
   const versionsBeforeExceptionApproval=versionWrites;
-  actor="manager"; await navigate("/container/1/graphs/1/edit"); await page.getByRole("button",{name:"Expand Publication",exact:true}).click();
+  await navigate("/container/1/graphs/1/edit", "pc");
+  await page.getByRole("button",{name:"Expand Publication",exact:true}).click();
   await page.getByRole("button",{name:"Open details",exact:true}).click();
   await page.getByRole("region",{name:"Contract approvals",exact:true}).getByRole("button",{name:/Ada Synthetic.*Pending/}).click();
   await page.getByRole("region",{name:"Contract approvals",exact:true}).getByRole("button",{name:"Approve",exact:true}).click();
   await expect.poll(()=>offers.length).toBe(2); expect(slots[1].employeeId).toBe(1); expect(versionWrites).toBe(versionsBeforeExceptionApproval);
-  actor="employee"; await page.setViewportSize({width:390,height:844}); await navigate("/availability"); await page.getByRole("button",{name:/Contract availability/}).click();
+  await expect(reviews.getByRole("article", { name: "Request from Ada Synthetic" }).getByText("Approved", { exact: true })).toBeVisible();
+  await page.setViewportSize({width:390,height:844}); await navigate("/availability", "employee"); await page.getByRole("button",{name:/Contract availability/}).click();
   await expect(page.getByText("Availability set automatically by contract: + Mon–Fri, − Sat–Sun",{exact:true})).toBeVisible();
   expect(await page.getByRole("button",{name:"Save",exact:true}).count()).toBe(0);
-  actor="manager"; await page.setViewportSize({width:1440,height:1000}); await navigate("/settings"); await page.getByRole("switch",{name:"Automatic weekday availability",exact:true}).click();
+  await page.setViewportSize({width:1440,height:1000}); await navigate("/settings", "pc"); await page.getByRole("switch",{name:"Automatic weekday availability",exact:true}).click();
   await expect.poll(()=>settings.automaticWeekdayAvailability).toBe(false);
   await navigate("/availability/1"); await expect(managerCell(1)).toHaveText("-");
   expect(availabilitySlots.every(slot => slot.kind === 1)).toBe(true);
   expect(availabilityMembers.every(member => member.employeeLastModifiedAtUtc === null)).toBe(true);
-  actor="employee"; await page.setViewportSize({width:390,height:844}); await navigate("/availability"); await page.getByRole("button",{name:/Contract availability/}).click();
+  await page.setViewportSize({width:390,height:844}); await navigate("/availability", "employee"); await page.getByRole("button",{name:/Contract availability/}).click();
   await expect(page.getByText("Availability set automatically by contract: + Mon–Fri, − Sat–Sun",{exact:true})).toHaveCount(0);
   expect(errors).toEqual([]);
 });
