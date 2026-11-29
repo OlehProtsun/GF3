@@ -1402,6 +1402,7 @@ test("History retains pending and reviewed approvals and cancellation errors at 
 
 for (const viewport of [{ width: 320, height: 640 }, { width: 375, height: 812 }, { width: 390, height: 844 }, { width: 430, height: 932 }, { width: 1280, height: 800 }]) {
   test(`stationary Swap and list-only gestures ${viewport.width}x${viewport.height}`, async ({ page, browserName }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
     await page.setViewportSize(viewport);
     await mockApi(page, 2, { offers: Array.from({ length: 16 }, (_, i) => offer({ id: i + 1, scheduleName: `Offer ${i + 1}`, scheduleSlotId: 800 + i })) });
     await page.goto("/swap");

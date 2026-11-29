@@ -164,7 +164,16 @@ function OpenShiftSwapHistoryDialog({ swap, onCancel }: { swap: ShiftSwap; onCan
             </div>
           )}
         </header>
-        <div key={displayedSide} className={styles.comparisonBody} role="region" aria-label={t("Swap comparison")} tabIndex={0}>
+        <div key={displayedSide} className={styles.comparisonBody} role="region" aria-label={t("Swap comparison")} tabIndex={0}
+          onKeyDown={event => {
+            if (event.target !== event.currentTarget || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+            const direction = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+            const region = event.currentTarget;
+            if (!direction || region.scrollHeight <= region.clientHeight || getComputedStyle(region).overflowY !== "auto") return;
+            event.preventDefault();
+            region.scrollBy({ top: direction * 40, behavior: "instant" });
+          }}
+        >
           {graph && (before.columns.length > 0 || after.columns.length > 0) ? (
             <div className={styles.matrixGrid}>
               {[

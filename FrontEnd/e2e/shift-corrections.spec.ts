@@ -406,7 +406,8 @@ test("Schedule Activity compares cross-schedule exchanges one schedule at a time
   await body.press("ArrowDown");
   await expect(body).toBeFocused();
   await expect.poll(() => body.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
-  await body.evaluate(element => { element.scrollTop = 0; });
+  await body.press("ArrowUp");
+  await expect.poll(() => body.evaluate(element => element.scrollTop)).toBe(0);
   if (mobileWebKit) await source.press("Enter");
   else await source.click();
   await expect(tables.nth(1).getByRole("columnheader", { name: "Bob (F27)" })).toBeVisible();

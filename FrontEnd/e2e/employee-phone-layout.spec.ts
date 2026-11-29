@@ -242,7 +242,7 @@ async function responsiveContent(page: Page, route: string) {
     await expect.poll(() => page.locator('[class*="notificationActions_"]').first().evaluate(element => getComputedStyle(element).display)).toBe("grid");
   } else if (route === "/schedule") {
     const hero = page.getByRole("region", { name: "Your upcoming shifts" });
-    await expect(hero).toBeVisible();
+    await expect(hero).toBeVisible({ timeout: 15_000 });
     await expect(hero).toHaveCSS("border-top-left-radius", "0px");
     await expect(page.locator('[class*="hoursSummaryGridRow_"]').first()).toBeVisible();
     await expect.poll(() => page.locator('[class*="hoursSummaryGridHeader_"]').evaluate(element => getComputedStyle(element).gridTemplateColumns.split(" ").length)).toBe(3);

@@ -47,7 +47,7 @@ async function fixture(page: Page, groups = [structuredClone(group)], expandFirs
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
   });
   await page.goto("/availability");
-  await expect(page.getByRole("button", { name: /^May team / })).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("button", { name: /^May team / })).toHaveAttribute("aria-expanded", "false", { timeout: 15_000 });
   await expect(page.getByRole("table")).toHaveCount(0);
   if (expandFirst) {
     await page.getByRole("button", { name: /^May team / }).click();

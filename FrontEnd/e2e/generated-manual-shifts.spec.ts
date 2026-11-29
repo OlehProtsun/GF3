@@ -246,6 +246,7 @@ test("adjacent More previews replace each other and fit available viewport space
       await page.setViewportSize(viewport);
       for (const index of [0, 3]) {
         const trigger = buttons.nth(index);
+        await page.mouse.move(0, 0);
         await trigger.scrollIntoViewIfNeeded();
         await trigger.locator("xpath=ancestor::table/../..").evaluate(el => { el.scrollTop = 0; });
         if (viewport.height === 450) {

@@ -1,6 +1,6 @@
 # GF3 release QA · 2026-11-26
 
-**Local qualification passed.** The latest source passed all four browser profiles in Windows. Exact-context Ubuntu PR CI, independent review and the production gates remain pending.
+**Local qualification passed.** The latest snapshot passed the production frontend build and all four Playwright profiles on Windows. Exact-context Ubuntu PR CI, independent review and production gates remain pending.
 
 ## Baseline and environment
 
@@ -137,6 +137,15 @@ The first candidate's source gate verified every blob in its manifest, coverage 
 - Windows ESLint and all 12 smoke tests passed. The first iPhone WebKit repeat was stopped after 311 reported cases when the adjacent-preview test showed the prior tooltip after the rapid hover sequence. The case now leaves the last trigger and verifies that a full 160 ms opening interval elapses without a tooltip before resuming normal time. It retains the expected replacement content and all viewport checks. All eight focused repeats passed across the four profiles. The only further source change is this fixture in `pr201-preview-hover-source-blobs.txt`, SHA-256 `209164f08b7cf0c91c658b32a977a803d6ee6d471e8b26df677cfbf7481b3357`. `pr201-second-qualification-webkit-iphone-x.log`, `playwright/5314/` under test results and `pr201-preview-hover-reset.json`
 - The next iPhone WebKit full run passed the adjacent-preview case and the real approval and rejection flows. It was stopped after 416 reported cases when the Home geometry sample captured the header spacer during its 280 ms height transition. The test waits for the spacer to reserve the rendered header height and measures the header and both cards together. All 48 focused repeats passed across six viewports and four profiles. This fixture is the sole further source change in `pr201-header-spacer-source-blobs.txt`, SHA-256 `d5297260d6c072740a4f1dc9ab502aa1c18ad87517a72c8e1eca56a1a8163b34`. `pr201-hover-qualification-webkit-iphone-x.log`, `playwright/5320/` under test results and `pr201-header-spacer-focus.json`
 - Windows lint and all 12 smoke tests passed on the latest source. The complete Playwright runs passed 490 tests with 30 intentional skips in WebKit iPhone X, 513 with seven skips in WebKit laptop, 514 with six skips in Chromium, and 491 with 29 skips in Mobile Chrome. The four successful processes recorded 2,008 passes, 72 unchanged skip identities and zero failures or flaky tests. The source gate verified all 83 source blobs and both migration pins and confirmed the six-spec follow-up plus this QA record. `pr201-header-qualification-*.json`, `pr201-header-qualification-lint.log`
+
+## Third Ubuntu CI follow-up
+
+- PR #201 tested `494b970b6b51f95ec0aa75a391779464be7b4519` in merge context `4278469248bea9f13fa6f2b984b05eb2c25077f2`. Its tree matched the qualified commit. `Build and test`, the host Guard step and the mocked smoke passed. Ubuntu Playwright recorded 1,999 passes, 72 intentional skips and nine failures. Docker rehearsal was skipped. [GitHub Actions attempt 1](https://github.com/OlehProtsun/GF3/actions/runs/46229615001/attempts/1)
+- The failure artifact matched SHA-256 `4707a5f775f0e94ae7de130fe07fb9e930aacb85522ea0a4db2167dfbf684006`. The availability and schedule snapshots still showed the lazy route loader. Only the corresponding loaded-state assertions get the longer case-specific wait. The Urlop phone restriction still checks both redirects and the absence of CRUD controls. It now waits for the Home slot read after each redirect.
+- The preview test moves the pointer away before each new hover. The Swap stationary geometry test selects reduced motion so it measures the layout after entry. The matrix holiday marker gap leaves room for the observed 0.03125 CSS-pixel overflow while retaining the exact containment and non-overlap checks. The focused Swap comparison scroll region handles both arrow directions explicitly and the browser test checks real movement and return to the origin.
+- The isolated Ubuntu replay of the exact PR snapshot passed all nine selected cases. The replay therefore did not reproduce the hosted failures. The revised snapshot passed all 18 focused repeats in the four affected profiles, including actual upward and downward keyboard scroll and exact holiday marker geometry. Scoped ESLint passed. `pr201-third-baseline-*.json`, `pr201-third-repair-*.json`, `pr201-third-repair-lint.log`
+- All 85 source and test blobs matched on Windows and Ubuntu. `pr201-third-qualification-source-blobs.txt` has SHA-256 `1c84d7871777d7ddcd654af6e0ce5fbdb8ae313bfc5b3bacf56813dfb7625506`. The source delta from `494b970` includes six browser specifications and the two scoped interaction and style fixes.
+- The exact new snapshot passed Windows ESLint with 23 existing warnings, the production build, 1,626 Vitest cases with one existing skip and all 12 smoke cases. Four full Playwright reports recorded 490 successes and 30 intentional skips in WebKit iPhone X, 513 and seven in WebKit laptop, 514 and six in Chromium, and 491 and 29 in Mobile Chrome. The sum is 2,008 passes and 72 unchanged skip identities with zero failures and zero flaky cases. The source gate verified all 85 blobs and both migration pins. `pr201-third-qualification-*.json`, `pr201-third-qualification-lint.log`, `pr201-third-qualification-test.log`, `pr201-third-qualification-build.log`
 
 ## Pinned daily delta by coverage
 
@@ -421,13 +430,14 @@ The first candidate's source gate verified every blob in its manifest, coverage 
 </details>
 
 <details>
-<summary>Graph matrix, drafts, persistence and query invalidation (8)</summary>
+<summary>Graph matrix, drafts, persistence and query invalidation (9)</summary>
 
 - `M FrontEnd/e2e/manager-matrix-actions.spec.ts`
 - `M FrontEnd/src/entities/containers/ui/ContainerGraphEditor.test.tsx`
 - `M FrontEnd/src/shared/lib/tanstack/react-query.test.tsx`
 - `M FrontEnd/e2e/manager-priority.spec.ts`
 - `M FrontEnd/src/entities/containers/ui/ShiftSwapHistoryDialog.module.css`
+- `M FrontEnd/src/entities/containers/ui/ShiftSwapHistoryDialog.tsx` handles keyboard scrolling in the comparison region and is exercised by the cross-schedule browser case.
 - `M FrontEnd/src/entities/containers/ui/ContainerGraphMatrix.module.css`
 - `M FrontEnd/e2e/generated-manual-shifts.spec.ts`
 - `M FrontEnd/e2e/manager-graph-save-rate-limit.spec.ts`
@@ -487,8 +497,9 @@ The first candidate's source gate verified every blob in its manifest, coverage 
 </details>
 
 <details>
-<summary>Employee own schedule, public preview and exports (13)</summary>
+<summary>Employee schedule, availability, public preview and exports (14)</summary>
 
+- `M FrontEnd/e2e/employee-availability-matrix.spec.ts` tests the loaded matrix and own-cell permissions.
 - `M FrontEnd/e2e/employee-critical-pages.spec.ts`
 - `M FrontEnd/e2e/employee-phone-layout.spec.ts`
 - `M FrontEnd/e2e/employee-schedule-column-order.spec.ts`

@@ -208,11 +208,13 @@ for (const language of ["pl", "uk"]) test(`employee narrow calendar, keyboard an
 
 test("manager phone cannot reach the Urlop CRUD route", async ({ page }) => {
   const f = await fixture(page); f.state.mode = "phone";
-  await f.open("manager", "/urlop");
+  const homeSlotsLoaded = () => page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/containers/1/graphs/10/slots" && response.ok());
+  await Promise.all([homeSlotsLoaded(), f.open("manager", "/urlop")]);
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole("status", { name: "Loading page" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Create approved vacation", exact: true })).toHaveCount(0);
-  await page.goto("/urlop/1");
+  await Promise.all([homeSlotsLoaded(), page.goto("/urlop/1")]);
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole("status", { name: "Loading page" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Create approved vacation", exact: true })).toHaveCount(0);
