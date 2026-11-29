@@ -355,7 +355,7 @@ with sqlite3.connect(Path(sys.argv[1]).as_uri()+'?mode=ro',uri=True) as db:
         return { status: response.status, body: await response.json() };
       }, { method, path, body });
       const login = async (role: "manager" | "owner" | "recipient") => {
-        const context = await browser.newContext({ baseURL: config.baseURL, viewport: { width: 1440, height: 1000 } }); contexts.push(context);
+        const context = await browser.newContext({ baseURL: config.baseURL, viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce" }); contexts.push(context);
         const page = await context.newPage(); page.setDefaultTimeout(15_000);
         try {
           await loginWithCredentials(page, config.credentials[role].username, config.credentials[role].password);
@@ -396,9 +396,11 @@ with sqlite3.connect(Path(sys.argv[1]).as_uri()+'?mode=ro',uri=True) as db:
         await card.locator("button").first().click();
         expect(await recipient.getByRole("button", { name: label("Accept shift") }).count()).toBe(0);
         await recipient.getByRole("button", { name: label("Request manager approval") }).click();
+        const claimButton = recipient.getByRole("dialog").getByRole("button", { name: label("Request manager approval") });
+        await claimButton.click({ trial: true });
         const [claimResponse] = await Promise.all([
           recipient.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname === "/api/employee-shift-swap-approvals/claims"),
-          recipient.getByRole("dialog").getByRole("button", { name: label("Request manager approval") }).click(),
+          claimButton.click(),
         ]);
         expect(claimResponse.status()).toBe(201); const claim = await claimResponse.json(); evidence.approvalId = claim.id; console.log(`pickup-live ${action}: claim ${claim.id} pending`);
         const pending = readState(config, fixture, slotId, offer.id); evidence.pending = pending;
@@ -425,12 +427,18 @@ with sqlite3.connect(Path(sys.argv[1]).as_uri()+'?mode=ro',uri=True) as db:
         await expect(row.getByText(label("Pending"), { exact: true })).toBeVisible();
         console.log(`pickup-live ${action}: review row visible, approve disabled=${await row.getByRole("button", { name: label("Approve") }).isDisabled()}`);
         await testInfo.attach("manager-publication-state", { body: await reviews.innerText(), contentType: "text/plain" });
+        let reviewButton = row.getByRole("button", { name: label(action === "approve" ? "Approve" : "Reject") });
+        if (action === "approve") {
+          await reviewButton.click();
+          const confirmation = manager.getByRole("dialog", { name: label("Approve shift transfer?") });
+          await expect(confirmation).toBeVisible();
+          expect(readState(config, fixture, slotId, offer.id)).toEqual(pending);
+          reviewButton = confirmation.getByRole("button", { name: label("Approve") });
+        }
+        await reviewButton.click({ trial: true });
         const [reviewResponse] = await Promise.all([
           manager.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname.endsWith(`/shift-swap-approvals/${claim.id}/${action}`)),
-          (async () => {
-            await row.getByRole("button", { name: label(action === "approve" ? "Approve" : "Reject") }).click();
-            if (action === "approve") await manager.getByRole("dialog", { name: label("Approve shift transfer?") }).getByRole("button", { name: label("Approve") }).click();
-          })(),
+          reviewButton.click(),
         ]);
         expect(reviewResponse.status()).toBe(200); console.log(`pickup-live ${action}: review HTTP 200`);
         const final = readState(config, fixture, slotId, offer.id); evidence.final = final;

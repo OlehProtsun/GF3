@@ -225,14 +225,12 @@ test("PC global toggle updates employee availability and schedule matrix, daily 
   const date = employee.locator('th[title="Labour Day"]');
   await expect(date.locator("span").first()).toHaveCSS("background-color", "rgb(255, 247, 214)");
   await employee.evaluate(() => document.fonts.ready.then(() => undefined));
-  const markerBounds = await date.evaluate(element => {
+  await expect.poll(() => date.evaluate(element => {
     const cell = element.getBoundingClientRect();
     const label = element.querySelector("span span")!.getBoundingClientRect();
     const marker = element.querySelector("small")!.getBoundingClientRect();
-    return { cellRight: cell.right, labelRight: label.right, markerLeft: marker.left, markerRight: marker.right };
-  });
-  expect(markerBounds.markerLeft).toBeGreaterThanOrEqual(markerBounds.labelRight);
-  expect(markerBounds.markerRight).toBeLessThanOrEqual(markerBounds.cellRight);
+    return Math.max(label.right - marker.left, marker.right - cell.right, 0);
+  })).toBe(0);
   await employee.screenshot({ path: test.info().outputPath("schedule-holiday.png") });
   await employee.getByRole("button", { name: "Show daily schedule view" }).click();
   await expect(employee.getByRole("tab", { name: /Friday 1, working day.*Labour Day/ })).toHaveCSS("background-color", "rgb(255, 247, 214)");

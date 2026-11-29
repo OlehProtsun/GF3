@@ -229,6 +229,9 @@ test("adjacent More previews replace each other and fit available viewport space
       await page.clock.runFor(40);
       await expect(popup).toHaveCount(0);
     }
+    await page.mouse.move(0, 0);
+    await page.clock.runFor(160);
+    await expect(popup).toHaveCount(0);
     await page.clock.resume();
     await buttons.nth(3).hover();
     await expect(popup).toHaveCount(1);
@@ -246,7 +249,7 @@ test("adjacent More previews replace each other and fit available viewport space
         await trigger.scrollIntoViewIfNeeded();
         await trigger.locator("xpath=ancestor::table/../..").evaluate(el => { el.scrollTop = 0; });
         if (viewport.height === 450) {
-          await trigger.evaluate((el, first) => {
+          await expect.poll(() => trigger.evaluate((el, first) => {
             const offset = () => {
               const r = el.getBoundingClientRect();
               return first ? r.top - 80 : r.bottom - innerHeight + 24;
@@ -261,10 +264,15 @@ test("adjacent More previews replace each other and fit available viewport space
             }
             window.scrollBy({ top: offset(), behavior: "instant" });
             for (const scroller of scrollParents.reverse()) scroller.scrollBy({ top: offset(), behavior: "instant" });
-          }, index === 0);
+            const r = el.getBoundingClientRect();
+            const edgeReached = first ? r.top <= 100 : r.bottom >= innerHeight - 100;
+            return edgeReached && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+          }, index === 0)).toBe(true);
+          const anchor = (await trigger.boundingBox())!;
+          await page.mouse.move(anchor.x + anchor.width / 2, anchor.y + anchor.height / 2);
+        } else {
+          await trigger.hover();
         }
-        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-        await trigger.hover();
         await expect(popup).toHaveCount(1);
         const geometry = await popup.evaluate((el, triggerRect) => {
           const r = el.getBoundingClientRect();

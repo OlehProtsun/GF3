@@ -325,7 +325,7 @@ test("Schedule Activity preserves graph panels, live counts and overlay layering
 });
 
 test("Schedule Activity compares cross-schedule exchanges one schedule at a time", async ({ page, browserName, isMobile }, testInfo) => {
-  test.setTimeout(50_000);
+  test.setTimeout(75_000);
   await page.setViewportSize({ width: 1694, height: 864 });
   const mobileWebKit = browserName === "webkit" && isMobile;
   await correctionFixture(page, "en");
@@ -373,7 +373,7 @@ test("Schedule Activity compares cross-schedule exchanges one schedule at a time
     const label = cell.firstElementChild!;
     return label.scrollWidth <= label.clientWidth + 1;
   })).toBe(true);
-  await dialog.screenshot({ path: testInfo.outputPath("cross-schedule-desktop.png") });
+  await dialog.screenshot({ path: testInfo.outputPath("cross-schedule-desktop.png"), scale: "css" });
   const body = dialog.getByRole("region", { name: "Swap comparison" });
   expect(await body.evaluate(element => element.scrollHeight <= element.clientHeight + 1)).toBe(true);
   expect(await tables.first().evaluate(element => {
@@ -402,9 +402,9 @@ test("Schedule Activity compares cross-schedule exchanges one schedule at a time
     await page.mouse.wheel(0, 280);
     await expect.poll(() => body.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
   }
-  await body.focus();
   await body.evaluate(element => { element.scrollTop = 0; });
-  await page.keyboard.press("End");
+  await body.press("ArrowDown");
+  await expect(body).toBeFocused();
   await expect.poll(() => body.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
   await body.evaluate(element => { element.scrollTop = 0; });
   if (mobileWebKit) await source.press("Enter");

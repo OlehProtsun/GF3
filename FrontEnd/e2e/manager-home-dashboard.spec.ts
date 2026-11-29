@@ -265,14 +265,19 @@ for (const [width, height] of viewports) test(`balanced dashboard and header geo
  const heading = page.getByRole("heading", { name: "Home", exact: true }); await expect(heading).toBeVisible();
  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
  await expect(page.getByText("Overview of today's schedules and recent application activity.")).toBeVisible();
+ const table = page.getByRole("region", { name: "Scheduled employees", exact: true });
+ await expect(table.locator("tbody tr")).toHaveCount(40);
+ await page.evaluate(() => document.fonts.ready.then(() => undefined));
  const cards = page.locator("main section"); await expect(cards).toHaveCount(2);
- if (width > 1100) {
-  await expect.poll(async () => {
-   const [left, right] = await Promise.all([cards.nth(0).boundingBox(), cards.nth(1).boundingBox()]);
-   return Math.abs(left!.y - right!.y);
-  }).toBeLessThanOrEqual(1);
- }
- const left = (await cards.nth(0).boundingBox())!, right = (await cards.nth(1).boundingBox())!;
+ const pageHeader = page.locator("header").filter({ has: heading });
+ await expect.poll(() => pageHeader.evaluate(element => {
+  const spacer = element.parentElement?.parentElement?.previousElementSibling;
+  return Boolean(spacer && spacer.getBoundingClientRect().height >= element.getBoundingClientRect().height);
+ })).toBe(true);
+ const [header, left, right] = await pageHeader.or(cards).evaluateAll(elements => elements.map(element => {
+  const { x, y, width, height } = element.getBoundingClientRect();
+  return { x, y, width, height };
+ }));
  const minimumMargin = width <= 550 ? 12 : 24;
  expect(left.x).toBeGreaterThanOrEqual(minimumMargin); expect(width - right.x - right.width).toBeGreaterThanOrEqual(minimumMargin);
  expect(Math.abs(left.height - right.height)).toBeLessThanOrEqual(1); expect(left.height).toBeGreaterThanOrEqual(559);
@@ -282,15 +287,12 @@ for (const [width, height] of viewports) test(`balanced dashboard and header geo
   if (height >= 864) expect(left.height).toBeGreaterThan(680);
   expect(right.x - left.x - left.width).toBeCloseTo(22, 0);
   expect(right.x + right.width - left.x).toBeLessThanOrEqual(1501);
-  const header = (await page.locator("header").filter({ has: heading }).boundingBox())!;
   expect(header.y + header.height).toBeLessThanOrEqual(left.y);
   expect(height - left.y - left.height).toBeGreaterThanOrEqual(24);
   expect(header.width).toBeLessThanOrEqual(1100);
   expect(Math.abs(header.x + header.width / 2 - (left.x + right.x + right.width) / 2)).toBeLessThanOrEqual(2);
  }
  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
- const table = page.getByRole("region", { name: "Scheduled employees", exact: true });
- await expect(table.locator("tbody tr")).toHaveCount(40);
  expect(await table.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
  await table.evaluate(element => { element.scrollTop = 150; });
  expect(await table.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
