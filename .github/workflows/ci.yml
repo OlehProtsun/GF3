@@ -47,7 +47,7 @@ env:
 
 jobs:
   diagnostic:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.profile != '' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.profile != '' && !inputs.docker_only }}
     uses: ./.github/workflows/browser-diagnostics.yml
     with:
       profile: ${{ inputs.profile }}
@@ -104,7 +104,7 @@ jobs:
         run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
 
   frontend-test:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.profile == '' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.profile == '' && !inputs.docker_only) }}
     name: Frontend lint and unit tests
     runs-on: ubuntu-24.04
     outputs:
@@ -126,7 +126,7 @@ jobs:
         run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
 
   guard:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.profile == '' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.profile == '' && !inputs.docker_only) }}
     name: Host Guard tests
     runs-on: ubuntu-24.04
     outputs:
@@ -141,7 +141,7 @@ jobs:
         run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
 
   browser-frontend:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.profile == '' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.profile == '' && !inputs.docker_only) }}
     name: Browser frontend build and inventory
     runs-on: ubuntu-24.04
     outputs:
@@ -181,7 +181,7 @@ jobs:
     name: Build and test
     runs-on: ubuntu-24.04
     needs: [backend, frontend-test, guard, browser-frontend]
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.profile == '') }}
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || (inputs.profile == '' && !inputs.docker_only)) }}
     steps:
       - name: Verify required build, test and Guard evidence
         env:
@@ -198,7 +198,7 @@ jobs:
 
   browser-api:
     name: Browser API publish
-    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && inputs.full) }}
+    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && inputs.full && !inputs.docker_only) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -218,7 +218,7 @@ jobs:
           if-no-files-found: error
 
   browser-smoke:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.profile == '' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.profile == '' && !inputs.docker_only) }}
     name: Critical browser smoke
     runs-on: ubuntu-24.04
     needs: browser-frontend
@@ -264,7 +264,7 @@ jobs:
 
   browser-shards:
     name: Browser regression (${{ matrix.shard }})
-    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && inputs.full) }}
+    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && inputs.full && !inputs.docker_only) }}
     needs: [browser-api, browser-frontend]
     runs-on: ubuntu-24.04
     strategy:
@@ -338,7 +338,7 @@ jobs:
     name: Playwright smoke
     runs-on: ubuntu-24.04
     needs: [browser-smoke, browser-shards]
-    if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && inputs.full)) }}
+    if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && inputs.full && !inputs.docker_only)) }}
     defaults:
       run:
         working-directory: FrontEnd
@@ -386,7 +386,7 @@ jobs:
 
   docker:
     name: Docker image
-    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && inputs.full) }}
+    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && (inputs.full || inputs.docker_only)) }}
     runs-on: ubuntu-24.04
     needs: backend
 
