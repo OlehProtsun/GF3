@@ -173,9 +173,9 @@ def rehearse_notepad_migrations(root, candidate_image):
     assert source_db.is_file() and source_media.is_dir(), "Synthetic notepad baseline artifact is missing"
     source_stamp = maintenance.digest_file(source_db)
     media_stamp = maintenance.media_stamp(source_media)
-    assert maintenance.referenced_media(source_db) and len(media_stamp) >= 2
     with closing(maintenance.open_db(source_db, "ro")) as db:
         maintenance.verify(db, before)
+        assert maintenance.referenced_media(db) and len(media_stamp) >= 2
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
         for table in ("employee", "schedule", "schedule_slot", "shift_swap_request", "shift_correction_request", "workflow_log_entry", "communication_message"):
             assert db.execute(f"SELECT COUNT(*) FROM {maintenance.quoted(table)}").fetchone()[0] >= 1
