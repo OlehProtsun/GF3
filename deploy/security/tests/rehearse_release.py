@@ -966,10 +966,12 @@ def main(scenario=None, historical_pair=False, reviewed_chain=None):
 def build_rehearsal_image(repo, revision, image):
     if subprocess.run(["git", "cat-file", "-e", f"{revision}^{{commit}}"], cwd=repo, capture_output=True).returncode:
         subprocess.run(["git", "fetch", "--no-tags", "origin", revision], cwd=repo, check=True)
+    builder = os.environ.get("GF3_REHEARSAL_BUILDER")
+    build = ["docker", "buildx", "build", "--builder", builder, "--load"] if builder else ["docker", "build"]
     with tempfile.TemporaryDirectory(prefix="gf3-rehearsal-source-") as worktree:
         subprocess.run(["git", "worktree", "add", "--detach", worktree, revision], cwd=repo, check=True)
         try:
-            subprocess.run(["docker", "build", "-t", image, "--label", f"org.opencontainers.image.revision={revision}", worktree], check=True)
+            subprocess.run([*build, "-t", image, "--label", f"org.opencontainers.image.revision={revision}", worktree], check=True)
         finally:
             subprocess.run(["git", "worktree", "remove", "--force", worktree], cwd=repo, check=True)
 
