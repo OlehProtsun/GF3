@@ -50,8 +50,8 @@ jobs:
       shard: ${{ inputs.shard }}
       spec: ${{ inputs.spec }}
       grep: ${{ inputs.grep }}
-      repeat: ${{ inputs.repeat }}
-      visuals: ${{ inputs.visuals }}
+      repeat: ${{ fromJSON(format('{0}', inputs.repeat)) }}
+      visuals: ${{ format('{0}', inputs.visuals) == 'true' }}
 
   backend:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.profile == '' }}
@@ -72,11 +72,21 @@ jobs:
       - name: Test backend
         env:
           GF3_EXPORT_RELEASE_BASELINE_DIRECTORY: ${{ github.workspace }}/GF3.Tests/TestResults/release-baseline
+          FAST_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           filter="Category!=LocalOnly"
           if [[ "$GF3_FULL" != true ]]; then
             unset GF3_EXPORT_RELEASE_BASELINE_DIRECTORY
-            filter="$filter&(FullyQualifiedName~Auth|FullyQualifiedName~DatabaseMigrationStartupTests|FullyQualifiedName~ManagerNotepad|FullyQualifiedName~EmployeePublicSchedules|FullyQualifiedName~ShiftSwap|FullyQualifiedName~ShiftCorrection)"
+            changed="$RUNNER_TEMP/backend-ci-changed-files.txt"
+            if [[ "$FAST_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$FAST_BASE_SHA" != 0000000000000000000000000000000000000000 ]] &&
+               { git cat-file -e "$FAST_BASE_SHA^{commit}" || git fetch --no-tags --depth=1 origin "$FAST_BASE_SHA"; } &&
+               git diff --no-renames --name-only "$FAST_BASE_SHA" HEAD > "$changed" &&
+               [[ -s "$changed" ]] && ! grep -qEv '^(FrontEnd/|docs/|AGENT\.md$)' "$changed"; then
+              filter="$filter&(FullyQualifiedName~Auth|FullyQualifiedName~DatabaseMigrationStartupTests|FullyQualifiedName~ManagerNotepad|FullyQualifiedName~EmployeePublicSchedules|FullyQualifiedName~ShiftSwap|FullyQualifiedName~ShiftCorrection)"
+              echo "Running targeted backend contract tests for frontend and documentation changes."
+            else
+              echo "Running the full backend suite for backend or unclassified changes."
+            fi
           fi
           dotnet test GF3.Tests/GF3.Tests.csproj --configuration Release --no-restore --filter "$filter" --logger trx
       - name: Upload synthetic migration fixtures

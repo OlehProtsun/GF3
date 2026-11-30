@@ -22,7 +22,7 @@ The same source passed the complete Windows run with 2,008 passes and the same 7
 
 | Level | Trigger and coverage |
 | --- | --- |
-| Fast CI | Development pushes on main, master and DEV2, non-release PRs, or manual CI with the full option off. TypeScript, production-mode Vite build, lint, the frontend suite, broad targeted .NET integration tests, Guard and mocked smoke for PWA, communications, login and session recovery. Feature branches such as dev26 use PR checks, which avoids a duplicate push workflow for the release PR. |
+| Fast CI | Development pushes on main, master and DEV2, non-release PRs, or manual CI with the full option off. TypeScript, production-mode Vite build, lint, the frontend suite, Guard and mocked smoke for PWA, communications, login and session recovery. When the event base confirms all changes are in the frontend or documentation, .NET runs the targeted contract tests. Backend changes and events without a reliable base run the full non-LocalOnly suite. Feature branches such as dev26 use PR checks, which avoids a duplicate push workflow for the release PR. |
 | Full Regression | PRs into PROD2, PROD2 pushes and a manual CI run with the diagnostic profile left blank. Complete non-LocalOnly .NET and frontend suites, Guard, smoke and all 2,080 browser cases. |
 | Production Qualification | The same full workflow on the exact PROD2 push commit and attempt. The Docker job independently runs image build, all existing migration and recovery rehearsals, and isolated HTTP/HTTPS ingress once its synthetic fixture is available. |
 | Nightly | 01:30 UTC with the workflow present on the default branch (currently master). Additional visual evidence and repeated stress checks run as separate jobs. The required release run retains the corresponding functional checks. |
@@ -53,3 +53,13 @@ gh workflow run ci.yml --ref dev26.11.2026 \
 - Fast smoke ran 32 cases on the prebuilt artifact and passed with the exact discovery inventory in 3.3 minutes on Windows. A real two-test sample emitted JSON and blob reports and merged successfully to HTML. Actionlint passed all three workflow files. The complete production rehearsal and ingress commands were compared byte-for-byte after line-ending normalization.
 
 The complete test inventory was compared against the prior full JSON reports. All 2,080 identities match, and Playwright discovery verified all 12 disjoint file assignments. The verifier's negative tests exercise missing and duplicated evidence, incorrect SHA/run/attempt, unapproved skips and retries. The exact hosted timing and qualification status are recorded on PR #201 and in its Actions run and artifacts. GitHub Actions billed minutes are unavailable locally. Real devices, independent review and protected production actions remain release prerequisites.
+
+### First hosted validation
+
+The [first Fast CI run](https://github.com/OlehProtsun/GF3/actions/runs/46418964115/attempts/1) passed on development commit `e1c2bed1b7cfa79dae685e6e062b1634c53175d8` in 7:00 from creation to completion, using the targeted backend suite. The backend took 6:50, frontend lint and unit tests 2:56, browser asset build and discovery 1:07, critical smoke 3:15 and Guard 0:13. These six successful jobs, including the final aggregator, occupied a total of 14:25 of runner wall time. The Actions billing ledger was unavailable.
+
+The [first hosted diagnostic dispatch](https://github.com/OlehProtsun/GF3/actions/runs/46418969916/attempts/1) stopped before running a test because GitHub passed the repeat input as a string to a reusable workflow expecting a number. The caller now converts the dispatch inputs to the reusable workflow's number and boolean types.
+
+### Release controls
+
+On November 30, GitHub reported no submitted reviews on PR #201, `protected: false` for PROD2, and no active branch rules for PROD2. The owner needs to verify and configure the intended branch protection and obtain independent approval before merge. The existing production host still checks the exact PROD2 push SHA, workflow, run and attempt. Activating scheduled Nightly CI also requires the workflow to reach the default branch, `master`.
