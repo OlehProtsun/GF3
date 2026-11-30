@@ -1,4 +1,5 @@
 import { captureDemoScreenshots } from "./fixtures/visualEvidence";
+import { expectRouteReady } from "./fixtures/routeReadiness";
 import { writeFile } from "node:fs/promises";
 import { expect, test, type Page, type Locator, type Route, type TestInfo } from "@playwright/test";
 import pl from "../src/shared/i18n/pl.json" with { type: "json" };
@@ -662,7 +663,11 @@ for (const width of [320, 375, 390, 430]) {
  for (const workerCount of [0, 1, 6]) {
   test(`Availability ${workerCount} workers visible at ${width}px with visible information`, async ({ page }, testInfo) => {
    await page.setViewportSize({ width, height: 850 }); const f = await fixture(page, "phone", "manager", { workerCount, longNames: true });
-   await page.goto("/availability/5"); await expect(page.getByText("Availability Schedule", { exact: true })).toBeVisible();
+   const availabilityLoaded = page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/availability-groups/5" && response.ok());
+   await page.goto("/availability/5");
+   await (await availabilityLoaded).finished();
+   await expectRouteReady(page.getByText("Availability Schedule", { exact: true }), "/availability/5");
    await expect(page.locator("[data-phone-availability-information]")).toBeVisible();
    if (workerCount === 0) {
     await expect(page.getByText("No employees are assigned to this availability group yet.")).toBeVisible();

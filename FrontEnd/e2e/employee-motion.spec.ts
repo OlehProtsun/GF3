@@ -8,7 +8,7 @@ async function employeeFixture(page: Page, employeeCount = 1) {
     localStorage.setItem("gf3.auth.access-token", "employee-motion-fixture");
     sessionStorage.setItem("gf3.pwa.install.dismissed", "1");
   });
-  await page.route("**/*", async route => {
+  await page.route("**/api/**", async route => {
     const path = new URL(route.request().url()).pathname;
     if (!path.startsWith("/api/")) return route.continue();
     let body: unknown = [];
@@ -226,6 +226,9 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
     await employeeFixture(page);
+    await page.addLocatorHandler(page.getByRole("dialog", { name: /^(Add GF to your home screen|Dodaj GF do ekranu głównego)$/ }), async dialog => {
+      await dialog.getByRole("button", { name: /^(Not now|Nie teraz)$/ }).click();
+    });
     await openEmployeePage(page, "/");
     const sizes = test.info().project.use.isMobile
       ? [{ width: 320, height: 812 }, { width: 375, height: 812 }, { width: 812, height: 375 }]

@@ -1,10 +1,11 @@
 import { expect, test } from '@playwright/test';
+import { expectRouteReady } from './fixtures/routeReadiness';
 test.use({ timezoneId: 'Europe/Warsaw' });
 for (const language of ['en','pl']) {
  test('schedule greeting and shifts in ' + language, async ({ page }) => {
   await page.clock.install({time: new Date('2026-09-19T10:00:00Z')});
   await page.addInitScript(() => localStorage.setItem('gf3.auth.access-token','hero-test'));
-  await page.route('**/*', async route => {
+  await page.route('**/api/**', async route => {
     const path=new URL(route.request().url()).pathname;
     if (!path.startsWith('/api/')) return route.continue();
     let body: unknown=[];
@@ -17,6 +18,7 @@ for (const language of ['en','pl']) {
   });
   await page.goto('/schedule');
   const hero=page.getByRole('region',{name:language==='en'?'Your upcoming shifts':'Twoje najbliższe zmiany'});
+  await expectRouteReady(hero, '/schedule');
   await expect(hero.getByRole('heading',{level:1})).toHaveText(language==='en'?'Hey, Oleh':'Cześć, Oleh');
   await expect(hero.getByText(language==='en'?'Ends in 4h 0m':'Koniec za 4 godz. 0 min')).toBeVisible();
   await expect(hero.getByText(language==='en'?'Starts in 20h 0m':'Początek za 20 godz. 0 min')).toBeVisible();

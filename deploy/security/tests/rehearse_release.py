@@ -976,7 +976,24 @@ def build_rehearsal_image(repo, revision, image):
             subprocess.run(["git", "worktree", "remove", "--force", worktree], cwd=repo, check=True)
 
 
-def run_full_rehearsal(scenarios, reviewed_scenarios):
+def prepare_rehearsal_images(repo):
+    build_rehearsal_image(repo, HISTORICAL_PRIOR, "gf3-web:maintenance-prior")
+    build_rehearsal_image(repo, HISTORICAL_TARGET, HISTORICAL_TARGET_IMAGE)
+    build_rehearsal_image(repo, maintenance.NOTEPAD_RELEASE_BASELINE, NOTEPAD_BASELINE_IMAGE)
+
+
+def verify_rehearsal_images(repo):
+    candidate = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    for tag, revision in (
+        (CANDIDATE_IMAGE, candidate), ("gf3-web:maintenance-prior", HISTORICAL_PRIOR),
+        (HISTORICAL_TARGET_IMAGE, HISTORICAL_TARGET), (NOTEPAD_BASELINE_IMAGE, maintenance.NOTEPAD_RELEASE_BASELINE),
+    ):
+        image, = release.docker_json("image", "inspect", tag)
+        assert image["Config"]["Labels"]["org.opencontainers.image.revision"] == revision, tag
+        print(f"Verified rehearsal image {tag} at {revision}")
+
+
+def run_full_rehearsal(scenarios, reviewed_scenarios, *, images_prepared=False):
     assert sys.platform == "linux", "Full rehearsal requires a disposable Linux Docker runner"
     repo = HERE.parents[1]
     fixtures = repo / "GF3.Tests/TestResults/release-baseline"
@@ -987,10 +1004,11 @@ def run_full_rehearsal(scenarios, reviewed_scenarios):
     if not shutil.which("nft"):
         subprocess.run([*privileged, "apt-get", "update"], check=True)
         subprocess.run([*privileged, "apt-get", "install", "-y", "nftables"], check=True)
-    build_rehearsal_image(repo, HISTORICAL_PRIOR, "gf3-web:maintenance-prior")
-    build_rehearsal_image(repo, HISTORICAL_TARGET, HISTORICAL_TARGET_IMAGE)
-    build_rehearsal_image(repo, maintenance.NOTEPAD_RELEASE_BASELINE, NOTEPAD_BASELINE_IMAGE)
     release.command = diagnostic_command
+    if images_prepared:
+        verify_rehearsal_images(repo)
+    else:
+        prepare_rehearsal_images(repo)
     with tempfile.TemporaryDirectory(prefix="gf3-reviewed-migrations-") as directory:
         root = Path(directory)
         historical = root / "seven"
@@ -1017,6 +1035,12 @@ if __name__ == "__main__":
         historical_pair = chain == "historical"
         assert sys.argv[1] in (scenarios if historical_pair else {*reviewed_scenarios, "success"})
         main(sys.argv[1], historical_pair, None if historical_pair else chain)
+    elif sys.argv[1:] == ["--prepare-images"]:
+        assert os.environ.get("GITHUB_ACTIONS") == "true" and sys.platform == "linux"
+        prepare_rehearsal_images(HERE.parents[1])
+    elif sys.argv[1:] == ["--rehearse-images"]:
+        assert os.environ.get("GITHUB_ACTIONS") == "true"
+        run_full_rehearsal(scenarios, reviewed_scenarios, images_prepared=True)
     elif sys.argv[1:] == ["--full"]:
         assert os.environ.get("GF3_DISPOSABLE_CI_RUNNER") == "true"
         run_full_rehearsal(scenarios, reviewed_scenarios)

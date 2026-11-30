@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import pl from "../src/shared/i18n/pl.json" with { type: "json" };
 import uk from "../src/shared/i18n/uk.json" with { type: "json" };
 import { captureDemoScreenshots } from "./fixtures/visualEvidence";
+import { expectRouteReady } from "./fixtures/routeReadiness";
 
 test.use({ reducedMotion: "reduce" });
 
@@ -60,7 +61,13 @@ for (const language of ["pl", "uk"] as const) {
       for (const width of [320, 768, 1024, 1440]) {
         await page.setViewportSize({ width, height: 900 });
         for (const path of paths) {
-          await page.goto(path);
+          if (!manager && path === "/swap") {
+            await page.locator("[data-employee-nav]").filter({ visible: true }).locator('a[href="/swap"]').click();
+            await expect(page).toHaveURL(/\/swap$/);
+            await expectRouteReady(page.getByRole("button", { name: labels["Create offer"], exact: true }), path);
+          } else {
+            await page.goto(path);
+          }
           await expect(page.locator("html")).toHaveAttribute("lang", language);
           const surface = path === "/database" ? page.getByRole("dialog") : page.locator("main").first();
           await expect(surface).toBeVisible({ timeout: 30_000 });

@@ -1,4 +1,5 @@
 import { captureDemoScreenshots } from "./fixtures/visualEvidence";
+import { expectRouteReady } from "./fixtures/routeReadiness";
 import { writeFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import { expectVisibleField, setVisualViewport } from "./fixtures/visualViewport";
@@ -33,7 +34,7 @@ async function mockApi(page: Page, actor: number, state: { offers: Offer[]; stal
     localStorage.setItem("gf3.auth.access-token", "swap-test");
     sessionStorage.setItem("gf3.pwa.install.dismissed", "1");
   });
-  await page.route("**/*", async route => {
+  await page.route("**/api/**", async route => {
     const path = new URL(route.request().url()).pathname;
     if (!path.startsWith("/api/")) return route.continue();
     let body: unknown = [];
@@ -426,8 +427,12 @@ for (const viewport of [{ width: 320, height: 640 }, { width: 375, height: 667 }
     test.setTimeout(120_000);
     await page.setViewportSize(viewport);
     await mockApi(page, 1, { offers: Array.from({ length: 15 }, (_, i) => ({ ...offer({}), id: i + 1, scheduleSlotId: 900 + i })), shiftCount: 20 });
+    const offersLoaded = page.waitForResponse(response =>
+      new URL(response.url()).pathname === "/api/employee-shift-swaps" && response.request().method() === "GET" && response.ok());
     await page.goto("/swap");
+    await (await offersLoaded).finished();
     const background = page.locator('[data-swap-offers-scroll]');
+    await expectRouteReady(background, "/swap");
     await expect(background.locator("article")).toHaveCount(15);
     await background.evaluate(el => { el.scrollTop = 80; });
     const saved = await background.evaluate(el => ({ top: el.scrollTop, overflow: el.style.overflow, y: window.scrollY }));

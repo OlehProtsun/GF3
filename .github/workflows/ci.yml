@@ -10,6 +10,10 @@ on:
         description: Run full regression when no diagnostic profile is selected
         type: boolean
         default: true
+      docker_only:
+        description: Run Docker qualification and its backend fixture job
+        type: boolean
+        default: false
       profile:
         description: Browser diagnostics project. Leave empty for full regression.
         type: string
@@ -38,7 +42,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/PROD2' }}
 
 env:
-  GF3_FULL: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && inputs.full) }}
+  GF3_FULL: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && (inputs.full || inputs.docker_only)) }}
   GF3_BUILD_ID: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
@@ -401,6 +405,7 @@ jobs:
           context: .
           load: true
           tags: gf3-web:ci
+          labels: org.opencontainers.image.revision=${{ github.sha }}
           build-args: GF3_BUILD_ID=${{ env.GF3_BUILD_ID }}
           cache-from: type=gha,scope=gf3-ci-image
           cache-to: type=gha,mode=max,scope=gf3-ci-image
@@ -416,10 +421,23 @@ jobs:
           docker pull nginx:stable-alpine
           docker pull mirror.gcr.io/library/python:3.12-alpine
 
-      - name: Rehearse production cutover and rollback
+      - name: Build pinned historical images
         env:
           GF3_REHEARSAL_BUILDER: ${{ steps.buildx.outputs.name }}
-        run: python3 -u deploy/security/tests/rehearse_release.py
+        run: python3 -u deploy/security/tests/rehearse_release.py --prepare-images
+
+      - name: Stop the CI BuildKit container before rehearsals
+        env:
+          BUILDER: ${{ steps.buildx.outputs.name }}
+        run: |
+          test -n "$BUILDER"
+          container="buildx_buildkit_${BUILDER}0"
+          docker inspect --format 'Builder {{.Name}} running={{.State.Running}} privileged={{.HostConfig.Privileged}}' "$container"
+          docker buildx stop "$BUILDER"
+          test "$(docker inspect --format '{{.State.Running}}' "$container")" = false
+
+      - name: Rehearse production cutover and rollback
+        run: python3 -u deploy/security/tests/rehearse_release.py --rehearse-images
 
       - name: Test isolated HTTP and HTTPS ingress
         run: |
