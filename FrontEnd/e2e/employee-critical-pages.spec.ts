@@ -135,20 +135,30 @@ test.describe("employee critical pages", () => {
         await loginWithCredentials(page, employee.username, employee.password);
         await page.goto("/schedule");
         const trigger = page.getByRole("button", { name: "Export schedule to PDF" });
-        await trigger.scrollIntoViewIfNeeded();
-        let beforeScroll = await page.evaluate(() => window.scrollY);
+        const clickAtScroll = async (button: typeof trigger) => {
+          await button.evaluate(element => {
+            Reflect.deleteProperty(window, "pdfClickScroll");
+            element.addEventListener("click", () => Reflect.set(window, "pdfClickScroll", window.scrollY), {
+              capture: true, once: true,
+            });
+          });
+          await button.click();
+          const scroll = await page.evaluate(() => Reflect.get(window, "pdfClickScroll") as unknown);
+          if (typeof scroll !== "number") throw new Error("PDF action did not record its click position");
+          return scroll;
+        };
+        let beforeScroll: number;
         if (fileAction === "download") {
-          const [download] = await Promise.all([page.waitForEvent("download"), trigger.click()]);
+          const [download, scroll] = await Promise.all([page.waitForEvent("download"), clickAtScroll(trigger)]);
           expect(download.suggestedFilename()).toBe("synthetic.pdf");
+          beforeScroll = scroll;
         } else {
-          await trigger.click();
+          beforeScroll = await clickAtScroll(trigger);
           if (fileAction === "activation") {
-            await expect(page.getByText("PDF is ready. Tap PDF again to share, or download it.")).toBeVisible();
+            await expect(page.getByText("PDF is ready. Tap PDF again to share, or download it.")).toBeInViewport();
             expect(await page.evaluate(() => window.scrollY)).toBe(beforeScroll);
             const share = page.getByRole("button", { name: "Share PDF" });
-            await share.scrollIntoViewIfNeeded();
-            beforeScroll = await page.evaluate(() => window.scrollY);
-            await share.click();
+            beforeScroll = await clickAtScroll(share);
           }
           await expect.poll(() => page.evaluate(() => Reflect.get(window, "pdfSharedFiles"))).toEqual([
             { name: "synthetic.pdf", type: "application/pdf", size: createSyntheticPdf().length },

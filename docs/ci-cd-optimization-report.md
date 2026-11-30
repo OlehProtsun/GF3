@@ -1,0 +1,55 @@
+# GF3 CI/CD optimization report
+
+This report continues the November 26 release qualification in [PR #201](https://github.com/OlehProtsun/GF3/pull/201). The starting development commit was `1f943b7bcf599fd1ad49b7a1c69a513991b378b4`. The pinned PROD2 baseline is `2eedc3618f502c444bd762263e0bb389fdee3526`. The [release QA record](release-2026-11-26-qa.md) contains the previous application and migration evidence.
+
+## Baseline measurements
+
+| Stage | Previous hosted result |
+| --- | --- |
+| Build and test, including .NET, Guard and frontend | 15 minutes in attempt 2, passed |
+| Backend .NET | 11.22 minutes in attempt 2 |
+| Frontend tests | 1.80 minutes in attempt 2 |
+| Standalone frontend build | 0.23 minutes in Build and test and 0.32 minutes in the browser job |
+| Isolated API publish and smoke | 1.15 and 0.98 minutes in attempt 2 |
+| Full Playwright | 2.9 hours in attempt 1 and 3.2 hours in attempt 2 |
+| Docker and ingress | Skipped in both attempts after Playwright failed |
+| Browser inventory | 2,080 scenarios in 47 files and four profiles |
+| Attempt 2 | 1,983 passed, 72 documented skips, 25 failed |
+
+The same source passed the complete Windows run with 2,008 passes and the same 72 skips. The hosted failures concentrated in iPhone WebKit (19) and laptop WebKit (5). Chromium had one failure. Two isolated API startups exceeded 25 seconds while applying EF migrations in attempt 1, before test bodies started. The same 12 cases passed on isolated Ubuntu. The Chromium PDF assertion originally sampled before the actual button click. Capturing at click time reproduced a second, genuine scrollbar move from 239px to 354px when the ready notice was inserted above the schedule. The notice now stays in view outside the schedule flow. No additional export is needed on share retry or download. Timeouts during WebKit click readiness, rendering and screenshots varied between attempts. CPU and memory utilization for the old hosted runners are unavailable. [Attempt 1](https://github.com/OlehProtsun/GF3/actions/runs/46253941699/attempts/1) · [Attempt 2](https://github.com/OlehProtsun/GF3/actions/runs/46253941699/attempts/2)
+
+## CI levels
+
+| Level | Trigger and coverage |
+| --- | --- |
+| Fast CI | Development pushes on main, master and DEV2, non-release PRs, or manual CI with the full option off. TypeScript, production-mode Vite build, lint, the frontend suite, broad targeted .NET integration tests, Guard and mocked smoke for PWA, communications, login and session recovery. Feature branches such as dev26 use PR checks, which avoids a duplicate push workflow for the release PR. |
+| Full Regression | PRs into PROD2, PROD2 pushes and a manual CI run with the diagnostic profile left blank. Complete non-LocalOnly .NET and frontend suites, Guard, smoke and all 2,080 browser cases. |
+| Production Qualification | The same full workflow on the exact PROD2 push commit and attempt. The Docker job independently runs image build, all existing migration and recovery rehearsals, and isolated HTTP/HTTPS ingress once its synthetic fixture is available. |
+| Nightly | 01:30 UTC with the workflow present on the default branch (currently master). Additional visual evidence and repeated stress checks run as separate jobs. The required release run retains the corresponding functional checks. |
+
+## Changes and coverage
+
+- Each browser profile is assigned whole files by longest measured duration first. There are four runners per WebKit profile and two per Chromium profile, with one worker on each and zero retries. The starting weights combine exact Windows JSON durations with the longest reported Ubuntu file durations. The iPhone Swap file alone took 41.7 minutes in the hosted baseline and gets a runner of its own. The largest estimated first-run test assignment is 41.7 minutes before setup.
+- The browser frontend and isolated API are prepared once for each workflow attempt. Browser jobs install the appropriate engine and use attempt-scoped artifacts. A built-in identity check rejects frontend or API artifacts from a different attempt. npm uses the lockfile cache, .NET uses the NuGet package cache, and Docker uses BuildKit layer caching. The Docker build retains its production build path.
+- The release aggregator checks actual JSON test identities against discovery, checks shard completeness and exact SHA/run/attempt, and validates each intentional skip against the reviewed existing list. Any failed, absent or extra shard, undocumented skip, retry or missing blob fails qualification. Blob reports supply HTML and retain failure traces and screenshots. Runner CPU, memory and disk measurements and browser API startup timings are recorded.
+- All previous browser test identities and all platform skips remain represented. The consolidation removes 48 demonstration screenshot operations from required CI in five high-cost specs. Local runs and the visual diagnostic/nightly mode can still generate them. Assertions and geometry attachments remain active. UI focus, scroll, layout and role transitions stay in Playwright. Authorization, persistence, migration contracts and pure rules stay covered by .NET and frontend suites. A change to the 72-skip list requires explanation in review.
+- Each live browser test still creates a fresh directly supervised loopback .NET process and synthetic SQLite database. Even identical tests retain independent browser contexts, working directories and database state. Startup now reports time to readiness. A reusable mutable database or pre-migrated snapshot would remove part of the real startup path guarded by `BrowserTestStartup`. The current optimization shares only the publish output.
+- `Build and test`, `Playwright smoke` and `Docker image` remain the only required release job names for the existing server verifier. `CI` keeps its workflow identity and location. Migration pins, immutable schema fixtures, backup, rollback, Guard, firewall and production approvals are preserved. The historical and current rehearsals stay on one isolated Linux runner to reuse their images. A concurrent rehearsal would require a separate runner because it touches host network rules and locks.
+
+## Targeted verification
+
+Use **Browser diagnostics** for a single profile, weighted shard or spec and title filter. On a branch before the workflow is registered on the default branch, dispatch **CI** on that branch and supply `profile`. Full qualification requires a separate CI run. Diagnostic jobs may use one to three repetitions and have separate reports.
+
+```sh
+gh workflow run ci.yml --ref dev26.11.2026 \
+  -f profile=webkit-iphone-x -f spec=shift-corrections.spec.ts \
+  -f grep='compact correction history' -f repeat=2
+```
+
+### Local results before qualification
+
+- The same 19 iPhone WebKit and five desktop WebKit failures passed after the pipeline changes with one worker. They took 16.12 and 6.91 minutes on the disposable Ubuntu runner. A separately measured pair of simultaneous API processes took 4.74 and 4.61 seconds to start, used distinct ports and SQLite paths, rejected each other's isolation identifiers and removed both databases at shutdown.
+- After the PDF scroll fix, all 12 Ubuntu Chromium and iPhone WebKit PDF checks passed in 2.77 minutes. Share, download and the share-activation fallback each passed twice on both profiles. All 35 schedule page component tests and TypeScript checks passed.
+- Fast smoke ran 32 cases on the prebuilt artifact and passed with the exact discovery inventory in 3.3 minutes on Windows. A real two-test sample emitted JSON and blob reports and merged successfully to HTML. Actionlint passed all three workflow files. The complete production rehearsal and ingress commands were compared byte-for-byte after line-ending normalization.
+
+The complete test inventory was compared against the prior full JSON reports. All 2,080 identities match, and Playwright discovery verified all 12 disjoint file assignments. The verifier's negative tests exercise missing and duplicated evidence, incorrect SHA/run/attempt, unapproved skips and retries. The exact hosted timing and qualification status are recorded on PR #201 and in its Actions run and artifacts. GitHub Actions billed minutes are unavailable locally. Real devices, independent review and protected production actions remain release prerequisites.

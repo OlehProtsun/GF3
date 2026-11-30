@@ -640,13 +640,15 @@ export function EmployeeSchedulePage() {
       ) : null}
       {queryErrorMessage ? <div data-employee-motion="schedule-content" data-motion-key={`queryErrorMessage:${queryErrorMessage}`}><ErrorBanner dismissible={false}>{queryErrorMessage}</ErrorBanner></div> : null}
       {pdfExportError ? <div data-employee-motion="schedule-content" data-motion-key={`pdfExportError:${pdfExportError}`}><ErrorBanner dismissible={false}>{pdfExportError}</ErrorBanner></div> : null}
-      {pdfFile ? <div className={styles.shiftCorrectionSuccess} role="status">
-        <p>{t("PDF is ready. Tap PDF again to share, or download it.")}</p>
-        <button type="button" className={styles.openSchedulePdfButton} disabled={isPdfLoading} onClick={() => {
-          downloadExportFile(pdfFile, pdfFile.fileName || "GF3_Graph.pdf");
-          setPdfFile(null);
-        }}>{t("Download PDF")}</button>
-      </div> : null}
+      {pdfFile ? createPortal(
+        <div className={`${styles.shiftCorrectionSuccess} ${styles.pdfReadyNotice}`} role="status">
+          <p>{t("PDF is ready. Tap PDF again to share, or download it.")}</p>
+          <button type="button" className={styles.openSchedulePdfButton} disabled={isPdfLoading} onClick={() => {
+            downloadExportFile(pdfFile, pdfFile.fileName || "GF3_Graph.pdf");
+            setPdfFile(null);
+          }}>{t("Download PDF")}</button>
+        </div>, document.body,
+      ) : null}
       {preferenceSaveError ? <div data-employee-motion="schedule-content" data-motion-key={`preferenceSaveError:${preferenceSaveError}`}><ErrorBanner dismissible>{preferenceSaveError}</ErrorBanner></div> : null}
 
       <EmployeeScheduleHero
