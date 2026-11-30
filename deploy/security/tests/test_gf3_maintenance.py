@@ -245,11 +245,21 @@ class MaintenanceTests(unittest.TestCase):
         helper = "deploy/security/gf3_prepare_release.py"
         ci = ".github/workflows/ci.yml"
         rehearsals = "deploy/security/tests/rehearse_release.py"
+        workflows = (".github/workflows/browser-diagnostics.yml", ".github/workflows/ci-nightly.yml")
         diff = "".join(f":100644 100644 {old} {new} M\0{path}\0" for path in (helper, ci, rehearsals))
+        diff += "".join(f":000000 100644 {'0' * 40} {new} A\0{path}\0" for path in workflows)
         git = Mock(side_effect=lambda command, *_: diff if command == "diff" else new)
+        inputs = {path: {"status": "M", "before": old, "after": new} for path in (ci, rehearsals)}
+        inputs.update({path: {"status": "A", "before": None, "after": new} for path in workflows})
         review = {"before": baseline, "target": target, "blobs": {helper: new},
-                  "reviewed_build_inputs": {path: {"status": "M", "before": old, "after": new} for path in (ci, rehearsals)}}
-        self.assertEqual(maintenance.bootstrap_paths(git, baseline, target, json.dumps(review)), {helper, ci, rehearsals})
+                  "reviewed_build_inputs": inputs}
+        self.assertEqual(maintenance.bootstrap_paths(git, baseline, target, json.dumps(review)), {helper, *inputs})
+        for workflow in workflows:
+            missing = {path: entry for path, entry in inputs.items() if path != workflow}
+            wrong_blob = {**inputs, workflow: {**inputs[workflow], "after": old}}
+            for invalid_inputs in (missing, wrong_blob):
+                with self.subTest(workflow=workflow, inputs=invalid_inputs), self.assertRaises(maintenance.MaintenanceError):
+                    maintenance.bootstrap_paths(git, baseline, target, json.dumps({**review, "reviewed_build_inputs": invalid_inputs}))
         for invalid in (
             b"", b"{invalid", b"[]", json.dumps({**review, "target": "d" * 40}), json.dumps({**review, "before": old}),
             json.dumps({**review, "blobs": {}}), json.dumps({**review, "blobs": {helper: old}}),
@@ -258,6 +268,9 @@ class MaintenanceTests(unittest.TestCase):
         ):
             with self.subTest(review=invalid), self.assertRaises(maintenance.MaintenanceError):
                 maintenance.bootstrap_paths(git, baseline, target, invalid)
+        diff += f":000000 100644 {'0' * 40} {new} A\0.github/workflows/unreviewed.yml\0"
+        with self.assertRaisesRegex(maintenance.MaintenanceError, "Unreviewed critical build input"):
+            maintenance.bootstrap_paths(git, baseline, target, json.dumps(review))
 
     def test_notepad_reviewed_recovery_and_qualification_reject_row_schema_and_sequence_drift(self):
         contracts = maintenance.NOTEPAD_SCHEMA_PREFIX_CONTRACTS

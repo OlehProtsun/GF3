@@ -34,7 +34,8 @@ BOOTSTRAP_PATHS = {
     "deploy/security/gfctl-prod2-maintenance-menu.patch",
 }
 REVIEWED_BUILD_INPUTS = {
-    ".github/workflows/ci.yml", "Dockerfile", "GF3.Tests/GF3.Tests.csproj", "GF3.WebApi/WebApi.csproj",
+    ".github/workflows/ci.yml", ".github/workflows/browser-diagnostics.yml", ".github/workflows/ci-nightly.yml",
+    "Dockerfile", "GF3.Tests/GF3.Tests.csproj", "GF3.WebApi/WebApi.csproj",
     "GF3.WebApi/Infrastructure/BrowserTestStartup.cs", "GF3.WebApi/Infrastructure/EmployeeWebPushHostedService.cs",
     "GF3.WebApi/Infrastructure/WebApiServiceCollectionExtensions.cs",
     "DataAccessLayer/Administration/SqliteDatabaseWorkspace.cs", "DataAccessLayer/Administration/SqliteMediaBackup.cs",
