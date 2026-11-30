@@ -65,7 +65,7 @@ async function expectIndicatorAligned(page: Page) {
   })).toBeLessThanOrEqual(1);
 }
 
-async function expectMotionSettled(page: Page) {
+async function expectMotionSettled(page: Page, timeout?: number) {
   await expect.poll(() => page.locator("[data-employee-motion]").evaluateAll(elements =>
     (elements as HTMLElement[]).map(element => ({
       key: element.dataset.motionKey ?? element.dataset.employeeMotion,
@@ -73,7 +73,7 @@ async function expectMotionSettled(page: Page) {
       opacity: element.style.opacity,
       running: element.getAnimations().filter(animation => animation.playState === "running").length,
     })).filter(state => state.transform || state.opacity || state.running),
-  )).toEqual([]);
+  ), { timeout }).toEqual([]);
 }
 
 for (const reducedMotion of ["no-preference", "reduce"] as const) {
@@ -118,22 +118,33 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     await expect(page.getByRole("button", { name: /Window 6/ })).toBeVisible();
     await expectMotionSettled(page);
     const nav = page.locator("[data-employee-nav]").filter({ visible: true });
-    const entrance = await nav.locator('a[href="/schedule"]').evaluate(async link => {
-      (link as HTMLAnchorElement).click();
-      const deadline = performance.now() + 2000;
+    const entrance = await nav.locator('a[href="/schedule"]').evaluate(async (link, motionPreference) => {
       const samples: { elapsed: number; time: number; y: number; scale: number; opacity: string }[] = [];
-      const entrance = await new Promise<{ hero: HTMLElement; animation: Animation } | null>(resolve => {
+      const entrance = await new Promise<{ hero: HTMLElement; animation?: Animation }>((resolve, reject) => {
         const findEntrance = () => {
           const hero = document.querySelector<HTMLElement>('[data-employee-motion="from-top"]');
           const animation = hero?.getAnimations()[0];
-          if (hero && animation) resolve({ hero, animation });
-          else if (performance.now() > deadline) resolve(null);
-          else requestAnimationFrame(findEntrance);
+          if (hero && (animation || motionPreference === "reduce")) {
+            stopObserving();
+            resolve({ hero, animation });
+          }
         };
-        requestAnimationFrame(findEntrance);
+        const observer = new MutationObserver(findEntrance);
+        const timer = setTimeout(() => {
+          stopObserving();
+          reject(new Error("Schedule hero entrance did not become ready."));
+        }, 15_000);
+        const stopObserving = () => {
+          clearTimeout(timer);
+          observer.disconnect();
+          document.removeEventListener("animationstart", findEntrance);
+        };
+        observer.observe(document.body, { childList: true, subtree: true });
+        document.addEventListener("animationstart", findEntrance);
+        (link as HTMLAnchorElement).click();
       });
-      if (!entrance) return samples;
       const { hero, animation } = entrance;
+      if (!animation) return samples;
       animation.pause();
       await animation.ready;
       const duration = Number(animation.effect?.getComputedTiming().duration ?? 0);
@@ -145,7 +156,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
       }
       animation.finish();
       return samples;
-    });
+    }, reducedMotion);
     await test.info().attach("hero-frame-samples", { body: JSON.stringify(entrance), contentType: "application/json" });
     const distinctPositions = new Set(entrance.map(sample => sample.y.toFixed(2))).size;
     let lastChange = entrance[0];
@@ -167,7 +178,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
         expect(entrance[index].y).toBeGreaterThanOrEqual(entrance[index - 1].y);
       }
     }
-    await expectMotionSettled(page);
+    await expectMotionSettled(page, 10_000);
     const hero = page.locator('[data-employee-motion="from-top"]');
     await expect(hero).toHaveCSS("animation-name", reducedMotion === "reduce" ? "none" : /hero-enter/);
     expect(await hero.evaluate(element => element.getAttribute("style"))).toBeNull();
@@ -180,7 +191,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
       await expect(selectorDialog).toHaveCount(0);
       await expect(scheduleSelector).toHaveAccessibleName(`Select schedule. Current schedule: ${name}`);
       await expect(scheduleSelector).toBeFocused();
-      await expectMotionSettled(page);
+      await expectMotionSettled(page, 10_000);
     }
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     expect(errors).toEqual([]);
