@@ -2,6 +2,7 @@ from contextlib import closing, nullcontext
 from pathlib import Path
 import copy
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -104,6 +105,31 @@ class MaintenanceTests(unittest.TestCase):
                 self.assertEqual(list(self.root.glob("clone-*")), [])
                 with closing(sqlite3.connect(self.live)) as db:
                     maintenance.verify(db, BEFORE)
+
+    @unittest.skipIf(os.name == "nt", "Rehearsal file modes require POSIX")
+    def test_rehearsal_copy_preserves_media_under_private_umask(self):
+        maintenance.snapshot(self.live, self.snapshot, BEFORE)
+        media = self.root / maintenance.MEDIA_DIRECTORY
+        media.mkdir()
+        retained = media / ("a" * 32 + ".gif")
+        retained.write_bytes(b"synthetic media")
+        retained.chmod(0o644)
+        original_stamp = maintenance.media_stamp(media)
+
+        def migrate(_command, _inspect, _name, _image, data):
+            self.assertEqual(maintenance.media_stamp(data / maintenance.MEDIA_DIRECTORY), original_stamp)
+            with closing(sqlite3.connect(data / "SQLite.db")) as db, db:
+                self.apply(db)
+
+        previous_umask = os.umask(0o077)
+        try:
+            with (patch.object(maintenance, "start_clone", side_effect=migrate),
+                  patch.object(maintenance, "remove_clone")):
+                maintenance.rehearse(Mock(), Mock(), "image", self.root, self.snapshot, BEFORE, AFTER, COLUMNS)
+        finally:
+            os.umask(previous_umask)
+        self.assertEqual(maintenance.media_stamp(media), original_stamp)
+        self.assertEqual(list(self.root.glob("clone-*")), [])
 
     def test_health_probe_does_not_exec_into_container_with_failed_startup(self):
         command = Mock()

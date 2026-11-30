@@ -1415,7 +1415,7 @@ def rehearse(command, inspect, image, bundle, snapshot_path, before_ids, target_
         clone.chmod(0o600)
         snapshot_media = Path(snapshot_path).parent / MEDIA_DIRECTORY
         if snapshot_media.exists():
-            shutil.copytree(snapshot_media, data / MEDIA_DIRECTORY, copy_function=shutil.copyfile)
+            copy_media_snapshot(snapshot_path, snapshot_media, data / MEDIA_DIRECTORY, full=True)
             require(media_stamp(snapshot_media) == media_stamp(data / MEDIA_DIRECTORY), "Rehearsal media clone differs from its snapshot")
         else:
             (data / MEDIA_DIRECTORY).mkdir(mode=0o700)
