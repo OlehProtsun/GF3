@@ -25,7 +25,7 @@ The same source passed the complete Windows run with 2,008 passes and the same 7
 | Fast CI | Development pushes on main, master and DEV2, non-release PRs, or manual CI with the full option off. TypeScript, production-mode Vite build, lint, the frontend suite, Guard and mocked smoke for PWA, communications, login and session recovery. When the event base confirms all changes are in the frontend or documentation, .NET runs the targeted contract tests. Backend changes and events without a reliable base run the full non-LocalOnly suite. Feature branches such as dev26 use PR checks, which avoids a duplicate push workflow for the release PR. |
 | Full Regression | PRs into PROD2, PROD2 pushes and a manual CI run with the diagnostic profile left blank. Complete non-LocalOnly .NET and frontend suites, Guard, smoke and all 2,080 browser cases. |
 | Production Qualification | The same full workflow on the exact PROD2 push commit and attempt. The Docker job independently runs image build, all existing migration and recovery rehearsals, and isolated HTTP/HTTPS ingress once its synthetic fixture is available. |
-| Nightly | 01:30 UTC with the workflow present on the default branch (currently master). Additional visual evidence and repeated stress checks run as separate jobs. The required release run retains the corresponding functional checks. |
+| Nightly | 01:30 UTC with the workflow present on the default branch (currently master). Additional visual evidence, repeated browser stress checks, and the existing fixed-seed synthetic .NET generation stress suite run as separate jobs. The required release run retains generation business rules and a regression for the pathological fixed seed. The standalone Windows Launcher suite remains a local check. |
 
 ## Changes and coverage
 
@@ -60,6 +60,32 @@ The [first Fast CI run](https://github.com/OlehProtsun/GF3/actions/runs/46418964
 
 The [first hosted diagnostic dispatch](https://github.com/OlehProtsun/GF3/actions/runs/46418969916/attempts/1) stopped before running a test because GitHub passed the repeat input as a string to a reusable workflow expecting a number. The caller now converts the dispatch inputs to the reusable workflow's number and boolean types.
 
+The [first sharded release run](https://github.com/OlehProtsun/GF3/actions/runs/46418787952/attempts/1) finished in 30:55 for the PR source `e1c2bed1b7cfa79dae685e6e062b1634c53175d8` and merge tree tested at `6b2f993d8b8c40a81afc6e93e256b131afdf5da6`. All 12 captured reports partitioned the same 2,080 scenarios, with 2,005 passed, 72 documented skips, three WebKit failures and zero retries. The browser gate failed and still published the combined HTML report.
+
+| Hosted stage | Elapsed | Result |
+| --- | ---: | --- |
+| Backend job, including the synthetic migration fixture export | 12:09 | Passed |
+| Frontend lint and unit tests | 3:21 | Passed |
+| Browser frontend assets and inventory | 1:17 | Passed |
+| Isolated API publish | 1:28 | Passed |
+| Host Guard | 0:13 | Passed |
+| Critical smoke | 2:08 | Passed |
+| Browser shards and aggregator | 29:22 | Failed on three WebKit scenarios |
+| Docker candidate image build | 5:46 | Passed |
+| Docker rehearsals and ingress | 0:43 before stopping | Historical image build lost access to the Ubuntu package mirrors. The migration and ingress checks did not run. |
+
+The first release run used 302:19 of runner wall time across the separate jobs. GitHub Actions billing minutes remain unavailable. The browser runners had four CPUs and about 16 GiB of RAM. WebKit shard means ranged from 14% to 27% idle CPU. Chromium means ranged from 62% to 64% idle. There was swap activity in one of 1,009 samples. The median isolated API startup was 4.09 seconds across 128 processes, with a 95th percentile of 8.89 seconds and a maximum of 17.70 seconds. The slowest browser shard spent 26:55 in tests.
+
+The WebKit traces identified three timing issues. The manager dock's artificial clock fired an unrelated SignalR timeout before the focus refresh, so the test now advances wall time without delivering those timers. In the original PC shell test, full-page navigation aborted in-flight home routes even after an initial attempt to wait for API quiet. The test now opens Employee through the real sidebar link after the shell loads. The language test's first profile assertion started before session and profile readiness, and now waits for the profile response. The unchanged scenarios each passed three local Ubuntu repeats, which confirms the first failures depended on timing.
+
+With the corrections, the language, dock and adjacent Phone switching checks passed three times on each Ubuntu WebKit profile. The PC shell check passed three times on each WebKit profile and twice on each Chromium profile. This gives 28 successful focused checks of the retained source and tests.
+
+The Docker rehearsal now uses the same job-local BuildKit builder for the pinned historical image builds. The current image used that builder and successfully fetched the same public Ubuntu repositories. A local targeted historical build confirmed the exact context, revision label and builder invocation, but the workstation still refused the archive's HTTP connections. The hosted replay will determine whether the runner-side change resolves it. The historical worktrees, migration inputs and the default configuration for the recovery scenarios are preserved. [Docker build drivers](https://docs.docker.com/build/builders/) · [Failed hosted Docker job](https://github.com/OlehProtsun/GF3/actions/runs/46418787952/job/141854922198)
+
+The synthetic generation stress job selected all 400 existing fixed-seed tests locally. All passed in 8:22. GitHub cannot schedule the new workflow until its definition is on the default branch.
+
 ### Release controls
 
 On November 30, GitHub reported no submitted reviews on PR #201, `protected: false` for PROD2, and no active branch rules for PROD2. The owner needs to verify and configure the intended branch protection and obtain independent approval before merge. The existing production host still checks the exact PROD2 push SHA, workflow, run and attempt. Activating scheduled Nightly CI also requires the workflow to reach the default branch, `master`.
+
+The current head, final check summaries and run-specific artifacts are linked from [PR #201](https://github.com/OlehProtsun/GF3/pull/201) and its [CI runs](https://github.com/OlehProtsun/GF3/actions/workflows/ci.yml?query=branch%3Adev26.11.2026). Check the source SHA and run attempt when interpreting that evidence.

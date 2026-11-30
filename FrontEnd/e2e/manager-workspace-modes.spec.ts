@@ -483,8 +483,19 @@ test("login chooser selects original PC shell and edit controls", async ({ page 
     await expect(choice).toHaveCSS("border-top-color", "rgb(226, 232, 240)");
   }
   await expect(page.getByRole("button", { name: pcChoice, exact: true }).locator("svg")).toHaveCSS("transform", "matrix(1, 0, 0, -1, 0, 0)");
+  const holidaySettings = page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/public-holiday-settings" && response.ok());
   await page.getByRole("button", { name: pcChoice, exact: true }).click();
-  await page.waitForLoadState("networkidle"); await page.goto("/employee"); await expect(page.getByRole("button", { name: "Add New" })).toBeVisible(); await expect(page.locator("aside").first()).toBeVisible(); expect(f.errors).toEqual([]);
+  await (await holidaySettings).finished();
+  await f.waitForApi();
+  const employee = page.locator("#manager-sidebar-navigation").getByRole("link", { name: "Employee", exact: true });
+  if (!await employee.isVisible()) await page.getByRole("button", { name: "Open sidebar", exact: true }).click();
+  await employee.click();
+  await expect(page).toHaveURL(/\/employee$/);
+  await expect(page.getByRole("button", { name: "Add New" })).toBeVisible();
+  await expect(page.locator("aside").first()).toBeVisible();
+  await f.waitForApi();
+  expect(f.errors).toEqual([]);
 });
 test("Phone switches both ways, refresh persists and back never exposes an editor", async ({ page }) => {
   const f = await fixture(page); await login(page);

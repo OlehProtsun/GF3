@@ -95,7 +95,11 @@ test("account language defaults to Polish, persists English and Ukrainian and st
     await page.getByRole("option", { name: next, exact: true }).click();
     await expect(page.locator("html")).toHaveAttribute("lang", languageCodes[next]);
   };
+  const profileLoaded = page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/manager-profile/me" && response.ok());
   await navigate("/manager-profile");
+  await (await profileLoaded).finished();
+  await waitForApi();
   await expect(page.getByRole("heading", { name: "Profil menedżera", exact: true })).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("lang", "pl");
   await expect(page.getByRole("button", { name: "Język aplikacji", exact: true })).toHaveCount(0);
