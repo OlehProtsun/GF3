@@ -1,0 +1,120 @@
+name: Browser diagnostics
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Playwright project
+        type: string
+        required: true
+      shard:
+        description: Optional shard name, for example webkit-iphone-x-1
+        type: string
+      spec:
+        description: Optional spec filename including .spec.ts
+        type: string
+      grep:
+        description: Optional test title pattern
+        type: string
+      repeat:
+        description: Number of independent executions, 1–3
+        type: number
+        default: 1
+      visuals:
+        description: Save demonstration screenshots
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      profile:
+        type: string
+        required: true
+      shard:
+        type: string
+      spec:
+        type: string
+      grep:
+        type: string
+      repeat:
+        type: number
+        default: 1
+      visuals:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    name: Diagnostic browser run
+    runs-on: ubuntu-24.04
+    env:
+      GF3_BUILD_ID: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+      GF3_E2E_PREBUILT: '1'
+      GF3_E2E_VISUALS: ${{ inputs.visuals && '1' || '0' }}
+      PROFILE: ${{ inputs.profile }}
+      SHARD: ${{ inputs.shard }}
+      SPEC: ${{ inputs.spec }}
+      PATTERN: ${{ inputs.grep }}
+      REPEAT: ${{ inputs.repeat }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-dotnet10-${{ hashFiles('**/*.csproj', '**/Directory.*.props', '**/NuGet.config', '**/packages.lock.json') }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: FrontEnd/package-lock.json
+      - name: Prepare test dependencies and artifacts
+        run: |
+          case "$PROFILE" in
+            chromium|mobile-chrome) engine=chromium ;;
+            webkit-iphone-x|webkit-laptop) engine=webkit ;;
+            *) echo "Unknown project"; exit 1 ;;
+          esac
+          dotnet publish GF3.WebApi/WebApi.csproj -c Release -p:SkipFrontendBuild=true -o GF3.Tests/TestResults/e2e-web
+          cd FrontEnd
+          npm ci
+          node scripts/playwright-preview.mjs --build
+          npx playwright install --with-deps "$engine"
+          cd ..
+          mkdir -p GF3.Tests/TestResults/e2e-web/wwwroot
+          cp -a GF3.Tests/TestResults/browser-frontend/. GF3.Tests/TestResults/e2e-web/wwwroot/
+      - name: Run the selected tests
+        working-directory: FrontEnd
+        run: |
+          input="../GF3.Tests/TestResults"
+          output="$input/diagnostic"
+          mkdir -p "$output"
+          { uname -a; nproc; free -m; df -h .; } > "$output/resources.txt"
+          [[ "$REPEAT" =~ ^[123]$ ]]
+          args=(--project "$PROFILE" --workers=1 "--repeat-each=$REPEAT" --reporter=line,json,html)
+          if [[ -n "$SHARD" ]]; then
+            [[ "$SHARD" =~ ^$PROFILE-[1-4]$ ]]
+            python3 scripts/ci-browser/shards.py plan "$input/browser-plan"
+            test -f "$input/browser-plan/$SHARD.txt"
+            args+=(--test-list "$input/browser-plan/$SHARD.txt")
+          fi
+          if [[ -n "$SPEC" ]]; then
+            [[ "$SPEC" =~ ^[a-z0-9-]+\.spec\.ts$ ]]
+            test -f "e2e/$SPEC"
+            args+=("$SPEC")
+          fi
+          if [[ -n "$PATTERN" ]]; then args+=(--grep "$PATTERN"); fi
+          export PLAYWRIGHT_JSON_OUTPUT_FILE="$output/results.json"
+          export PLAYWRIGHT_HTML_OUTPUT_DIR="$output/html"
+          export PLAYWRIGHT_HTML_OPEN=never
+          npm run test:e2e -- "${args[@]}"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostic-${{ inputs.profile }}-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/diagnostic/
+          if-no-files-found: error

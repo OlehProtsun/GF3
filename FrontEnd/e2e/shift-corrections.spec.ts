@@ -1,3 +1,4 @@
+import { captureDemoScreenshots } from "./fixtures/visualEvidence";
 import { expect, test, type Page } from "@playwright/test";
 import { createEmployeeAccount, dismissEmployeeInstallPrompt, loginAsManager, loginWithCredentials } from "./helpers";
 import { test as isolatedTest } from "./fixtures/isolatedBackend";
@@ -373,7 +374,7 @@ test("Schedule Activity compares cross-schedule exchanges one schedule at a time
     const label = cell.firstElementChild!;
     return label.scrollWidth <= label.clientWidth + 1;
   })).toBe(true);
-  await dialog.screenshot({ path: testInfo.outputPath("cross-schedule-desktop.png"), scale: "css" });
+  if (captureDemoScreenshots) await dialog.screenshot({ path: testInfo.outputPath("cross-schedule-desktop.png"), scale: "css" });
   const body = dialog.getByRole("region", { name: "Swap comparison" });
   expect(await body.evaluate(element => element.scrollHeight <= element.clientHeight + 1)).toBe(true);
   expect(await tables.first().evaluate(element => {
@@ -498,7 +499,7 @@ for (const language of ["en", "pl", "uk"] as const) {
     await list.getByRole("listitem").nth(1).focus();
     await page.keyboard.press("Enter");
     expect(await list.locator("article").evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
-    await list.locator("article").screenshot({ path: info.outputPath("long-names-240.png") });
+    if (captureDemoScreenshots) await list.locator("article").screenshot({ path: info.outputPath("long-names-240.png") });
     await list.locator("article button").first().focus();
     await page.keyboard.press("Enter");
     await shell.evaluate(element => { (element as HTMLElement).style.width = ""; });
@@ -512,7 +513,7 @@ for (const language of ["en", "pl", "uk"] as const) {
       await expect(list.locator("article p svg")).toBeVisible();
       await expect(list.locator("article p:has(svg)")).toContainText("Ada Manager");
       expect(await list.locator("article button").count()).toBe(1);
-      await list.locator("article").screenshot({ path: info.outputPath(`resolved-${index}.png`) });
+      if (captureDemoScreenshots) await list.locator("article").screenshot({ path: info.outputPath(`resolved-${index}.png`) });
       await list.locator("article button").focus();
       await page.keyboard.press("Enter");
     }
@@ -632,7 +633,7 @@ for (const [width, language] of [[320, "en"], [375, "pl"], [390, "uk"]] as const
     expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
     const surface = dialog.locator('div').first();
     expect(await surface.evaluate(element => { const rect = element.getBoundingClientRect(); return element.scrollWidth <= element.clientWidth && rect.left >= 0 && rect.right <= innerWidth; })).toBe(true);
-    await dialog.screenshot({ path: info.outputPath(`day-off-${width}-${language}.png`) });
+    if (captureDemoScreenshots) await dialog.screenshot({ path: info.outputPath(`day-off-${width}-${language}.png`) });
     await send.click();
     if (language === "en") {
       await expect(dialog.getByText("Could not send this test request.")).toBeVisible();

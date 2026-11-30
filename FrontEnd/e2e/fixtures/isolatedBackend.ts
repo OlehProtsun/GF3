@@ -31,6 +31,7 @@ export async function assertIsolatedBackend(url: string, instance: string, datab
 }
 
 export async function startIsolatedBackend() {
+  const started = performance.now();
   const executable = join(publishDirectory, "WebApi.dll");
   await access(executable).catch(() => { throw new Error("Run npm run test:e2e:prepare before the live Playwright specs."); });
   const temporaryRoot = await realpath(tmpdir());
@@ -85,6 +86,7 @@ export async function startIsolatedBackend() {
     });
     await assertIsolatedBackend(url, instance, databasePath);
     if (!(await stat(databasePath)).size) throw new Error("The isolated database was not initialized.");
+    if (process.env.CI) console.log("[browser-api] ready in %d ms (fresh synthetic SQLite)", Math.round(performance.now() - started));
     return { url, instance, databasePath, close };
   } catch (error) {
     await close();

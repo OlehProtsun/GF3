@@ -35,6 +35,8 @@ The first supported PROD2 migration pair adds `shift_correction_request.comment`
 
 Schedule a separate authorized root tooling window. The existing one-click runbook must already be installed with [11] invoking the protected libexec helper. Either reviewed menu checksum below is accepted. If the current menu uses a checkout-local helper or has another checksum, start with a separately reviewed transition using [the one-click rollout](gfctl-prod2-rollout.md). The commands below expect the managed Ubuntu layout, nftables, local Docker volumes, an active Guard timer, a known running release, and a clean checkout. Coordinate any other privileged automation before starting.
 
+For the parallel CI workflow, inspect the exact attempt’s browser shard inventory, structured reports and dependency conclusions. A diagnostic, nightly or partial rerun is unsuitable for the release gate. Independently review the workflow and shard verifier as part of the PR. See [CI coverage and timing](ci-cd-optimization-report.md).
+
 Wait for a reviewed merge and successful **PROD2 push CI** on the exact currently fetched target. Verify all three required jobs: Build and test, Playwright smoke, and Docker image. Draft PR CI is only rehearsal evidence. Separately provide `/root/gf3-maintenance-reviewed` (root-owned, mode 0700) containing these three root-owned mode-0600 files:
 
 - `PROD2.sha` with one line containing the full reviewed target.

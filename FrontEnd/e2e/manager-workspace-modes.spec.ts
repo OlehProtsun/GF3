@@ -1,3 +1,4 @@
+import { captureDemoScreenshots } from "./fixtures/visualEvidence";
 import { writeFile } from "node:fs/promises";
 import { expect, test, type Page, type Locator, type Route, type TestInfo } from "@playwright/test";
 import pl from "../src/shared/i18n/pl.json" with { type: "json" };
@@ -527,11 +528,11 @@ for (const width of [320, 375, 390, 430, 768, 1440]) {
     await page.getByText("All manager container", { exact: true }).click(); await expect(page.getByText("Private schedule", { exact: true })).toBeVisible(); await expect(page.getByText("Public schedule", { exact: true })).toBeVisible(); await noOverflow(page);
     await page.getByText("Private schedule", { exact: true }).click(); await expect(page.getByText("Schedule Summary", { exact: true })).toBeVisible(); await noOverflow(page); await noManagement(page);
     await expect(page.locator('nav[aria-label="Manager navigation"] [aria-current="page"]')).toHaveAttribute("href", "/container");
-    if (width === 390 || width === 1440) await page.screenshot({ path: testInfo.outputPath("phone-graph.png"), fullPage: true });
+    if (captureDemoScreenshots && (width === 390 || width === 1440)) await page.screenshot({ path: testInfo.outputPath("phone-graph.png"), fullPage: true });
     const geometry = await scrollMatrix(page);
     for (let index = 1; index <= 6; index++) await expect(page.locator("[data-phone-matrix-scroll] thead th").nth(index)).toContainText(`Worker ${index}`);
     await recordGeometry(testInfo, "graph-scroll-geometry", geometry);
-    if (width === 390 || width === 1440) await page.screenshot({ path: testInfo.outputPath("phone-graph-last-column.png"), fullPage: true });
+    if (captureDemoScreenshots && (width === 390 || width === 1440)) await page.screenshot({ path: testInfo.outputPath("phone-graph-last-column.png"), fullPage: true });
     const scroll = page.locator("[data-phone-matrix-scroll]");
     await scroll.evaluate(element => { element.scrollLeft = 0; });
     await expect.poll(() => scroll.evaluate(element => element.scrollLeft)).toBe(0);
@@ -601,7 +602,7 @@ test("employee login never shows workspace choice", async ({ page }) => {
 test("chooser keyboard focus and reduced motion; phone nav touch targets", async ({ page }, testInfo) => {
   await page.emulateMedia({ reducedMotion: "reduce" }); await fixture(page, "choose"); await page.waitForLoadState("networkidle"); await page.goto("/");
   const phone = page.getByRole("button", { name: /^(Phone Read only|Telefon Tylko podgląd)$/ }); await expect(phone).toBeVisible(); await phone.focus(); await expect(phone).toBeFocused();
-  await page.screenshot({ path: testInfo.outputPath("chooser.png") }); await page.keyboard.press("Enter"); await expect(page.locator("[data-manager-phone]")).toBeVisible();
+  if (captureDemoScreenshots) await page.screenshot({ path: testInfo.outputPath("chooser.png") }); await page.keyboard.press("Enter"); await expect(page.locator("[data-manager-phone]")).toBeVisible();
   const nav = page.getByRole("navigation", { name: "Manager navigation" });
   await page.getByRole("button", { name: "Collapse navigation", exact: true }).focus();
   await page.keyboard.press("Space"); await expect(nav).toHaveAttribute("inert", "");
@@ -663,7 +664,7 @@ for (const width of [320, 375, 390, 430]) {
     await scroll.locator("tbody tr").last().scrollIntoViewIfNeeded(); await expect(scroll.locator("tbody tr").last()).toContainText("31");
     await noOverflow(page);
    }
-   if (width === 390) await page.screenshot({ path: testInfo.outputPath("phone-availability.png"), fullPage: true });
+   if (captureDemoScreenshots && (width === 390)) await page.screenshot({ path: testInfo.outputPath("phone-availability.png"), fullPage: true });
    await noOverflow(page); await noManagement(page); expect(f.errors).toEqual([]); expect(f.unsafe).toEqual([]);
   });
  }
@@ -709,7 +710,7 @@ test("phone search, descending containers, pin priority, metrics and long employ
  await page.setViewportSize({ width: 390, height: 850 });
  await page.goto("/employee/2"); await expect(page.getByText("Worker A very long employee surname 1", { exact: true })).toBeVisible(); await noOverflow(page); await noManagement(page);
  await page.goto("/more"); await expect(page.getByRole("button", { name: /Switch to Desktop/ }).locator("svg")).toHaveCSS("transform", "matrix(1, 0, 0, -1, 0, 0)");
- await page.screenshot({ path: testInfo.outputPath("phone-more.png"), fullPage: true }); await page.getByRole("button", { name: "Log out", exact: true }).click(); await expect(page).toHaveURL(/\/login$/); expect(f.unsafe).toEqual([]);
+ if (captureDemoScreenshots) await page.screenshot({ path: testInfo.outputPath("phone-more.png"), fullPage: true }); await page.getByRole("button", { name: "Log out", exact: true }).click(); await expect(page).toHaveURL(/\/login$/); expect(f.unsafe).toEqual([]);
 });
 
 
@@ -753,7 +754,7 @@ for (const width of [320, 375, 390, 430]) {
      const nav = (await navigation.boundingBox())!;
      return last.y + last.height - nav.y;
     }).toBeLessThanOrEqual(0);
-    if (width === 390 && workerCount === 8) await page.screenshot({ path: testInfo.outputPath("manager-phone-summary.png"), fullPage: true });
+    if (captureDemoScreenshots && (width === 390 && workerCount === 8)) await page.screenshot({ path: testInfo.outputPath("manager-phone-summary.png"), fullPage: true });
    } else {
     await expect(page.locator("[data-phone-matrix-scroll]")).toHaveCount(0); await expect(page.getByText("No employees are assigned to this schedule yet.")).toBeVisible();
    }
@@ -810,7 +811,7 @@ for (const language of ["en", "pl"] as const) for (const width of [320, 375, 390
     const statisticsNav = (await page.getByRole("navigation").last().boundingBox())!;
     return totalBox.y + totalBox.height - statisticsNav.y;
   }).toBeLessThanOrEqual(0);
-  if (width === 390) await page.screenshot({ path: testInfo.outputPath(`statistics-${language}.png`), fullPage: true });
+  if (captureDemoScreenshots && (width === 390)) await page.screenshot({ path: testInfo.outputPath(`statistics-${language}.png`), fullPage: true });
   await page.getByRole("link", { name: /Back|Wstecz/, exact: true }).click(); await expect(page).toHaveURL(/\/container$/);
   await page.goto("/availability/5"); const availability = page.locator("[data-phone-availability-information]"); await expect(availability).toBeVisible();
   await expect(page.getByText(language === "en" ? "Availability Profile" : pl["Availability Profile"], { exact: true })).toBeVisible();
@@ -829,7 +830,7 @@ for (const language of ["en", "pl"] as const) for (const width of [320, 375, 390
   expect(Math.abs(availabilityCorner.y - availabilityRegion.y)).toBeLessThanOrEqual(2);
   await noOverflow(page); await noManagement(page);
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight)); const last = (await availabilityMatrix.boundingBox())!; const nav = (await page.getByRole("navigation").last().boundingBox())!; expect(last.y + last.height).toBeLessThanOrEqual(nav.y);
-  if (width === 390) await page.screenshot({ path: testInfo.outputPath(`availability-${language}.png`), fullPage: true });
+  if (captureDemoScreenshots && (width === 390)) await page.screenshot({ path: testInfo.outputPath(`availability-${language}.png`), fullPage: true });
   await page.getByRole("link", { name: /Back|Wstecz/, exact: true }).click(); await expect(page).toHaveURL(/\/availability$/);
   expect(f.unsafe).toEqual([]); expect(f.errors).toEqual([]);
  });
@@ -939,7 +940,7 @@ test("PC profile actions preserve exchange failure, retry and phone More", async
       expect(await button.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    await page.screenshot({ path: test.info().outputPath(`profile-actions-${width}.png`) });
+    if (captureDemoScreenshots) await page.screenshot({ path: test.info().outputPath(`profile-actions-${width}.png`) });
   }
   f.failExchange(true);
   await card.getByRole("button", { name: "Switch to Phone", exact: true }).click();

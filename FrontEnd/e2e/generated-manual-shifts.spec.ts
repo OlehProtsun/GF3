@@ -1,3 +1,4 @@
+import { captureDemoScreenshots } from "./fixtures/visualEvidence";
 import { expect, test, type Page } from "@playwright/test";
 import { assertIsolatedBackend } from "./fixtures/isolatedBackend";
 import { dismissEmployeeInstallPrompt } from "./helpers";
@@ -344,7 +345,7 @@ test("compact manual demand survives editor, profile and employee phone", async 
       return el.parentElement === document.body && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight && el.scrollWidth <= el.clientWidth;
     })).toBe(true);
     expect(await more.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-    await page.screenshot({ path: testInfo.outputPath(`manual-preview-${width}.png`) });
+    if (captureDemoScreenshots) await page.screenshot({ path: testInfo.outputPath(`manual-preview-${width}.png`) });
     const scroll = more.locator("xpath=ancestor::table/..");
     await scroll.evaluate(el => { el.scrollLeft = 0; el.dispatchEvent(new Event("scroll")); });
     await expect(popup).toHaveCount(0);
@@ -452,7 +453,7 @@ for (const count of [0, 1, 5, 30, 62]) {
       expect(await card.evaluate(element => element.scrollWidth > element.clientWidth + 1)).toBe(false);
       const heading = card.getByText(/^Available shifts/);
       expect(await heading.evaluate(element => element.closest('[role="region"]'))).toBeNull();
-      if (count === 62 && width === 375) await card.screenshot({ path: testInfo.outputPath("scrollable-manual-shifts-375.png") });
+      if (captureDemoScreenshots && (count === 62 && width === 375)) await card.screenshot({ path: testInfo.outputPath("scrollable-manual-shifts-375.png") });
     }
   });
 }
@@ -492,7 +493,7 @@ for (const language of ["en", "pl", "uk"]) {
       const overflow = await card.evaluate(element => element.scrollWidth > element.clientWidth + 1);
       expect(overflow, `card overflow at ${width}`).toBe(false);
       await expect(rows.nth(1)).toBeVisible();
-      if (width === 375 || width === 1280) await card.screenshot({ path: testInfo.outputPath(`manual-shifts-${width}.png`) });
+      if (captureDemoScreenshots && (width === 375 || width === 1280)) await card.screenshot({ path: testInfo.outputPath(`manual-shifts-${width}.png`) });
     }
     await rows.nth(0).focus(); await page.keyboard.press("Space"); await expect(rows.nth(0)).toHaveAttribute("aria-pressed", "true");
     expect(fixtureState.publications).toEqual([]);
@@ -564,7 +565,7 @@ for (const flexible of [true, false]) {
       await expect(details.getByRole("button",{name:"Accept shift",exact:true})).toBeDisabled();return;
     }
     await expect(details).toContainText("you can claim 09:00–15:00");
-    await details.screenshot({ path: testInfo.outputPath("claim-period.png") });
+    if (captureDemoScreenshots) await details.screenshot({ path: testInfo.outputPath("claim-period.png") });
     await expect(details.getByRole("button",{name:"Full shift",exact:true})).toHaveCount(0);
     await details.getByRole("button",{name:"Accept shift",exact:true}).click();
     const confirm=page.getByRole("dialog",{name:"Accept this shift?"});await expect(confirm).toContainText("09:00–15:00 (6h)");

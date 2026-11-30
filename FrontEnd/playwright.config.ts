@@ -11,13 +11,14 @@ export default defineConfig({
   testDir: "./e2e",
   outputDir: `../GF3.Tests/TestResults/playwright/${port}`,
   workers: 2,
+  forbidOnly: Boolean(process.env.CI),
   timeout: 30_000,
   expect: {
     timeout: 5_000,
   },
   use: {
     baseURL,
-    trace: "on-first-retry",
+    trace: process.env.CI ? "retain-on-failure" : "on-first-retry",
     screenshot: "only-on-failure",
   },
   webServer: {

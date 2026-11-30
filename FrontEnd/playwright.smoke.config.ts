@@ -2,13 +2,19 @@ import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: ["**/pwa-launch.spec.ts", "**/employee-install-guide.spec.ts", "**/communications-media.spec.ts"],
+  testMatch: [
+    "**/pwa-launch.spec.ts", "**/employee-install-guide.spec.ts", "**/communications-media.spec.ts",
+    ...(process.env.GF3_FULL === "false"
+      ? ["**/login-keypad.spec.ts", "**/login-phone-pin-dialog.spec.ts", "**/session-errors.spec.ts"]
+      : []),
+  ],
   outputDir: "../GF3.Tests/TestResults/playwright",
   workers: 2,
+  forbidOnly: Boolean(process.env.CI),
   use: {
     baseURL: "http://127.0.0.1:5199",
     serviceWorkers: "block",
-    trace: "on-first-retry",
+    trace: process.env.CI ? "retain-on-failure" : "on-first-retry",
     screenshot: "only-on-failure",
   },
   webServer: {

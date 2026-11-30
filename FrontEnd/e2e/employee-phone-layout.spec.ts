@@ -1,3 +1,4 @@
+import { captureDemoScreenshots } from "./fixtures/visualEvidence";
 import { expect, test, type Page } from "@playwright/test";
 import { expectVisibleField, setVisualViewport } from "./fixtures/visualViewport";
 
@@ -72,7 +73,7 @@ for (const [width, height] of [[320, 640], [375, 812], [390, 844], [430, 932]]) 
     const hideExtension = await page.addStyleTag({ content: '[class*="hero_"]::before { content: none !important; }' });
     expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBe(continuation.scrollHeight);
     await hideExtension.evaluate(element => element.remove());
-    await page.screenshot({ path: test.info().outputPath(`schedule-top-${width}.png`) });
+    if (captureDemoScreenshots) await page.screenshot({ path: test.info().outputPath(`schedule-top-${width}.png`) });
     const backgrounds = await page.evaluate(() => ({
       canvas: getComputedStyle(document.documentElement).backgroundImage,
       bottom: getComputedStyle(document.documentElement).backgroundColor,
@@ -85,7 +86,7 @@ for (const [width, height] of [[320, 640], [375, 812], [390, 844], [430, 932]]) 
     expect(backgrounds.overflow).toBeLessThanOrEqual(1);
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0);
-    await page.screenshot({ path: test.info().outputPath(`schedule-${width}.png`) });
+    if (captureDemoScreenshots) await page.screenshot({ path: test.info().outputPath(`schedule-${width}.png`) });
     await page.goto("/profile");
     await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).backgroundImage)).toBe("none");
     expect(await page.locator('meta[name="theme-color"]').getAttribute("content")).toBe("#f3f4f6");
@@ -359,7 +360,7 @@ for (const width of [320, 360, 390, 430, 431, 768, 1280, 1440, 1920]) {
       await responsiveContent(page, route);
       await geometry(page, width);
       await expect.poll(() => page.locator('[data-employee-motion]').evaluateAll(elements => elements.every(element => element.getAnimations().length === 0))).toBe(true);
-      await page.screenshot({ path: test.info().outputPath(`employee-${route.slice(1) || "inbox"}-${width}.png`), animations: "disabled" });
+      if (captureDemoScreenshots) await page.screenshot({ path: test.info().outputPath(`employee-${route.slice(1) || "inbox"}-${width}.png`), animations: "disabled" });
     }
   });
 }

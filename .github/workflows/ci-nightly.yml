@@ -1,0 +1,23 @@
+name: Nightly browser evidence
+
+on:
+  schedule:
+    - cron: '30 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: Visual and stress repeats
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [chromium, mobile-chrome, webkit-laptop, webkit-iphone-x]
+    uses: ./.github/workflows/browser-diagnostics.yml
+    with:
+      profile: ${{ matrix.profile }}
+      grep: responsive boundary and screenshots|balanced dashboard and header geometry|mobile polish stability|seven-graph slot normalization|ten graphs save 5000
+      repeat: 2
+      visuals: true

@@ -911,3 +911,9 @@ When this `AGENT.md` and a `Plan.md` are present:
 11. Report exactly what was implemented and what was actually verified.
 
 > **A strong execution agent does not try to outsmart the Plan. It executes the approved solution precisely, makes the smallest safe change set, and verifies that the result works.**
+
+## CI for GF3 changes
+
+Run the smallest relevant lint, unit or integration check and reproduce browser failures with the **Browser diagnostics** workflow. Supply a profile and optionally a spec, title pattern or weighted shard. Keep repeated executions diagnostic. Corrections to failing cases should be demonstrated in the matching browser and runner before requesting full release qualification.
+
+The PROD2 PR and push checks must pass the complete `CI` workflow for the exact SHA and attempt. Use a full workflow rerun when a new attempt is required. Job-only reruns may reuse dependencies from an older attempt and cannot qualify a release. Keep the `Build and test`, `Playwright smoke` and `Docker image` gates and follow the production review and operator approvals. See [GF3 CI/CD optimization](docs/ci-cd-optimization-report.md).
