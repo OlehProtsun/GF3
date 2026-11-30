@@ -118,3 +118,9 @@ jobs:
           name: diagnostic-${{ inputs.profile }}-${{ github.run_attempt }}
           path: GF3.Tests/TestResults/diagnostic/
           if-no-files-found: error
+      - if: ${{ !cancelled() && inputs.visuals }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-evidence-${{ inputs.profile }}-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/playwright/5179/**/*.png
+          if-no-files-found: ignore

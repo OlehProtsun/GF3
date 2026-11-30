@@ -461,6 +461,7 @@ for (const count of [0, 1, 5, 30, 62]) {
 for (const language of ["en", "pl", "uk"]) {
   test(`generated shifts responsive flow ${language}`, async ({ page }, testInfo) => {
     test.setTimeout(language === "en" ? 150_000 : 90_000);
+    await page.emulateMedia({ reducedMotion: "reduce" });
     const fixtureState = await fixture(page, language);
     await page.goto("/container/1/graphs/1/edit");
     // The fixture serves this language through the same account-language API the app uses.
@@ -489,7 +490,11 @@ for (const language of ["en", "pl", "uk"]) {
     await expect(rows).toHaveCount(2);
     for (const width of [1280, 375, 390, 430, 320]) {
       await page.setViewportSize({ width, height: 900 });
-      await rows.nth(1).click(); await expect(rows.nth(1)).toHaveAttribute("aria-pressed", "true");
+      const row = rows.nth(1);
+      await row.scrollIntoViewIfNeeded();
+      if (testInfo.project.use.hasTouch) await row.tap();
+      else await row.click();
+      await expect(row).toHaveAttribute("aria-pressed", "true");
       const overflow = await card.evaluate(element => element.scrollWidth > element.clientWidth + 1);
       expect(overflow, `card overflow at ${width}`).toBe(false);
       await expect(rows.nth(1)).toBeVisible();
@@ -502,8 +507,13 @@ for (const language of ["en", "pl", "uk"]) {
       await card.getByRole("button", { name: "Publish shift", exact: true }).click();
       await expect(rows).toHaveCount(1);
       await card.getByRole("button", { name: "Specific employee", exact: true }).click();
-      await card.getByRole("button", { name: "employee list", exact: true }).click();
-      await page.getByRole("option", { name: "Worker Test 2", exact: true }).click();
+      const employeePicker = card.getByRole("button", { name: "employee list", exact: true });
+      await employeePicker.click();
+      const employees = page.getByRole("listbox", { name: "employee list", exact: true });
+      const recipient = employees.getByRole("option", { name: "Worker Test 2", exact: true });
+      if (testInfo.project.use.hasTouch) await recipient.tap();
+      else await recipient.click();
+      await expect(employeePicker).toContainText("Worker Test 2");
       await card.getByRole("button", { name: "Publish shift", exact: true }).click();
       await expect(rows).toHaveCount(0);
       await expect(card.getByRole("button", { name: /Offered \(2\)/ })).toHaveAttribute("aria-expanded", "true");

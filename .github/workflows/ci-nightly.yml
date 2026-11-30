@@ -38,6 +38,6 @@ jobs:
     uses: ./.github/workflows/browser-diagnostics.yml
     with:
       profile: ${{ matrix.profile }}
-      grep: responsive boundary and screenshots|balanced dashboard and header geometry|mobile polish stability|seven-graph slot normalization|ten graphs save 5000
+      grep: responsive boundary and screenshots|balanced dashboard and header geometry|mobile polish stability|seven-graph slot normalization|ten graphs save 5000|labels fit their controls
       repeat: 2
       visuals: true
