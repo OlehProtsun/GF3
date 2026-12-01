@@ -1310,13 +1310,15 @@ for (const viewport of [{ width: 320, height: 640 }, { width: 375, height: 812 }
       const badges = node.querySelector<HTMLElement>('[class*="offerBadges_"]')!;
       const title = node.querySelector<HTMLElement>('[class*="offerTitle_"]')!;
       const { justifyContent, flexWrap } = getComputedStyle(badges);
+      // Chromium serializes the standard flex-start alias as flow-start.
+      const startsAtFlowStart = justifyContent === "flex-start" || justifyContent === "flow-start";
       const leftOffset = badges.getBoundingClientRect().left - title.getBoundingClientRect().left;
       const cardRight = node.getBoundingClientRect().right;
       const overflowingBadges = [...badges.children].flatMap(badge => {
         const overflow = badge.getBoundingClientRect().right - cardRight;
         return overflow > 0 ? [{ text: badge.textContent, overflow }] : [];
       });
-      return justifyContent === "flex-start" && flexWrap === "wrap" && Math.abs(leftOffset) < 1 && overflowingBadges.length === 0
+      return startsAtFlowStart && flexWrap === "wrap" && Math.abs(leftOffset) < 1 && overflowingBadges.length === 0
         ? []
         : [{ index, title: title.textContent, justifyContent, flexWrap, leftOffset, overflowingBadges }];
     }));
