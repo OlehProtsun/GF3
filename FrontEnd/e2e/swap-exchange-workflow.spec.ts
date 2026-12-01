@@ -1306,13 +1306,21 @@ for (const viewport of [{ width: 320, height: 640 }, { width: 375, height: 812 }
     await history.evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished)));
     const closeBefore = (await close.boundingBox())!;
     const cards = list.locator("article"); await expect(cards).toHaveCount(15);
-    expect(await cards.evaluateAll(nodes => nodes.every(node => {
+    const badgeLayoutViolations = await cards.evaluateAll(nodes => nodes.flatMap((node, index) => {
       const badges = node.querySelector<HTMLElement>('[class*="offerBadges_"]')!;
       const title = node.querySelector<HTMLElement>('[class*="offerTitle_"]')!;
-      return getComputedStyle(badges).justifyContent === "flex-start" && getComputedStyle(badges).flexWrap === "wrap" &&
-        Math.abs(badges.getBoundingClientRect().left - title.getBoundingClientRect().left) < 1 &&
-        [...badges.children].every(badge => badge.getBoundingClientRect().right <= node.getBoundingClientRect().right);
-    }))).toBeTruthy();
+      const { justifyContent, flexWrap } = getComputedStyle(badges);
+      const leftOffset = badges.getBoundingClientRect().left - title.getBoundingClientRect().left;
+      const cardRight = node.getBoundingClientRect().right;
+      const overflowingBadges = [...badges.children].flatMap(badge => {
+        const overflow = badge.getBoundingClientRect().right - cardRight;
+        return overflow > 0 ? [{ text: badge.textContent, overflow }] : [];
+      });
+      return justifyContent === "flex-start" && flexWrap === "wrap" && Math.abs(leftOffset) < 1 && overflowingBadges.length === 0
+        ? []
+        : [{ index, title: title.textContent, justifyContent, flexWrap, leftOffset, overflowingBadges }];
+    }));
+    expect(badgeLayoutViolations).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
     expect(await list.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy();
     if (captureDemoScreenshots) await page.screenshot({ path: test.info().outputPath("history-top.png") });
