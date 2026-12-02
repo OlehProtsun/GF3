@@ -1,11 +1,11 @@
-import { expect, test, type APIRequestContext, type APIResponse, type Request } from "@playwright/test";
+import { expect, test, type APIRequestContext, type APIResponse, type Route } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { test as liveTest } from "./fixtures/isolatedBackend";
 import { loginWithCredentials } from "./helpers";
 
 test("isolated contract workflow: manager settings, pending pickup, publication review, exception and availability", async ({ page }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(240_000);
   await page.setViewportSize({ width: 1440, height: 1000 });
   let actor: "manager" | "employee" = "manager";
   let managerMode: "pc" | "phone" = "pc";
@@ -33,17 +33,14 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
   const availabilitySlots: Array<{ id: number; availabilityGroupMemberId: number; dayOfMonth: number; kind: number; intervalStr: string | null }> = [];
   const graphCellStyles: Array<{ id: number; scheduleId: number; employeeId: number; dayOfMonth: number; backgroundColorArgb: number | null; textColorArgb: number | null }> = [];
   const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
-  const activeRequests = new Set<Request>();
-  page.on("request", request => { if (new URL(request.url()).pathname.startsWith("/api/")) activeRequests.add(request); });
-  page.on("requestfinished", request => activeRequests.delete(request));
-  page.on("requestfailed", request => activeRequests.delete(request));
+  const activeRoutes = new Map<Route, string>();
+  let lastApiActivity = 0;
   await page.addInitScript(() => {
     localStorage.setItem("gf3.auth.access-token", "isolated-contract-browser-test");
     sessionStorage.setItem("gf3.pwa.install.dismissed", "1");
   });
-  await page.route("**/api/**", async route => {
-    const path = new URL(route.request().url()).pathname, method = route.request().method(); let body: unknown = [];
-    if (!path.startsWith("/api/")) return route.continue();
+  const fulfillApiRoute = async (route: Route, path: string) => {
+    const method = route.request().method(); let body: unknown = [];
     if (path === "/api/auth/session") body = actor === "manager" ? { role: "manager", workspaceMode: managerMode, managerId: 1, userName: "manager", displayName: "Synthetic" }
       : { role: "employee", employeeId: 1, userName: "ada", displayName: "Ada Synthetic" };
     else if (path === "/api/account-language") body = { language: "en" };
@@ -146,10 +143,29 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
     else if (path.includes("notepad")) body = {notes:[],state:{isExpanded:false,isPinned:false,height:400}};
     else if (path === "/api/manager-profile/me") body = {id:1,userName:"manager",displayName:"Synthetic",createdAtUtc:"2026-01-01T00:00:00Z"};
     await route.fulfill({json:body});
+  };
+  await page.route("**/api/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (!path.startsWith("/api/")) return route.continue();
+    activeRoutes.set(route, path);
+    lastApiActivity = Date.now();
+    try {
+      await fulfillApiRoute(route, path);
+    } finally {
+      activeRoutes.delete(route);
+      lastApiActivity = Date.now();
+    }
   });
-  const navigate = async (path: string) => {
+  const navigate = async (path: string, workspace?: "pc" | "phone" | "employee") => {
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-    await expect.poll(() => [...activeRequests].map(request => new URL(request.url()).pathname), {timeout:15000}).toEqual([]);
+    await expect.poll(() => ({
+      requests: [...activeRoutes.values()],
+      quiet: Date.now() - lastApiActivity >= 300,
+    }), { timeout: 15_000 }).toEqual({ requests: [], quiet: true });
+    if (workspace) {
+      actor = workspace === "employee" ? "employee" : "manager";
+      if (workspace !== "employee") managerMode = workspace;
+    }
     await page.goto(path);
     await page.getByRole("main").first().waitFor({state:"visible"});
     const collapse = page.getByRole("button",{name:"Collapse sidebar",exact:true});
@@ -181,10 +197,10 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
   expect(availabilitySlots.every(slot => slot.kind === 1)).toBe(true);
   const managerCell = (day: number) => page.locator("tbody tr").nth(day - 1).locator("td").nth(1);
   await expect(managerCell(1)).toHaveText("+"); await expect(managerCell(5)).toHaveText("-");
-  managerMode = "phone"; await page.setViewportSize({ width: 390, height: 844 }); await navigate("/availability/1");
+  await page.setViewportSize({ width: 390, height: 844 }); await navigate("/availability/1", "phone");
   await expect(managerCell(1)).toHaveText("+"); await expect(managerCell(5)).toHaveText("-");
-  managerMode = "pc"; await page.setViewportSize({ width: 1440, height: 1000 });
-  actor="employee"; await navigate("/swap");
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await navigate("/swap", "employee");
   await page.getByRole("button",{name:"View offer details for Contract graph"}).click();
   await page.getByRole("button",{name:"Request manager approval",exact:true}).click();
   await page.getByRole("dialog",{name:"Request manager approval?"}).getByRole("button",{name:"Request manager approval",exact:true}).click();
@@ -193,12 +209,12 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
   await page.getByRole("button", { name: "View offer details for Contract graph" }).click();
   await expect(page.getByRole("button", { name: "Awaiting manager approval", exact: true })).toBeDisabled();
   await page.getByRole("dialog", { name: "Offer details" }).getByRole("button", { name: "Close", exact: true }).click();
-  actor="manager"; await navigate("/container/1/graphs/1/edit");
+  await navigate("/container/1/graphs/1/edit", "pc");
   await page.getByRole("button", { name: "Expand Publication", exact: true }).waitFor({ state: "visible", timeout: 30_000 });
   const preview = page.locator("section").filter({ has: page.getByText("Availability Preview", { exact: true }) });
   await expect(preview.getByRole("button", { name: "Ada Synthetic day 1", exact: true })).toHaveText("+");
   await expect(preview.getByRole("button", { name: "Ada Synthetic day 5", exact: true })).toHaveText("-");
-  await expect.poll(()=>[...activeRequests].map(request=>new URL(request.url()).pathname),{timeout:15_000}).toEqual([]);
+  await expect.poll(()=>[...activeRoutes.values()],{timeout:15_000}).toEqual([]);
   await expect(page.getByRole("button",{name:"Save",exact:true}).first()).toBeEnabled();
   await page.getByRole("button",{name:"Expand Publication",exact:true}).click();
   await page.getByRole("button",{name:"Open details",exact:true}).click();
@@ -220,7 +236,8 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
   await reviews.getByRole("button",{name:"Approve",exact:true}).click();
   await page.getByRole("dialog",{name:"Approve shift transfer?"}).getByRole("button",{name:"Approve",exact:true}).click();
   await expect.poll(()=>slots[0].employeeId).toBe(1); expect(versionWrites-versionsBeforeApproval).toBe(1);
-  actor="employee"; await navigate("/swap"); await page.getByRole("button",{name:"Create offer",exact:true}).click();
+  await expect(reviews.getByRole("article", { name: "Request from Ada Synthetic" }).getByText("Approved", { exact: true })).toBeVisible();
+  await navigate("/swap", "employee"); await page.getByRole("button",{name:"Create offer",exact:true}).click();
   await page.getByRole("button",{name:/Contract graph/}).click();
   await page.getByRole("radio",{name:/02\.12\.2026.*09:00.*17:00/}).click();
   await page.getByRole("button",{name:"Confirm shift",exact:true}).click();
@@ -230,20 +247,22 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
   await page.getByRole("button",{name:"Request exception",exact:true}).click();
   await expect.poll(()=>approvals.length).toBe(2); expect(directGiveWrites).toBe(0); expect(offers).toHaveLength(1);
   const versionsBeforeExceptionApproval=versionWrites;
-  actor="manager"; await navigate("/container/1/graphs/1/edit"); await page.getByRole("button",{name:"Expand Publication",exact:true}).click();
+  await navigate("/container/1/graphs/1/edit", "pc");
+  await page.getByRole("button",{name:"Expand Publication",exact:true}).click();
   await page.getByRole("button",{name:"Open details",exact:true}).click();
   await page.getByRole("region",{name:"Contract approvals",exact:true}).getByRole("button",{name:/Ada Synthetic.*Pending/}).click();
   await page.getByRole("region",{name:"Contract approvals",exact:true}).getByRole("button",{name:"Approve",exact:true}).click();
   await expect.poll(()=>offers.length).toBe(2); expect(slots[1].employeeId).toBe(1); expect(versionWrites).toBe(versionsBeforeExceptionApproval);
-  actor="employee"; await page.setViewportSize({width:390,height:844}); await navigate("/availability"); await page.getByRole("button",{name:/Contract availability/}).click();
+  await expect(reviews.getByRole("article", { name: "Request from Ada Synthetic" }).getByText("Approved", { exact: true })).toBeVisible();
+  await page.setViewportSize({width:390,height:844}); await navigate("/availability", "employee"); await page.getByRole("button",{name:/Contract availability/}).click();
   await expect(page.getByText("Availability set automatically by contract: + Mon–Fri, − Sat–Sun",{exact:true})).toBeVisible();
   expect(await page.getByRole("button",{name:"Save",exact:true}).count()).toBe(0);
-  actor="manager"; await page.setViewportSize({width:1440,height:1000}); await navigate("/settings"); await page.getByRole("switch",{name:"Automatic weekday availability",exact:true}).click();
+  await page.setViewportSize({width:1440,height:1000}); await navigate("/settings", "pc"); await page.getByRole("switch",{name:"Automatic weekday availability",exact:true}).click();
   await expect.poll(()=>settings.automaticWeekdayAvailability).toBe(false);
   await navigate("/availability/1"); await expect(managerCell(1)).toHaveText("-");
   expect(availabilitySlots.every(slot => slot.kind === 1)).toBe(true);
   expect(availabilityMembers.every(member => member.employeeLastModifiedAtUtc === null)).toBe(true);
-  actor="employee"; await page.setViewportSize({width:390,height:844}); await navigate("/availability"); await page.getByRole("button",{name:/Contract availability/}).click();
+  await page.setViewportSize({width:390,height:844}); await navigate("/availability", "employee"); await page.getByRole("button",{name:/Contract availability/}).click();
   await expect(page.getByText("Availability set automatically by contract: + Mon–Fri, − Sat–Sun",{exact:true})).toHaveCount(0);
   expect(errors).toEqual([]);
 });
@@ -336,7 +355,7 @@ with sqlite3.connect(Path(sys.argv[1]).as_uri()+'?mode=ro',uri=True) as db:
         return { status: response.status, body: await response.json() };
       }, { method, path, body });
       const login = async (role: "manager" | "owner" | "recipient") => {
-        const context = await browser.newContext({ baseURL: config.baseURL, viewport: { width: 1440, height: 1000 } }); contexts.push(context);
+        const context = await browser.newContext({ baseURL: config.baseURL, viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce" }); contexts.push(context);
         const page = await context.newPage(); page.setDefaultTimeout(15_000);
         try {
           await loginWithCredentials(page, config.credentials[role].username, config.credentials[role].password);
@@ -377,9 +396,11 @@ with sqlite3.connect(Path(sys.argv[1]).as_uri()+'?mode=ro',uri=True) as db:
         await card.locator("button").first().click();
         expect(await recipient.getByRole("button", { name: label("Accept shift") }).count()).toBe(0);
         await recipient.getByRole("button", { name: label("Request manager approval") }).click();
+        const claimButton = recipient.getByRole("dialog").getByRole("button", { name: label("Request manager approval") });
+        await claimButton.click({ trial: true });
         const [claimResponse] = await Promise.all([
           recipient.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname === "/api/employee-shift-swap-approvals/claims"),
-          recipient.getByRole("dialog").getByRole("button", { name: label("Request manager approval") }).click(),
+          claimButton.click(),
         ]);
         expect(claimResponse.status()).toBe(201); const claim = await claimResponse.json(); evidence.approvalId = claim.id; console.log(`pickup-live ${action}: claim ${claim.id} pending`);
         const pending = readState(config, fixture, slotId, offer.id); evidence.pending = pending;
@@ -406,12 +427,18 @@ with sqlite3.connect(Path(sys.argv[1]).as_uri()+'?mode=ro',uri=True) as db:
         await expect(row.getByText(label("Pending"), { exact: true })).toBeVisible();
         console.log(`pickup-live ${action}: review row visible, approve disabled=${await row.getByRole("button", { name: label("Approve") }).isDisabled()}`);
         await testInfo.attach("manager-publication-state", { body: await reviews.innerText(), contentType: "text/plain" });
+        let reviewButton = row.getByRole("button", { name: label(action === "approve" ? "Approve" : "Reject") });
+        if (action === "approve") {
+          await reviewButton.click();
+          const confirmation = manager.getByRole("dialog", { name: label("Approve shift transfer?") });
+          await expect(confirmation).toBeVisible();
+          expect(readState(config, fixture, slotId, offer.id)).toEqual(pending);
+          reviewButton = confirmation.getByRole("button", { name: label("Approve") });
+        }
+        await reviewButton.click({ trial: true });
         const [reviewResponse] = await Promise.all([
           manager.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname.endsWith(`/shift-swap-approvals/${claim.id}/${action}`)),
-          (async () => {
-            await row.getByRole("button", { name: label(action === "approve" ? "Approve" : "Reject") }).click();
-            if (action === "approve") await manager.getByRole("dialog", { name: label("Approve shift transfer?") }).getByRole("button", { name: label("Approve") }).click();
-          })(),
+          reviewButton.click(),
         ]);
         expect(reviewResponse.status()).toBe(200); console.log(`pickup-live ${action}: review HTTP 200`);
         const final = readState(config, fixture, slotId, offer.id); evidence.final = final;

@@ -2,123 +2,418 @@ name: CI
 
 on:
   push:
-    branches:
-      - main
-      - master
-      - DEV2
-      - PROD2
+    branches: [main, master, DEV2, PROD2]
   pull_request:
   workflow_dispatch:
+    inputs:
+      full:
+        description: Run full regression when no diagnostic profile is selected
+        type: boolean
+        default: true
+      docker_only:
+        description: Run Docker qualification and its backend fixture job
+        type: boolean
+        default: false
+      profile:
+        description: Browser diagnostics project. Leave empty for full regression.
+        type: string
+      shard:
+        description: Optional weighted shard name
+        type: string
+      spec:
+        description: Optional spec filename
+        type: string
+      grep:
+        description: Optional test title pattern
+        type: string
+      repeat:
+        type: number
+        default: 1
+      visuals:
+        description: Collect demonstration screenshots in a diagnostic run
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/PROD2')) && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/PROD2' }}
+
+env:
+  GF3_FULL: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && (inputs.full || inputs.docker_only)) }}
+  GF3_BUILD_ID: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
-  verify:
-    name: Build and test
-    runs-on: ubuntu-latest
+  diagnostic:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.profile != '' && !inputs.docker_only }}
+    uses: ./.github/workflows/browser-diagnostics.yml
+    with:
+      profile: ${{ inputs.profile }}
+      shard: ${{ inputs.shard }}
+      spec: ${{ inputs.spec }}
+      grep: ${{ inputs.grep }}
+      repeat: ${{ fromJSON(format('{0}', inputs.repeat)) }}
+      visuals: ${{ format('{0}', inputs.visuals) == 'true' }}
 
+  backend:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.profile == '' }}
+    name: Backend tests
+    runs-on: ubuntu-24.04
+    outputs:
+      qualified: ${{ steps.proof.outputs.identity }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-dotnet10-${{ hashFiles('**/*.csproj', '**/Directory.*.props', '**/NuGet.config', '**/packages.lock.json') }}
+      - run: dotnet restore GF3.Tests/GF3.Tests.csproj
+      - name: Test backend
+        env:
+          GF3_EXPORT_RELEASE_BASELINE_DIRECTORY: ${{ github.workspace }}/GF3.Tests/TestResults/release-baseline
+          FAST_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          filter="Category!=LocalOnly"
+          if [[ "$GF3_FULL" != true ]]; then
+            unset GF3_EXPORT_RELEASE_BASELINE_DIRECTORY
+            changed="$RUNNER_TEMP/backend-ci-changed-files.txt"
+            if [[ "$FAST_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$FAST_BASE_SHA" != 0000000000000000000000000000000000000000 ]] &&
+               { git cat-file -e "$FAST_BASE_SHA^{commit}" || git fetch --no-tags --depth=1 origin "$FAST_BASE_SHA"; } &&
+               git diff --no-renames --name-only "$FAST_BASE_SHA" HEAD > "$changed" &&
+               [[ -s "$changed" ]] && ! grep -qEv '^(FrontEnd/|docs/|AGENT\.md$)' "$changed"; then
+              filter="$filter&(FullyQualifiedName~Auth|FullyQualifiedName~DatabaseMigrationStartupTests|FullyQualifiedName~ManagerNotepad|FullyQualifiedName~EmployeePublicSchedules|FullyQualifiedName~ShiftSwap|FullyQualifiedName~ShiftCorrection)"
+              echo "Running targeted backend contract tests for frontend and documentation changes."
+            else
+              echo "Running the full backend suite for backend or unclassified changes."
+            fi
+          fi
+          dotnet test GF3.Tests/GF3.Tests.csproj --configuration Release --no-restore --filter "$filter" --logger trx
+      - name: Upload synthetic migration fixtures
+        if: env.GF3_FULL == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gf3-reviewed-prod2-baseline-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/release-baseline/
+          if-no-files-found: error
+      - id: proof
+        run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+  frontend-test:
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.profile == '' && !inputs.docker_only) }}
+    name: Frontend lint and unit tests
+    runs-on: ubuntu-24.04
+    outputs:
+      qualified: ${{ steps.proof.outputs.identity }}
+    defaults:
+      run:
+        working-directory: FrontEnd
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: FrontEnd/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run test
+      - id: proof
+        run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
 
-      - name: Restore backend
-        run: dotnet restore GF3.Tests/GF3.Tests.csproj
-
-      - name: Test backend
-        env:
-          GF3_EXPORT_RELEASE_BASELINE_DIRECTORY: ${{ github.workspace }}/GF3.Tests/TestResults/release-baseline
-        run: dotnet test GF3.Tests/GF3.Tests.csproj --configuration Release --no-restore --filter "Category!=LocalOnly"
-
-      - name: Upload synthetic PROD2 migration fixture
-        uses: actions/upload-artifact@v4
-        with:
-          name: gf3-reviewed-prod2-baseline
-          path: GF3.Tests/TestResults/release-baseline/**
-          if-no-files-found: error
-
+  guard:
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.profile == '' && !inputs.docker_only) }}
+    name: Host Guard tests
+    runs-on: ubuntu-24.04
+    outputs:
+      qualified: ${{ steps.proof.outputs.identity }}
+    steps:
+      - uses: actions/checkout@v4
       - name: Test host guard
         run: python3 -m unittest discover -s deploy/security/tests -v
+      - name: Test browser release evidence validation
+        run: python3 -m unittest discover -s FrontEnd/scripts/ci-browser -v
+      - id: proof
+        run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
 
-      - name: Install frontend dependencies
+  browser-frontend:
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.profile == '' && !inputs.docker_only) }}
+    name: Browser frontend build and inventory
+    runs-on: ubuntu-24.04
+    outputs:
+      qualified: ${{ steps.proof.outputs.identity }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    defaults:
+      run:
         working-directory: FrontEnd
-        run: npm ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: FrontEnd/package-lock.json
+      - run: npm ci
+      - run: npx tsc -b
+      - run: node scripts/playwright-preview.mjs --build
+      - id: plan
+        if: env.GF3_FULL == 'true'
+        run: python3 scripts/ci-browser/shards.py plan ../GF3.Tests/TestResults/browser-plan
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-frontend-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/browser-frontend/
+          if-no-files-found: error
+      - if: env.GF3_FULL == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-plan-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/browser-plan/
+          if-no-files-found: error
+      - id: proof
+        run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
 
-      - name: Lint frontend
-        working-directory: FrontEnd
-        run: npm run lint
+  verify:
+    name: Build and test
+    runs-on: ubuntu-24.04
+    needs: [backend, frontend-test, guard, browser-frontend]
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || (inputs.profile == '' && !inputs.docker_only)) }}
+    steps:
+      - name: Verify required build, test and Guard evidence
+        env:
+          BACKEND: ${{ needs.backend.outputs.qualified }}
+          FRONTEND: ${{ needs.frontend-test.outputs.qualified }}
+          GUARD: ${{ needs.guard.outputs.qualified }}
+          BUILD: ${{ needs.browser-frontend.outputs.qualified }}
+          DEPENDENCIES: ${{ toJSON(needs) }}
+        run: |
+          jq -e 'all(.[]; .result == "success")' <<< "$DEPENDENCIES"
+          for identity in "$BACKEND" "$FRONTEND" "$GUARD" "$BUILD"; do
+            test "$identity" = "$GF3_BUILD_ID"
+          done
 
-      - name: Test frontend
-        working-directory: FrontEnd
-        run: npm run test
+  browser-api:
+    name: Browser API publish
+    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && inputs.full && !inputs.docker_only) }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-dotnet10-${{ hashFiles('**/*.csproj', '**/Directory.*.props', '**/NuGet.config', '**/packages.lock.json') }}
+      - run: dotnet publish GF3.WebApi/WebApi.csproj -c Release -p:SkipFrontendBuild=true -o GF3.Tests/TestResults/e2e-web
+      - run: printf '%s\n' "$GF3_BUILD_ID" > GF3.Tests/TestResults/e2e-web/ci-build-id
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-api-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/e2e-web/
+          if-no-files-found: error
 
-      - name: Build frontend
+  browser-smoke:
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.profile == '' && !inputs.docker_only) }}
+    name: Critical browser smoke
+    runs-on: ubuntu-24.04
+    needs: browser-frontend
+    outputs:
+      qualified: ${{ steps.proof.outputs.identity }}
+    defaults:
+      run:
         working-directory: FrontEnd
-        run: npm run build
+    env:
+      GF3_E2E_PREBUILT: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: FrontEnd/package-lock.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-frontend-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/browser-frontend
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium webkit
+      - name: Run and verify critical smoke
+        run: |
+          reports="../GF3.Tests/TestResults/browser-smoke"
+          mkdir -p "$reports"
+          export PLAYWRIGHT_JSON_OUTPUT_FILE="$reports/discovery.json"
+          npm run test:e2e -- --config=playwright.smoke.config.ts --list --reporter=json
+          export PLAYWRIGHT_JSON_OUTPUT_FILE="$reports/results.json"
+          npm run test:e2e -- --config=playwright.smoke.config.ts --workers=1 --reporter=line,json
+          python3 scripts/ci-browser/shards.py smoke "$reports/discovery.json" "$reports/results.json"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-smoke-${{ github.run_attempt }}
+          path: |
+            GF3.Tests/TestResults/browser-smoke/
+            GF3.Tests/TestResults/playwright/
+          if-no-files-found: error
+      - id: proof
+        run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
+
+  browser-shards:
+    name: Browser regression (${{ matrix.shard }})
+    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && inputs.full && !inputs.docker_only) }}
+    needs: [browser-api, browser-frontend]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix: ${{ fromJSON(needs.browser-frontend.outputs.matrix) }}
+    defaults:
+      run:
+        working-directory: FrontEnd
+    env:
+      GF3_E2E_PREBUILT: '1'
+      SHARD: ${{ matrix.shard }}
+      PROFILE: ${{ matrix.profile }}
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: FrontEnd/package-lock.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-frontend-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/browser-frontend
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-api-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/e2e-web
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-plan-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/browser-plan
+      - run: npm ci
+      - run: npx playwright install --with-deps "$ENGINE"
+      - name: Test the assigned browser files
+        run: |
+          results="../GF3.Tests/TestResults/browser-report"
+          input="../GF3.Tests/TestResults"
+          mkdir -p "$results" "$input/e2e-web/wwwroot"
+          test "$(cat "$input/e2e-web/ci-build-id")" = "$GF3_BUILD_ID"
+          cp -a "$input/browser-frontend/." "$input/e2e-web/wwwroot/"
+          python3 scripts/ci-browser/shards.py stamp "$results" "$SHARD"
+          { uname -a; nproc; free -m; df -h .; } > "$results/runner-start.txt"
+          if command -v vmstat >/dev/null; then
+            vmstat -w 15 > "$results/runner-usage.txt" &
+            monitor=$!
+            trap 'kill "$monitor" 2>/dev/null || true' EXIT
+          fi
+          export PLAYWRIGHT_JSON_OUTPUT_FILE="$results/results.json"
+          export PLAYWRIGHT_BLOB_OUTPUT_FILE="$results/blob/$SHARD.zip"
+          npm run test:e2e -- --project "$PROFILE" --test-list "$input/browser-plan/$SHARD.txt" --workers=1 --reporter=line,json,blob
+      - name: Record remaining runner resources
+        if: ${{ !cancelled() }}
+        run: |
+          results="../GF3.Tests/TestResults/browser-report"
+          mkdir -p "$results"
+          { free -m; df -h .; } > "$results/runner-end.txt"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-report-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: GF3.Tests/TestResults/browser-report/
+          compression-level: 0
+          if-no-files-found: error
 
   playwright-smoke:
     name: Playwright smoke
     runs-on: ubuntu-24.04
-    needs: verify
+    needs: [browser-smoke, browser-shards]
+    if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && inputs.full && !inputs.docker_only)) }}
     defaults:
       run:
         working-directory: FrontEnd
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: FrontEnd/package-lock.json
-
-      - name: Install frontend dependencies
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-plan-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/browser-plan
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: browser-report-${{ github.run_attempt }}-*
+          path: GF3.Tests/TestResults/browser-shards
+      - name: Verify complete test coverage and current attempt
+        env:
+          SMOKE: ${{ needs.browser-smoke.outputs.qualified }}
+          DEPENDENCIES: ${{ toJSON(needs) }}
+        run: |
+          python3 scripts/ci-browser/shards.py verify ../GF3.Tests/TestResults/browser-plan ../GF3.Tests/TestResults/browser-shards
+          jq -e 'all(.[]; .result == "success")' <<< "$DEPENDENCIES"
+          test "$SMOKE" = "$GF3_BUILD_ID"
+      - if: ${{ !cancelled() }}
         run: npm ci
-
-      - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium webkit
-
-      - name: Build frontend
-        run: npm run build
-
-      - name: Test mocked employee flows
-        run: npm run test:e2e -- --config=playwright.smoke.config.ts
-
-      - name: Upload Playwright results
-        if: failure()
+      - name: Merge browser reports
+        if: ${{ !cancelled() }}
+        env:
+          PLAYWRIGHT_HTML_OUTPUT_DIR: ../GF3.Tests/TestResults/browser-html
+          PLAYWRIGHT_HTML_OPEN: never
+        run: |
+          parent="../GF3.Tests/TestResults"
+          mkdir -p "$parent/browser-blobs"
+          find "$parent/browser-shards" -name '*.zip' -exec cp '{}' "$parent/browser-blobs/" ';'
+          npx playwright merge-reports --reporter=html "$parent/browser-blobs"
+      - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-smoke-results
-          path: GF3.Tests/TestResults/playwright/**
+          name: browser-html-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/browser-html/
+          if-no-files-found: error
 
   docker:
     name: Docker image
-    runs-on: ubuntu-latest
-    needs: [verify, playwright-smoke]
+    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && (inputs.full || inputs.docker_only)) }}
+    runs-on: ubuntu-24.04
+    needs: backend
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: buildx
+        uses: docker/setup-buildx-action@v3
 
       - name: Build image
-        run: docker build -t gf3-web:ci .
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: gf3-web:ci
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          build-args: GF3_BUILD_ID=${{ env.GF3_BUILD_ID }}
+          cache-from: type=gha,scope=gf3-ci-image
+          cache-to: type=gha,mode=max,scope=gf3-ci-image
 
       - name: Download synthetic PROD2 migration fixture
         uses: actions/download-artifact@v4
         with:
-          name: gf3-reviewed-prod2-baseline
+          name: gf3-reviewed-prod2-baseline-${{ github.run_attempt }}
           path: GF3.Tests/TestResults/release-baseline
 
       - name: Pull stock Nginx image
@@ -126,8 +421,23 @@ jobs:
           docker pull nginx:stable-alpine
           docker pull mirror.gcr.io/library/python:3.12-alpine
 
+      - name: Build pinned historical images
+        env:
+          GF3_REHEARSAL_BUILDER: ${{ steps.buildx.outputs.name }}
+        run: python3 -u deploy/security/tests/rehearse_release.py --prepare-images
+
+      - name: Stop the CI BuildKit container before rehearsals
+        env:
+          BUILDER: ${{ steps.buildx.outputs.name }}
+        run: |
+          test -n "$BUILDER"
+          container="buildx_buildkit_${BUILDER}0"
+          docker inspect --format 'Builder {{.Name}} running={{.State.Running}} privileged={{.HostConfig.Privileged}}' "$container"
+          docker buildx stop "$BUILDER"
+          test "$(docker inspect --format '{{.State.Running}}' "$container")" = false
+
       - name: Rehearse production cutover and rollback
-        run: python3 -u deploy/security/tests/rehearse_release.py
+        run: python3 -u deploy/security/tests/rehearse_release.py --rehearse-images
 
       - name: Test isolated HTTP and HTTPS ingress
         run: |

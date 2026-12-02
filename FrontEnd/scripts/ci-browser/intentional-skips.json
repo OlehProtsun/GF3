@@ -1,0 +1,218 @@
+{
+  "[\"chromium\",\"e2e/generated-manual-shifts.spec.ts\",\"real backend manual acceptance persists and refreshes both colored cells\"]": [
+    "Run through ManualShiftHighlightTests with GF3_RUN_LIVE_BROWSER=1 for an isolated authenticated SQLite backend."
+  ],
+  "[\"chromium\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"the same Save dialog fits a narrow viewport during progress and safe Cancel\"]": [
+    "This checks the narrow touch viewport."
+  ],
+  "[\"chromium\",\"e2e/manager-notepad.spec.ts\",\"manager phone notepad\",\"manager phone notepad is a real modal and uses explicit save\"]": [
+    "Mobile native dialog and viewport"
+  ],
+  "[\"chromium\",\"e2e/manager-notepad.spec.ts\",\"manager phone notepad\",\"mobile clipboard success and fallback\"]": [
+    "Mobile native dialog and viewport"
+  ],
+  "[\"chromium\",\"e2e/manager-notepad.spec.ts\",\"manager phone notepad\",\"phone keyboard focus uses the available viewport\"]": [
+    "Mobile native dialog and viewport"
+  ],
+  "[\"chromium\",\"e2e/manager-notepad.spec.ts\",\"manager phone notepad\",\"phone unsaved changes and failed writes are recoverable\"]": [
+    "Mobile native dialog and viewport"
+  ],
+  "[\"mobile-chrome\",\"e2e/generated-manual-shifts.spec.ts\",\"real backend manual acceptance persists and refreshes both colored cells\"]": [
+    "Run through ManualShiftHighlightTests with GF3_RUN_LIVE_BROWSER=1 for an isolated authenticated SQLite backend."
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-availability-save-rate-limit.spec.ts\",\"manager availability saves\",\"one write for one and five employees, double click, edits and CFA\"]": [
+    "The manager availability editor is a PC workspace."
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-availability-save-rate-limit.spec.ts\",\"manager availability saves\",\"rate-limited save keeps the draft and lost response after commit stays unconfirmed\"]": [
+    "The manager availability editor is a PC workspace."
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"50 switches and realtime refresh preserve text, time and color drafts through one Save\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab keeps its draft during a 500 on another graph\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab keeps its draft during a canceled on another graph\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab keeps its draft during a timeout on another graph\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab round trips preserve a text draft (429=false)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab round trips preserve a text draft (429=true)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab round trips preserve linked rosters for 2026-10 on 2026-11-26 (unlinked=false)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab round trips preserve linked rosters for 2026-11 on 2026-11-26 (unlinked=false)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab round trips preserve linked rosters for 2026-12 on 2026-11-26 (unlinked=false)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab round trips preserve linked rosters for 2026-12 on 2026-11-26 (unlinked=true)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab round trips preserve linked rosters for 2026-12 on 2026-12-15 (unlinked=false)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab round trips preserve linked rosters for 2026-12 on 2027-01-15 (unlinked=false)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab round trips preserve linked rosters for 2027-1 on 2026-11-26 (unlinked=false)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"five graphs save 256 styles without adding a status panel or moving the matrix\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"lost batch and HTML 429 verification keep edits usable and retry only missing work\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"seven-graph slot normalization incident completes all tabs (retry=false)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"seven-graph slot normalization incident completes all tabs (retry=true)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"ten graphs save 5000 styled cells with bounded traffic and verified reload\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-graph-tab-save.spec.ts\",\"three linked schedule drafts save and reopen with their own SQLite data\"]": [
+    "Manager PC editor"
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-home-dashboard.spec.ts\",\"a deleted request is unavailable and the schedule action still routes by the owning IDs\"]": [
+    "Manager PC review"
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-home-dashboard.spec.ts\",\"pending Home rows open focused review and the explicit action refreshes the feed\"]": [
+    "Manager PC review"
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-matrix-actions.spec.ts\",\"matrix actions stay in their graph drafts until one explicit save\"]": [
+    "Manager PC editor"
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-notepad.spec.ts\",\"desktop private note CRUD, explicit flush and history survive reload\"]": [
+    "Desktop editor and panel controls"
+  ],
+  "[\"mobile-chrome\",\"e2e/manager-notepad.spec.ts\",\"two manager tabs coordinate a public note lease\"]": [
+    "Desktop editor across tabs"
+  ],
+  "[\"mobile-chrome\",\"e2e/shift-corrections.spec.ts\",\"an unenrolled employee joins a public schedule only when Home approves the addition\"]": [
+    "Manager PC review"
+  ],
+  "[\"mobile-chrome\",\"e2e/shift-corrections.spec.ts\",\"new graph manual columns are matrix drafts and Schedule Activity keeps offer controls\"]": [
+    "Manager PC editor"
+  ],
+  "[\"webkit-iphone-x\",\"e2e/employee-swap-deeplink.spec.ts\",\"root push worker activates without creating an offline cache\"]": [
+    "Service worker lifecycle is verified in Chromium; real iOS delivery requires a device."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/generated-manual-shifts.spec.ts\",\"real backend manual acceptance persists and refreshes both colored cells\"]": [
+    "Run through ManualShiftHighlightTests with GF3_RUN_LIVE_BROWSER=1 for an isolated authenticated SQLite backend."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-availability-save-rate-limit.spec.ts\",\"manager availability saves\",\"one write for one and five employees, double click, edits and CFA\"]": [
+    "The manager availability editor is a PC workspace."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-availability-save-rate-limit.spec.ts\",\"manager availability saves\",\"rate-limited save keeps the draft and lost response after commit stays unconfirmed\"]": [
+    "The manager availability editor is a PC workspace."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"50 switches and realtime refresh preserve text, time and color drafts through one Save\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab keeps its draft during a 500 on another graph\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab keeps its draft during a canceled on another graph\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab keeps its draft during a timeout on another graph\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab round trips preserve a text draft (429=false)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab round trips preserve a text draft (429=true)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab round trips preserve linked rosters for 2026-10 on 2026-11-26 (unlinked=false)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab round trips preserve linked rosters for 2026-11 on 2026-11-26 (unlinked=false)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab round trips preserve linked rosters for 2026-12 on 2026-11-26 (unlinked=false)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab round trips preserve linked rosters for 2026-12 on 2026-11-26 (unlinked=true)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab round trips preserve linked rosters for 2026-12 on 2026-12-15 (unlinked=false)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab round trips preserve linked rosters for 2026-12 on 2027-01-15 (unlinked=false)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"editor tab round trips preserve linked rosters for 2027-1 on 2026-11-26 (unlinked=false)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"five graphs save 256 styles without adding a status panel or moving the matrix\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"lost batch and HTML 429 verification keep edits usable and retry only missing work\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"seven-graph slot normalization incident completes all tabs (retry=false)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"seven-graph slot normalization incident completes all tabs (retry=true)\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"ten graphs save 5000 styled cells with bounded traffic and verified reload\"]": [
+    "The full matrix stress scenario uses the desktop manager workspace."
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-graph-tab-save.spec.ts\",\"three linked schedule drafts save and reopen with their own SQLite data\"]": [
+    "Manager PC editor"
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-home-dashboard.spec.ts\",\"a deleted request is unavailable and the schedule action still routes by the owning IDs\"]": [
+    "Manager PC review"
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-home-dashboard.spec.ts\",\"pending Home rows open focused review and the explicit action refreshes the feed\"]": [
+    "Manager PC review"
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-matrix-actions.spec.ts\",\"matrix actions stay in their graph drafts until one explicit save\"]": [
+    "Manager PC editor"
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-notepad.spec.ts\",\"desktop private note CRUD, explicit flush and history survive reload\"]": [
+    "Desktop editor and panel controls"
+  ],
+  "[\"webkit-iphone-x\",\"e2e/manager-notepad.spec.ts\",\"two manager tabs coordinate a public note lease\"]": [
+    "Desktop editor across tabs"
+  ],
+  "[\"webkit-iphone-x\",\"e2e/shift-corrections.spec.ts\",\"an unenrolled employee joins a public schedule only when Home approves the addition\"]": [
+    "Manager PC review"
+  ],
+  "[\"webkit-iphone-x\",\"e2e/shift-corrections.spec.ts\",\"new graph manual columns are matrix drafts and Schedule Activity keeps offer controls\"]": [
+    "Manager PC editor"
+  ],
+  "[\"webkit-laptop\",\"e2e/employee-swap-deeplink.spec.ts\",\"root push worker activates without creating an offline cache\"]": [
+    "Service worker lifecycle is verified in Chromium; real iOS delivery requires a device."
+  ],
+  "[\"webkit-laptop\",\"e2e/generated-manual-shifts.spec.ts\",\"real backend manual acceptance persists and refreshes both colored cells\"]": [
+    "Run through ManualShiftHighlightTests with GF3_RUN_LIVE_BROWSER=1 for an isolated authenticated SQLite backend."
+  ],
+  "[\"webkit-laptop\",\"e2e/manager-graph-save-rate-limit.spec.ts\",\"the same Save dialog fits a narrow viewport during progress and safe Cancel\"]": [
+    "This checks the narrow touch viewport."
+  ],
+  "[\"webkit-laptop\",\"e2e/manager-notepad.spec.ts\",\"manager phone notepad\",\"manager phone notepad is a real modal and uses explicit save\"]": [
+    "Mobile native dialog and viewport"
+  ],
+  "[\"webkit-laptop\",\"e2e/manager-notepad.spec.ts\",\"manager phone notepad\",\"mobile clipboard success and fallback\"]": [
+    "Mobile native dialog and viewport"
+  ],
+  "[\"webkit-laptop\",\"e2e/manager-notepad.spec.ts\",\"manager phone notepad\",\"phone keyboard focus uses the available viewport\"]": [
+    "Mobile native dialog and viewport"
+  ],
+  "[\"webkit-laptop\",\"e2e/manager-notepad.spec.ts\",\"manager phone notepad\",\"phone unsaved changes and failed writes are recoverable\"]": [
+    "Mobile native dialog and viewport"
+  ]
+}

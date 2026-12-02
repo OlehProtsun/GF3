@@ -1,0 +1,43 @@
+name: Nightly CI
+
+on:
+  schedule:
+    - cron: '30 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generation-stress:
+    name: Synthetic generation stress
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-dotnet10-${{ hashFiles('**/*.csproj', '**/Directory.*.props', '**/NuGet.config', '**/packages.lock.json') }}
+      - run: dotnet test GF3.Tests/GF3.Tests.csproj --configuration Release --filter Category=GenerationStress --logger trx
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: generation-stress-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/*.trx
+          if-no-files-found: error
+
+  browser:
+    name: Visual and stress repeats
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [chromium, mobile-chrome, webkit-laptop, webkit-iphone-x]
+    uses: ./.github/workflows/browser-diagnostics.yml
+    with:
+      profile: ${{ matrix.profile }}
+      grep: responsive boundary and screenshots|balanced dashboard and header geometry|mobile polish stability|seven-graph slot normalization|ten graphs save 5000|labels fit their controls
+      repeat: 2
+      visuals: true

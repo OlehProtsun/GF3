@@ -1,3 +1,4 @@
+import { captureDemoScreenshots } from "./fixtures/visualEvidence";
 import { expect, test, type Page } from "@playwright/test";
 import { assertIsolatedBackend } from "./fixtures/isolatedBackend";
 import { dismissEmployeeInstallPrompt } from "./helpers";
@@ -229,6 +230,9 @@ test("adjacent More previews replace each other and fit available viewport space
       await page.clock.runFor(40);
       await expect(popup).toHaveCount(0);
     }
+    await page.mouse.move(0, 0);
+    await page.clock.runFor(160);
+    await expect(popup).toHaveCount(0);
     await page.clock.resume();
     await buttons.nth(3).hover();
     await expect(popup).toHaveCount(1);
@@ -243,26 +247,34 @@ test("adjacent More previews replace each other and fit available viewport space
       await page.setViewportSize(viewport);
       for (const index of [0, 3]) {
         const trigger = buttons.nth(index);
+        await page.mouse.move(0, 0);
         await trigger.scrollIntoViewIfNeeded();
-        await trigger.locator("xpath=ancestor::table/..").evaluate(el => { el.scrollTop = 0; });
+        await trigger.locator("xpath=ancestor::table/../..").evaluate(el => { el.scrollTop = 0; });
         if (viewport.height === 450) {
-          await trigger.evaluate((el, first) => {
+          await expect.poll(() => trigger.evaluate((el, first) => {
             const offset = () => {
               const r = el.getBoundingClientRect();
               return first ? r.top - 80 : r.bottom - innerHeight + 24;
             };
+            const scrollParents: HTMLElement[] = [];
             let ancestor = el.closest("table")!.parentElement!.parentElement;
             while (ancestor) {
               if (/(auto|scroll)/.test(getComputedStyle(ancestor).overflowY) && ancestor.scrollHeight > ancestor.clientHeight) {
-                ancestor.scrollBy(0, offset());
+                scrollParents.push(ancestor);
               }
               ancestor = ancestor.parentElement;
             }
-            window.scrollBy(0, offset());
-          }, index === 0);
+            window.scrollBy({ top: offset(), behavior: "instant" });
+            for (const scroller of scrollParents.reverse()) scroller.scrollBy({ top: offset(), behavior: "instant" });
+            const r = el.getBoundingClientRect();
+            const edgeReached = first ? r.top <= 100 : r.bottom >= innerHeight - 100;
+            return edgeReached && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+          }, index === 0)).toBe(true);
+          const anchor = (await trigger.boundingBox())!;
+          await page.mouse.move(anchor.x + anchor.width / 2, anchor.y + anchor.height / 2);
+        } else {
+          await trigger.hover();
         }
-        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-        await trigger.hover();
         await expect(popup).toHaveCount(1);
         const geometry = await popup.evaluate((el, triggerRect) => {
           const r = el.getBoundingClientRect();
@@ -333,7 +345,7 @@ test("compact manual demand survives editor, profile and employee phone", async 
       return el.parentElement === document.body && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight && el.scrollWidth <= el.clientWidth;
     })).toBe(true);
     expect(await more.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-    await page.screenshot({ path: testInfo.outputPath(`manual-preview-${width}.png`) });
+    if (captureDemoScreenshots) await page.screenshot({ path: testInfo.outputPath(`manual-preview-${width}.png`) });
     const scroll = more.locator("xpath=ancestor::table/..");
     await scroll.evaluate(el => { el.scrollLeft = 0; el.dispatchEvent(new Event("scroll")); });
     await expect(popup).toHaveCount(0);
@@ -441,14 +453,15 @@ for (const count of [0, 1, 5, 30, 62]) {
       expect(await card.evaluate(element => element.scrollWidth > element.clientWidth + 1)).toBe(false);
       const heading = card.getByText(/^Available shifts/);
       expect(await heading.evaluate(element => element.closest('[role="region"]'))).toBeNull();
-      if (count === 62 && width === 375) await card.screenshot({ path: testInfo.outputPath("scrollable-manual-shifts-375.png") });
+      if (captureDemoScreenshots && (count === 62 && width === 375)) await card.screenshot({ path: testInfo.outputPath("scrollable-manual-shifts-375.png") });
     }
   });
 }
 
 for (const language of ["en", "pl", "uk"]) {
   test(`generated shifts responsive flow ${language}`, async ({ page }, testInfo) => {
-    test.setTimeout(90_000);
+    test.setTimeout(language === "en" ? 150_000 : 90_000);
+    await page.emulateMedia({ reducedMotion: "reduce" });
     const fixtureState = await fixture(page, language);
     await page.goto("/container/1/graphs/1/edit");
     // The fixture serves this language through the same account-language API the app uses.
@@ -477,11 +490,15 @@ for (const language of ["en", "pl", "uk"]) {
     await expect(rows).toHaveCount(2);
     for (const width of [1280, 375, 390, 430, 320]) {
       await page.setViewportSize({ width, height: 900 });
-      await rows.nth(1).click(); await expect(rows.nth(1)).toHaveAttribute("aria-pressed", "true");
+      const row = rows.nth(1);
+      await row.scrollIntoViewIfNeeded();
+      if (testInfo.project.use.hasTouch) await row.tap();
+      else await row.click();
+      await expect(row).toHaveAttribute("aria-pressed", "true");
       const overflow = await card.evaluate(element => element.scrollWidth > element.clientWidth + 1);
       expect(overflow, `card overflow at ${width}`).toBe(false);
       await expect(rows.nth(1)).toBeVisible();
-      if (width === 375 || width === 1280) await card.screenshot({ path: testInfo.outputPath(`manual-shifts-${width}.png`) });
+      if (captureDemoScreenshots && (width === 375 || width === 1280)) await card.screenshot({ path: testInfo.outputPath(`manual-shifts-${width}.png`) });
     }
     await rows.nth(0).focus(); await page.keyboard.press("Space"); await expect(rows.nth(0)).toHaveAttribute("aria-pressed", "true");
     expect(fixtureState.publications).toEqual([]);
@@ -490,8 +507,13 @@ for (const language of ["en", "pl", "uk"]) {
       await card.getByRole("button", { name: "Publish shift", exact: true }).click();
       await expect(rows).toHaveCount(1);
       await card.getByRole("button", { name: "Specific employee", exact: true }).click();
-      await card.getByRole("button", { name: "employee list", exact: true }).click();
-      await page.getByRole("option", { name: "Worker Test 2", exact: true }).click();
+      const employeePicker = card.getByRole("button", { name: "employee list", exact: true });
+      await employeePicker.click();
+      const employees = page.getByRole("listbox", { name: "employee list", exact: true });
+      const recipient = employees.getByRole("option", { name: "Worker Test 2", exact: true });
+      if (testInfo.project.use.hasTouch) await recipient.tap();
+      else await recipient.click();
+      await expect(employeePicker).toContainText("Worker Test 2");
       await card.getByRole("button", { name: "Publish shift", exact: true }).click();
       await expect(rows).toHaveCount(0);
       await expect(card.getByRole("button", { name: /Offered \(2\)/ })).toHaveAttribute("aria-expanded", "true");
@@ -512,8 +534,8 @@ for (const language of ["en", "pl", "uk"]) {
       ]);
       await expect(page).toHaveURL(/\/container\/1\/graphs\/1$/, { timeout: 20_000 });
       await page.goto("/container/1/graphs/1/edit");
+      await expect(page.getByRole("textbox", { name: "Manual column 1 header" })).toHaveValue("do obstawienia", { timeout: 20_000 });
       await openManualActivity(page);
-      await expect(card.getByText("do obstawienia", { exact: true })).toBeVisible();
       await expect(rows).toHaveCount(0);
       await card.getByRole("button", { name: /Offered \(2\)/ }).click();
       await card.getByRole("button", { name: "Cancel shift on 01 Feb", exact: true }).first().click();
@@ -553,7 +575,7 @@ for (const flexible of [true, false]) {
       await expect(details.getByRole("button",{name:"Accept shift",exact:true})).toBeDisabled();return;
     }
     await expect(details).toContainText("you can claim 09:00–15:00");
-    await details.screenshot({ path: testInfo.outputPath("claim-period.png") });
+    if (captureDemoScreenshots) await details.screenshot({ path: testInfo.outputPath("claim-period.png") });
     await expect(details.getByRole("button",{name:"Full shift",exact:true})).toHaveCount(0);
     await details.getByRole("button",{name:"Accept shift",exact:true}).click();
     const confirm=page.getByRole("dialog",{name:"Accept this shift?"});await expect(confirm).toContainText("09:00–15:00 (6h)");

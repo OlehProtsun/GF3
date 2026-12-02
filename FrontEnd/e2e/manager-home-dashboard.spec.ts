@@ -13,7 +13,7 @@ const events: ManagerHomeActivityItem[] = [
  { ...base, id: "swap:7", kind: "swap_accepted", counterpartyName: "Receiving Worker", status: "accepted" },
  { ...base, id: "urlop:8", kind: "urlop_manager_created", targetType: "urlop", shopId: 2, year: 2026, month: 12, vacationDays: ["2026-12-10"], status: "approved" },
 ];
-async function fixture(page: Page, items = events, language = "en", failNext = false, manyShops = false) {
+async function fixture(page: Page, items = events, language = "en", failNext = false, manyShops = false, unavailableReview = false) {
  const errors: string[] = [], writes: string[] = [];
  const offsets: number[] = [];
  page.on("pageerror", error => errors.push(error.message));
@@ -31,6 +31,25 @@ async function fixture(page: Page, items = events, language = "en", failNext = f
   if (path.includes("negotiate")) return json({}, 503);
   if (path === "/api/auth/session") return json({ role: "manager", workspaceMode: "pc", managerId: 1, userName: "fixture", displayName: "Manager", isSystemManager: false });
   if (path === "/api/account-language") return json({ language });
+  const correctionDetail = /^\/api\/containers\/9\/graphs\/21\/shift-corrections\/2(?:\/(approve|reject))?$/.exec(path);
+  const contractDetail = /^\/api\/containers\/8\/graphs\/20\/shift-swap-approvals\/3(?:\/(approve|reject))?$/.exec(path);
+  if (correctionDetail || contractDetail) {
+   if (unavailableReview) return json({ title: "Request unavailable" }, 404);
+   const item = items.find(row => row.requestId === (correctionDetail ? 2 : 3))!;
+   const action = (correctionDetail ?? contractDetail)?.[1];
+   if (action) {
+    if (correctionDetail && action === "approve") expect(request.postDataJSON()).toEqual({});
+    item.status = action === "approve" ? "approved" : "rejected";
+    item.requiresApproval = false;
+   }
+   const common = { id: item.requestId, employeeId: 99, employeeName: "Navigation Worker", scheduleId: item.graphId,
+    scheduleName: "Assigned graph", shopName: "Target shop", year: 2026, month: 11, dayOfMonth: 4,
+    status: item.status, createdAtUtc: item.occurredAtUtc };
+   return json(correctionDetail ? { ...common, containerId: 9, scheduleSlotId: 1, isDayOffRequest: false,
+    originalFromTime: "08:00", originalToTime: "16:00", requestedFromTime: "08:30", requestedToTime: "16:00",
+    comment: "Please adjust the start time." } : { ...common, kind: "claim", fromEmployeeName: "Original Worker",
+    toEmployeeName: "Navigation Worker", fromTime: "08:00", toTime: "16:00", isStale: false });
+  }
   if (path === "/api/manager-home/activity") {
    const categories = {
     swaps: items.filter(item => item.kind.startsWith("swap_")),
@@ -132,6 +151,67 @@ test("approval filtering keeps graph ownership and keyboard activation", async (
  expect(f.errors).toEqual([]);
 });
 
+test("pending Home rows open focused review and the explicit action refreshes the feed", async ({ page, isMobile }) => {
+ test.skip(isMobile, "Manager PC review");
+ test.setTimeout(75_000);
+ await page.emulateMedia({ reducedMotion: "reduce" });
+ const f = await fixture(page, [{ ...events[1], requestId: 2 }, { ...events[2], requestId: 3 }]);
+ await page.goto("/");
+ const tab = page.getByRole("tab", { name: /Requires Approval/ });
+ await tab.click();
+ await expect(tab).toContainText("2");
+ const panel = page.getByRole("tabpanel");
+ const source = panel.getByRole("button", { name: /requested a schedule correction/ });
+ await source.focus();
+ await page.keyboard.press("Enter");
+ const menu = page.getByRole("menu", { name: "Request actions" });
+ await expect(menu.getByRole("menuitem").nth(0)).toHaveAccessibleName("Fast approve");
+ await expect(menu.getByRole("menuitem").nth(1)).toHaveAccessibleName("Go to schedule");
+ await menu.getByRole("menuitem", { name: "Fast approve" }).click();
+ const review = page.getByRole("dialog", { name: "Review request" });
+ await expect(review.getByText("Please adjust the start time.")).toBeVisible();
+ expect(f.writes.filter(path => path.includes("shift-corrections"))).toEqual([]);
+ await review.getByRole("button", { name: "Reject", exact: true }).click();
+ await expect(review.getByText("Rejected", { exact: true })).toBeVisible();
+ await expect(tab).toContainText("1");
+ await expect(source).toHaveCount(0);
+ await review.getByRole("button", { name: "Close", exact: true }).click();
+ await expect(panel).toBeFocused();
+ await panel.getByRole("button", { name: /Shift approval requested/ }).click();
+ await page.getByRole("menuitem", { name: "Fast approve" }).click();
+ await review.getByRole("button", { name: "Approve", exact: true }).click();
+ const transfer = page.getByRole("dialog", { name: "Approve shift transfer?" });
+ await expect(transfer).toBeVisible();
+ await expect.poll(() => transfer.evaluate(node => Number(getComputedStyle(node).zIndex))).toBeGreaterThan(1500);
+ expect(f.writes.filter(path => path.includes("shift-swap-approvals"))).toEqual([]);
+ await page.keyboard.press("Escape");
+ await expect(transfer).toHaveCount(0);
+ await expect(review).toBeVisible();
+ await review.getByRole("button", { name: "Approve", exact: true }).click();
+ await transfer.getByRole("button", { name: "Approve", exact: true }).click();
+ await expect(review.getByText("Approved", { exact: true })).toBeVisible();
+ await expect(panel.getByText("No outstanding approvals.")).toBeVisible();
+ await expect(page).toHaveURL(/\/$/);
+ expect(f.errors).toEqual([]);
+});
+
+test("a deleted request is unavailable and the schedule action still routes by the owning IDs", async ({ page, isMobile }) => {
+ test.skip(isMobile, "Manager PC review");
+ const f = await fixture(page, [{ ...events[1], requestId: 2 }], "en", false, false, true);
+ await page.goto("/");
+ const row = page.getByRole("tabpanel").getByRole("button", { name: /requested a schedule correction/ });
+ await row.click();
+ await page.getByRole("menuitem", { name: "Fast approve" }).click();
+ const review = page.getByRole("dialog", { name: "Review request" });
+ await expect(review.getByText("This request is no longer available.")).toBeVisible();
+ await expect(review.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
+ await review.getByRole("button", { name: "Close" }).click();
+ await row.click();
+ await page.getByRole("menuitem", { name: "Go to schedule" }).click();
+ await expect(page).toHaveURL(/\/container\/9\/graphs\/21\/edit$/);
+ expect(f.writes.filter(path => path.includes("shift-corrections"))).toEqual([]);
+});
+
 test("long shop filters scroll below the date controls and preserve selection across dates", async ({ page }) => {
  await page.setViewportSize({ width: 1366, height: 768 });
  await fixture(page, events, "en", false, true);
@@ -180,18 +260,24 @@ test("custom month selection, paging and unavailable destinations remain safe", 
 
 const viewports = [[1694, 864], [1920, 1080], [1366, 768], [1024, 768], [768, 1024], [390, 844]] as const;
 for (const [width, height] of viewports) test(`balanced dashboard and header geometry at ${width}×${height}`, async ({ page }) => {
+ await page.emulateMedia({ reducedMotion: "reduce" });
  await page.setViewportSize({ width, height }); const f = await fixture(page); await page.goto("/");
  const heading = page.getByRole("heading", { name: "Home", exact: true }); await expect(heading).toBeVisible();
  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
  await expect(page.getByText("Overview of today's schedules and recent application activity.")).toBeVisible();
+ const table = page.getByRole("region", { name: "Scheduled employees", exact: true });
+ await expect(table.locator("tbody tr")).toHaveCount(40);
+ await page.evaluate(() => document.fonts.ready.then(() => undefined));
  const cards = page.locator("main section"); await expect(cards).toHaveCount(2);
- if (width > 1100) {
-  await expect.poll(async () => {
-   const [left, right] = await Promise.all([cards.nth(0).boundingBox(), cards.nth(1).boundingBox()]);
-   return Math.abs(left!.y - right!.y);
-  }).toBeLessThanOrEqual(1);
- }
- const left = (await cards.nth(0).boundingBox())!, right = (await cards.nth(1).boundingBox())!;
+ const pageHeader = page.locator("header").filter({ has: heading });
+ await expect.poll(() => pageHeader.evaluate(element => {
+  const spacer = element.parentElement?.parentElement?.previousElementSibling;
+  return Boolean(spacer && spacer.getBoundingClientRect().height >= element.getBoundingClientRect().height);
+ })).toBe(true);
+ const [header, left, right] = await pageHeader.or(cards).evaluateAll(elements => elements.map(element => {
+  const { x, y, width, height } = element.getBoundingClientRect();
+  return { x, y, width, height };
+ }));
  const minimumMargin = width <= 550 ? 12 : 24;
  expect(left.x).toBeGreaterThanOrEqual(minimumMargin); expect(width - right.x - right.width).toBeGreaterThanOrEqual(minimumMargin);
  expect(Math.abs(left.height - right.height)).toBeLessThanOrEqual(1); expect(left.height).toBeGreaterThanOrEqual(559);
@@ -201,15 +287,12 @@ for (const [width, height] of viewports) test(`balanced dashboard and header geo
   if (height >= 864) expect(left.height).toBeGreaterThan(680);
   expect(right.x - left.x - left.width).toBeCloseTo(22, 0);
   expect(right.x + right.width - left.x).toBeLessThanOrEqual(1501);
-  const header = (await page.locator("header").filter({ has: heading }).boundingBox())!;
   expect(header.y + header.height).toBeLessThanOrEqual(left.y);
   expect(height - left.y - left.height).toBeGreaterThanOrEqual(24);
   expect(header.width).toBeLessThanOrEqual(1100);
   expect(Math.abs(header.x + header.width / 2 - (left.x + right.x + right.width) / 2)).toBeLessThanOrEqual(2);
  }
  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
- const table = page.getByRole("region", { name: "Scheduled employees", exact: true });
- await expect(table.locator("tbody tr")).toHaveCount(40);
  expect(await table.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
  await table.evaluate(element => { element.scrollTop = 150; });
  expect(await table.evaluate(element => element.scrollTop)).toBeGreaterThan(0);

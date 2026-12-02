@@ -1,9 +1,76 @@
+import { captureDemoScreenshots } from "./fixtures/visualEvidence";
+import { expectRouteReady } from "./fixtures/routeReadiness";
 import { writeFile } from "node:fs/promises";
-import { expect, test, type Page, type Locator, type TestInfo } from "@playwright/test";
+import { expect, test, type Page, type Locator, type Route, type TestInfo } from "@playwright/test";
 import pl from "../src/shared/i18n/pl.json" with { type: "json" };
+import { test as isolatedTest } from "./fixtures/isolatedBackend";
+import { createEmployeeAccount, loginAsManager } from "./helpers";
 
 const pcChoice = `PC ${pl["Full access"]}`;
 const phoneChoice = `${pl.Phone} ${pl["Read only"]}`;
+
+isolatedTest("system manager sees employee and phone presence until the last manager tab closes", async ({ page, browser, isolatedBackend }) => {
+  isolatedTest.setTimeout(100_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const employee = await createEmployeeAccount(page.request, "presence");
+  const headers = { Authorization: "Bearer " + employee.managerAccessToken };
+  const profileResponse = await page.request.get("/api/employees/" + employee.id, { headers });
+  expect(profileResponse.ok()).toBe(true);
+  const profile = await profileResponse.json();
+  const employeeName = profile.firstName + " " + profile.lastName;
+  const managerUser = { userName: "presence-manager", displayName: "Phone Presence Manager", password: "824681" };
+  const create = await page.request.post("/api/manager-profile/managers", { headers, data: managerUser });
+  expect(create.ok(), await create.text()).toBe(true);
+  const tokenFor = async (username: string, password: string, mode?: "phone" | "pc") => {
+    const login = await page.request.post("/api/auth/login", { data: { username, password } });
+    expect(login.ok()).toBe(true);
+    const initial = await login.json();
+    if (!mode) return initial.accessToken as string;
+    const exchange = await page.request.post("/api/auth/manager-mode", {
+      headers: { Authorization: "Bearer " + initial.accessToken }, data: { mode },
+    });
+    expect(exchange.ok()).toBe(true);
+    return (await exchange.json()).accessToken as string;
+  };
+  const open = async (token: string, viewport = { width: 1440, height: 900 }) => {
+    const context = await browser.newContext({ baseURL: isolatedBackend.url, viewport });
+    await context.addInitScript(value => {
+      localStorage.setItem("gf3.auth.access-token", value);
+      sessionStorage.setItem("gf3.pwa.install.dismissed", "1");
+    }, token);
+    const tab = await context.newPage();
+    await tab.goto("/");
+    return context;
+  };
+
+  await loginAsManager(page);
+  await page.goto("/information");
+  const online = page.getByRole("region", { name: "Online users" });
+  await expect(online.getByRole("row", { name: "Manager Manager Online", exact: true })).toBeVisible();
+  const phoneToken = await tokenFor(managerUser.userName, managerUser.password, "phone");
+  const phone = await open(phoneToken, { width: 390, height: 844 });
+  const worker = await open(await tokenFor(employee.username, employee.password));
+  const remote = online.getByRole("row").filter({ hasText: managerUser.displayName });
+  try {
+    await expect(remote).toContainText("Online", { timeout: 15_000 });
+    await expect(online.getByRole("row").filter({ hasText: employeeName })).toContainText("Online", { timeout: 15_000 });
+    const write = await page.request.post("/api/containers", { headers: { Authorization: "Bearer " + phoneToken }, data: { name: "Forbidden phone write" } });
+    expect(write.status()).toBe(403);
+    const pc = await open(await tokenFor(managerUser.userName, managerUser.password, "pc"));
+    try {
+      await expect(pc.pages()[0].getByRole("heading", { name: /^(Home|Strona główna)$/ })).toBeVisible();
+      await pc.close();
+      await expect(remote).toContainText("Online");
+      await phone.close();
+      await expect(remote).toHaveCount(0, { timeout: 15_000 });
+    } finally {
+      if (pc.pages().length) await pc.close();
+    }
+  } finally {
+    if (phone.pages().length) await phone.close();
+    await worker.close();
+  }
+});
 
 test.use({ timezoneId: "Europe/Warsaw", launchOptions: process.platform === "win32" ? { ignoreDefaultArgs: ["--disable-accelerated-compositing"] } : {} });
 
@@ -21,9 +88,8 @@ async function fixture(page: Page, initialMode: "choose" | "pc" | "phone" | "gue
   const graph = { id: 3, containerId: 1, shopId: 4, name: "Private schedule", note: options.manualColumn ? `[[GF3_GRAPH_META:${JSON.stringify({ manualColumns: [{ id: 1, label: "Manual coverage", cells: { "1": "Reserve coverage" } }] })}]]` : "", year: 2026, month: 10, publicationStatus: "private", peoplePerShift: 1, shift1Time: "08:00 - 16:00", shift2Time: "16:00 - 20:00", maxHoursPerEmpMonth: 160, maxConsecutiveDays: 5, maxConsecutiveFull: 3, maxFullPerMonth: 10 };
   const graphs = [graph, { ...graph, id: 6, name: "Public schedule", publicationStatus: "public" }];
   const group = { id: 5, name: "Private dispo", year: 2026, month: 10, publicationStatus: "private" };
-  await page.route("**/api/**", async route => {
-    const request = route.request(); const path = new URL(request.url()).pathname; const method = request.method();
-    if (!path.startsWith("/api/")) return route.continue();
+  const fulfillApiRoute = async (route: Route, path: string) => {
+    const request = route.request(); const method = request.method();
     const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     if (path === "/api/auth/login") { mode = role === "manager" ? "choose" : "pc"; return json({ accessToken: `fixture-${mode}`, expiresAtUtc: "2099-01-01T00:00:00Z", session: session() }); }
     if (path === "/api/auth/manager-mode") {
@@ -36,6 +102,7 @@ async function fixture(page: Page, initialMode: "choose" | "pc" | "phone" | "gue
     if (path === "/api/regulations/9/accept") { pending = false; return json({ id: 1 }); }
     if (path === "/api/regulations/pending") return json(pending ? [{ id: 9, title: "Required rules", version: "1", message: "Read these rules", pdfFileName: "rules.pdf" }] : []);
     if (path === "/api/regulations/9/pdf") return route.fulfill({ contentType: "application/pdf", body: "%PDF-1.7 test" });
+    if (path === "/api/realtime/presence/negotiate" && method === "POST" && (mode === "pc" || mode === "phone")) return json({ status: 503 }, 503);
     if (mode === "phone" && !["GET", "HEAD", "OPTIONS"].includes(method)) { unsafe.push(path); return json({ code: "manager_phone_read_only" }, 403); }
     if (mode === "choose" && !path.startsWith("/api/regulations/")) return json({ code: "manager_workspace_mode_required" }, 403);
     let data: unknown = [];
@@ -62,8 +129,26 @@ async function fixture(page: Page, initialMode: "choose" | "pc" | "phone" | "gue
     else if (path === "/api/employee-profile/me") data = { employeeId: 12, username: "worker", displayName: "Worker", recoveryEmail: "worker@example.com" };
     else if (path.includes("negotiate")) return route.fulfill({ status: 503 });
     return json(data);
+  };
+  let pendingApiRoutes = 0;
+  let lastApiActivity = 0;
+  await page.route("**/api/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (!path.startsWith("/api/")) return route.continue();
+    pendingApiRoutes++;
+    lastApiActivity = Date.now();
+    try {
+      await fulfillApiRoute(route, path);
+    } finally {
+      pendingApiRoutes--;
+      lastApiActivity = Date.now();
+    }
   });
-  return { unsafe, errors, failExchange: (value: boolean) => { failExchange = value; }, requireLegal: () => { pending = true; } };
+  const waitForApi = () => expect.poll(() => ({
+    pending: pendingApiRoutes,
+    quiet: Date.now() - lastApiActivity >= 300,
+  }), { timeout: 15_000 }).toEqual({ pending: 0, quiet: true });
+  return { unsafe, errors, waitForApi, failExchange: (value: boolean) => { failExchange = value; }, requireLegal: () => { pending = true; } };
 }
 
 async function collapseSidebarIfOpen(page: Page) {
@@ -164,7 +249,7 @@ test("PC Schedule Profile uses the full matrix width and opens compact schedule 
   await expect(cell).toHaveText("Public schedule");
   await expect(cell.locator("xpath=ancestor::td[1]")).toContainText("08:00 - 16:00");
   await expect(matrix.getByText("Reserve coverage", { exact: true })).toBeVisible();
-  const scroll = matrix.locator("table").locator("..");
+  const scroll = matrix.locator("table").locator("../..");
   const scrollLeft = await scroll.evaluate(element => {
     element.scrollLeft = element.scrollWidth;
     return element.scrollLeft;
@@ -399,8 +484,19 @@ test("login chooser selects original PC shell and edit controls", async ({ page 
     await expect(choice).toHaveCSS("border-top-color", "rgb(226, 232, 240)");
   }
   await expect(page.getByRole("button", { name: pcChoice, exact: true }).locator("svg")).toHaveCSS("transform", "matrix(1, 0, 0, -1, 0, 0)");
+  const holidaySettings = page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/public-holiday-settings" && response.ok());
   await page.getByRole("button", { name: pcChoice, exact: true }).click();
-  await page.waitForLoadState("networkidle"); await page.goto("/employee"); await expect(page.getByRole("button", { name: "Add New" })).toBeVisible(); await expect(page.locator("aside").first()).toBeVisible(); expect(f.errors).toEqual([]);
+  await (await holidaySettings).finished();
+  await f.waitForApi();
+  const employee = page.locator("#manager-sidebar-navigation").getByRole("link", { name: "Employee", exact: true });
+  if (!await employee.isVisible()) await page.getByRole("button", { name: "Open sidebar", exact: true }).click();
+  await employee.click();
+  await expect(page).toHaveURL(/\/employee$/);
+  await expect(page.getByRole("button", { name: "Add New" })).toBeVisible();
+  await expect(page.locator("aside").first()).toBeVisible();
+  await f.waitForApi();
+  expect(f.errors).toEqual([]);
 });
 test("Phone switches both ways, refresh persists and back never exposes an editor", async ({ page }) => {
   const f = await fixture(page); await login(page);
@@ -410,34 +506,45 @@ test("Phone switches both ways, refresh persists and back never exposes an edito
   await expect(page.locator("[data-manager-phone]")).toBeVisible();
   await (await holidaySettings).finished();
   await page.waitForLoadState("networkidle");
+  await f.waitForApi();
   await page.reload();
   await expect(page.locator("[data-manager-phone]")).toBeVisible();
   await page.waitForLoadState("networkidle"); await page.getByRole("link", { name: "More", exact: true }).click(); await page.waitForLoadState("networkidle"); await page.getByRole("button", { name: /Switch to Desktop/ }).click(); await expect(page.locator("[data-manager-phone]")).toHaveCount(0); await page.waitForLoadState("networkidle");
   await page.evaluate(() => { history.pushState({}, "", "/employee/2/edit"); dispatchEvent(new PopStateEvent("popstate")); });
   await expect(page.getByRole("heading", { name: "Edit Employee", exact: true })).toBeVisible();
+  await f.waitForApi();
   const profile = page.getByRole("link", { name: "Open manager profile", exact: true });
   if (!await profile.isVisible()) await page.getByRole("button", { name: "Open sidebar", exact: true }).click();
   await profile.click();
   await expect(page).toHaveURL(/\/manager-profile$/);
   await collapseSidebarIfOpen(page);
+  await f.waitForApi();
   await page.getByRole("button", { name: /Switch to Phone/ }).click();
-  await expect(page.locator("[data-manager-phone]")).toBeVisible(); await page.waitForLoadState("networkidle"); await page.goBack(); await expect(page.locator("[data-manager-phone]")).toBeVisible(); await page.waitForLoadState("networkidle"); expect(new URL(page.url()).pathname).not.toContain("/edit"); await noManagement(page); expect(f.errors).toEqual([]);
+  await expect(page.locator("[data-manager-phone]")).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  await f.waitForApi();
+  await page.goBack();
+  await expect(page.locator("[data-manager-phone]")).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  expect(new URL(page.url()).pathname).not.toContain("/edit");
+  await noManagement(page);
+  expect(f.errors).toEqual([]);
 });
 for (const width of [320, 375, 390, 430, 768, 1440]) {
   test(`Phone all manager data, matrix scrolling and shell at ${width}px`, async ({ page }, testInfo) => {
     test.setTimeout(60_000);
     await page.setViewportSize({ width, height: 850 }); const f = await fixture(page, "phone");
-    await page.waitForLoadState("networkidle"); await page.goto("/"); await expect(page.getByRole("navigation", { name: "Manager navigation" })).toBeVisible(); await expect(page.getByRole("heading", { name: "Coming Soon" })).toBeVisible();
+    await page.waitForLoadState("networkidle"); await page.goto("/"); await expect(page.getByRole("navigation", { name: "Manager navigation" })).toBeVisible(); await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: /Back/ })).toHaveCount(0); await noOverflow(page); await navigation(page);
     await page.waitForLoadState("networkidle"); await page.goto("/container"); await expect(page.getByText("All manager container", { exact: true })).toBeVisible(); await noOverflow(page); await noManagement(page);
     await page.getByText("All manager container", { exact: true }).click(); await expect(page.getByText("Private schedule", { exact: true })).toBeVisible(); await expect(page.getByText("Public schedule", { exact: true })).toBeVisible(); await noOverflow(page);
     await page.getByText("Private schedule", { exact: true }).click(); await expect(page.getByText("Schedule Summary", { exact: true })).toBeVisible(); await noOverflow(page); await noManagement(page);
     await expect(page.locator('nav[aria-label="Manager navigation"] [aria-current="page"]')).toHaveAttribute("href", "/container");
-    if (width === 390 || width === 1440) await page.screenshot({ path: testInfo.outputPath("phone-graph.png"), fullPage: true });
+    if (captureDemoScreenshots && (width === 390 || width === 1440)) await page.screenshot({ path: testInfo.outputPath("phone-graph.png"), fullPage: true });
     const geometry = await scrollMatrix(page);
     for (let index = 1; index <= 6; index++) await expect(page.locator("[data-phone-matrix-scroll] thead th").nth(index)).toContainText(`Worker ${index}`);
     await recordGeometry(testInfo, "graph-scroll-geometry", geometry);
-    if (width === 390 || width === 1440) await page.screenshot({ path: testInfo.outputPath("phone-graph-last-column.png"), fullPage: true });
+    if (captureDemoScreenshots && (width === 390 || width === 1440)) await page.screenshot({ path: testInfo.outputPath("phone-graph-last-column.png"), fullPage: true });
     const scroll = page.locator("[data-phone-matrix-scroll]");
     await scroll.evaluate(element => { element.scrollLeft = 0; });
     await expect.poll(() => scroll.evaluate(element => element.scrollLeft)).toBe(0);
@@ -471,9 +578,9 @@ for (const width of [320, 375, 390, 430, 768, 1440]) {
     expect((await matrix.locator("thead").boundingBox())!.y).toBeLessThan(700);
     await expect(page.getByText("Private dispo", { exact: true })).toBeVisible(); await noOverflow(page); await noManagement(page);
     await recordGeometry(testInfo, "availability-scroll-geometry", await scrollMatrix(page));
-    await page.waitForLoadState("networkidle"); await page.goto("/availability"); await expect(page.getByRole("link", { name: /Back/ })).toHaveCount(0); await noOverflow(page);
+    await page.waitForLoadState("networkidle"); await page.goto("/availability"); await expect(page.getByRole("link", { name: "Back", exact: true })).toHaveAttribute("href", "/"); await noOverflow(page);
     await page.waitForLoadState("networkidle"); await page.goto("/employee"); await expect(page.getByText("Worker 1", { exact: true })).toBeVisible(); await expect(page.getByText("Worker 6", { exact: true })).toBeVisible(); await noOverflow(page);
-    await page.getByText("Worker 1", { exact: true }).click(); await expect(page.getByText("Employee Profile", { exact: true })).toBeVisible(); await noOverflow(page); await noManagement(page);
+    await page.getByText("Worker 1", { exact: true }).click(); await expect(page.getByRole("heading", { name: "Employee Profile", exact: true })).toBeVisible(); await noOverflow(page); await noManagement(page);
     await page.waitForLoadState("networkidle"); await page.goto("/shop/4"); await expect(page.getByText("Central", { exact: true })).toBeVisible(); await noOverflow(page); await noManagement(page);
     await expect(page.locator('nav[aria-label="Manager navigation"] [aria-current="page"]')).toHaveAttribute("href", "/more");
     await page.waitForLoadState("networkidle"); await page.goto("/shop"); await expect(page.getByText("Central", { exact: true })).toBeVisible(); await noOverflow(page);
@@ -507,7 +614,7 @@ test("employee login never shows workspace choice", async ({ page }) => {
 test("chooser keyboard focus and reduced motion; phone nav touch targets", async ({ page }, testInfo) => {
   await page.emulateMedia({ reducedMotion: "reduce" }); await fixture(page, "choose"); await page.waitForLoadState("networkidle"); await page.goto("/");
   const phone = page.getByRole("button", { name: /^(Phone Read only|Telefon Tylko podgląd)$/ }); await expect(phone).toBeVisible(); await phone.focus(); await expect(phone).toBeFocused();
-  await page.screenshot({ path: testInfo.outputPath("chooser.png") }); await page.keyboard.press("Enter"); await expect(page.locator("[data-manager-phone]")).toBeVisible();
+  if (captureDemoScreenshots) await page.screenshot({ path: testInfo.outputPath("chooser.png") }); await page.keyboard.press("Enter"); await expect(page.locator("[data-manager-phone]")).toBeVisible();
   const nav = page.getByRole("navigation", { name: "Manager navigation" });
   await page.getByRole("button", { name: "Collapse navigation", exact: true }).focus();
   await page.keyboard.press("Space"); await expect(nav).toHaveAttribute("inert", "");
@@ -556,7 +663,11 @@ for (const width of [320, 375, 390, 430]) {
  for (const workerCount of [0, 1, 6]) {
   test(`Availability ${workerCount} workers visible at ${width}px with visible information`, async ({ page }, testInfo) => {
    await page.setViewportSize({ width, height: 850 }); const f = await fixture(page, "phone", "manager", { workerCount, longNames: true });
-   await page.goto("/availability/5"); await expect(page.getByText("Availability Schedule", { exact: true })).toBeVisible();
+   const availabilityLoaded = page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/availability-groups/5" && response.ok());
+   await page.goto("/availability/5");
+   await (await availabilityLoaded).finished();
+   await expectRouteReady(page.getByText("Availability Schedule", { exact: true }), "/availability/5");
    await expect(page.locator("[data-phone-availability-information]")).toBeVisible();
    if (workerCount === 0) {
     await expect(page.getByText("No employees are assigned to this availability group yet.")).toBeVisible();
@@ -569,7 +680,7 @@ for (const width of [320, 375, 390, 430]) {
     await scroll.locator("tbody tr").last().scrollIntoViewIfNeeded(); await expect(scroll.locator("tbody tr").last()).toContainText("31");
     await noOverflow(page);
    }
-   if (width === 390) await page.screenshot({ path: testInfo.outputPath("phone-availability.png"), fullPage: true });
+   if (captureDemoScreenshots && (width === 390)) await page.screenshot({ path: testInfo.outputPath("phone-availability.png"), fullPage: true });
    await noOverflow(page); await noManagement(page); expect(f.errors).toEqual([]); expect(f.unsafe).toEqual([]);
   });
  }
@@ -582,11 +693,13 @@ test("phone search, descending containers, pin priority, metrics and long employ
  const titles = page.getByRole("button", { name: /^Open .* profile$/ }).locator("span[title]");
  await expect(titles).toHaveText(["Container nine", "Container four", "All manager container"]);
  await page.getByRole("button", { name: /Pin All manager container/ }).click(); await expect(titles).toHaveText(["All manager container", "Container nine", "Container four"]);
+ const searchToggle = page.getByRole("button", { name: "Search", exact: true });
+ await searchToggle.click();
  const search = page.getByRole("searchbox", { name: "Search", exact: true }); await search.fill("nine"); await expect(titles).toHaveText(["Container nine"]);
  await page.getByRole("button", { name: "Clear Search", exact: true }).click(); await expect(titles).toHaveCount(3);
  await page.getByRole("button", { name: "Open All manager container profile" }).click(); await expect(page.getByRole("heading", { name: "Statistics" })).toBeVisible();
  await expect(page.locator("main").getByText("Full manager records", { exact: true })).toHaveCount(0);
- const toolbar = search.locator("../..");
+ const toolbar = searchToggle.locator("xpath=ancestor::header[1]");
  const firstSchedule = page.getByRole("link", { name: /Private schedule/ });
  const toolbarBox = (await toolbar.boundingBox())!;
  const scheduleBox = (await firstSchedule.boundingBox())!;
@@ -605,6 +718,7 @@ test("phone search, descending containers, pin priority, metrics and long employ
  await page.evaluate(() => window.scrollTo(0, 400));
  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(200);
  await expect.poll(async () => (await toolbar.boundingBox())!.y).toBeCloseTo(toolbarBox.y, 0);
+ await searchToggle.click();
  await search.fill("public");
  await expect(firstSchedule).toHaveCount(0);
  await expect(page.getByRole("link", { name: /Public schedule/ })).toHaveCount(1);
@@ -612,7 +726,7 @@ test("phone search, descending containers, pin priority, metrics and long employ
  await page.setViewportSize({ width: 390, height: 850 });
  await page.goto("/employee/2"); await expect(page.getByText("Worker A very long employee surname 1", { exact: true })).toBeVisible(); await noOverflow(page); await noManagement(page);
  await page.goto("/more"); await expect(page.getByRole("button", { name: /Switch to Desktop/ }).locator("svg")).toHaveCSS("transform", "matrix(1, 0, 0, -1, 0, 0)");
- await page.screenshot({ path: testInfo.outputPath("phone-more.png"), fullPage: true }); await page.getByRole("button", { name: "Log out", exact: true }).click(); await expect(page).toHaveURL(/\/login$/); expect(f.unsafe).toEqual([]);
+ if (captureDemoScreenshots) await page.screenshot({ path: testInfo.outputPath("phone-more.png"), fullPage: true }); await page.getByRole("button", { name: "Log out", exact: true }).click(); await expect(page).toHaveURL(/\/login$/); expect(f.unsafe).toEqual([]);
 });
 
 
@@ -648,10 +762,15 @@ for (const width of [320, 375, 390, 430]) {
     await summary.locator("summary").click(); await expect(summary).toContainText("08:00"); await expect(summary).toContainText("16:00"); await expect(summary.locator("details > summary dl dd").nth(3)).toHaveText("8");
     await search.fill("missing employee"); await expect(page.getByRole("status")).toContainText('No employees found');
     await search.fill(""); await expect(summary.locator(":scope > details")).toHaveCount(workerCount);
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-    const last = (await summary.locator(":scope > details").last().boundingBox())!; const nav = (await page.getByRole("navigation", { name: "Manager navigation" }).boundingBox())!;
-    expect(last.y + last.height).toBeLessThanOrEqual(nav.y);
-    if (width === 390 && workerCount === 8) await page.screenshot({ path: testInfo.outputPath("manager-phone-summary.png"), fullPage: true });
+    const lastEmployee = summary.locator(":scope > details").last();
+    const navigation = page.getByRole("navigation", { name: "Manager navigation" });
+    await expect.poll(async () => {
+     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+     const last = (await lastEmployee.boundingBox())!;
+     const nav = (await navigation.boundingBox())!;
+     return last.y + last.height - nav.y;
+    }).toBeLessThanOrEqual(0);
+    if (captureDemoScreenshots && (width === 390 && workerCount === 8)) await page.screenshot({ path: testInfo.outputPath("manager-phone-summary.png"), fullPage: true });
    } else {
     await expect(page.locator("[data-phone-matrix-scroll]")).toHaveCount(0); await expect(page.getByText("No employees are assigned to this schedule yet.")).toBeVisible();
    }
@@ -708,7 +827,7 @@ for (const language of ["en", "pl"] as const) for (const width of [320, 375, 390
     const statisticsNav = (await page.getByRole("navigation").last().boundingBox())!;
     return totalBox.y + totalBox.height - statisticsNav.y;
   }).toBeLessThanOrEqual(0);
-  if (width === 390) await page.screenshot({ path: testInfo.outputPath(`statistics-${language}.png`), fullPage: true });
+  if (captureDemoScreenshots && (width === 390)) await page.screenshot({ path: testInfo.outputPath(`statistics-${language}.png`), fullPage: true });
   await page.getByRole("link", { name: /Back|Wstecz/, exact: true }).click(); await expect(page).toHaveURL(/\/container$/);
   await page.goto("/availability/5"); const availability = page.locator("[data-phone-availability-information]"); await expect(availability).toBeVisible();
   await expect(page.getByText(language === "en" ? "Availability Profile" : pl["Availability Profile"], { exact: true })).toBeVisible();
@@ -727,19 +846,20 @@ for (const language of ["en", "pl"] as const) for (const width of [320, 375, 390
   expect(Math.abs(availabilityCorner.y - availabilityRegion.y)).toBeLessThanOrEqual(2);
   await noOverflow(page); await noManagement(page);
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight)); const last = (await availabilityMatrix.boundingBox())!; const nav = (await page.getByRole("navigation").last().boundingBox())!; expect(last.y + last.height).toBeLessThanOrEqual(nav.y);
-  if (width === 390) await page.screenshot({ path: testInfo.outputPath(`availability-${language}.png`), fullPage: true });
+  if (captureDemoScreenshots && (width === 390)) await page.screenshot({ path: testInfo.outputPath(`availability-${language}.png`), fullPage: true });
   await page.getByRole("link", { name: /Back|Wstecz/, exact: true }).click(); await expect(page).toHaveURL(/\/availability$/);
   expect(f.unsafe).toEqual([]); expect(f.errors).toEqual([]);
  });
 }
 
 
-for (const width of [320, 375, 390, 430]) test(`Home Coming Soon centered in Phone at ${width}px`, async ({ page }) => {
+for (const width of [320, 375, 390, 430]) test(`Phone Home schedule and controls fit at ${width}px`, async ({ page }) => {
  await page.setViewportSize({ width, height: 850 }); const f = await fixture(page, "phone"); await page.goto("/");
- const title = page.getByRole("heading", { name: "Coming Soon", exact: true }); await expect(title).toBeVisible();
- const heading = (await title.boundingBox())!; const content = (await title.locator("..").boundingBox())!;
- expect(Math.abs(heading.x + heading.width / 2 - content.x - content.width / 2)).toBeLessThanOrEqual(2);
- expect(Math.abs(heading.y + heading.height / 2 - content.y - content.height / 2)).toBeLessThanOrEqual(2);
+ const title = page.getByRole("heading", { name: "Home", exact: true }); await expect(title).toBeVisible();
+ await expect(page.getByRole("region", { name: "Scheduled employees" })).toBeVisible();
+ await expect(page.getByRole("group", { name: "Date" }).getByRole("button", { name: "Today" })).toBeVisible();
+ await expect(page.getByRole("group", { name: "Filter by shop" }).getByRole("button", { name: "All" })).toBeVisible();
+ await expect(page.getByRole("button", { name: "Notepad", exact: true })).toBeVisible();
  await noOverflow(page); await page.getByRole("link", { name: "Containers", exact: true }).click(); await expect(page).toHaveURL(/\/container$/);
  await page.getByRole("link", { name: "Home", exact: true }).click(); await expect(title).toBeVisible(); expect(f.errors).toEqual([]); expect(f.unsafe).toEqual([]);
 });
@@ -757,7 +877,7 @@ for (const height of [720, 1000]) test(`Desktop profile switch is accessible and
  expect((await mode.boundingBox())!.height).toBeGreaterThanOrEqual(44);
  await expect(mode.locator("svg")).toBeVisible();
  await page.keyboard.press("Tab"); await mode.focus(); await expect(mode).toBeFocused(); expect(await mode.evaluate(element => element.matches(":focus-visible"))).toBe(true);
- await mode.click(); await expect(page.locator("[data-manager-phone]")).toBeVisible(); await expect(page.getByRole("heading", { name: "Coming Soon", exact: true })).toBeVisible();
+ await mode.click(); await expect(page.locator("[data-manager-phone]")).toBeVisible(); await expect(title).toBeVisible();
  await page.getByRole("link", { name: "More", exact: true }).click(); await page.getByRole("button", { name: "Switch to Desktop", exact: true }).click();
  await expect(page.locator("[data-manager-phone]")).toHaveCount(0); await expect(title).toBeVisible(); expect(f.errors).toEqual([]);
 });
@@ -771,7 +891,7 @@ test("PC Home restores data and interactions through PC Phone PC without login",
  page.on("request", request => requests.push(new URL(request.url()).pathname));
  await page.goto("/");
  await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
- await expect(page.getByRole("heading", { name: "Coming Soon" })).toHaveCount(0);
+ await expect(page.locator("[data-manager-phone]")).toHaveCount(0);
  await collapseSidebarIfOpen(page);
  const today = page.locator("section").filter({ has: page.getByText("Who Works Today?", { exact: true }) });
  await expect(today.getByRole("table")).toBeVisible();
@@ -789,28 +909,33 @@ test("PC Home restores data and interactions through PC Phone PC without login",
  await period.getByRole("button", { name: "Previous month" }).click();
  await expect(period.getByRole("button", { name: "Period", exact: true })).toHaveText("September 2026");
  await expect(workerSchedules).toHaveCount(2);
+ await f.waitForApi();
  await workerSchedules.first().click();
  await expect(page).toHaveURL(/\/container\/1\/graphs\/3$/);
+ await expect(page.getByRole("columnheader", { name: "Worker 1 8h 0m", exact: true })).toBeVisible();
+ await f.waitForApi();
  await page.goto("/");
  await expect(page.getByText("Who Works Today?", { exact: true })).toBeVisible();
- await page.waitForLoadState("networkidle");
+ await f.waitForApi();
  await page.goto("/manager-profile");
  await collapseSidebarIfOpen(page);
  await page.getByRole("button", { name: "Switch to Phone", exact: true }).click();
- await expect(page.getByRole("heading", { name: "Coming Soon", exact: true })).toBeVisible();
- await expect(page.getByText("Who Works Today?", { exact: true })).toHaveCount(0);
- await page.waitForLoadState("networkidle");
+ const phone = page.locator("[data-manager-phone]");
+ await expect(phone.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
+ await expect(phone.getByRole("heading", { name: "Who Works Today?", exact: true })).toBeVisible();
+ await expect(phone.getByRole("tab", { name: /Requires Approval/ })).toHaveCount(0);
+ await f.waitForApi();
  const phoneStart = requests.length;
  await page.reload();
- await expect(page.getByRole("heading", { name: "Coming Soon", exact: true })).toBeVisible();
- await page.waitForLoadState("networkidle");
- expect(requests.slice(phoneStart).filter(path => /^\/api\/(containers|employees|shops)(\/|$)/.test(path))).toEqual([]);
+ await expect(phone.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
+ await f.waitForApi();
+ expect(requests.slice(phoneStart)).toEqual(expect.arrayContaining(["/api/containers", "/api/employees", "/api/shops"]));
  await page.getByRole("link", { name: "More", exact: true }).click();
  await page.getByRole("button", { name: "Switch to Desktop", exact: true }).click();
  await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
  await expect(today.getByRole("table")).toBeVisible();
  await expect(workerSchedules).toHaveCount(2);
- await expect(page.getByRole("heading", { name: "Coming Soon" })).toHaveCount(0);
+ await expect(phone).toHaveCount(0);
  expect(requests.filter(path => path === "/api/auth/login")).toEqual([]);
  expect(f.errors).toEqual([]);
  expect(f.unsafe).toEqual([]);
@@ -831,7 +956,7 @@ test("PC profile actions preserve exchange failure, retry and phone More", async
       expect(await button.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    await page.screenshot({ path: test.info().outputPath(`profile-actions-${width}.png`) });
+    if (captureDemoScreenshots) await page.screenshot({ path: test.info().outputPath(`profile-actions-${width}.png`) });
   }
   f.failExchange(true);
   await card.getByRole("button", { name: "Switch to Phone", exact: true }).click();

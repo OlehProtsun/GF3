@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test";
 import pl from "../src/shared/i18n/pl.json" with { type: "json" };
 import uk from "../src/shared/i18n/uk.json" with { type: "json" };
+import { captureDemoScreenshots } from "./fixtures/visualEvidence";
+import { expectRouteReady } from "./fixtures/routeReadiness";
 
 test.use({ reducedMotion: "reduce" });
 
@@ -19,7 +21,7 @@ for (const language of ["pl", "uk"] as const) {
         localStorage.setItem("gf3.auth.access-token", "polish-fixture");
         sessionStorage.setItem("gf3.pwa.install.dismissed", "1");
       });
-      await page.route("**/*", async route => {
+      await page.route("**/api/**", async route => {
         const path = new URL(route.request().url()).pathname;
         if (!path.startsWith("/api/")) return route.continue();
         let body: unknown = [];
@@ -59,12 +61,19 @@ for (const language of ["pl", "uk"] as const) {
       for (const width of [320, 768, 1024, 1440]) {
         await page.setViewportSize({ width, height: 900 });
         for (const path of paths) {
-          await page.goto(path);
+          if (!manager && path === "/swap") {
+            await page.locator("[data-employee-nav]").filter({ visible: true }).locator('a[href="/swap"]').click();
+            await expect(page).toHaveURL(/\/swap$/);
+            await expectRouteReady(page.getByRole("button", { name: labels["Create offer"], exact: true }), path);
+          } else {
+            await page.goto(path);
+          }
           await expect(page.locator("html")).toHaveAttribute("lang", language);
           const surface = path === "/database" ? page.getByRole("dialog") : page.locator("main").first();
           await expect(surface).toBeVisible({ timeout: 30_000 });
           if (errors.length) throw new Error(`${language} ${role} ${path}: ${errors.join("; ")}`);
-          await expect(page.getByRole("status", { name: labels["Loading page"], exact: true })).toHaveCount(0, { timeout: 30_000 });
+          await expect(page.getByRole("status", { name: labels["Loading page"], exact: true }),
+            `${language} ${role} ${path} at ${width}px should finish loading`).toHaveCount(0, { timeout: 30_000 });
           await expect.poll(() => surface.innerText(), { timeout: 5_000, message: `${language} ${role} ${path} at ${width}px should render page content` }).not.toBe("");
           if (role === "manager" && path !== "/database") {
             const collapse = page.getByRole("button", { name: labels["Collapse sidebar"], exact: true });
@@ -114,7 +123,9 @@ for (const language of ["pl", "uk"] as const) {
             }
             return [];
           })), { message: `${path} at ${width}px` }).toEqual([]);
-          await page.screenshot({ path: test.info().outputPath(`${width}-${path.replaceAll("/", "_")}.png`), animations: "disabled" });
+          if (captureDemoScreenshots) {
+            await page.screenshot({ path: test.info().outputPath(`${width}-${path.replaceAll("/", "_")}.png`), animations: "disabled" });
+          }
         }
       }
       expect(errors).toEqual([]);

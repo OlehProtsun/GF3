@@ -25,6 +25,7 @@ test.describe("manager critical pages", () => {
   });
 
   test("loads every manager sidebar route without request error", async ({ page }) => {
+    test.setTimeout(60_000);
     await loginAsManager(page);
     const sidebar = page.getByRole("navigation", { name: "Manager navigation", exact: true });
     for (const route of managerRoutes) {

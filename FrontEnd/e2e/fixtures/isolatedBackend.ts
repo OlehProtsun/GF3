@@ -10,6 +10,8 @@ import { test as base } from "@playwright/test";
 export const isolationHeader = "X-GF3-E2E-Instance";
 const publishDirectory = fileURLToPath(new URL("../../../GF3.Tests/TestResults/e2e-web/", import.meta.url));
 const systemEnvironment = /^(PATH|SystemRoot|WINDIR|TEMP|TMP|TMPDIR|HOME|USERPROFILE|LOCALAPPDATA|APPDATA|DOTNET_ROOT|DOTNET_ROOT_X64|LANG|LC_ALL)$/i;
+// Hosted Ubuntu has reached the 25-second limit while applying fresh SQLite migrations.
+const startupTimeoutMs = process.env.CI ? 45_000 : 25_000;
 
 export async function assertIsolatedBackend(url: string, instance: string, databasePath?: string) {
   const origin = new URL(url);
@@ -31,6 +33,7 @@ export async function assertIsolatedBackend(url: string, instance: string, datab
 }
 
 export async function startIsolatedBackend() {
+  const started = performance.now();
   const executable = join(publishDirectory, "WebApi.dll");
   await access(executable).catch(() => { throw new Error("Run npm run test:e2e:prepare before the live Playwright specs."); });
   const temporaryRoot = await realpath(tmpdir());
@@ -69,7 +72,9 @@ export async function startIsolatedBackend() {
   try {
     const url = await new Promise<string>((resolve, reject) => {
       let output = "";
-      const timer = setTimeout(() => reject(new Error(`Isolated Web API startup timed out.\n${output}`)), 25_000);
+      const timer = setTimeout(() => {
+        reject(new Error(`Isolated Web API startup timed out after ${Math.round(performance.now() - started)} ms.\n${output}`));
+      }, startupTimeoutMs);
       child.once("error", error => { clearTimeout(timer); reject(error); });
       child.once("exit", code => { clearTimeout(timer); reject(new Error(`Isolated Web API exited with ${code}.\n${output}`)); });
       const collect = (chunk: Buffer) => {
@@ -85,6 +90,7 @@ export async function startIsolatedBackend() {
     });
     await assertIsolatedBackend(url, instance, databasePath);
     if (!(await stat(databasePath)).size) throw new Error("The isolated database was not initialized.");
+    if (process.env.CI) console.log("[browser-api] ready in %d ms (fresh synthetic SQLite)", Math.round(performance.now() - started));
     return { url, instance, databasePath, close };
   } catch (error) {
     await close();
@@ -102,6 +108,6 @@ export const test = base.extend<{ isolatedBackend: Awaited<ReturnType<typeof sta
     } finally {
       await backend.close();
     }
-  }, { timeout: 30_000 }],
+  }, { timeout: startupTimeoutMs + 5_000 }],
   baseURL: async ({ isolatedBackend }, runTest) => { await runTest(isolatedBackend.url); },
 });

@@ -133,9 +133,13 @@ test("focus lifecycle refreshes a single summary and replaces category delta pil
   await expect(page.getByText(/New approval requests:/)).toHaveCount(0);
   await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
   const refresh = async (next: { totalPending: number; graphPending: number; urlopPending: number }) => {
-    await page.clock.runFor(31_000);
+    await page.clock.setSystemTime(await page.evaluate(() => Date.now() + 31_000));
     update(next);
+    const summaryLoaded = page.waitForResponse(summaryPath);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    const response = await summaryLoaded;
+    expect(response.ok()).toBe(true);
+    expect(await response.json()).toEqual(next);
   };
   await refresh({ totalPending: 5, graphPending: 4, urlopPending: 1 });
   let pill = page.getByText("New approval requests: 2", { exact: true });

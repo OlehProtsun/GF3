@@ -398,7 +398,8 @@
   .cardTitles { grid-column: 2; }
   .statusPill { grid-column: 2; grid-row: 2; justify-self: start; padding: 4px 7px; }
   .cardChevron { grid-column: 3; grid-row: 1 / 3; }
-  .urlopTabs button { font-size: .7rem; gap: 3px; padding-inline: 2px; }
+  .urlopTabs button { font-size: .7rem; gap: 2px; padding-inline: 0; }
+  .urlopTabs button svg { width: 14px; height: 14px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .tabPanel:not([hidden]) { animation: none; }
