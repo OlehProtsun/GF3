@@ -411,7 +411,9 @@ public sealed class ShiftSwapSafetyTests
         await db.SaveChangesAsync();
         var notifier = new RecordingNotifier();
         var controller = Employee(db, fixture.Target, notifier);
-        Assert.False(Assert.Single(Visible(await controller.GetVisible(default))).CanAccept);
+        var visible = Assert.Single(Visible(await controller.GetVisible(default)));
+        Assert.False(visible.IsFinished);
+        Assert.False(visible.CanAccept);
         await Assert.ThrowsAsync<ValidationException>(() => controller.Accept(fixture.Swap, default));
         await using var persisted = database.CreateContext();
         Assert.Equal(note, (await persisted.Schedules.SingleAsync()).Note);
@@ -428,9 +430,6 @@ public sealed class ShiftSwapSafetyTests
         var fixture = await SeedAsync(database, manual: true);
         await using var db = database.CreateContext();
         var sourceSchedule = await db.Schedules.SingleAsync();
-        var futureMonth = DateTimeOffset.UtcNow.AddMonths(1);
-        sourceSchedule.Year = futureMonth.Year;
-        sourceSchedule.Month = futureMonth.Month;
         sourceSchedule.Note = "Visible note\n\n[[GF3_GRAPH_META:{\"m\":[[7,\"Manual\",{\"23\":\"09:00 - 22:00\",\"24\":\"09:00 - 15:00\"}]]}]]";
         (await db.ShiftSwapRequests.SingleAsync()).ManualColumnId = 7;
         await db.SaveChangesAsync();
@@ -597,7 +596,14 @@ public sealed class ShiftSwapSafetyTests
         var outsider = TestDataFactory.CreateDalEmployee("Other", "Test", "other@example.invalid");
         db.AddRange(container, shop, owner, target, outsider);
         await db.SaveChangesAsync();
-        var schedule = TestDataFactory.CreateDalSchedule(container.Id, shop.Id, "Safety", 2026, 10);
+        var (year, month) = (2026, 10);
+        if (manual)
+        {
+            var warsawNow = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, TimeZoneInfo.FindSystemTimeZoneById("Europe/Warsaw"));
+            var futureMonth = warsawNow.AddMonths(1);
+            (year, month) = (futureMonth.Year, futureMonth.Month);
+        }
+        var schedule = TestDataFactory.CreateDalSchedule(container.Id, shop.Id, "Safety", year, month);
         schedule.AllowSwap = true;
         schedule.PublicationStatus = SchedulePublicationStatus.Public;
         db.Schedules.Add(schedule);

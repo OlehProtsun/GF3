@@ -98,7 +98,8 @@ public sealed class ShiftSwapGiveMatrixTests
         var after = await ReadAssignmentIntervalsAsync(fresh);
         var intervals = expected.Split(';').Select(row => row.Split(':').Select(int.Parse).ToArray()).Select(x => (x[0], 1, x[1], x[2])).Append((2, 2, 540, 1020));
         AssertIntervalsEqual(intervals, after);
-        Assert.All(after.Where(s => s.Day == 1), s => { Assert.Equal(f.SourceSchedule, s.ScheduleId); Assert.Equal(2026, s.Year); Assert.Equal(12, s.Month); });
+        var original = before.Single(s => s.SlotId == f.SourceSlot);
+        Assert.All(after.Where(s => s.Day == 1), s => { Assert.Equal(f.SourceSchedule, s.ScheduleId); Assert.Equal(original.Year, s.Year); Assert.Equal(12, s.Month); });
         var minutes = Minute(to) - Minute(from);
         AssertSourceReturnMinuteConservation(before, after, f.Owner, f.Target, minutes);
         Assert.Equal(minutes == 480 ? 0 : 1, after.Where(s => s.EmployeeId == f.Owner).Select(s => (s.Year, s.Month, s.Day)).Distinct().Count());

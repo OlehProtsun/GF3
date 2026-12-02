@@ -1253,7 +1253,7 @@ public sealed class ShiftSwapControllerWorkflowTests
     {
         await using var database = await SqliteTestDatabase.CreateAsync();
         await using var context = database.CreateContext();
-        var now = DateTimeOffset.UtcNow.AddMinutes(1);
+        var now = new DateTimeOffset(2026, 12, 31, 22, 57, 0, TimeSpan.Zero);
         var warsawNow = TimeZoneInfo.ConvertTime(now, TimeZoneInfo.FindSystemTimeZoneById("Europe/Warsaw"));
         Assert.True(warsawNow.Hour < 23 || warsawNow.Minute < 58, "The current-day fixture needs a little time before the end of day.");
         var day = warsawNow.Day;
@@ -1270,8 +1270,12 @@ public sealed class ShiftSwapControllerWorkflowTests
             new CreateManagerShiftSwapRequest { ManualColumnId = 2, DayOfMonth = day, FromTime = "00:01", ToTime = "23:59" },
             CancellationToken.None);
         var offer = Assert.IsType<ShiftSwapDto>(Assert.IsType<CreatedAtActionResult>(createResult.Result).Value);
+        var storedOffer = await context.ShiftSwapRequests.SingleAsync(s => s.Id == offer.Id);
+        var publishedAt = now.AddMinutes(-1);
+        storedOffer.CreatedAtUtc = publishedAt;
+        await context.SaveChangesAsync();
         Assert.IsType<NoContentResult>(await controller.RefreshManualOffer(fixture.ContainerId, fixture.ScheduleId, offer.Id,
-            new RefreshManualShiftOfferRequest { ExpectedPublishedAtUtc = offer.CreatedAtUtc }, CancellationToken.None));
+            new RefreshManualShiftOfferRequest { ExpectedPublishedAtUtc = publishedAt }, CancellationToken.None));
     }
 
     [Fact]
