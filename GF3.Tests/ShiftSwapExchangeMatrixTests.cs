@@ -37,7 +37,8 @@ public sealed class ShiftSwapExchangeMatrixTests
         var f = await SeedAsync(db, scenario);
         var request = Request(f, scenario); request.FromTime = from; request.ToTime = to; request.ReturnFromTime = backFrom; request.ReturnToTime = backTo;
         var before = await ReadAssignmentIntervalsAsync(db);
-        var expected = Parse(sourceExpected, f.SourceSchedule, 1).Concat(Parse(returnExpected, f.ReturnSchedule, 2)).ToList();
+        var expected = Parse(sourceExpected, before.Single(x => x.ScheduleId == f.SourceSchedule), 1)
+            .Concat(Parse(returnExpected, before.Single(x => x.ScheduleId == f.ReturnSchedule), 2)).ToList();
         var preview = Assert.IsType<ShiftSwapOfferPreviewDto>(Assert.IsType<OkObjectResult>((await EmployeeController(db, f.Owner).Preview(request, default)).Result).Value);
         Assert.True(preview.IsValid);
         AssertStats(preview.ProjectedMonths, before, expected, f.Owner);
@@ -61,8 +62,9 @@ public sealed class ShiftSwapExchangeMatrixTests
         await AssertInvariants(fresh);
     }
 
-    private static IEnumerable<AssignmentInterval> Parse(string rows, int schedule, int day)
-        => rows.Split(';').Select(s => s.Split(':').Select(int.Parse).ToArray()).Select(x => new AssignmentInterval(schedule, 2026, 12, day, x[0], x[1], x[2], 0));
+    private static IEnumerable<AssignmentInterval> Parse(string rows, AssignmentInterval original, int day)
+        => rows.Split(';').Select(s => s.Split(':').Select(int.Parse).ToArray())
+            .Select(x => new AssignmentInterval(original.ScheduleId, original.Year, original.Month, day, x[0], x[1], x[2], 0));
 
     private static void AssertStats(IEnumerable<ShiftSwapPreviewMonthStatsDto> stats, List<AssignmentInterval> before, List<AssignmentInterval> after, int employee)
     {
@@ -92,6 +94,16 @@ public sealed class ShiftSwapExchangeMatrixTests
         var request = Request(f, scenario);
         if (days == "SameDay") { request.ReturnFromTime = "17:00"; request.ReturnToTime = "23:00"; }
         var before = await ReadAssignmentIntervalsAsync(db);
+        var source = before.Single(x => x.SlotId == f.SourceSlot);
+        var returned = before.Single(x => x.SlotId == f.ReturnSlot);
+        var expectedReturnMonth = days switch
+        {
+            "DifferentMonth" => (source.Year, 11),
+            "DifferentYear" => (source.Year + 1, 1),
+            _ => (source.Year, source.Month),
+        };
+        Assert.Equal(12, source.Month);
+        Assert.Equal(expectedReturnMonth, (returned.Year, returned.Month));
         var preview = Assert.IsType<ShiftSwapOfferPreviewDto>(Assert.IsType<OkObjectResult>((await EmployeeController(db, f.Owner).Preview(request, default)).Result).Value);
         var offer = Assert.IsType<ShiftSwapDto>(Assert.IsType<CreatedAtActionResult>((await EmployeeController(db, f.Owner).Create(request, default)).Result).Value);
         await EmployeeController(db, f.Target).Accept(offer.Id, default);
@@ -167,7 +179,8 @@ public sealed class ShiftSwapExchangeMatrixTests
         for (var day = 3; day <= 31; day++) db.Add(TestDataFactory.CreateDalSlot(f.ReturnSchedule, day, 1, f.Target, "09:00", "17:00"));
         db.Add(TestDataFactory.CreateDalSlot(f.SourceSchedule, 1, 1, f.Target, "17:00", "18:00"));
         db.Add(TestDataFactory.CreateDalSlot(f.SourceSchedule, 2, 1, f.Target, "17:00", "18:00"));
-        var other = TestDataFactory.CreateDalSchedule(f.OtherContainer, (await db.Shops.FirstAsync()).Id, "Secret", 2026, 12);
+        var source = await db.Schedules.SingleAsync(s => s.Id == f.SourceSchedule);
+        var other = TestDataFactory.CreateDalSchedule(f.OtherContainer, (await db.Shops.FirstAsync()).Id, "Secret", source.Year, source.Month);
         other.PublicationStatus = SchedulePublicationStatus.Public; other.AllowSwap = true; db.Add(other); await db.SaveChangesAsync();
         db.Add(TestDataFactory.CreateDalSlot(other.Id, 5, 1, f.Target, "09:00", "17:00")); await db.SaveChangesAsync();
         var controller = EmployeeController(db, f.Owner);

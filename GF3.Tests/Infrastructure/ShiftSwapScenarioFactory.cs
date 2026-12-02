@@ -38,6 +38,15 @@ internal static class ShiftSwapScenarioFactory
 {
     public static async Task<SwapFixture> SeedAsync(AppDbContext db, ShiftSwapScenario scenario)
     {
+        var warsawNow = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, TimeZoneInfo.FindSystemTimeZoneById("Europe/Warsaw"));
+        // Keep November, December and January in the future while preserving a 31-day source month.
+        var sourceMonth = new DateOnly(warsawNow.AddMonths(2).Year, 12, 1);
+        var returnMonth = scenario.DayRelation switch
+        {
+            DayRelation.DifferentMonth => sourceMonth.AddMonths(-1),
+            DayRelation.DifferentYear => sourceMonth.AddMonths(1),
+            _ => sourceMonth,
+        };
         var container = TestDataFactory.CreateDalContainer();
         var other = TestDataFactory.CreateDalContainer("Other");
         var shop = TestDataFactory.CreateDalShop();
@@ -47,13 +56,12 @@ internal static class ShiftSwapScenarioFactory
         db.AddRange(container, other, shop, shop2);
         db.AddRange(employees);
         await db.SaveChangesAsync();
-        var source = TestDataFactory.CreateDalSchedule(container.Id, shop.Id, "Source", 2026, 12);
+        var source = TestDataFactory.CreateDalSchedule(container.Id, shop.Id, "Source", sourceMonth.Year, sourceMonth.Month);
         source.AllowSwap = scenario.AllowSwap;
         source.PublicationStatus = scenario.Published ? SchedulePublicationStatus.Public : SchedulePublicationStatus.Private;
         var back = scenario.ScheduleRelation == ScheduleRelation.SameSchedule ? source
             : TestDataFactory.CreateDalSchedule(scenario.ScheduleRelation == ScheduleRelation.DifferentContainer ? other.Id : container.Id,
-                shop2.Id, "Return", scenario.DayRelation == DayRelation.DifferentYear ? 2027 : 2026,
-                scenario.DayRelation == DayRelation.DifferentYear ? 1 : scenario.DayRelation == DayRelation.DifferentMonth ? 11 : 12);
+                shop2.Id, "Return", returnMonth.Year, returnMonth.Month);
         if (back != source) { back.AllowSwap = true; back.PublicationStatus = SchedulePublicationStatus.Public; }
         db.Add(source);
         if (back != source) db.Add(back);
