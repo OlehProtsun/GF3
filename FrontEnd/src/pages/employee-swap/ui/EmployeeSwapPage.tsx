@@ -2,6 +2,7 @@ import { useEmployeeProfileQuery } from "@features/employee-profile/api/queries"
 import { useEmploymentContractSettingsQuery } from "@entities/employment-contracts";
 import { useEmployeeContractApprovalsQuery, useCreateContractClaimMutation, useCreateGiveawayExceptionMutation, useCancelContractApprovalMutation } from "@entities/shift-swap-approvals";
 import { swapMinutes, type SwapPeriod } from "./SwapShiftPickerDialog";
+import { SwapAcceptanceResult } from "./SwapResultPanel";
 import { createPortal, flushSync } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@shared/api/queryKeys";
@@ -254,6 +255,8 @@ export function EmployeeSwapPage() {
   const [pendingUnpinSwapId, setPendingUnpinSwapId] = useState<number | null>(null);
   const [pendingAcceptance, setPendingAcceptSwap] = useState<{ swap: ShiftSwap; claimedPeriod?: SwapPeriod } | null>(null);
   const pendingAcceptSwap = pendingAcceptance?.swap ?? null;
+  const [acceptanceOutcome, setAcceptanceOutcome] = useState<"completed" | "manager" | null>(null);
+  const resultFocusRef = useRef<HTMLElement | null>(null);
   const [isAcceptSubmitting, setIsAcceptSubmitting] = useState(false);
   const acceptInFlightRef = useRef(false);
   const cancelInFlightRef = useRef(false);
@@ -395,9 +398,14 @@ export function EmployeeSwapPage() {
       setIsAcceptSubmitting(false);
       setPendingAcceptSwap(null);
     };
-    const acceptAction = currentSwap.requiresManagerApproval ? claimApprovalMutation : acceptSwapMutation;
+    const needsApproval = currentSwap.requiresManagerApproval;
+    const acceptAction = needsApproval ? claimApprovalMutation : acceptSwapMutation;
     acceptAction.mutate({ id: currentSwap.id, ...pendingAcceptance?.claimedPeriod }, {
-      onSuccess: finish,
+      onSuccess: () => {
+        resultFocusRef.current = detailsLauncherRef.current?.isConnected ? detailsLauncherRef.current : createOfferTriggerRef.current;
+        setAcceptanceOutcome(needsApproval ? "manager" : "completed");
+        finish();
+      },
       onError: error => {
         finish();
         setActionError(getErrorMessage(error, t("Could not accept this swap offer.")));
@@ -604,6 +612,7 @@ export function EmployeeSwapPage() {
 
       </dialog>, document.body)}
       {selectedDetailsSwap && <SwapOfferDetailsDialog key={selectedDetailsSwap.id} swap={selectedDetailsSwap} currentEmployeeId={employeeId}
+        currentEmployeeName={session?.displayName ?? ""} schedules={schedules}
         busy={isActionBusy} error={detailsError} onClose={closeDetails} onAccept={handleAccept} onCancel={handleCancel}
         returnFocusRef={detailsLauncherRef} />}
       {isGiveAwayExpanded && employeeId && <SwapCreateWizard
@@ -621,7 +630,8 @@ export function EmployeeSwapPage() {
         onRequestException={payload => { setActionError(null); exceptionMutation.mutate(payload, {
           onSuccess: () => setSwapConfirmation("manager"),
           onError: error => { setActionError(getErrorMessage(error, t("Could not request a manager exception.")));
-            void queryClient.invalidateQueries({ queryKey: queryKeys.shiftSwaps.all }); },
+            void queryClient.invalidateQueries({ queryKey: queryKeys.shiftSwaps.all });
+            void queryClient.invalidateQueries({ queryKey: queryKeys.employeeSchedules.all }); },
         }); }}
         onSubmit={payload => { setActionError(null); createSwapMutation.mutate(payload, {
           onSuccess: swap => setSwapConfirmation(swap.isAwaitingManagerApproval ? "manager" : "acceptance"),
@@ -657,6 +667,8 @@ export function EmployeeSwapPage() {
         onCancel={() => { if (!acceptInFlightRef.current && !acceptSwapMutation.isPending) setPendingAcceptSwap(null); }}
         onConfirm={handleConfirmAccept}
       />, document.body)}
+      {acceptanceOutcome && <SwapAcceptanceResult outcome={acceptanceOutcome} returnFocusRef={resultFocusRef}
+        onDone={() => setAcceptanceOutcome(null)} />}
       {createPortal(<ConfirmDialog
         open={pendingUnpinSwapId !== null}
         variant="confirm"

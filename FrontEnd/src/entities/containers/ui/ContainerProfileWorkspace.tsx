@@ -41,6 +41,8 @@ type ContainerProfileWorkspaceProps = {
   graphSearchQuery: string;
   isMultiOpenEnabled: boolean;
   selectedGraphIds: number[];
+  lockedGraphIds: ReadonlySet<number>;
+  areScheduleLocksReady: boolean;
   onGraphSearchChange: (value: string) => void;
   onClearGraphSearch: () => void;
   onToggleMultiOpen: () => void;
@@ -103,6 +105,8 @@ export function ContainerProfileWorkspace({
   graphSearchQuery,
   isMultiOpenEnabled,
   selectedGraphIds,
+  lockedGraphIds,
+  areScheduleLocksReady,
   onGraphSearchChange,
   onClearGraphSearch,
   onToggleMultiOpen,
@@ -425,7 +429,7 @@ export function ContainerProfileWorkspace({
                       <>
                         <IosButton
                           label={hasSelectedGraphs ? t("Open ({0})", selectedGraphIds.length) : t("Open")}
-                          disabled={!hasSelectedGraphs}
+                          disabled={!hasSelectedGraphs || !areScheduleLocksReady}
                           onClick={onOpenSelectedGraphs}
                         />
                       </>
@@ -474,8 +478,9 @@ export function ContainerProfileWorkspace({
                           summary={summary}
                           isMultiOpenEnabled={isMultiOpenEnabled}
                           isSelected={selectedGraphIdSet.has(summary.graph.id)}
+                          isLockedByOther={lockedGraphIds.has(summary.graph.id)}
                           onActivate={() => {
-                            if (isMultiOpenEnabled) {
+                            if (isMultiOpenEnabled && !lockedGraphIds.has(summary.graph.id)) {
                               onToggleGraphSelection(summary.graph.id);
                               return;
                             }

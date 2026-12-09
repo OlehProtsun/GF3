@@ -130,6 +130,32 @@ export type ShiftSwapPreviewMonthStats = {
   year: number; month: number; hoursBefore: number; hoursAfter: number;
   workDaysBefore: number; workDaysAfter: number; freeDaysBefore: number; freeDaysAfter: number;
 };
+type ShiftSwapPreviewParticipant = { id: number; name: string };
+type ShiftSwapPreviewPeriod = { fromTime: string; toTime: string };
+export type ShiftSwapPreviewChange = {
+  scheduleId: number;
+  scheduleName: string;
+  shopName: string;
+  date: string;
+  currentOwner: ShiftSwapPreviewParticipant;
+  originalInterval: ShiftSwapPreviewPeriod;
+  transferredInterval: ShiftSwapPreviewPeriod;
+  proposedRecipient?: ShiftSwapPreviewParticipant | null;
+  remainingIntervals: ShiftSwapPreviewPeriod[];
+};
+export type ShiftSwapPreviewDay = {
+  employeeId: number | null;
+  date: string;
+  before: ShiftSwapPreviewDayInterval[] | null;
+  after: ShiftSwapPreviewDayInterval[];
+};
+type ShiftSwapPreviewDayInterval = ShiftSwapPreviewPeriod & {
+  scheduleId: number;
+  scheduleName: string;
+  shopName: string;
+  kind: "unchanged" | "changed" | "received";
+};
+
 export type ShiftSwapOfferPreview = {
   requiresManagerException?: boolean;
   managerExceptionReason?: string | null;
@@ -139,6 +165,8 @@ export type ShiftSwapOfferPreview = {
   requestKind: "give" | "exchange"; targetEmployeeId?: number | null; targetEmployeeName: string;
   source: ShiftSwapReturnCandidate; return?: ShiftSwapReturnCandidate | null;
   projectedMonths: ShiftSwapPreviewMonthStats[]; isValid: boolean; unavailableReason?: string | null;
+  shiftChanges?: ShiftSwapPreviewChange[];
+  dailyChanges?: ShiftSwapPreviewDay[];
 };
 
 export type CreateManagerShiftSwapInput = {

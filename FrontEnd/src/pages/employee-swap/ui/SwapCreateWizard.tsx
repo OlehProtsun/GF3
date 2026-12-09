@@ -1,3 +1,4 @@
+import type { ShiftSwapPreviewDay } from "@entities/shift-swaps/model/types";
 import { useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -5,13 +6,13 @@ import type { EmployeeSchedule } from "@entities/employee-schedule";
 import { useShiftSwapPreviewQuery, useShiftSwapReturnCandidatesQuery, type ShiftSwap, type ShiftSwapEmployee, type ShiftSwapOfferPreview, type SwapWizardRequest } from "@entities/shift-swaps";
 import { queryKeys } from "@shared/api/queryKeys";
 import { getErrorMessage } from "@shared/api/httpClient";
-import { getLocale, translateServerMessage, t } from "@shared/i18n";
-import { CheckIcon, ChevronLeftIcon, ClockIcon } from "@shared/ui/icons";
-import { IosButton } from "@shared/ui/components/IosButton";
+import { dateTimeFormat, getLocale, translateServerMessage, t } from "@shared/i18n";
+import { ArrowRightIcon, ChevronLeftIcon, InfoIcon, ScheduleIcon, ShopIcon } from "@shared/ui/icons";
 import { SwapSelectionContext } from "./SwapSelectionContext";
 import { ErrorBanner } from "@shared/ui/components/ErrorBanner";
-import { SwapShiftPickerDialog, swapMinutes, swapShiftDate, type SwapShiftSelection } from "./SwapShiftPickerDialog";
+import { SwapShiftPickerDialog, swapMinutes, type SwapShiftSelection } from "./SwapShiftPickerDialog";
 import { SwapRequestTypeDialog } from "./SwapRequestTypeDialog";
+import { SwapResultPanel } from "./SwapResultPanel";
 import { SwapScrollRegion } from "./SwapScrollRegion";
 import { useSwapModalEnvironment } from "./useSwapModalEnvironment";
 import { getSwapSlotWindows } from "../model/swapReservedWindows";
@@ -19,6 +20,7 @@ import styles from "./SwapCreateWizard.module.css";
 type Recipient = { mode: "everyone" } | { mode: "specific"; employee: ShiftSwapEmployee; kind: "give" }
   | { mode: "specific"; employee: ShiftSwapEmployee; kind: "exchange"; selection: SwapShiftSelection };
 type View = "wizard" | "source" | "type" | "returnSchedule" | "return";
+const transferDate = dateTimeFormat("en-GB", { dateStyle: "medium", timeZone: "UTC" });
 export function SwapCreateWizard({ schedules, employees, employeeId, employeeName, swaps, busy, error, confirmation, onClose, onSubmit, onRequestException, restrictToEightHours = false, requirePickupApproval = false, returnFocusRef }: {
   schedules: EmployeeSchedule[]; employees: ShiftSwapEmployee[]; employeeId: number; employeeName: string; swaps: ShiftSwap[];
   requirePickupApproval?: boolean;
@@ -105,8 +107,9 @@ export function SwapCreateWizard({ schedules, employees, employeeId, employeeNam
         year: schedule.year, month: schedule.month, dayOfMonth: slot.dayOfMonth, slotId: slot.id,
         fromTime: slot.fromTime, toTime: slot.toTime, durationMinutes,
         requiresWholeShift: wholeShiftOnly, reservedWindows: reserved, eligibleWindows: available,
-        canSelect: available.length > 0 && (!wholeShiftOnly || (reserved.length === 0 && durationMinutes === 480)),
-        unavailableReason: wholeShiftOnly ? "Employment contract requires a whole shift of exactly eight hours." : null };
+        canSelect: !slot.hasPendingCorrection && available.length > 0 && (!wholeShiftOnly || (reserved.length === 0 && durationMinutes === 480)),
+        unavailableReason: slot.hasPendingCorrection ? "Resolve the pending correction first."
+          : wholeShiftOnly ? "Employment contract requires a whole shift of exactly eight hours." : null };
     }) ?? [];
   const selectEmployee = (employee: ShiftSwapEmployee) => {
     setTypeEmployee(employee);
@@ -174,21 +177,11 @@ export function SwapCreateWizard({ schedules, employees, employeeId, employeeNam
         })}</ol>}
         {!confirmation && <button type="button" aria-label={t(view === "wizard" ? "Close" : "Back")} disabled={busy} onClick={() => view !== "wizard" ? back() : onClose()}>{view === "wizard" ? "×" : <ChevronLeftIcon size={22} />}</button>}
       </header>
-      {confirmation ? <>
-        <div className={styles.successScroll}>
-          <div className={styles.success}>
-            <span className={styles.successIcon} aria-hidden="true"><CheckIcon size={28} /></span>
-            <h2 tabIndex={-1} data-subview-heading>{t("Swap request sent successfully!")}</h2>
-            <p>{confirmation === "manager"
-              ? t("Your swap request has been sent to your manager for approval.")
-              : t("Your swap request has been created and is waiting for acceptance.")}</p>
-            <span className={styles.successStatus}><ClockIcon size={14} />{t(confirmation === "manager" ? "Pending manager approval" : "Pending acceptance")}</span>
-          </div>
-        </div>
-        <footer className={styles.successFooter}>
-          <IosButton className={styles.successDone} label={t("Done")} size="compact" onClick={onClose} />
-        </footer>
-      </> : <div ref={bodyRef} className={styles.body}>
+      {confirmation ? <SwapResultPanel title={t("Swap request sent successfully!")}
+        message={t(confirmation === "manager" ? "Your swap request has been sent to your manager for approval."
+          : "Your swap request has been created and is waiting for acceptance.")}
+        status={t(confirmation === "manager" ? "Pending manager approval" : "Pending acceptance")} onDone={onClose} />
+        : <SwapScrollRegion layout="compact" scrollRef={bodyRef} className={styles.body}>
         {wholeShiftOnly ? <p>{t("Employment contract requires a whole shift of exactly eight hours.")}</p> : null}
         {displayError && <ErrorBanner dismissible={false}>{displayError}</ErrorBanner>}
         {view === "source" && <SwapShiftPickerDialog wholeShiftOnly={wholeShiftOnly} key={sourceScheduleId} employeeName={employeeName} shifts={ownShifts} selection={source?.shift.scheduleId === sourceScheduleId ? source : null}
@@ -284,33 +277,9 @@ export function SwapCreateWizard({ schedules, employees, employeeId, employeeNam
             <SwapScrollRegion key="review" className={styles.reviewContent} tabIndex={0} role="region" aria-label={t("Review details")}>
             {previewQuery.isFetching && <p role="status">{t("Loading...")}</p>}
             {preview && previewMatches && !previewQuery.error && <>
-              {requirePickupApproval ? <p role="note">{t("Manager approval is required when the shift owner or recipient has an employment contract.")}</p> : null}
-              <ReviewShiftCard shift={preview.source} selection={source} />
-              {preview.requestKind === "exchange" && preview.return && <>
-                <div className={styles.exchangeArrows} aria-label={t("Reciprocal exchange")}><ExchangeIcon /></div>
-                <ReviewShiftCard shift={preview.return} receive employeeName={preview.targetEmployeeName}
-                  initials={recipient.mode === "specific" ? `${recipient.employee.firstName[0] ?? ""}${recipient.employee.lastName[0] ?? ""}` : ""}
-                  selection={recipient.mode === "specific" && recipient.kind === "exchange" ? recipient.selection : null} />
-              </>}
-              {preview.requiresManagerException ? <div role="status">
-                <strong>{t("Manager exception required")}</strong>
-                <p>{translateServerMessage(preview.managerExceptionReason ?? "Monthly minimum exception required.")}</p>
-                <p>{t("Monthly minimum: {0} h; after transfer: {1} h.", preview.minimumMinutes == null ? t("Not configured") : preview.minimumMinutes / 60, (preview.projectedMinutes ?? 0) / 60)}</p>
-                <p>{t("Approval publishes this offer; hours change only when it is accepted.")}</p>
-              </div> : null}
-              <div className={styles.requestSummary}>
-                <span className={styles.requestIcon} aria-hidden="true">{preview.requestKind === "exchange" ? <ExchangeIcon /> : <span>→</span>}</span>
-                <div><span>{t("Type of request")}</span><strong>{preview.requestKind === "exchange" ? t("Swap shifts") : t("Give shift")}</strong>
-                  <span className={styles.recipientName}>{preview.targetEmployeeId ? preview.targetEmployeeName : t("Everyone")}</span>
-                  <p>{preview.requestKind === "exchange" ? t("You give your shift and receive one of {0}'s shifts.", preview.targetEmployeeName)
-                    : preview.targetEmployeeId ? t("You give your selected shift to {0}.", preview.targetEmployeeName) : t("Your shift will be available to eligible employees.")}</p>
-                </div>
-              </div>
-              {preview.requestKind === "give" && <p>{t(preview.allowPartialAcceptance ? "Allow custom time" : "Only the exact shift")}</p>}
-              <div className={styles.reviewInfo}><span aria-hidden="true">ⓘ</span><p>{preview.requestKind === "exchange"
-                ? t("Both shifts will transfer only after {0} accepts the request.", preview.targetEmployeeName)
-                : preview.targetEmployeeId ? t("After sending, {0} will receive a request and must confirm it.", preview.targetEmployeeName)
-                : t("After sending, eligible employees will be able to view and accept your offer.")}</p></div>
+              <SwapReview preview={preview} employeeId={employeeId} employeeName={preview.shiftChanges?.[0]?.currentOwner.name || employeeName}
+                requirePickupApproval={requirePickupApproval} source={source}
+                returned={recipient.mode === "specific" && recipient.kind === "exchange" ? recipient.selection : null} />
             </>}
             </SwapScrollRegion>
           </>}
@@ -323,7 +292,7 @@ export function SwapCreateWizard({ schedules, employees, employeeId, employeeNam
               onClick={() => void submit(true)}>{busy ? t("Sending...") : t("Request exception")}</button> : null}
           </footer>
         </>}
-      </div>}
+      </SwapScrollRegion>}
     </div>
   </dialog>, document.body);
 }
@@ -331,23 +300,156 @@ function ExchangeIcon() {
   return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 8h16m-5-5 5 5-5 5M20 16H4m5-5-5 5 5 5" /></svg>;
 }
 
-function ReviewShiftCard({ shift, selection, receive = false, employeeName, initials }: {
-  shift: import("@entities/shift-swaps").ShiftSwapReturnCandidate; selection: SwapShiftSelection | null;
-  receive?: boolean; employeeName?: string; initials?: string;
+export type ReviewShift = Pick<ShiftSwapOfferPreview["source"],
+  "scheduleId" | "scheduleName" | "shopName" | "year" | "month" | "dayOfMonth" | "fromTime" | "toTime" | "durationMinutes">;
+export type SwapReviewParty = {
+  id: number | null; name: string; give?: ReviewShift | null; receive?: ReviewShift | null;
+  custom?: boolean; receivedCustom?: boolean; label?: string;
+};
+export type SwapReviewDay = Omit<ShiftSwapPreviewDay, "after"> & { after: ShiftSwapPreviewDay["after"] | null };
+type DayInterval = ShiftSwapPreviewDay["after"][number];
+
+function SwapReview({ preview, employeeId, employeeName, requirePickupApproval, source, returned }: {
+  preview: ShiftSwapOfferPreview; employeeId: number; employeeName: string; requirePickupApproval: boolean;
+  source: SwapShiftSelection | null; returned: SwapShiftSelection | null;
 }) {
-  const date = new Date(shift.year, shift.month - 1, shift.dayOfMonth);
-  const custom = selection && (selection.period.fromTime !== selection.shift.fromTime || selection.period.toTime !== selection.shift.toTime);
-  return <section className={styles.transferCard} aria-label={receive ? t("Employee shift (they give)") : t("Your shift (you give)")}>
-    <header><span className={receive ? styles.receiveAvatar : styles.transferIcon} aria-hidden="true">{receive ? initials : <PeopleIcon />}</span>
-      <div><h3>{receive ? t("Employee shift (they give)") : t("Your shift (you give)")}</h3>{receive && <p>{employeeName}</p>}</div>
-      <span className={receive ? styles.receiveBadge : styles.giveBadge}>{receive ? t("Receive") : t("Give")}</span>
-    </header>
-    <div className={styles.transferPeriod}><div className={styles.dateBadge}><strong>{String(shift.dayOfMonth).padStart(2, "0")}</strong><span>{new Intl.DateTimeFormat(getLocale(), { month: "short" }).format(date)}</span><small>{shift.year}</small></div>
-      <div><strong>{shift.fromTime} – {shift.toTime}</strong><span>{t("{0}h", new Intl.NumberFormat(getLocale(), { maximumFractionDigits: 2 }).format(shift.durationMinutes / 60))}</span></div>
+  const exchange = preview.requestKind === "exchange";
+  const recipientName = preview.targetEmployeeId ? preview.targetEmployeeName : t("Whoever accepts");
+  const initials = preview.targetEmployeeId ? recipientName.trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("") : "";
+  const returnShift = exchange ? preview.return : null;
+  const dailyChanges = preview.isValid ? preview.dailyChanges ?? [] : [];
+  const parties = [
+    { name: employeeName, give: preview.source, receive: returnShift, custom: isCustomPeriod(source), receivedCustom: isCustomPeriod(returned), id: employeeId },
+    { name: recipientName, give: returnShift, receive: preview.source, custom: isCustomPeriod(returned), receivedCustom: isCustomPeriod(source), id: preview.targetEmployeeId ?? null },
+  ];
+
+  return <div className={styles.reviewLayout}>
+    <SwapReviewSections parties={parties} initials={initials} dailyChanges={dailyChanges} />
+
+    <div className={styles.reviewInfo}>
+      <InfoIcon size={20} />
+      <div>
+        <p>{exchange ? t("Both shifts will transfer only after {0} accepts the request.", recipientName)
+          : preview.targetEmployeeId ? t("After sending, {0} will receive a request and must confirm it.", recipientName)
+          : t("After sending, eligible employees will be able to view and accept your offer.")}</p>
+        {!exchange && <p>{t(preview.allowPartialAcceptance ? "The recipient may accept a shorter interval." : "Only the exact shift")}</p>}
+        {requirePickupApproval && <p>{t("Manager approval is required when the shift owner or recipient has an employment contract.")}</p>}
+        {preview.requiresManagerException && <div role="status">
+          <strong>{t("Manager exception required")}</strong>
+          <p>{translateServerMessage(preview.managerExceptionReason ?? "Monthly minimum exception required.")}</p>
+          <p>{t("Monthly minimum: {0} h; after transfer: {1} h.", preview.minimumMinutes == null ? t("Not configured") : preview.minimumMinutes / 60, (preview.projectedMinutes ?? 0) / 60)}</p>
+          <p>{t("Approval publishes this offer; hours change only when it is accepted.")}</p>
+        </div>}
+      </div>
     </div>
-    <div className={styles.transferMeta}><span>{new Intl.DateTimeFormat(getLocale(), { weekday: "long" }).format(date)}, {swapShiftDate(shift)}</span><span>{shift.scheduleName}</span></div>
-    <span className={styles.periodBadge}>{custom ? t("Custom period") : t("Full shift")}</span>
-  </section>;
+  </div>;
+}
+
+export function SwapReviewSections({ parties, initials, dailyChanges }: {
+  parties: SwapReviewParty[]; initials: string; dailyChanges: SwapReviewDay[];
+}) {
+  return <>
+    <section className={styles.reviewSection}>
+      <h3>{t("Swap summary")}</h3>
+      <div className={styles.reviewParties}>
+        {parties.map((party, index) => <div data-recipient={index === 1 || undefined} className={styles.reviewParty} key={index}
+          role="region" aria-label={party.label ?? t(index === 0 ? "Your shift (you give)" : party.give ? "Employee shift (they give)" : "Recipient")}>
+          <div className={styles.reviewPerson}>
+            <span className={styles.reviewAvatar} aria-hidden="true">{index === 1 && initials ? initials : <PeopleIcon />}</span>
+            <div>{index === 0 && <strong>{t("You")}</strong>}<span>{party.name}</span></div>
+          </div>
+          {party.give && <ReviewTransfer shift={party.give} custom={party.custom} />}
+          {party.receive && <ReviewTransfer shift={party.receive} custom={party.receivedCustom} receive />}
+        </div>)}
+        <span className={styles.reviewConnector} aria-hidden="true"><ExchangeIcon /></span>
+      </div>
+    </section>
+
+    {dailyChanges.length > 0 && <section className={styles.reviewSection}>
+      <h3>{t("Schedule changes")}</h3>
+      <small>{t("Published schedules")}</small>
+      <div className={styles.reviewComparison}>
+        {parties.map((party, index) => <div data-recipient={index === 1 || undefined} key={index}>
+          <div className={styles.reviewPerson}>
+            <span className={styles.reviewAvatar} aria-hidden="true">{index === 1 && initials ? initials : <PeopleIcon />}</span>
+            <div>{index === 0 && <strong>{t("You")}</strong>}<span>{party.name}</span></div>
+          </div>
+          <div className={styles.reviewDayColumns}>
+            <strong>{t("Before (current)")}</strong>
+            <strong>{t("After acceptance")}</strong>
+          </div>
+          {dailyChanges.filter(day => day.employeeId === party.id).map(day => <ReviewDay key={day.date} day={day} />)}
+        </div>)}
+      </div>
+    </section>}
+  </>;
+}
+
+function isCustomPeriod(selection: SwapShiftSelection | null) {
+  return Boolean(selection && (selection.period.fromTime !== selection.shift.fromTime || selection.period.toTime !== selection.shift.toTime));
+}
+
+function ReviewTransfer({ shift, custom, receive = false }: { shift: ReviewShift; custom?: boolean; receive?: boolean }) {
+  const date = transferDate.format(new Date(Date.UTC(shift.year, shift.month - 1, shift.dayOfMonth)));
+  return <div className={styles.reviewTransfer}>
+    <span className={styles.reviewDirection} data-receive={receive || undefined}>{t(receive ? "Receive" : "Give")}</span>
+    <div>
+      <ReviewShiftDetails date={date} scheduleName={shift.scheduleName} shopName={shift.shopName} periods={[shift]} />
+      <small>{t("{0}h", new Intl.NumberFormat(getLocale(), { maximumFractionDigits: 2 }).format(shift.durationMinutes / 60))}{custom !== undefined && ` · ${t(custom ? "Custom period" : "Full shift")}`}</small>
+    </div>
+  </div>;
+}
+
+function ReviewDay({ day }: { day: SwapReviewDay }) {
+  const intervals = [...(day.before ?? []), ...(day.after ?? [])];
+  const first = intervals[0];
+  const sharedSchedule = first && intervals.every(interval => interval.scheduleId === first.scheduleId) ? first : null;
+  const afterSchedules = new Set(day.after?.map(interval => interval.scheduleId));
+  const removedSchedules = new Map((day.before ?? [])
+    .filter(interval => !afterSchedules.has(interval.scheduleId)).map(interval => [interval.scheduleId, interval]));
+  return <div className={styles.reviewDay}>
+    <div className={styles.reviewDayDate}>
+      <ScheduleIcon size={13} />{transferDate.format(new Date(`${day.date}T00:00:00Z`))}
+      {sharedSchedule && <ReviewShop scheduleName={sharedSchedule.scheduleName} shopName={sharedSchedule.shopName} />}
+    </div>
+    <div className={styles.reviewDayColumns}>
+      <div className={styles.reviewBefore} aria-label={t("Before (current)")}>
+        <ReviewDayIntervals intervals={day.before} sharedSchedule={Boolean(sharedSchedule)} />
+      </div>
+      <span className={styles.reviewTransition} aria-hidden="true"><ArrowRightIcon size={16} /></span>
+      <div className={styles.reviewAfter} aria-label={t("After acceptance")}>
+        <ReviewDayIntervals intervals={day.after} sharedSchedule={Boolean(sharedSchedule)} />
+        {day.after && day.after.length > 0 && [...removedSchedules.values()].map(schedule =>
+          <div className={styles.reviewDayEmpty} key={schedule.scheduleId}>
+            <ReviewShop scheduleName={schedule.scheduleName} shopName={schedule.shopName} /><span>{t("No shift")}</span>
+          </div>)}
+      </div>
+    </div>
+  </div>;
+}
+
+function ReviewDayIntervals({ intervals, sharedSchedule }: { intervals: DayInterval[] | null; sharedSchedule: boolean }) {
+  if (!intervals?.length) return <span className={styles.reviewDayEmpty}>{t(intervals ? "Day off" : "Schedule unavailable")}</span>;
+  return intervals.map((interval, index) => <div className={styles.reviewDayInterval} data-kind={interval.kind}
+    key={`${interval.scheduleId}:${interval.fromTime}:${interval.toTime}:${index}`}>
+    <strong>{interval.fromTime} – {interval.toTime}</strong>
+    {!sharedSchedule && <ReviewShop scheduleName={interval.scheduleName} shopName={interval.shopName} />}
+  </div>);
+}
+
+function ReviewShop({ scheduleName, shopName }: { scheduleName: string; shopName: string }) {
+  return <span className={styles.reviewShop}><ShopIcon className={styles.uprightShop} size={13} />
+    {scheduleName}{shopName ? ` · ${shopName}` : ""}</span>;
+}
+
+function ReviewShiftDetails({ date, scheduleName, shopName, periods }: {
+  date: string; scheduleName: string; shopName: string; periods: Pick<DayInterval, "fromTime" | "toTime">[];
+}) {
+  return <div className={styles.reviewShift}>
+    <span><ScheduleIcon size={13} />{date}</span>
+    {periods.map(period => <strong key={`${period.fromTime}:${period.toTime}`}>{period.fromTime} – {period.toTime}</strong>)}
+    <ReviewShop scheduleName={scheduleName} shopName={shopName} />
+  </div>;
 }
 
 function PeopleIcon({ group = false }: { group?: boolean }) {

@@ -44,7 +44,7 @@ vi.mock("react-router-dom", async importOriginal => ({
   ...await importOriginal<object>(), useParams: () => mocks.params, useLocation: () => mocks.location, useNavigate: () => mocks.navigate,
 }));
 vi.mock("@app/providers/PresenceProvider", () => ({
-  managerEditResourceTypes: { graph: "graph" }, useManagerEditLocks: () => ({ lockedByOtherState: null, isCheckingLocks: false }),
+  managerEditResourceTypes: { graph: "graph" }, useManagerEditLocks: () => ({ lockedByOtherState: null, isCheckingLocks: false, hasAcknowledgedLocks: true }),
   buildManagerEditLockMessage: () => null,
 }));
 vi.mock("@shared/lib/useUnsavedChangesPrompt", () => ({ useUnsavedChangesPrompt: () => ({ dialog: null, runWithoutPrompt: (callback: () => void) => callback() }) }));

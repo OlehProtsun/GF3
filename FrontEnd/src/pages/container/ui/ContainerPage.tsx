@@ -8,6 +8,7 @@ import {
   buildManagerEditLockMessage,
   managerEditResourceTypes,
   useManagerEditLocks,
+  useScheduleLockObservation,
 } from "@app/providers/PresenceProvider";
 import type { ContainerGraphRecords, Graph } from "@entities/containers";
 import {
@@ -200,11 +201,21 @@ export function ContainerPage() {
   );
 
   const graphs = useMemo(() => graphsQuery.data ?? [], [graphsQuery.data]);
+  const { isReady: areScheduleLocksReady, isLockedByOther: isScheduleLockedByOther } = useScheduleLockObservation();
+  const lockedGraphIds = useMemo(() => new Set(
+    graphs.filter(graph => profileContainerId !== null && isScheduleLockedByOther(profileContainerId, graph.id))
+      .map(graph => graph.id),
+  ), [graphs, isScheduleLockedByOther, profileContainerId]);
+  useEffect(() => {
+    setSelectedGraphIds(current => current.some(id => lockedGraphIds.has(id))
+      ? current.filter(id => !lockedGraphIds.has(id))
+      : current);
+  }, [lockedGraphIds]);
   const urlopRange = graphDateRange(graphs);
   const urlop = useApprovedUrlopQuery(urlopRange.from, urlopRange.to, undefined, mode === "profile" && graphs.length > 0);
   const sanitizedSelectedGraphIds = useMemo(
-    () => sanitizeSelectedGraphIds(selectedGraphIds, graphs),
-    [graphs, selectedGraphIds],
+    () => sanitizeSelectedGraphIds(selectedGraphIds, graphs).filter(id => !lockedGraphIds.has(id)),
+    [graphs, lockedGraphIds, selectedGraphIds],
   );
   const graphRecordsState = useContainerGraphRecords(profileContainerId, graphs, mode === "profile");
 
@@ -644,6 +655,8 @@ export function ContainerPage() {
               graphSearchQuery={graphSearchQuery}
               isMultiOpenEnabled={isMultiOpenEnabled}
               selectedGraphIds={sanitizedSelectedGraphIds}
+              lockedGraphIds={lockedGraphIds}
+              areScheduleLocksReady={areScheduleLocksReady}
               onGraphSearchChange={setGraphSearchQuery}
               onClearGraphSearch={() => setGraphSearchQuery("")}
               onToggleMultiOpen={() => {
@@ -660,7 +673,7 @@ export function ContainerPage() {
                 });
               }}
               onOpenSelectedGraphs={() => {
-                if (selectedContainerId === null || sanitizedSelectedGraphIds.length === 0) {
+                if (selectedContainerId === null || !areScheduleLocksReady || sanitizedSelectedGraphIds.length === 0) {
                   return;
                 }
 

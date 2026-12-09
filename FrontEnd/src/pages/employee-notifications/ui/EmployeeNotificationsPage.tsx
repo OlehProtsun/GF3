@@ -9,6 +9,7 @@ import {
   type ShiftSwap,
 } from "@entities/shift-swaps";
 import { useEmployeeScheduleListQuery, type EmployeeSchedule } from "@entities/employee-schedule";
+import { useEmployeeCorrectionDecisionsQuery, type ShiftCorrectionRequest } from "@entities/shift-corrections";
 import { employeeUiStateApi, useEmployeeUiStateQuery } from "@entities/employee-ui-state";
 import { useMarkAllSystemNewsReadMutation, useMarkSystemNewsReadMutation, useSystemNewsQuery } from "@entities/system-news";
 import {
@@ -25,12 +26,13 @@ import {
 import { ErrorBanner } from "@shared/ui/components/ErrorBanner";
 import { InboxIcon, NoteIcon } from "@shared/ui/icons";
 import workspaceStyles from "@pages/shared/EmployeeWorkspacePage.module.css";
-import { buildEmployeeNotificationItems, formatEmployeeNotificationExpiry, isEmployeeNotificationRead } from "../model/notifications";
+import { buildEmployeeNotificationItems, employeeNotificationRetentionMs, formatEmployeeNotificationExpiry, isEmployeeNotificationRead } from "../model/notifications";
 import styles from "./EmployeeNotificationsPage.module.css";
 
 const EMPTY_SWAPS: ShiftSwap[] = [];
 const EMPTY_SCHEDULES: EmployeeSchedule[] = [];
 const EMPTY_AVAILABILITY_GROUPS: EmployeeAvailabilityGroup[] = [];
+const EMPTY_CORRECTIONS: ShiftCorrectionRequest[] = [];
 
 export function EmployeeNotificationsPage() {
   const language = useLanguageRevision();
@@ -39,6 +41,7 @@ export function EmployeeNotificationsPage() {
   const swapsQuery = useEmployeeShiftSwapsQuery();
   const schedulesQuery = useEmployeeScheduleListQuery();
   const availabilityQuery = useEmployeeAvailabilityListQuery();
+  const decisionsQuery = useEmployeeCorrectionDecisionsQuery(session?.employeeId ?? null, employeeNotificationRetentionMs);
   const newsQuery = useSystemNewsQuery();
   const markNewsRead = useMarkSystemNewsReadMutation();
   const markAllNewsRead = useMarkAllSystemNewsReadMutation();
@@ -46,6 +49,7 @@ export function EmployeeNotificationsPage() {
   const swaps = swapsQuery.data ?? EMPTY_SWAPS;
   const schedules = schedulesQuery.data ?? EMPTY_SCHEDULES;
   const availabilityGroups = availabilityQuery.data ?? EMPTY_AVAILABILITY_GROUPS;
+  const corrections = decisionsQuery.data ?? EMPTY_CORRECTIONS;
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [syncError, setSyncError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"inbox" | "news">("inbox");
@@ -89,9 +93,9 @@ export function EmployeeNotificationsPage() {
   }, []);
 
   const notificationItems = useMemo(
-    () => buildEmployeeNotificationItems(realtimeNotifications, swaps, schedules, availabilityGroups, nowMs),
+    () => buildEmployeeNotificationItems(realtimeNotifications, swaps, schedules, availabilityGroups, nowMs, corrections, session?.employeeId),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- Translation helpers read the current language internally.
-    [availabilityGroups, nowMs, realtimeNotifications, schedules, swaps, language],
+    [availabilityGroups, corrections, nowMs, realtimeNotifications, schedules, session?.employeeId, swaps, language],
   );
 
   const unreadCount = notificationItems.reduce(
@@ -104,7 +108,7 @@ export function EmployeeNotificationsPage() {
   const activeItemCount = activeTab === "inbox" ? notificationItems.length : newsItems.length;
   const badgeCount = activeUnreadCount || activeItemCount;
   const badgeLabel = t(activeUnreadCount > 0 ? "{0} unread" : "{0} read", badgeCount);
-  const queryError = swapsQuery.error ?? schedulesQuery.error ?? availabilityQuery.error ?? newsQuery.error ?? markNewsRead.error ?? markAllNewsRead.error;
+  const queryError = swapsQuery.error ?? schedulesQuery.error ?? availabilityQuery.error ?? decisionsQuery.error ?? newsQuery.error ?? markNewsRead.error ?? markAllNewsRead.error;
   const queryErrorMessage = queryError ? getErrorMessage(queryError, t("Could not load notifications.")) : null;
 
   const handleMarkAllRead = () => {
@@ -208,7 +212,7 @@ export function EmployeeNotificationsPage() {
                       {isUnread ? <span className={styles.unreadDot} aria-label={t("Unread")} /> : null}
                     </div>
                     <p>{item.body}</p>
-                    <span>{item.meta}</span>
+                    {item.meta && <span>{item.meta}</span>}
                     <span className={styles.notificationExpiry}>
                       {formatEmployeeNotificationExpiry(item.occurredAtUtc, nowMs)}
                     </span>

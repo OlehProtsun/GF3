@@ -1,22 +1,32 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { t } from "@shared/i18n";
 import { useDropdownPosition } from "@shared/lib/useDropdownPosition";
 import { CheckIcon, ClockIcon, DoubleCheckIcon, SwapOffersIcon } from "@shared/ui/icons";
-import type { ScheduleShiftStatus } from "./scheduleShiftStatuses";
+import { getGraphCellKey } from "@entities/containers/model/graphWorkspace";
+import { getScheduleStatusKinds, getScheduleStatusTone, type ScheduleShiftStatus } from "./scheduleShiftStatuses";
 import styles from "./PendingCorrectionBadge.module.css";
 
-function StatusBadge({ title, tone, icon, children }: {
-  title: string;
-  tone: "correction" | "open" | "corrected" | "accepted";
-  icon: ReactNode;
-  children: ReactNode;
-}) {
+const presentations = {
+  correctionPending: { title: "Correction requested", tone: "correction", Icon: ClockIcon,
+    description: "This shift has a pending correction request and is waiting for manager approval." },
+  swapPending: { title: "Swap pending", tone: "open", Icon: SwapOffersIcon,
+    description: "This shift has been offered for a swap and is waiting for acceptance." },
+  correctionApproved: { title: "Correction approved", tone: "corrected", Icon: DoubleCheckIcon,
+    description: "A manager approved a correction for this day and updated the schedule." },
+  swapCompleted: { title: "Swap completed", tone: "accepted", Icon: CheckIcon,
+    description: "This shift was successfully transferred or exchanged." },
+} as const;
+
+export function ScheduleShiftBadges({ status, label }: { status: ScheduleShiftStatus; label?: string }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const anchorRef = useRef<HTMLButtonElement>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
   const position = useDropdownPosition(open, anchorRef, bubbleRef, "down", 250);
+  const kinds = getScheduleStatusKinds(status);
+  const tone = getScheduleStatusTone(status);
+  const titles = kinds.map(kind => t(presentations[kind].title));
 
   useEffect(() => {
     if (!open) return;
@@ -29,6 +39,7 @@ function StatusBadge({ title, tone, icon, children }: {
         event.preventDefault();
         event.stopPropagation();
         setOpen(false);
+        anchorRef.current?.focus({ preventScroll: true });
       }
     };
     document.addEventListener("pointerdown", closeOutside);
@@ -39,40 +50,32 @@ function StatusBadge({ title, tone, icon, children }: {
     };
   }, [open]);
 
+  if (!kinds.length) return null;
+
   return <>
-    <button ref={anchorRef} type="button" className={styles.badge} data-tone={tone} aria-label={title}
+    <button ref={anchorRef} type="button" className={styles.trigger} aria-label={titles.join(" · ")} aria-description={label}
       aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(value => !value)}>
-      {icon}
+      {kinds.map(kind => {
+        const { Icon, tone: iconTone } = presentations[kind];
+        return <span key={kind} className={styles.badge} data-tone={iconTone} aria-hidden="true"><Icon size={13} /></span>;
+      })}
     </button>
     {open && createPortal(
       <div ref={bubbleRef} id={id} style={position} className={styles.bubble} data-tone={tone} role="status">
-        <div><strong>{title}</strong>{children}</div>
-      </div>, document.body,
+        <div role="list" className={styles.messages}>{kinds.map(kind => <div role="listitem" key={kind}>
+          <strong>{t(presentations[kind].title)}</strong><p>{t(presentations[kind].description)}</p>
+        </div>)}</div>
+      </div>, anchorRef.current?.closest("dialog[open]") ?? document.body,
     )}
   </>;
 }
 
-export function ScheduleShiftBadges({ status }: { status: ScheduleShiftStatus }) {
-  return <>
-    {status.correctionPending && (
-      <StatusBadge title={t("Correction requested")} tone="correction" icon={<ClockIcon size={13} />}>
-        <p>{t("This shift has a pending correction request and is waiting for manager approval.")}</p>
-      </StatusBadge>
-    )}
-    {status.open.length > 0 && (
-      <StatusBadge key="open" title={t("Swap pending")} tone="open" icon={<SwapOffersIcon size={13} />}>
-        <p>{t("This shift has been offered for a swap and is waiting for acceptance.")}</p>
-      </StatusBadge>
-    )}
-    {status.correctionApproved && (
-      <StatusBadge title={t("Correction approved")} tone="corrected" icon={<DoubleCheckIcon size={13} />}>
-        <p>{t("Your manager approved a correction for this day and updated the schedule.")}</p>
-      </StatusBadge>
-    )}
-    {status.accepted.length > 0 && (
-      <StatusBadge key="accepted" title={t("Swap completed")} tone="accepted" icon={<CheckIcon size={13} />}>
-        <p>{t("This shift was successfully transferred or exchanged.")}</p>
-      </StatusBadge>
-    )}
-  </>;
+export function buildScheduleStatusAdornments(statuses: ReturnType<typeof import("./scheduleShiftStatuses").buildScheduleShiftStatuses>) {
+  return new Map([...statuses].flatMap(([day, rows]) => [...rows].map(([id, status]) => [
+    getGraphCellKey(id, day), {
+      content: <ScheduleShiftBadges status={status} label={t("{0} day {1}", status.label, day)} />,
+      tone: getScheduleStatusTone(status),
+      count: getScheduleStatusKinds(status).length,
+    },
+  ] as const)));
 }

@@ -3,6 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { ComponentProps } from "react";
 import type { ShiftCorrectionRequest, ShiftCorrectionSchedule } from "@entities/shift-corrections";
+import { shiftCorrectionsApi } from "@entities/shift-corrections";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { setLanguage, t } from "@shared/i18n";
 import { EmployeeShiftCorrectionDialog } from "./EmployeeShiftCorrectionDialog";
 
@@ -37,6 +39,38 @@ const next = () => screen.getByRole("button", { name: t("Continue") });
 const send = () => screen.getByRole("button", { name: "Send request" });
 const dialog = () => screen.getByRole("dialog");
 const dayChoices = () => within(screen.getByRole("radiogroup")).getAllByRole("radio");
+
+test("history is reachable with no eligible schedule and cancelled rows remain visible", async () => {
+  const { props, rerender, user } = setup({ schedules: [] });
+  const row = pending({ comment: "Keep this comment" });
+  const older = pending({ id: 2, status: "rejected", scheduleName: "Older schedule" });
+  const cancelled = { ...row, status: "cancelled" as const, cancelledAtUtc: "2026-08-03T08:00:00Z" };
+  let first = row;
+  const history = vi.spyOn(shiftCorrectionsApi, "history").mockImplementation(async cursor => cursor === undefined
+    ? { items: [first], nextBeforeId: 5 }
+    : { items: [older], nextBeforeId: null });
+  const cancel = vi.spyOn(shiftCorrectionsApi, "cancelEmployee").mockImplementation(async () => {
+    first = cancelled;
+    return cancelled;
+  });
+  const client = new QueryClient();
+  try {
+    rerender(<QueryClientProvider client={client}><EmployeeShiftCorrectionDialog {...props} /></QueryClientProvider>);
+    await user.click(screen.getByRole("button", { name: "My requests" }));
+    await user.click(await screen.findByRole("button", { name: "Show older" }));
+    expect(await screen.findByText("Older schedule")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Cancel request" }));
+    expect(cancel).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Confirm cancellation" }));
+    expect(await screen.findByText(/^Cancelled/)).toBeVisible();
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(1);
+    await user.click(screen.getByRole("button", { name: "Back", exact: true }));
+    expect(screen.getByRole("button", { name: "My requests" })).toHaveFocus();
+  } finally {
+    history.mockRestore();
+    cancel.mockRestore();
+  }
+});
 
 async function chooseSchedule(user: ReturnType<typeof userEvent.setup>, name = /^August/) {
   await user.click(screen.getByRole("button", { name }));

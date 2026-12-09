@@ -236,13 +236,22 @@ public sealed class EmployeeWebPushDispatchTests
     {
         await using var database = await SqliteTestDatabase.CreateAsync(); var employee = await Seed(database, 2);
         var source = new Source(); var sender = new Sender(); var clock = new Clock();
+        source.Items = [new("correction-approved:1", clock.Now, "Correction approved", "October · 02.10.2026", "/schedule", "schedule")];
         await using var provider = Provider(database, source, sender); using var worker = Worker(provider, clock);
         await worker.ScanAsync(default); await worker.ScanAsync(default);
         Assert.Equal(2, sender.Calls);
+        Assert.All(sender.Messages, item =>
+        {
+            Assert.Equal("correction-approved:1", item.Candidate.NotificationId);
+            Assert.Equal("/schedule", item.Candidate.Url);
+        });
         await using var db = database.CreateContext();
         Assert.All(await db.EmployeePushDeliveries.ToListAsync(), x => Assert.Equal("sent", x.Outcome));
-        source.Items = [new("swap-public:2", clock.Now, "Read", "Read", "/swap?swapId=2", "swap"), new("swap-public:3", clock.Now.AddDays(-1), "Old", "Old", "/swap?swapId=3", "swap")];
-        db.Add(new EmployeeNotificationReadModel { EmployeeId = employee, NotificationId = "swap-public:2", ReadAtUtc = clock.Now }); await db.SaveChangesAsync();
+        source.Items = [
+            new("correction-rejected:2", clock.Now, "Correction rejected", "October · 02.10.2026", "/schedule", "schedule"),
+            new("correction-approved:3", clock.Now.AddDays(-1), "Correction approved", "October · 02.10.2026", "/schedule", "schedule")
+        ];
+        db.Add(new EmployeeNotificationReadModel { EmployeeId = employee, NotificationId = "correction-rejected:2", ReadAtUtc = clock.Now }); await db.SaveChangesAsync();
         await worker.ScanAsync(default); Assert.Equal(2, sender.Calls);
         Assert.Equal(2, await db.EmployeePushDeliveries.CountAsync());
     }

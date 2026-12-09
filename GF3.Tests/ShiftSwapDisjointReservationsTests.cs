@@ -9,6 +9,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using WebApi.Contracts.ShiftSwaps;
+using WebApi.Contracts.ShiftCorrections;
+using WebApi.Controllers;
+using WebApi.Realtime;
 using WebApi.ShiftSwaps;
 using static GF3.Tests.Infrastructure.ShiftSwapScenarioFactory;
 
@@ -16,6 +19,156 @@ namespace GF3.Tests;
 
 public sealed class ShiftSwapDisjointReservationsTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CorrectionAndPartialGiveExcludeEachOtherInBothCreationOrders(bool correctionFirst)
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        var fixture = await SeedSixHourShift(database);
+        await using var db = database.CreateContext();
+        var swap = EmployeeController(db, fixture.Owner);
+        var corrections = new EmployeeShiftCorrectionsController(db, new ManagerEditLockService(),
+            new NoopWorkflowLogService(), new NoopRealtimeNotifier()) { ControllerContext = swap.ControllerContext };
+        var correction = new CreateShiftCorrectionRequest
+        {
+            ScheduleId = fixture.SourceSchedule, ScheduleSlotId = fixture.SourceSlot,
+            RequestedFromTime = "09:00", RequestedToTime = "15:30",
+        };
+        var give = Give(fixture, "11:00", "13:00");
+
+        if (correctionFirst)
+        {
+            var created = Assert.IsType<ShiftCorrectionRequestDto>(Assert.IsType<CreatedAtActionResult>(
+                (await corrections.Create(correction, default)).Result).Value);
+            var conflict = await Assert.ThrowsAsync<ContractShiftConflictException>(() => swap.Create(give, default));
+            Assert.Equal("pending_correction", conflict.Code);
+            Assert.IsType<OkObjectResult>((await corrections.Cancel(created.Id, default)).Result);
+            Assert.IsType<CreatedAtActionResult>((await swap.Create(give, default)).Result);
+        }
+        else
+        {
+            var created = await Create(db, fixture.Owner, give);
+            var conflict = Assert.IsType<ConflictObjectResult>((await corrections.Create(correction, default)).Result);
+            Assert.Equal("pending_swap", Assert.IsType<ProblemDetails>(conflict.Value).Type);
+            await swap.Cancel(created.Id, default);
+            Assert.IsType<CreatedAtActionResult>((await corrections.Create(correction, default)).Result);
+        }
+
+        Assert.False(await db.ShiftSwapRequests.AnyAsync(row => row.Status == ShiftSwapStatus.Open) &&
+            await db.ShiftCorrectionRequests.AnyAsync(row => row.Status == ShiftCorrectionStatus.Pending));
+        Assert.Equal("15:00", (await db.ScheduleSlots.AsNoTracking().SingleAsync(slot => slot.Id == fixture.SourceSlot)).ToTime);
+    }
+
+    [Theory]
+    [InlineData("09:00", "15:00", 0)]
+    [InlineData("09:00", "11:00", 1)]
+    [InlineData("13:00", "15:00", 1)]
+    [InlineData("11:00", "13:00", 2)]
+    public async Task PreviewReportsTheOriginalAndTransferredIntervalsAndOrderedRemainders(string from, string to, int remaining)
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        var fixture = await SeedSixHourShift(database);
+        await using var db = database.CreateContext();
+        var controller = EmployeeController(db, fixture.Owner);
+        var result = await controller.Preview(Give(fixture, from, to), default);
+        var preview = Assert.IsType<ShiftSwapOfferPreviewDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        var leg = Assert.Single(preview.ShiftChanges);
+        Assert.Equal(new ShiftSwapPreviewPeriodDto("09:00", "15:00"), leg.OriginalInterval);
+        Assert.Equal(new ShiftSwapPreviewPeriodDto(from, to), leg.TransferredInterval);
+        Assert.Equal(remaining, leg.RemainingIntervals.Count);
+        Assert.Equal(leg.RemainingIntervals.OrderBy(period => period.FromTime), leg.RemainingIntervals);
+        Assert.Equal(fixture.Owner, leg.CurrentOwner.Id);
+        Assert.Null(leg.ProposedRecipient);
+        var ownerDay = Assert.Single(preview.DailyChanges, day => day.EmployeeId == fixture.Owner);
+        var unknownDay = Assert.Single(preview.DailyChanges, day => day.EmployeeId is null);
+        Assert.Equal(remaining, ownerDay.After.Count);
+        Assert.Null(unknownDay.Before);
+        Assert.Equal("received", Assert.Single(unknownDay.After).Kind);
+        Assert.Empty(await db.ShiftSwapRequests.ToListAsync());
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task DailyPreviewPreservesOtherAssignmentsAndMatchesAcceptedExchange(bool sameDay, bool partial)
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        await using var db = database.CreateContext();
+        var scenario = new ShiftSwapScenario(Kind: SwapKind.Exchange,
+            DayRelation: sameDay ? DayRelation.SameDay : DayRelation.DifferentDay);
+        var f = await SeedAsync(db, scenario);
+        db.ChangeTracker.Clear();
+        db.ScheduleSlots.Add(TestDataFactory.CreateDalSlot(f.ReturnSchedule, 1, 2, f.Owner, "06:00", "08:00"));
+        await db.SaveChangesAsync();
+
+        var request = Exchange(f, partial ? "11:00" : "09:00", partial ? "15:00" : "17:00",
+            sameDay ? partial ? "19:00" : "17:00" : partial ? "11:00" : "09:00",
+            sameDay ? partial ? "21:00" : "23:00" : partial ? "15:00" : "17:00");
+        var before = await ReadAssignmentIntervalsAsync(db);
+        var result = await EmployeeController(db, f.Owner).Preview(request, default);
+        var preview = Assert.IsType<ShiftSwapOfferPreviewDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(sameDay ? 2 : 4, preview.DailyChanges.Count);
+        Assert.Equal(before, await ReadAssignmentIntervalsAsync(db));
+        Assert.False(await db.ShiftSwapRequests.AnyAsync());
+        var retained = Assert.Single(preview.DailyChanges.Where(day => day.EmployeeId == f.Owner)
+            .SelectMany(day => day.After), interval => interval.FromTime == "06:00");
+        Assert.Equal("unchanged", retained.Kind);
+        Assert.Equal("Second", retained.ShopName);
+        if (!sameDay)
+            Assert.Contains(preview.DailyChanges, day => day.Before is { Count: 0 });
+        if (!sameDay && !partial)
+            Assert.Contains(preview.DailyChanges, day => day.After.Count == 0);
+        if (partial)
+            Assert.Equal(4, preview.DailyChanges.SelectMany(day => day.After).Count(interval => interval.Kind == "changed"));
+
+        var created = await Create(db, f.Owner, request);
+        await EmployeeController(db, f.Target).Accept(created.Id, default);
+        var accepted = await ReadAssignmentIntervalsAsync(db);
+        foreach (var day in preview.DailyChanges)
+        {
+            Assert.Equal(OnDay(before), ToIntervals(day.Before!));
+            Assert.Equal(OnDay(accepted), ToIntervals(day.After));
+
+            IEnumerable<(int, int, int)> OnDay(IEnumerable<AssignmentInterval> assignments) => assignments
+                .Where(slot => slot.EmployeeId == day.EmployeeId && new DateOnly(slot.Year, slot.Month, slot.Day) == day.Date)
+                .Select(slot => (slot.ScheduleId, slot.FromMinute, slot.ToMinute)).Order();
+            static IEnumerable<(int, int, int)> ToIntervals(IEnumerable<ShiftSwapPreviewDayIntervalDto> intervals) =>
+                intervals.Select(slot => (slot.ScheduleId, Minute(slot.FromTime), Minute(slot.ToTime))).Order();
+        }
+    }
+
+    [Fact]
+    public async Task PendingAddBlocksOnlyTheOverlappingPeriodForTheActualRecipient()
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        var fixture = await SeedSixHourShift(database);
+        await using var db = database.CreateContext();
+        var correction = new ShiftCorrectionRequestModel
+        {
+            ScheduleId = fixture.SourceSchedule, EmployeeId = fixture.Target, DayOfMonth = 1,
+            RequestedFromTime = "11:00", RequestedToTime = "13:00", CreatedAtUtc = DateTimeOffset.UtcNow,
+        };
+        db.Add(correction);
+        await db.SaveChangesAsync();
+        var targeted = await Create(db, fixture.Owner, Give(fixture, "09:00", "11:00", fixture.Target));
+        var unavailable = await Assert.ThrowsAsync<ContractShiftConflictException>(() =>
+            EmployeeController(db, fixture.Owner).Create(Give(fixture, "11:00", "13:00", fixture.Target), default));
+        Assert.Equal("pending_correction", unavailable.Code);
+        var open = await Create(db, fixture.Owner, Give(fixture, "11:00", "13:00"));
+        var claimConflict = await Assert.ThrowsAsync<ContractShiftConflictException>(() =>
+            EmployeeController(db, fixture.Target).Accept(open.Id, default));
+        Assert.Equal("pending_correction", claimConflict.Code);
+        await EmployeeController(db, fixture.Third).Accept(open.Id, default);
+        var firstOffer = await db.ShiftSwapRequests.AsNoTracking().SingleAsync(item => item.Id == targeted.Id);
+        Assert.Equal(ShiftSwapStatus.Open, firstOffer.Status);
+        await EmployeeController(db, fixture.Target).Accept(firstOffer.Id, default);
+        Assert.Equal(ShiftCorrectionStatus.Pending, (await db.ShiftCorrectionRequests.AsNoTracking().SingleAsync()).Status);
+        Assert.Equal(2, await db.ShiftSwapHistories.CountAsync());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

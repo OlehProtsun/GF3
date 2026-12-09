@@ -1,7 +1,6 @@
 import { dateTimeFormat, t } from "@shared/i18n";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { containersApi } from "@entities/containers/api/containersApi";
 import { formatHoursMinutes } from "@entities/containers/model/statistics";
 import {
   useApproveShiftCorrectionMutation,
@@ -51,6 +50,7 @@ function formatOriginalShifts(request: ShiftCorrectionRequest) {
 }
 
 function statusLabel(status: ShiftCorrectionRequest["status"]) {
+  if (status === "cancelled") return t("Cancelled");
   return status === "pending" ? t("Pending") : status === "approved" ? t("Approved") : t("Rejected");
 }
 
@@ -59,6 +59,7 @@ function initials(name: string) {
 }
 
 function statusIcon(status: ShiftCorrectionRequest["status"]) {
+  if (status === "cancelled") return null;
   return status === "pending" ? <ClockIcon size={14} /> : (
     <span className={styles.statusMark} aria-hidden="true">
       {status === "approved" ? <CheckIcon size={12} /> : <CloseIcon size={12} />}
@@ -92,7 +93,6 @@ export function ContainerGraphShiftCorrectionsCard({
   const [highlightColor, setHighlightColor] = useState("#FDE68A");
   const [isColorDialogOpen, setIsColorDialogOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [isVersionSaving, setIsVersionSaving] = useState(false);
   const reviewInFlight = useRef(false);
 
   const requests = useMemo(() => [...(requestsQuery.data ?? [])].sort((left, right) => {
@@ -108,7 +108,7 @@ export function ContainerGraphShiftCorrectionsCard({
   const pendingCount = requests.filter(request => request.status === "pending").length;
   const exactKey = queryKeys.shiftSwaps.graphCorrectionById(containerId ?? 0, graphId ?? 0, reviewRequestId ?? 0);
   const isReading = focused && (requestsQuery.isLoading || requestsQuery.isFetching);
-  const isBusy = !hasPersistedGraph || disabled || approveMutation.isPending || rejectMutation.isPending || isVersionSaving ||
+  const isBusy = !hasPersistedGraph || disabled || approveMutation.isPending || rejectMutation.isPending ||
     (focused && (isReading || requestsQuery.isError));
 
   useEffect(() => {
@@ -149,6 +149,11 @@ export function ContainerGraphShiftCorrectionsCard({
       client.invalidateQueries({ queryKey: queryKeys.home.activity() });
       client.invalidateQueries({ queryKey: queryKeys.home.navBadges() });
     }
+    if (error instanceof ApiError && error.status === 409 && containerId !== null && graphId !== null) {
+      client.invalidateQueries({ queryKey: queryKeys.shiftSwaps.graphCorrections(containerId, graphId) });
+      client.invalidateQueries({ queryKey: queryKeys.containers.graphById(containerId, graphId) });
+      client.invalidateQueries({ queryKey: queryKeys.containers.graphSlots(containerId, graphId) });
+    }
     finishReview();
   }
 
@@ -160,11 +165,8 @@ export function ContainerGraphShiftCorrectionsCard({
     approveMutation.mutate({ containerId, graphId, id: selected.id, ...(focused ? {} : { highlightColor }) }, {
       onSuccess: () => {
         setSelectedId(current => current === selected.id ? null : current);
-        setIsVersionSaving(true);
-        void containersApi.commitGraphVersion(containerId, graphId)
-          .then(onApproved)
-          .catch(() => setActionError(t("The correction was applied, but its schedule version could not be recorded.")))
-          .finally(() => { setIsVersionSaving(false); finishReview(); });
+        onApproved();
+        finishReview();
       },
       onError: error => handleReviewError(error, t("Could not approve this correction.")),
     });
@@ -251,6 +253,10 @@ export function ContainerGraphShiftCorrectionsCard({
             <IosButton className={`${activity.action} ${activity.success}`} label={approveMutation.isPending ? t("Applying...") : t("Approve")} size="compact"
               icon={<CheckIcon size={15} />} disabled={isBusy || hasUnsavedChanges} onClick={handleApprove} />
           </div>
+        ) : selected.status === "cancelled" ? (
+          <p className={styles.reviewed}>{selected.cancelledAtUtc
+            ? t("Cancelled on {0}", createdAtFormatter.format(new Date(selected.cancelledAtUtc)))
+            : t("Cancelled")}</p>
         ) : (
         <p className={`${styles.reviewed} ${selected.status === "approved" ? activity.success : activity.danger}`}><span className={styles.reviewMark} aria-hidden="true">{selected.status === "approved" ? <CheckIcon size={12} /> : <CloseIcon size={12} />}</span><span>{selected.reviewedByManagerName
           ? t("Reviewed by {0}", selected.reviewedByManagerName) : t("Reviewed")}</span></p>

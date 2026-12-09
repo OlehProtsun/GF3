@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   createMutate: vi.fn(),
   preview: vi.fn(),
   acceptMutate: vi.fn(),
+  claimMutate: vi.fn(),
   cancelMutate: vi.fn(),
   setPinMutate: vi.fn(),
   approvalsQuery: vi.fn(),
@@ -48,6 +49,7 @@ vi.mock("@entities/employee-schedule", () => ({
 vi.mock("@entities/shift-swap-approvals", async importOriginal => ({
   ...await importOriginal<typeof import("@entities/shift-swap-approvals")>(),
   useEmployeeContractApprovalsQuery: () => mocks.approvalsQuery(),
+  useCreateContractClaimMutation: () => ({ mutate: mocks.claimMutate, isPending: false }),
   useCancelContractApprovalMutation: () => mocks.cancelApprovalMutation(),
 }));
 
@@ -761,6 +763,29 @@ describe("EmployeeSwapPage", () => {
     expect(screen.getByRole("dialog", { name: "Accept this shift?" })).toBeInTheDocument();
     act(() => mocks.acceptMutate.mock.calls[0][1].onSuccess());
     expect(screen.queryByRole("dialog", { name: "Accept this shift?" })).not.toBeInTheDocument();
+    const result = screen.getByRole("dialog", { name: "Swap accepted successfully!" });
+    expect(within(result).getByText("Completed")).toBeVisible();
+    await user.click(within(result).getByRole("button", { name: "Done" }));
+    expect(result).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "View offer details for May Schedule" })).toHaveFocus();
+  });
+
+  test("manager approval submission shows pending instead of a completed transfer", async () => {
+    mocks.claimMutate.mockClear();
+    const user = userEvent.setup();
+    mocks.swapsQuery.mockReturnValue({ data: [createSwap({ requiresManagerApproval: true, canRequestManagerApproval: true })], error: null });
+    renderPage();
+    await user.click(screen.getByRole("button", { name: "View offer details for May Schedule" }));
+    await user.click(screen.getByRole("button", { name: "Request manager approval" }));
+    const confirmation = screen.getByRole("dialog", { name: "Request manager approval?" });
+    await user.click(within(confirmation).getByRole("button", { name: "Request manager approval" }));
+    act(() => mocks.claimMutate.mock.calls[0][1].onSuccess());
+    const result = screen.getByRole("dialog", { name: "Request sent for approval" });
+    expect(within(result).getByText("Pending manager approval")).toBeVisible();
+    expect(within(result).queryByText("Completed")).not.toBeInTheDocument();
+    expect(mocks.acceptMutate).not.toHaveBeenCalled();
+    await user.click(within(result).getByRole("button", { name: "Done" }));
+    expect(result).not.toBeInTheDocument();
   });
 
   test("server error refreshes authoritative data and allows fresh confirmation", async () => {

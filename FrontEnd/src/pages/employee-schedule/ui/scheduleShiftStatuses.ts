@@ -1,4 +1,5 @@
 import type { EmployeeSchedule } from "@entities/employee-schedule";
+import type { ScheduleCellStatusKind } from "@entities/employee-schedule/model/types";
 import type { ShiftSwap, ShiftSwapScheduleSnapshot } from "@entities/shift-swaps";
 
 type SwapLeg = {
@@ -22,12 +23,24 @@ export type ScheduleShiftStatus = {
   label: string;
   correctionPending?: boolean;
   correctionApproved?: boolean;
+  swapPending?: boolean;
+  swapCompleted?: boolean;
   open: ScheduleSwap[];
   accepted: ScheduleSwap[];
 };
 
 export function getScheduleStatusTone(status: ScheduleShiftStatus) {
-  return status.correctionPending ? "correction" : status.open.length ? "open" : status.correctionApproved ? "corrected" : "accepted";
+  return status.correctionPending ? "correction" : status.swapPending || status.open.length ? "open"
+    : status.correctionApproved ? "corrected" : "accepted";
+}
+
+export function getScheduleStatusKinds(status: ScheduleShiftStatus): ScheduleCellStatusKind[] {
+  const kinds: ScheduleCellStatusKind[] = [];
+  if (status.correctionPending) kinds.push("correctionPending");
+  if (status.swapPending || status.open.length > 0) kinds.push("swapPending");
+  if (status.correctionApproved) kinds.push("correctionApproved");
+  if (status.swapCompleted || status.accepted.length > 0) kinds.push("swapCompleted");
+  return kinds;
 }
 
 function savedOriginalInterval(
@@ -64,11 +77,11 @@ function getSwapLegs(swap: ShiftSwap): SwapLeg[] {
 }
 
 export function buildScheduleShiftStatuses(
-  schedule: EmployeeSchedule | null, employeeId: number | null, employeeName: string,
-  correctionDays: ReadonlySet<number>, swaps: ShiftSwap[],
+  schedule: EmployeeSchedule | null, employeeId: number | null = null, employeeName = "",
+  correctionDays: ReadonlySet<number> = new Set(), swaps: ShiftSwap[] = [],
 ) {
   const byDay = new Map<number, Map<number, ScheduleShiftStatus>>();
-  if (!schedule || employeeId === null) return byDay;
+  if (!schedule) return byDay;
 
   function getStatus(day: number, id: number, label: string) {
     let employees = byDay.get(day);
@@ -84,8 +97,18 @@ export function buildScheduleShiftStatuses(
     return status;
   }
 
-  for (const day of correctionDays) getStatus(day, employeeId, employeeName).correctionPending = true;
   const daysInMonth = new Date(Date.UTC(schedule.year, schedule.month, 0)).getUTCDate();
+  if (schedule.cellStatuses !== undefined) {
+    for (const { dayOfMonth, rowId, rowLabel, kinds } of schedule.cellStatuses) {
+      if (!Number.isInteger(dayOfMonth) || dayOfMonth < 1 || dayOfMonth > daysInMonth || !rowId || !kinds.length) continue;
+      const status = getStatus(dayOfMonth, rowId, rowLabel);
+      for (const kind of kinds) status[kind] = true;
+    }
+    return byDay;
+  }
+  if (employeeId === null) return byDay;
+
+  for (const day of correctionDays) getStatus(day, employeeId, employeeName).correctionPending = true;
   for (const day of schedule.approvedCorrectionDays ?? []) {
     if (Number.isInteger(day) && day > 0 && day <= daysInMonth) {
       getStatus(day, employeeId, employeeName).correctionApproved = true;

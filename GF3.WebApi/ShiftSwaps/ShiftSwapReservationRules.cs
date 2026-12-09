@@ -36,15 +36,18 @@ internal static class ShiftSwapReservationRules
 
     internal static IReadOnlyList<ShiftSwapPeriod> GetFreeWindows(ScheduleSlotModel slot,
         IEnumerable<SlotReservation> reservations)
+        => GetFreeWindows(new ShiftSwapPeriod(slot.FromTime, slot.ToTime),
+            reservations.Where(reservation => reservation.SlotId == slot.Id).Select(reservation => reservation.Period));
+
+    internal static IReadOnlyList<ShiftSwapPeriod> GetFreeWindows(
+        ShiftSwapPeriod interval, IEnumerable<ShiftSwapPeriod> occupied)
     {
-        if (ParseTimeMinutes(slot.FromTime) is not int start || ParseTimeMinutes(slot.ToTime) is not int end || start >= end)
+        if (ParseTimeMinutes(interval.FromTime) is not int start || ParseTimeMinutes(interval.ToTime) is not int end || start >= end)
             return [];
 
         var windows = new List<ShiftSwapPeriod>();
-        var cursor = slot.FromTime;
-        var fullSlot = new ShiftSwapPeriod(slot.FromTime, slot.ToTime);
-        foreach (var period in reservations.Where(r => r.SlotId == slot.Id && Overlaps(r.Period, fullSlot))
-                     .Select(r => r.Period).OrderBy(p => p.FromTime, StringComparer.Ordinal))
+        var cursor = interval.FromTime;
+        foreach (var period in occupied.Where(period => Overlaps(period, interval)).OrderBy(p => p.FromTime, StringComparer.Ordinal))
         {
             if (string.CompareOrdinal(cursor, period.FromTime) < 0)
                 windows.Add(new(cursor, period.FromTime));
@@ -52,8 +55,8 @@ internal static class ShiftSwapReservationRules
                 cursor = period.ToTime;
         }
 
-        if (string.CompareOrdinal(cursor, slot.ToTime) < 0)
-            windows.Add(new(cursor, slot.ToTime));
+        if (string.CompareOrdinal(cursor, interval.ToTime) < 0)
+            windows.Add(new(cursor, interval.ToTime));
         return windows;
     }
 

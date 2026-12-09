@@ -25,6 +25,7 @@ public sealed class EmployeeScheduleCorrectionStatusTests
         var schedule = await db.Schedules.SingleAsync(item => item.Id == ownGraph);
         schedule.Month = 4;
         var oldest = Request(29);
+        oldest.ReviewedAtUtc = DateTimeOffset.UtcNow;
         db.Add(oldest);
         await db.SaveChangesAsync();
         for (var index = 0; index < 100; index++) db.Add(Request(5));
@@ -58,6 +59,21 @@ public sealed class EmployeeScheduleCorrectionStatusTests
         var requests = Assert.IsAssignableFrom<IReadOnlyList<ShiftCorrectionRequestDto>>(Assert.IsType<OkObjectResult>(historyResult.Result).Value);
         Assert.Equal(100, requests.Count);
         Assert.DoesNotContain(requests, request => request.Id == oldest.Id);
+        var older = new List<ShiftCorrectionRequestDto>();
+        int? cursor = null;
+        do
+        {
+            var page = Assert.IsType<ShiftCorrectionHistoryDto>(Assert.IsType<OkObjectResult>(
+                (await history.GetHistory(cursor, null, default)).Result).Value);
+            Assert.InRange(page.Items.Count, 1, 30);
+            older.AddRange(page.Items);
+            cursor = page.NextBeforeId;
+        } while (cursor.HasValue);
+        Assert.Contains(older, request => request.Id == oldest.Id);
+        Assert.Equal(older.Count, older.Select(request => request.Id).Distinct().Count());
+        var reviewedPage = Assert.IsType<ShiftCorrectionHistoryDto>(Assert.IsType<OkObjectResult>(
+            (await history.GetHistory(null, DateTimeOffset.UtcNow.AddDays(-1), default)).Result).Value);
+        Assert.Equal(oldest.Id, Assert.Single(reviewedPage.Items).Id);
         var manager = new ManagerShiftCorrectionsController(db, null!, null!);
         var graphRequests = await manager.GetGraphRequests(fixture.Container, ownGraph, default);
         Assert.DoesNotContain(Assert.IsAssignableFrom<IReadOnlyList<ShiftCorrectionRequestDto>>(
@@ -69,6 +85,8 @@ public sealed class EmployeeScheduleCorrectionStatusTests
         Assert.Equal(ownGraph, own.Id);
         Assert.Equal(new[] { 3, 5, 10, 29 }, own.ApprovedCorrectionDays);
         Assert.DoesNotContain(own.Slots, slot => slot.DayOfMonth == 3);
+        Assert.Contains(own.CellStatuses, cell => cell.DayOfMonth == 13 && cell.RowId == colleague.Id &&
+            cell.Kinds.SequenceEqual(["correctionApproved"]));
 
         schedule.Month = 8;
         await db.SaveChangesAsync();

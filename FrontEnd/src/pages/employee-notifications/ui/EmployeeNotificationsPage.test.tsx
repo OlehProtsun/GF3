@@ -12,6 +12,7 @@ beforeEnglishTest(() => setTestLanguage("en"));
 
 const mocks = vi.hoisted(() => ({
   schedules: [] as unknown[],
+  corrections: [] as unknown[],
   news: [] as { id: number; title: string; createdAtUtc: string; isRead: boolean }[],
   markAllNews: vi.fn(),
   sync: vi.fn(), refetch: vi.fn(),
@@ -20,6 +21,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@app/providers/AuthProvider", () => ({useAuth: () => ({session: {employeeId: 12, userName: "worker"}})}));
 vi.mock("@app/providers/PresenceProvider", () => ({useRealtime: () => ({notifications: []})}));
 vi.mock("@entities/employee-schedule", () => ({useEmployeeScheduleListQuery: () => ({data: mocks.schedules})}));
+vi.mock("@entities/shift-corrections", () => ({useEmployeeCorrectionDecisionsQuery: () => ({data: mocks.corrections})}));
 vi.mock("@entities/shift-swaps", () => ({useEmployeeShiftSwapsQuery: () => ({data: []})}));
 vi.mock("@entities/employee-availability", () => ({useEmployeeAvailabilityListQuery: () => ({data: []})}));
 vi.mock("@entities/employee-ui-state", () => ({useEmployeeUiStateQuery: () => mocks.ui, employeeUiStateApi: {markNotificationsRead: (...args: unknown[]) => mocks.sync(...args)}}));
@@ -33,12 +35,25 @@ beforeEach(() => {
   mocks.sync.mockReset().mockResolvedValue(undefined);
   mocks.ui.data = {readNotificationIds: []};
   mocks.news = [];
+  mocks.corrections = [];
   mocks.markAllNews.mockClear();
   mocks.schedules = [{id: 21, name: "September", year: 2026, month: 9, publishedAtUtc: published}];
 });
 afterEach(() => {cleanup(); vi.useRealTimers();});
 const workspace = () => <BrowserRouter><EmployeeWorkspaceLayout><EmployeeNotificationsPage /></EmployeeWorkspaceLayout></BrowserRouter>;
 const show = () => render(workspace());
+it("links a correction decision to the schedule and stores the shared push ID when read", async () => {
+  mocks.schedules = [];
+  mocks.corrections = [{
+    id: 4, employeeId: 12, status: "approved", scheduleName: "September", year: 2026, month: 9, dayOfMonth: 18,
+    reviewedAtUtc: published, requestedFromTime: "08:00", requestedToTime: "12:00",
+  }];
+  show();
+  expect(screen.getByText("Correction approved")).toBeVisible();
+  expect(screen.getByRole("link", { name: "Open schedule" })).toHaveAttribute("href", "/schedule");
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Mark as read" })));
+  expect(mocks.sync).toHaveBeenCalledWith(["correction-approved:4"]);
+});
 it.each([[1, "1"], [12, "12"]])("shows a compact visual count for %i unread items", (count, countText) => {
   mocks.schedules = Array.from({ length: count }, (_, index) => ({ id: index + 1, name: `Schedule ${index}`, year: 2026, month: 9, publishedAtUtc: published }));
   show();
@@ -66,10 +81,10 @@ it("caps the News badge while announcing the actual unread and read totals", () 
 });
 it("expires the card and navigation indicators without reloading", () => {
   show();
-  expect(screen.getByText("New schedule published")).toBeInTheDocument();
+  expect(screen.getByText("New schedule")).toBeInTheDocument();
   expect(screen.getByRole("link", {name: "Notifications, new updates"})).toBeInTheDocument();
   act(() => vi.advanceTimersByTime(30_000));
-  expect(screen.queryByText("New schedule published")).not.toBeInTheDocument();
+  expect(screen.queryByText("New schedule")).not.toBeInTheDocument();
   expect(screen.queryByRole("link", {name: "Notifications, new updates"})).not.toBeInTheDocument();
   expect(screen.getByText("No notifications yet")).toBeInTheDocument();
   expect(screen.getByRole("status", { name: "0 read" }).textContent).toBe("0");

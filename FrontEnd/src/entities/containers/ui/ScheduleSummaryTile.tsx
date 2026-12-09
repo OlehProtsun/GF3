@@ -1,6 +1,6 @@
 import { t } from "@shared/i18n";
 import { formatScheduleLastUpdate } from "@shared/lib/scheduleLastUpdate";
-import { CheckIcon, EmployeeIcon, ScheduleIcon, ShopIcon, SwapHistoryIcon } from "@shared/ui/icons";
+import { CheckIcon, EmployeeIcon, EyeIcon, LockIcon, ScheduleIcon, ShopIcon, SwapHistoryIcon } from "@shared/ui/icons";
 import type { ContainerGraphSummary } from "../model/statistics";
 import styles from "./ScheduleSummaryTile.module.css";
 
@@ -8,6 +8,7 @@ type ScheduleSummaryTileProps = {
   summary: ContainerGraphSummary;
   isMultiOpenEnabled: boolean;
   isSelected: boolean;
+  isLockedByOther: boolean;
   onActivate: () => void;
 };
 
@@ -22,8 +23,10 @@ const waves = [
   "M0 82 C65 -1 122 23 204 53 S329 8 400 35 V100 H0 Z",
 ];
 
-export function ScheduleSummaryTile({ summary, isMultiOpenEnabled, isSelected, onActivate }: ScheduleSummaryTileProps) {
-  const selected = isMultiOpenEnabled && isSelected;
+export function ScheduleSummaryTile({ summary, isMultiOpenEnabled, isSelected, isLockedByOther, onActivate }: ScheduleSummaryTileProps) {
+  const canSelect = isMultiOpenEnabled && !isLockedByOther;
+  const selected = canSelect && isSelected;
+  const lockDescriptionId = `schedule-lock-${summary.graph.id}`;
   const isPublic = summary.graph.publicationStatus === "public";
   const toneIndex = Math.abs(summary.graph.id) % 7;
   const fields = [
@@ -45,11 +48,12 @@ export function ScheduleSummaryTile({ summary, isMultiOpenEnabled, isSelected, o
     <button
       type="button"
       data-schedule-graph-id={summary.graph.id}
-      className={[styles.tile, tones[toneIndex], selected && styles.selectedTile].filter(Boolean).join(" ")}
-      aria-label={isMultiOpenEnabled
+      className={[styles.tile, tones[toneIndex], selected && styles.selectedTile, isLockedByOther && styles.lockedTile].filter(Boolean).join(" ")}
+      aria-label={canSelect
         ? t("{0} schedule {1}", isSelected ? "Deselect" : "Select", summary.graph.name)
         : t("Open schedule {0}", summary.graph.name)}
-      aria-pressed={isMultiOpenEnabled ? isSelected : undefined}
+      aria-pressed={canSelect ? isSelected : undefined}
+      aria-describedby={isLockedByOther ? lockDescriptionId : undefined}
       onClick={onActivate}
     >
       <span className={styles.ribbon} aria-hidden="true">
@@ -58,7 +62,7 @@ export function ScheduleSummaryTile({ summary, isMultiOpenEnabled, isSelected, o
           <path className={styles.waveFront} d={waves[toneIndex]} />
         </svg>
       </span>
-      {isMultiOpenEnabled ? (
+      {canSelect ? (
         <span data-schedule-selection-indicator aria-hidden="true" className={[styles.selectionIndicator, selected && styles.selectionIndicatorSelected].filter(Boolean).join(" ")}>
           {selected ? <CheckIcon size={14} /> : null}
         </span>
@@ -72,6 +76,13 @@ export function ScheduleSummaryTile({ summary, isMultiOpenEnabled, isSelected, o
         <span className={styles.metaRow}>{fields.slice(0, 2).map(chip)}</span>
         {fields.slice(2).map(field => <span className={styles.metaRow} key={field.label}>{chip(field)}</span>)}
       </span>
+      {isLockedByOther ? (
+        <span className={styles.lockOverlay} id={lockDescriptionId}>
+          <span className={styles.lockIcon} aria-hidden="true"><LockIcon size={34} /></span>
+          <strong>{t("Currently being edited by another manager")}</strong>
+          <span className={styles.profileOnly}><EyeIcon size={16} aria-hidden="true" />{t("Profile view only")}</span>
+        </span>
+      ) : null}
     </button>
   );
 }

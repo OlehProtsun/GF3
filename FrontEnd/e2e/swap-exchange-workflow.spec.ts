@@ -10,7 +10,7 @@ test.setTimeout(60_000);
 
 const source = { scheduleId: 10, scheduleName: "F27", shopName: "Central", year: 2026, month: 10, dayOfMonth: 1,
   slotId: 100, fromTime: "09:00", toTime: "16:30", durationMinutes: 450, canSelect: true };
-const returned = { ...source, scheduleId: 20, scheduleName: "F35", slotId: 200, dayOfMonth: 3, fromTime: "08:00", toTime: "18:00", durationMinutes: 600,
+const returned = { ...source, scheduleId: 20, scheduleName: "F35", shopName: "North Branch", slotId: 200, dayOfMonth: 3, fromTime: "08:00", toTime: "18:00", durationMinutes: 600,
   suggestedFromTime: "08:00", suggestedToTime: "18:00", eligibleWindows: [{ fromTime: "08:00", toTime: "18:00" }] };
 const employee = { id: 2, firstName: "Target", lastName: "Worker", displayName: "Target Worker" };
 function schedule(actor: number) {
@@ -29,7 +29,7 @@ function offer(payload: Record<string, unknown>) {
     fromEmployeeHoursBefore: 7.5, fromEmployeeHoursAfter: 7.5, allowPartialAcceptance: false, canAcceptFull: true, eligibleClaimWindows: [] as {fromTime:string;toTime:string}[], canAccept: false, canCancel: true, isCreatedByCurrentEmployee: true, isManagerCreated: false, isScheduleLocked: false, acceptanceUnavailableReason: "",
     ...(payload.requestKind === "exchange" ? { returnScheduleName: "F35", returnShopName: "Central", returnYear: 2026, returnMonth: 10, returnDayOfMonth: 3, returnShiftHours: 7.5 } : {}), ...payload };
 }
-async function mockApi(page: Page, actor: number, state: { offers: Offer[]; stale?: boolean; holdReturn?: boolean; scheduleCount?: number; shiftCount?: number; employeeCount?: number; multipleReturnSchedules?: boolean; previewState?: "loading" | "error" | "invalid" | "stale"; ownerName?: string; targetName?: string; language?: "en" | "pl" | "uk" }) {
+async function mockApi(page: Page, actor: number, state: { offers: Offer[]; stale?: boolean; holdReturn?: boolean; extraDaily?: boolean; scheduleCount?: number; shiftCount?: number; employeeCount?: number; multipleReturnSchedules?: boolean; previewState?: "loading" | "error" | "invalid" | "stale"; ownerName?: string; targetName?: string; language?: "en" | "pl" | "uk" }) {
   await page.addInitScript(() => {
     localStorage.setItem("gf3.auth.access-token", "swap-test");
     sessionStorage.setItem("gf3.pwa.install.dismissed", "1");
@@ -52,10 +52,47 @@ async function mockApi(page: Page, actor: number, state: { offers: Offer[]; stal
       if (state.previewState === "loading") return;
       if (state.previewState === "error") return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ title: "Preview unavailable." }) });
       const payload = route.request().postDataJSON();
-      body = { requestKind: payload.requestKind, allowPartialAcceptance: payload.allowPartialAcceptance ?? false, targetEmployeeId: payload.targetEmployeeId, targetEmployeeName: payload.targetEmployeeId ? "Target Worker" : "Everyone",
+      const preview = { requestKind: payload.requestKind, allowPartialAcceptance: payload.allowPartialAcceptance ?? false, targetEmployeeId: payload.targetEmployeeId, targetEmployeeName: payload.targetEmployeeId ? "Target Worker" : "Everyone",
         source: { ...source, slotId: state.previewState === "stale" ? 9999 : source.slotId, fromTime: payload.fromTime, toTime: payload.toTime, durationMinutes: (Number(payload.toTime.slice(0, 2)) * 60 + Number(payload.toTime.slice(3))) - (Number(payload.fromTime.slice(0, 2)) * 60 + Number(payload.fromTime.slice(3))) },
         return: payload.requestKind === "exchange" ? { ...returned, scheduleId: payload.returnScheduleId, durationMinutes: (Number(payload.returnToTime.slice(0, 2)) * 60 + Number(payload.returnToTime.slice(3))) - (Number(payload.returnFromTime.slice(0, 2)) * 60 + Number(payload.returnFromTime.slice(3))), slotId: payload.returnScheduleSlotId, fromTime: payload.returnFromTime, toTime: payload.returnToTime } : null,
+        shiftChanges: [{
+          scheduleId: source.scheduleId, scheduleName: source.scheduleName, shopName: source.shopName,
+          date: "2026-10-01", currentOwner: { name: state.ownerName ?? "Owner Worker" },
+          proposedRecipient: payload.targetEmployeeId ? { name: state.targetName ?? "Target Worker" } : null,
+          originalInterval: { fromTime: source.fromTime, toTime: source.toTime },
+          transferredInterval: { fromTime: payload.fromTime, toTime: payload.toTime },
+          remainingIntervals: [
+            ...(source.fromTime < payload.fromTime ? [{ fromTime: source.fromTime, toTime: payload.fromTime }] : []),
+            ...(source.toTime > payload.toTime ? [{ fromTime: payload.toTime, toTime: source.toTime }] : []),
+          ],
+        }, ...(payload.requestKind === "exchange" ? [{
+          scheduleId: payload.returnScheduleId, scheduleName: returned.scheduleName, shopName: returned.shopName,
+          date: "2026-10-03", currentOwner: { name: "Zuzanna Aleksandra Kowalska-Wiśniewska" },
+          proposedRecipient: { name: state.ownerName ?? "Owner Worker" },
+          originalInterval: { fromTime: returned.fromTime, toTime: returned.toTime },
+          transferredInterval: { fromTime: payload.returnFromTime, toTime: payload.returnToTime }, remainingIntervals: [],
+        }] : [])],
         projectedMonths: [{ year: 2026, month: 10, hoursBefore: 7.5, hoursAfter: payload.requestKind === "exchange" ? 7.5 : 0, workDaysBefore: 1, workDaysAfter: 1, freeDaysBefore: 30, freeDaysAfter: 30 }], isValid: state.previewState !== "invalid" };
+      const [give, back] = preview.shiftChanges;
+      const interval = (leg: typeof give, period: typeof give.originalInterval, kind: string) => ({
+        scheduleId: leg.scheduleId, scheduleName: leg.scheduleName, shopName: leg.shopName, ...period, kind,
+      });
+      const dailyChanges = [
+        { employeeId: actor, date: give.date, before: [interval(give, give.originalInterval, "unchanged")],
+          after: give.remainingIntervals.map(period => interval(give, period, "changed")) },
+        { employeeId: payload.targetEmployeeId ?? null, date: give.date, before: payload.targetEmployeeId ? [] : null,
+          after: [interval(give, give.transferredInterval, "received")] },
+        ...(back ? [
+          { employeeId: actor, date: back.date, before: [], after: [interval(back, back.transferredInterval, "received")] },
+          { employeeId: payload.targetEmployeeId, date: back.date, before: [interval(back, back.originalInterval, "unchanged")], after: [] },
+        ] : []),
+      ];
+      if (state.extraDaily) {
+        const extra = { scheduleId: 99, scheduleName: "Evening", shopName: "West Branch", fromTime: "18:00", toTime: "21:00", kind: "unchanged" };
+        dailyChanges[0].before?.push(extra);
+        dailyChanges[0].after.push(extra);
+      }
+      body = { ...preview, dailyChanges };
     } else if (path === "/api/employee-shift-swaps/1/accept") {
       if (state.stale) return route.fulfill({ status: 409, contentType: "application/problem+json", body: JSON.stringify({ title: "Return shift unavailable.", detail: "Return shift unavailable." }) });
       state.offers[0] = { ...state.offers[0], status: "accepted", canAccept: false, canCancel: false };
@@ -314,7 +351,7 @@ for (const width of [320, 375, 430]) {
   });
 }
 
-test("custom private Give submits without newer abort APIs and cancellation appears in History", async ({ page }) => {
+test("custom private Give submits without newer abort APIs and cancellation appears in History", async ({ page }, info) => {
   await page.addInitScript(() => {
     Object.defineProperty(AbortSignal, "any", { value: undefined, configurable: true });
     Object.defineProperty(AbortSignal.prototype, "throwIfAborted", { value: undefined, configurable: true });
@@ -334,6 +371,13 @@ test("custom private Give submits without newer abort APIs and cancellation appe
   await page.getByRole("button", { name: "Target Worker", exact: true }).click();
   await page.getByRole("button", { name: "Save selection" }).click();
   await page.getByRole("button", { name: "Continue", exact: true }).click();
+  const preview = page.locator("section").filter({ has: page.getByRole("heading", { name: "Schedule changes" }) });
+  await expect(preview.getByText("09:00 – 16:30", { exact: true })).toBeVisible();
+  await expect(preview.getByText("09:15 – 16:15", { exact: true })).toBeVisible();
+  await expect(preview).toContainText("09:00 – 09:15");
+  await expect(preview).toContainText("16:15 – 16:30");
+  expect(await preview.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+  await preview.screenshot({ path: info.outputPath("transfer-preview.png"), animations: "disabled" });
   const sent = page.waitForRequest(r => new URL(r.url()).pathname === "/api/employee-shift-swaps" && r.method() === "POST", { timeout: 5_000 });
   await page.getByRole("button", { name: "Send request" }).click();
   expect((await sent).postDataJSON()).toEqual({ allowPartialAcceptance: false, requestKind: "give", scheduleId: 10, scheduleSlotId: 100, fromTime: "09:15", toTime: "16:15", targetEmployeeId: 2 });
@@ -347,7 +391,7 @@ test("custom private Give submits without newer abort APIs and cancellation appe
   await expect(page.getByRole("dialog", { name: "Recent swap activity" })).toContainText("Cancelled");
 });
 
-test("eligible recipient accepts a manager manual opening", async ({ page }) => {
+test("eligible recipient accepts a manager manual opening", async ({ page }, testInfo) => {
   const state = { offers: [offer({ isManagerCreated: true, fromEmployeeId: null, fromEmployeeName: "Manual counter", manualColumnName: "Manual counter", requestKind: "give" })] };
   await mockApi(page, 2, state); await page.goto("/swap");
   await page.getByRole("button", { name: "View offer details for F27" }).click();
@@ -356,6 +400,11 @@ test("eligible recipient accepts a manager manual opening", async ({ page }) => 
   await expect(confirmation).toContainText("Manual counter");
   await confirmation.getByRole("button", { name: "Accept shift", exact: true }).click();
   await expect(confirmation).toHaveCount(0); expect(state.offers[0].status).toBe("accepted");
+  const result = page.getByRole("dialog", { name: "Swap accepted successfully!" });
+  await expect(result.getByText("Completed", { exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("accepted-swap.png") });
+  await result.getByRole("button", { name: "Done" }).click();
+  await expect(result).toHaveCount(0);
 });
 
 test("release notice preserves an active wizard until explicit update", async ({ page, request }) => {
@@ -551,7 +600,7 @@ for (const viewport of [{ width: 320, height: 640 }, { width: 375, height: 667 }
     await modal.getByRole("button", { name: "Save selection", exact: true }).click();
     await modal.getByRole("button", { name: "Continue", exact: true }).click();
     await expect(modal.getByRole("region", { name: "Employee shift (they give)", exact: true })).toHaveCount(1);
-    await expect(modal.getByLabel("Reciprocal exchange", { exact: true })).toHaveCount(1);
+    await expect(modal.getByRole("heading", { name: "Swap summary" })).toBeVisible();
     await expect(modal.getByText("Your statistics", { exact: true })).toHaveCount(0);
     await diagnostic(page, "polish-09-exchange-review");
     await modal.getByRole("button", { name: "Close", exact: true }).click();
@@ -686,11 +735,11 @@ test("empty shifts preserve Polish controls on the narrow short viewport", async
   expect(await modal.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy();
 });
 
-for (const viewport of [{ width: 320, height: 568 }, { width: 375, height: 667 }, { width: 390, height: 500 }, { width: 375, height: 812 }, { width: 390, height: 844 }, { width: 430, height: 932 }, { width: 320, height: 640 }, { width: 1280, height: 800 }]) {
+for (const viewport of [{ width: 320, height: 568 }, { width: 360, height: 750 }, { width: 414, height: 800 }, { width: 375, height: 667 }, { width: 390, height: 500 }, { width: 375, height: 812 }, { width: 390, height: 844 }, { width: 430, height: 932 }, { width: 320, height: 640 }, { width: 1280, height: 800 }]) {
   for (const mode of ["public", "private", "exchange"]) {
     test(`${mode} wizard at ${viewport.width}x${viewport.height}`, async ({ page }) => {
       await page.setViewportSize(viewport);
-      const state = { offers: [] as Offer[] };
+      const state = { offers: [] as Offer[], extraDaily: mode === "exchange" && viewport.width === 320 };
       await mockApi(page, 1, state); await page.goto("/swap");
       await expect.poll(() => page.locator('[class*="swapBackdrop"]').evaluate(element => {
         const svg = element as SVGSVGElement;
@@ -724,7 +773,6 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 375, height: 667 }
       await expect(page.getByRole("heading", { name: "Review & confirm", exact: true })).toBeVisible();
       await expect(page.getByRole("region", { name: "Your shift (you give)", exact: true })).toHaveCount(1);
       await expect(page.getByRole("region", { name: "Employee shift (they give)", exact: true })).toHaveCount(mode === "exchange" ? 1 : 0);
-      await expect(page.getByLabel("Reciprocal exchange", { exact: true })).toHaveCount(mode === "exchange" ? 1 : 0);
       expect(state.offers).toHaveLength(0);
       if (viewport.width === 390) {
         if (captureDemoScreenshots) await page.screenshot({ path: test.info().outputPath(`review-${mode}-top.png`) });
@@ -732,6 +780,24 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 375, height: 667 }
         if (captureDemoScreenshots) await page.screenshot({ path: test.info().outputPath(`review-${mode}-request.png`) });
       }
 
+      const transitions = page.locator("section").filter({ has: page.getByRole("heading", { name: "Schedule changes" }) });
+      await expect(transitions.getByText("Before (current)", { exact: true })).toHaveCount(2);
+      await expect(transitions.getByText("Day off", { exact: true })).toHaveCount(mode === "exchange" ? (state.extraDaily ? 3 : 4) : mode === "private" ? 2 : 1);
+      await expect(transitions.locator('[class*="reviewDayDate"]')).toHaveCount(mode === "exchange" ? 4 : 2);
+      const shopIcons = page.locator('dialog[open] svg[class*="uprightShop"]');
+      expect(await shopIcons.evaluateAll(icons => icons.length > 0 &&
+        icons.every(icon => getComputedStyle(icon).transform === "matrix(1, 0, 0, -1, 0, 0)"))).toBe(true);
+      if (state.extraDaily) {
+        await expect(transitions.getByText("No shift", { exact: true })).toBeVisible();
+        await expect(transitions.getByText("Evening · West Branch", { exact: true })).toHaveCount(2);
+      }
+      if (mode === "exchange") {
+        await expect(transitions).toContainText("F35 · North Branch");
+        if (viewport.width === 320 || viewport.width === 1280) {
+          await transitions.screenshot({ path: test.info().outputPath("schedule-changes.png"), animations: "disabled" });
+        }
+      }
+      expect(await transitions.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
       await expect(send).toBeEnabled(); await expect(send).toBeInViewport({ ratio: 1 });
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
       const dialog = page.locator("dialog:modal");
@@ -1492,5 +1558,26 @@ for (const viewport of [{ width: 320, height: 640 }, { width: 375, height: 812 }
     await nav.getByRole("link", { name: "Profile", exact: true }).click();
     await expect(page.locator("body")).not.toHaveCSS("position", "fixed");
     await expect(page.locator("html")).toHaveCSS("overflow-y", "auto");
+  });
+}
+
+for (const [language, copy] of [["pl", pl], ["uk", uk]] as const) {
+  test(`localized swap review ${language} at 320px`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 720 });
+    await mockApi(page, 1, { offers: [], language, ownerName: "Aleksandra Maria Kowalska-Wiśniewska" });
+    await page.goto("/swap");
+    await page.getByRole("button", { name: copy["Create offer"], exact: true }).click();
+    const modal = page.locator("dialog:modal");
+    await modal.getByRole("button", { name: /F27/ }).click();
+    await modal.getByRole("radio").click();
+    await modal.getByRole("button", { name: copy["Confirm shift"], exact: true }).click();
+    const next = modal.getByRole("button", { name: copy["Continue"], exact: true });
+    await next.click();
+    await next.click();
+    await expect(modal.getByRole("heading", { name: copy["Swap summary"] })).toBeVisible();
+    await expect(modal.getByRole("heading", { name: copy["Schedule changes"] })).toBeVisible();
+    await expect(modal.getByText(copy["Whoever accepts"], { exact: true }).first()).toBeVisible();
+    await expect(modal.getByRole("button", { name: copy["Send request"], exact: true })).toBeEnabled();
+    expect(await modal.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
   });
 }

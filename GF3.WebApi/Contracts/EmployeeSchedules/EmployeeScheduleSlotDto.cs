@@ -12,4 +12,6 @@ public sealed class EmployeeScheduleSlotDto
     public string FromTime { get; set; } = string.Empty;
     public string ToTime { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HasPendingCorrection { get; set; }
 }

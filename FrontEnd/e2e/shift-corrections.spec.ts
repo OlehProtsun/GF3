@@ -65,9 +65,27 @@ async function correctionFixture(page: Page, language: string, includeScheduleAc
     else if (path === "/api/employees") body = [{ id: 2, firstName: "Oleh", lastName: "Protsun" }];
     else if (path === "/api/shops") body = [{ id: 4, name: "Central" }];
     else if (path.includes("notepad")) body = { notes: [], state: { isExpanded: false, isPinned: false, height: 700 } };
-    else if (path.includes("negotiate")) return route.fulfill({ status: 503 });
+    else if (path === "/api/realtime/presence/negotiate") body = {
+      negotiateVersion: 1, connectionId: "correction-connection", connectionToken: "correction-connection",
+      availableTransports: [{ transport: "WebSockets", transferFormats: ["Text"] }],
+    };
     if (/\/graphs\/\d+\/(shift-corrections|shift-swap-approvals|shift-swaps)/.test(path)) activityRequests.push(path);
     await route.fulfill({ json: body });
+  });
+  await page.routeWebSocket(/\/api\/realtime\/presence\?/, socket => {
+    socket.onMessage(message => {
+      for (const frame of String(message).split("\u001e").filter(Boolean)) {
+        const request = JSON.parse(frame);
+        if (request.protocol) socket.send("{}\u001e");
+        if (request.type === 6) socket.send('{"type":6}\u001e');
+        if (request.type === 1 && request.invocationId !== undefined) {
+          const result = request.target === "SetManagerEditLocks" ? request.arguments[0].map((target: object) => ({
+            ...target, isLocked: true, lockedByManagerId: 1, lockedBy: "Manager", changedAtUtc: new Date().toISOString(),
+          })) : [];
+          socket.send(JSON.stringify({ type: 3, invocationId: request.invocationId, result }) + "\u001e");
+        }
+      }
+    });
   });
   return activityRequests;
 }
@@ -107,6 +125,9 @@ test("employee requests removal of a workday and manager approves the same reque
     id: 3, containerId: 1, shopId: 4, name: "Schedule", shopName: "Central", year: 2026, month: 10, publicationStatus: "public",
     employees: [{ id: 1, employeeId: 2, displayName: "Fixture Worker", displayOrder: 0 }],
     approvedCorrectionDays: request.status === "approved" ? [21] : [],
+    cellStatuses: request.status === "approved" ? [{
+      dayOfMonth: 21, rowId: 2, rowLabel: "Fixture Worker", kinds: ["swapCompleted", "correctionApproved"],
+    }] : [],
     slots: request.status === "approved" ? [] : originalShifts.map((shift, index) => ({ id: shift.slotId, employeeId: 2, slotNo: index + 1, dayOfMonth: 21,
       fromTime: shift.fromTime, toTime: shift.toTime, status: "ASSIGNED" })),
   });
@@ -165,9 +186,19 @@ test("employee requests removal of a workday and manager approves the same reque
   } }));
   await employeePage.route("**/api/employee-schedules", route => route.fulfill({ json: [candidate()] }));
   await employeePage.goto("/schedule");
-  const marker = employeePage.getByRole("button", { name: "Correction approved" });
+  const marker = employeePage.getByRole("button", { name: /Correction approved/ });
+  const popup = employeePage.getByRole("status").filter({ hasText: "A manager approved a correction for this day" });
+  const cell = employeePage.locator('td[data-cell-adornment-count="2"]');
+  await cell.click({ position: { x: 4, y: 4 } });
+  await expect(popup.getByRole("listitem")).toHaveText([
+    /Correction approved/, /Swap completed/,
+  ]);
+  await employeePage.keyboard.press("Escape");
+  await expect(popup).toHaveCount(0);
+  await marker.locator('[aria-hidden="true"]').first().click();
+  await expect(popup).toBeVisible();
+  await employeePage.keyboard.press("Escape");
   await marker.press("Enter");
-  const popup = employeePage.getByRole("status").filter({ hasText: "Your manager approved a correction for this day" });
   await expect(popup).toBeVisible();
   await employeePage.keyboard.press("Escape");
   await employeePage.getByRole("button", { name: "Show daily schedule view" }).press("Enter");
@@ -653,3 +684,68 @@ for (const [width, language] of [[320, "en"], [375, "pl"], [390, "uk"]] as const
     await expect(next).toBeDisabled();
   });
 }
+
+test("employee correction history cards stay contained and cancel from the pending row", async ({ page, isMobile }, info) => {
+  if (isMobile) await page.setViewportSize({ width: 320, height: 640 });
+  await correctionFixture(page, "en");
+  await page.route("**/api/auth/session", route => route.fulfill({ json: { role: "employee", employeeId: 2, displayName: "Fixture Worker" } }));
+  const items = Array.from({ length: 28 }, (_, i) => ({
+    id: 28 - i, scheduleId: 3, scheduleName: "North Station Schedule With A Long Localized Name",
+    year: 2026, month: 11, dayOfMonth: i + 1, status: ["pending", "approved", "rejected", "cancelled"][Math.min(i, 3)],
+    comment: i === 0 ? `First line\n${"LongComment".repeat(18)}` : undefined,
+    reviewedByManagerName: i === 1 ? "System Manager" : undefined,
+    requestType: "removeShift", originalShifts: [{ fromTime: "08:00", toTime: "12:00" }, { fromTime: "14:00", toTime: "16:00" }],
+  }));
+  let empty = true;
+  await page.route("**/api/employee-shift-corrections/history*", route => route.fulfill({ json: { items: empty ? [] : items } }));
+  await page.route("**/api/employee-shift-corrections/28/cancel", route => {
+    items[0].status = "cancelled";
+    return route.fulfill({ json: { ...items[0], cancelledAtUtc: "2026-12-08T12:00:00Z" } });
+  });
+  await page.goto("/schedule");
+  await dismissEmployeeInstallPrompt(page);
+  await page.getByRole("button", { name: "Request a shift correction" }).click();
+  const dialog = page.getByRole("dialog", { name: "Request a shift change" });
+  await dialog.getByRole("button", { name: "My requests" }).click();
+  await expect(dialog.getByText("No shift correction requests.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Back", exact: true }).click();
+  empty = false;
+  await dialog.getByRole("button", { name: "My requests" }).click();
+  const cards = dialog.getByRole("article");
+  await expect(cards).toHaveCount(28);
+  for (const [index, status] of ["Pending approval", "Approved", "Rejected", "Cancelled"].entries()) {
+    await expect(cards.nth(index)).toContainText(status);
+  }
+  await expect(cards.first()).toContainText("08:00 – 12:00, 14:00 – 16:00");
+  const pending = cards.first();
+  const status = pending.getByText("Pending approval", { exact: true });
+  const cancel = pending.getByRole("button", { name: "Cancel request", exact: true });
+  const details = pending.locator("summary");
+  await expect(cards.nth(2).locator("summary")).toHaveCount(0);
+  for (const width of [320, 360, 375, 390, 414, 430, 1280]) {
+    await page.setViewportSize({ width, height: 720 });
+    const checkRow = () => expect.poll(async () => {
+      const [badge, button] = await Promise.all([status.boundingBox(), cancel.boundingBox()]);
+      return badge !== null && button !== null && badge.x + badge.width <= button.x &&
+        Math.abs(badge.y + badge.height / 2 - button.y - button.height / 2) < 1;
+    }).toBe(true);
+    await checkRow();
+    await expect(cancel.locator("svg")).toBeVisible();
+    await expect(cancel.locator("span")).toHaveCSS("text-overflow", "ellipsis");
+    await details.focus();
+    await details.press("Enter");
+    await expect(pending.getByText("Comment", { exact: true })).toBeVisible();
+    await expect(pending.getByText("Reviewed by", { exact: true })).toHaveCount(0);
+    expect(await cards.evaluateAll(elements => elements.every(element => element.scrollWidth <= element.clientWidth + 1))).toBe(true);
+    if (width === 320 || width === 1280) await dialog.screenshot({ path: info.outputPath(`correction-history-${width}.png`), animations: "disabled" });
+    await details.press("Enter");
+    await expect(pending.getByText("Comment", { exact: true })).toBeHidden();
+  }
+  await cards.nth(1).locator("summary").click();
+  await expect(cards.nth(1).getByText("System Manager")).toBeVisible();
+  await expect(cards.nth(1).getByText("Comment", { exact: true })).toHaveCount(0);
+  await cancel.click();
+  await cards.first().getByRole("button", { name: "Confirm cancellation" }).click();
+  await expect(cards.first()).toContainText("Cancelled");
+  await expect(dialog.getByRole("button", { name: "Cancel request" })).toHaveCount(0);
+});

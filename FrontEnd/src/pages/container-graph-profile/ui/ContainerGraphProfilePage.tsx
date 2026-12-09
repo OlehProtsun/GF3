@@ -1,7 +1,8 @@
 import { t } from "@shared/i18n";
 import { useGraphApprovedUrlopQuery, approvedKeys } from "@entities/urlop";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { useScheduleLockObservation } from "@app/providers/PresenceProvider";
 import { useAvailabilityGroupsListQuery } from "@entities/availability-groups";
 import {
   ContainerGraphSessionTabs,
@@ -139,6 +140,13 @@ export function ContainerGraphProfilePage() {
     return fallbackName ? [fallbackName] : [];
   }, [graph?.name, sessionGraphs]);
   const showSessionTabs = openGraphIds.length > 1 || hasExplicitSession;
+  const { isReady: areScheduleLocksReady, isLockedByOther } = useScheduleLockObservation();
+  const hasForeignLock = containerId !== null && openGraphIds.some(id => isLockedByOther(containerId, id));
+  const canOpenEditor = areScheduleLocksReady && !hasForeignLock;
+
+  useEffect(() => {
+    if (!canOpenEditor) setIsEditConfirmOpen(false);
+  }, [canOpenEditor]);
   const visibleSessionTabCount = Math.min(Math.max(sessionGraphs.length, 1), 3);
   const pageHeaderMaxWidth = showSessionTabs
     ? `${1000 + (visibleSessionTabCount * 118)}px`
@@ -209,11 +217,15 @@ export function ContainerGraphProfilePage() {
   };
 
   const handleOpenEdit = () => {
-    if (!containerId || !graphId) {
+    if (!containerId || !graphId || !canOpenEditor) {
       return;
     }
 
     navigate(`/container/${containerId}/graphs/${graphId}/edit${sessionSearch}`);
+  };
+
+  const handleConfirmEdit = () => {
+    if (canOpenEditor) setIsEditConfirmOpen(true);
   };
 
   const handleExportExcel = async () => {
@@ -284,7 +296,14 @@ export function ContainerGraphProfilePage() {
 
                     navigate(`/container/${containerId}/graphs/${nextGraphId}${sessionSearch}`);
                   }}
-                  actionSlot={<IosButton label={t("Edit all")} onClick={() => setIsEditConfirmOpen(true)} />}
+                  actionSlot={
+                    <div>
+                      <IosButton label={t("Edit all")} disabled={!canOpenEditor} onClick={handleConfirmEdit} />
+                      {!canOpenEditor && <span role="status">{t(hasForeignLock
+                        ? "Currently being edited by another manager"
+                        : "Checking edit access")}</span>}
+                    </div>
+                  }
                 />
               </div>
             ) : (
@@ -327,7 +346,9 @@ export function ContainerGraphProfilePage() {
           isHeaderCollapsed={isHeaderCollapsed}
           compactSize={isCompactMatrix}
           showEditAction={!showSessionTabs}
-          onEdit={() => setIsEditConfirmOpen(true)}
+          editLockedByOther={hasForeignLock}
+          isCheckingEditAccess={!areScheduleLocksReady}
+          onEdit={handleConfirmEdit}
           onDelete={() => setIsDeleteOpen(true)}
         />
       </div>
@@ -344,7 +365,7 @@ export function ContainerGraphProfilePage() {
       />
 
       <ConfirmDialog
-        open={isEditConfirmOpen}
+        open={isEditConfirmOpen && canOpenEditor}
         title={sessionGraphNames.length > 1 ? t("Edit selected schedules") : t("Edit schedule")}
         message={
           sessionGraphNames.length > 1

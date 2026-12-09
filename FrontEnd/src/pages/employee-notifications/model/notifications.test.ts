@@ -5,6 +5,7 @@ import contract from "./notificationContract.fixture.json";
 import type { ShiftSwap } from "@entities/shift-swaps";
 import type { EmployeeSchedule } from "@entities/employee-schedule";
 import type { EmployeeAvailabilityGroup } from "@entities/employee-availability";
+import type { ShiftCorrectionRequest } from "@entities/shift-corrections";
 import { getEmployeeAvailabilityNotificationId, getEmployeeOpenShiftNotificationId, getEmployeeScheduleNotificationId, getEmployeeSwapAcceptedNotificationId, getEmployeeSwapNotificationId } from "@shared/lib/employeeNotificationReadState";
 import {
   buildEmployeeNotificationItems,
@@ -85,7 +86,8 @@ describe("employee notification model", () => {
     const item = buildEmployeeNotificationItems([], [], [], [group], now)[0];
     expect(item.id).toBe("availability-public:31:published:" + contract.nowUtc);
     expect(item.occurredAtUtc).toBe(contract.nowUtc);
-    expect(item.body).toContain("submissions have closed");
+    expect(item.title).toBe("Availability closed");
+    expect(item.body).toBe("„My name” · November 2026");
     expect(item.body).toContain("My name");
     expect(item.actionPath).toBe("/availability");
     expect(isEmployeeNotificationRead(item, new Set([item.id]))).toBe(true);
@@ -148,7 +150,7 @@ describe("employee notification model", () => {
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({
       id: "open-shift:1",
-      title: "Open shift posted",
+      title: "Open shift",
       actionPath: "/swap?swapId=1",
     });
     expect(items[0]?.body).toContain("Morning schedule");
@@ -336,10 +338,10 @@ describe("employee notification model", () => {
       "availability-public:31:2026-05-10T08:00:00.000Z",
     ]);
     expect(items.map(item => item.title)).toEqual(expect.arrayContaining([
-      "New schedule published",
-      "New availability published",
+      "New schedule",
+      "Availability is open",
       "Shift swap available",
-      "Your shift was accepted",
+      "Shift accepted",
     ]));
 
     expect(getUnreadEmployeeNotificationTargets(
@@ -401,6 +403,25 @@ describe("employee notification model", () => {
     expect(isOpenShiftPostedNotification(createNotification({ reason: "manager-schedule-updated" }))).toBe(false);
     expect(isOpenShiftPostedNotification(createNotification({ kind: "schedule" }))).toBe(false);
   });
+});
+
+it.each(["en", "pl", "uk"] as const)("matches correction decision push copy in %s", language => {
+  setTestLanguage(language);
+  const request = {
+    employeeId: 7, scheduleName: "October", year: 2026, month: 10,
+    requestedFromTime: "08:00", requestedToTime: "16:00",
+    createdAtUtc: "2026-09-01T08:00:00Z", reviewedAtUtc: "2026-10-19T11:00:00Z",
+  };
+  const approved = { ...request, id: 1, status: "approved", dayOfMonth: 2 } as ShiftCorrectionRequest;
+  const rejected = { ...request, id: 2, status: "rejected", requestType: "removeShift", dayOfMonth: 3 } as ShiftCorrectionRequest;
+  const items = buildEmployeeNotificationItems([], [], [], [], Date.parse(contract.nowUtc), [
+    approved, rejected, { ...approved },
+    { ...rejected, id: 3, status: "cancelled" },
+    { ...approved, id: 4, employeeId: 8 },
+    { ...rejected, id: 5, reviewedAtUtc: null },
+  ], 7);
+  expect(items.map(({ id, title, body }) => ({ id, title, body }))).toEqual(contract.correctionDecisions[language]);
+  expect(items.every(item => item.actionPath === "/schedule" && item.tone === "schedule" && item.readIds[0] === item.id)).toBe(true);
 });
 
  describe("notification expiration regressions", () => {

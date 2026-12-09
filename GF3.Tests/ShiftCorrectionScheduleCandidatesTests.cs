@@ -66,7 +66,7 @@ public sealed class ShiftCorrectionScheduleCandidatesTests
         Assert.All(rows, row =>
         {
             Assert.Equal("public", row.GetProperty("publicationStatus").GetString());
-            Assert.Equal(new[] { "id", "lastUpdatedAtUtc", "month", "name", "publicationStatus", "slots", "year" },
+            Assert.Equal(new[] { "blockedSlotReasons", "id", "lastUpdatedAtUtc", "month", "name", "publicationStatus", "slots", "year" },
                 row.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
         });
         var slot = Assert.Single(rows.SelectMany(row => row.GetProperty("slots").EnumerateArray()));

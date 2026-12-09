@@ -670,7 +670,7 @@ const MatrixValueCell = memo(function MatrixValueCell({
     >
       <div className={styles.cellSurface}>
         {urlopLabel && isInlineEditing ? <span className={styles.urlopBadge} title={urlopLabel}>UR</span> : null}
-        {preview ? (
+        {preview && !readOnlyAdornment ? (
           <div className={styles.manualShiftValue}>
             {readOnly && !isSelectionOnlyReadOnlyCell ? (
               <span className={joinClassNames(styles.manualShiftPrimary, styles.manualShiftPrimaryTarget)} title={value}>{preview.first}</span>

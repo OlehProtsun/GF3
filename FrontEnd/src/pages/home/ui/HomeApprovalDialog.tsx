@@ -34,7 +34,7 @@ export function HomeApprovalDialog({ target, trigger, fallbackFocusRef, onGoToSc
   const targets = useMemo<ManagerEditLockTarget[]>(() => [
     { resourceType: "schedule", resourceId: `${containerId}:${graphId}`, containerId, graphId },
   ], [containerId, graphId]);
-  const { isCheckingLocks, isLockedByOther, lockedByOtherState } = useManagerEditLocks(targets);
+  const { hasAcknowledgedLocks, isCheckingLocks, isLockedByOther, lockedByOtherState } = useManagerEditLocks(targets);
 
   useLayoutEffect(() => {
     tryCloseRef.current = () => {
@@ -106,9 +106,12 @@ export function HomeApprovalDialog({ target, trigger, fallbackFocusRef, onGoToSc
       </header>
       <div className={styles.content}>
         {isCheckingLocks && <p role="status">{t("Checking schedule edit locks...")}</p>}
+        {!hasAcknowledgedLocks && !isCheckingLocks && !isLockedByOther && (
+          <p role="status">{t("Could not confirm edit access. Close and reopen this request to try again.")}</p>
+        )}
         {isLockedByOther && <ErrorBanner dismissible={false}>{buildManagerEditLockMessage(lockedByOtherState, t("This schedule"))}</ErrorBanner>}
         <Card containerId={containerId} graphId={graphId} reviewRequestId={requestId} hasUnsavedChanges={false}
-          disabled={isCheckingLocks || isLockedByOther} onReviewBusyChange={setBusy}
+          disabled={!hasAcknowledgedLocks || isLockedByOther} onReviewBusyChange={setBusy}
           onReviewTypeChange={setReviewType} reviewScheduleLink={scheduleLink}
           onApproved={() => client.invalidateQueries({ queryKey: queryKeys.containers.graphVersions(containerId, graphId) })} />
       </div>

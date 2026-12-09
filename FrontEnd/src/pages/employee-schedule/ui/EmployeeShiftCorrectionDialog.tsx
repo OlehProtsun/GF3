@@ -1,15 +1,25 @@
 import { dateTimeFormat, t } from "@shared/i18n";
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { useSwapModalEnvironment } from "@pages/employee-swap/ui/useSwapModalEnvironment";
 import type { EmployeeScheduleSlot } from "@entities/employee-schedule";
-import type { CreateShiftCorrectionInput, ShiftCorrectionRequest, ShiftCorrectionSchedule } from "@entities/shift-corrections";
+import {
+  shiftCorrectionsApi,
+  useCancelShiftCorrectionMutation,
+  useEmployeeCorrectionHistoryQuery,
+  type CreateShiftCorrectionInput,
+  type ShiftCorrectionRequest,
+  type ShiftCorrectionSchedule,
+} from "@entities/shift-corrections";
 import { formatShiftCorrectionDelta, shiftCorrectionOriginalMinutes } from "@entities/shift-corrections/model/presentation";
 import type { ShiftSwap } from "@entities/shift-swaps/model/types";
 import { formatScheduleLastUpdate } from "@shared/lib/scheduleLastUpdate";
 import { parseFlexibleTimeSegment } from "@shared/lib/timeRange";
+import { ApiError, getErrorMessage } from "@shared/api/httpClient";
+import { queryKeys } from "@shared/api/queryKeys";
 import { IosButton } from "@shared/ui/components/IosButton";
-import { ArrowRightIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, CloseIcon, NoteIcon, ScheduleDetailsIcon, ScheduleIcon } from "@shared/ui/icons";
+import { ArrowRightIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, CloseIcon, EmployeeIcon, InfoIcon, NoteIcon, ScheduleDetailsIcon, ScheduleIcon, SwapHistoryIcon, TrashIcon } from "@shared/ui/icons";
 import scheduleStyles from "./EmployeeScheduleSelectDialog.module.css";
 import styles from "./EmployeeShiftCorrectionDialog.module.css";
 
@@ -41,6 +51,128 @@ const commentMaxLength = 1000;
 const timePattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const periodFormatter = dateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
 const dateFormatter = dateTimeFormat("en-GB", { dateStyle: "full", timeZone: "UTC" });
+const decisionFormatter = dateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Warsaw" });
+
+function CorrectionHistory({ titleRef, busy, onBusyChange }: {
+  titleRef: React.RefObject<HTMLHeadingElement | null>;
+  busy: boolean;
+  onBusyChange: (busy: boolean) => void;
+}) {
+  const [beforeId, setBeforeId] = useState<number>();
+  const [earlierPages, setEarlierPages] = useState<ShiftCorrectionRequest[]>([]);
+  const [refreshedRows, setRefreshedRows] = useState<Record<number, ShiftCorrectionRequest>>({});
+  const [confirmId, setConfirmId] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const submitGuard = useRef(false);
+  const queryClient = useQueryClient();
+  const history = useEmployeeCorrectionHistoryQuery(beforeId);
+  const cancellation = useCancelShiftCorrectionMutation();
+  const rows = [...new Map([...earlierPages, ...(history.data?.items ?? []), ...Object.values(refreshedRows)]
+    .map(row => [row.id, row])).values()].sort((left, right) => right.id - left.id);
+
+  async function cancelRequest(row: ShiftCorrectionRequest) {
+    if (submitGuard.current || row.status !== "pending" || confirmId !== row.id) return;
+    submitGuard.current = true;
+    onBusyChange(true);
+    setError(null);
+    try {
+      const cancelled = await new Promise<ShiftCorrectionRequest>((resolve, reject) => {
+        cancellation.mutate(row.id, { onSuccess: resolve, onError: reject });
+      });
+      setRefreshedRows(current => ({ ...current, [row.id]: cancelled }));
+      setBeforeId(undefined);
+      setEarlierPages([]);
+      setConfirmId(null);
+      titleRef.current?.focus();
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 409) {
+        setConfirmId(null);
+        const page = await shiftCorrectionsApi.history(row.id + 1).catch(() => undefined);
+        const current = page?.items.find(item => item.id === row.id);
+        if (current) setRefreshedRows(values => ({ ...values, [row.id]: current }));
+        setError(current?.reviewedByManagerName
+          ? t("This request was already reviewed by {0}.", current.reviewedByManagerName)
+          : t("The request changed. Refresh and try again."));
+        titleRef.current?.focus();
+      } else {
+        setError(getErrorMessage(failure, t("Could not cancel this request.")));
+      }
+    } finally {
+      submitGuard.current = false;
+      onBusyChange(false);
+    }
+  }
+
+  return <section className={styles.history} aria-label={t("My requests")}>
+    <h3 className={styles.historyHeading} ref={titleRef} tabIndex={-1}><SwapHistoryIcon size={20} />{t("My requests")}</h3>
+    {error && <p role="alert" className={styles.validation}>{error}</p>}
+    {history.isFetching && <p role="status">{t("Loading requests...")}</p>}
+    {history.isError && <div>
+      <p role="alert">{getErrorMessage(history.error, t("Could not load shift corrections."))}</p>
+      <IosButton label={t("Retry")} variant="secondary" size="compact"
+        onClick={() => void queryClient.invalidateQueries({ queryKey: queryKeys.shiftSwaps.employeeCorrectionHistory(beforeId) })} />
+    </div>}
+    {!history.isFetching && !history.isError && rows.length === 0 && <p>{t("No shift correction requests.")}</p>}
+    {rows.map(row => {
+      const decision = row.cancelledAtUtc ?? row.reviewedAtUtc;
+      const status = row.status === "cancelled" ? "Cancelled"
+        : row.status === "approved" ? "Approved" : row.status === "rejected" ? "Rejected" : "Pending approval";
+      const original = row.originalShifts?.length ? row.originalShifts.map(shift => formatShift(shift.fromTime, shift.toTime)).join(", ")
+        : row.originalFromTime && row.originalToTime ? formatShift(row.originalFromTime, row.originalToTime) : t("Day off");
+      const proposed = row.requestedFromTime && row.requestedToTime ? formatShift(row.requestedFromTime, row.requestedToTime) : t("Day off");
+      return <article className={styles.historyRow} key={row.id}>
+        <div className={styles.historySchedule}>
+          <span className={styles.historyCalendar} aria-hidden="true"><ScheduleIcon size={20} /></span>
+          <div><strong>{row.scheduleName}</strong>
+            <div>{dateFormatter.format(new Date(Date.UTC(row.year, row.month - 1, row.dayOfMonth)))}</div>
+            <div className={styles.historyDelta}>
+              <span aria-label={t("Before")}>{original}</span><ArrowRightIcon size={14} />
+              <span aria-label={t("After")}>{proposed}</span>
+            </div>
+          </div>
+        </div>
+        <div className={styles.historyMeta}>
+          <span className={styles.historyStatus} data-status={row.status}>
+            {row.status === "pending" ? <ClockIcon size={14} /> : row.status === "approved" ? <CheckIcon size={14} /> : <CloseIcon size={14} />}
+            {t(status)}
+          </span>
+          {decision && <span className={styles.historyDecision}>{decisionFormatter.format(new Date(decision))}</span>}
+          {row.status === "pending" && confirmId !== row.id && <button type="button" className={styles.historyCancel}
+            aria-label={t("Cancel request")} disabled={busy} onClick={() => setConfirmId(row.id)}>
+            <TrashIcon size={15} /><span>{t("Cancel request")}</span>
+          </button>}
+        </div>
+        {(row.comment?.trim() || row.reviewedByManagerName?.trim()) && <details className={styles.historyDetails}>
+          <summary className={styles.historySummary}>
+            <InfoIcon size={15} /><span>{t("Details")}</span><ChevronRightIcon size={15} />
+          </summary>
+          <div className={styles.historyDetailContent}>
+            {row.comment?.trim() && <div className={styles.historyComment}>
+              <span className={styles.historyDetailLabel}><NoteIcon size={14} />{t("Comment")}</span>
+              <p>{row.comment}</p>
+            </div>}
+            {row.reviewedByManagerName?.trim() && <div className={styles.historyReviewer}>
+              <span className={styles.historyDetailLabel}><EmployeeIcon size={14} />{t("Reviewed by")}</span>
+              <strong>{row.reviewedByManagerName}</strong>
+            </div>}
+          </div>
+        </details>}
+        {row.status === "pending" && confirmId === row.id && <div className={styles.historyActions}>
+          <p>{t("Cancel this shift correction request?")}</p>
+          <IosButton label={t("Back")} size="compact" variant="secondary" disabled={busy} onClick={() => setConfirmId(null)} />
+          <IosButton label={t("Confirm cancellation")} size="compact" disabled={busy} onClick={() => void cancelRequest(row)} />
+        </div>}
+      </article>;
+    })}
+    {history.data?.nextBeforeId != null && <IosButton label={t("Show older")} variant="secondary" size="compact"
+      disabled={history.isFetching || busy} onClick={() => {
+        const page = history.data;
+        if (page?.nextBeforeId == null) return;
+        setEarlierPages(current => [...current, ...page.items]);
+        setBeforeId(page.nextBeforeId);
+      }} />}
+  </section>;
+}
 
 function formatShift(from: string, to: string) {
   return from && to ? from + " – " + to : "—";
@@ -69,6 +201,10 @@ function ShiftCorrectionWizard({
   const bodyRef = useRef<HTMLDivElement>(null);
   const selectedDayRef = useRef<HTMLButtonElement>(null);
   const stepTitleRef = useRef<HTMLHeadingElement>(null);
+  const historyTriggerRef = useRef<HTMLButtonElement>(null);
+  const restoreHistoryFocus = useRef(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyBusy, setHistoryBusy] = useState(false);
   const [step, setStep] = useState(0);
   const [scheduleId, setScheduleId] = useState<number | null>(null);
   const [scheduleUnavailable, setScheduleUnavailable] = useState(false);
@@ -82,8 +218,13 @@ function ShiftCorrectionWizard({
 
   useEffect(() => {
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
-    stepTitleRef.current?.focus({ preventScroll: true });
-  }, [step, submitted]);
+    if (!showHistory && restoreHistoryFocus.current) {
+      restoreHistoryFocus.current = false;
+      historyTriggerRef.current?.focus({ preventScroll: true });
+    } else {
+      stepTitleRef.current?.focus({ preventScroll: true });
+    }
+  }, [showHistory, step, submitted]);
 
   useEffect(() => {
     if (step === 1) selectedDayRef.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
@@ -126,6 +267,8 @@ function ShiftCorrectionWizard({
 
   const { slots: selectedSlots, otherSlots, conflictNames, pending: pendingOnDay } = getDayDetails(selectedDay);
   const selectedSlot = selectedSlots.find(slot => slot.id === slotId);
+  const isReservedSlot = (slot: EmployeeScheduleSlot) =>
+    schedule?.blockedSlotReasons?.[slot.id] === "pending_swap";
   const isPendingSlot = (slot: EmployeeScheduleSlot) => pendingRequests.some(request => request.scheduleSlotId === slot.id) ||
     pendingForMonth.some(request => request.dayOfMonth === slot.dayOfMonth && request.scheduleId === scheduleId &&
       (request.requestType === "removeShift" ||
@@ -137,16 +280,17 @@ function ShiftCorrectionWizard({
     return (details.slots.length > 0 ? details.slots : [null]).map(slot => {
       const conflicts = slot === null ? details.conflictNames : [];
       const pending = slot ? isPendingSlot(slot) : details.pending.length > 0;
+      const reserved = slot !== null && isReservedSlot(slot);
       return {
         day, date, slot,
         selected: selectedDay === day && slotId === (slot?.id ?? null),
         pending,
-        disabled: pending || conflicts.length > 0,
+        disabled: pending || reserved || conflicts.length > 0,
         label: slot ? formatShift(slot.fromTime, slot.toTime) : conflicts.length > 0
           ? t(conflicts.length === 1 ? "Already working on another schedule ({0})" : "Already working on other schedules ({0})", conflicts.join(", "))
           : t("Day off"),
         detail: conflicts.length > 0 ? t("Choose another day or go back to select the schedule with the assigned shift.")
-          : pending ? t("Pending approval") : slot ? null : t("Request a shift on this day"),
+          : reserved ? t("Resolve the pending swap first.") : pending ? t("Pending approval") : slot ? null : t("Request a shift on this day"),
       };
     });
   }).flat() : [];
@@ -156,7 +300,7 @@ function ShiftCorrectionWizard({
   const isDayOff = hasDay && selectedSlots.length === 0;
   const canChooseDay = hasDay && employeeId !== null && (isDayOff
     ? slotId === null && conflictNames.length === 0 && pendingOnDay.length === 0
-    : Boolean(selectedSlot && !isPendingSlot(selectedSlot)));
+    : Boolean(selectedSlot && !isPendingSlot(selectedSlot) && !isReservedSlot(selectedSlot)));
   const validPeriod = timePattern.test(requestedFrom) && timePattern.test(requestedTo) && requestedFrom < requestedTo;
   const unchanged = Boolean(selectedSlot && requestedFrom === (parseFlexibleTimeSegment(selectedSlot.fromTime)?.label ?? selectedSlot.fromTime)
     && requestedTo === (parseFlexibleTimeSegment(selectedSlot.toTime)?.label ?? selectedSlot.toTime));
@@ -166,12 +310,12 @@ function ShiftCorrectionWizard({
       const to = parseFlexibleTimeSegment(slot.toTime)?.label ?? slot.toTime;
       return from < requestedTo && requestedFrom < to;
     });
-  const hasOpenSwap = activeSwaps.some(swap => swap.status === "open" && selectedSlots.some(slot =>
+  const hasOpenSwap = selectedSlots.some(isReservedSlot) || activeSwaps.some(swap => swap.status === "open" && selectedSlots.some(slot =>
     slot.id === swap.scheduleSlotId || slot.id === swap.returnScheduleSlotId));
   const canRemoveShifts = Boolean(selectedSlot) && !hasOpenSwap && !selectedSlots.some(isPendingSlot) &&
     !pendingOnDay.some(request => request.scheduleId === scheduleId);
   const removalBlockedReason = hasOpenSwap
-    ? t("Resolve the open swap or pending shift approval before requesting or approving this day off.")
+    ? t("Resolve the pending swap first.")
     : t("This day already has a pending correction request.");
   const canSubmit = canChooseDay && (requestDayOff ? canRemoveShifts : validPeriod && !unchanged && !overlaps);
   const canContinue = schedulesReady && (step === 0 ? Boolean(schedule && employeeId !== null) : step === 1 ? canChooseDay : canSubmit);
@@ -213,7 +357,7 @@ function ShiftCorrectionWizard({
   }
 
   function cancel() {
-    if (!isSending) onCancel();
+    if (!isSending && !historyBusy) onCancel();
   }
 
   function back() {
@@ -250,7 +394,7 @@ function ShiftCorrectionWizard({
       onMouseDown={event => { if (event.target === event.currentTarget) cancel(); }}>
       <div className={styles.dialog}>
         <header className={styles.header}>
-          {!submitted && step > 0 && <button type="button" className={styles.backButton} aria-label={t("Back")} disabled={isSending} onClick={back}>
+          {!submitted && !showHistory && step > 0 && <button type="button" className={styles.backButton} aria-label={t("Back")} disabled={isSending} onClick={back}>
             <ChevronLeftIcon size={18} />
           </button>}
           <ol className={styles.progress} aria-label={t("Request progress")}
@@ -260,19 +404,23 @@ function ShiftCorrectionWizard({
               <span className={styles.stepLabel}>{t(item.label)}</span>
             </li>)}
           </ol>
-          {!submitted && <button type="button" className={styles.closeButton} aria-label={t("Close shift correction dialog")} disabled={isSending} onClick={cancel}>
+          {!submitted && <button type="button" className={styles.closeButton} aria-label={t("Close shift correction dialog")} disabled={isSending || historyBusy} onClick={cancel}>
             <CloseIcon size={18} />
           </button>}
         </header>
 
         <div className={styles.body} ref={bodyRef}>
-          {submitted ? <div className={styles.success}>
+          {showHistory ? <CorrectionHistory titleRef={stepTitleRef} busy={historyBusy} onBusyChange={setHistoryBusy} /> : submitted ? <div className={styles.success}>
             <span className={styles.successIcon} aria-hidden="true"><CheckIcon size={28} /></span>
             <h3 tabIndex={-1} ref={stepTitleRef}>{t("Request sent successfully!")}</h3>
             <p>{t("Your shift correction request has been sent to your manager for approval.")}</p>
             <span className={styles.successStatus}><ClockIcon size={14} />{t("Pending approval")}</span>
           </div> : <>
+          <div className={styles.stepHeading}>
           <h3 id={stepTitleId} tabIndex={-1} ref={stepTitleRef}>{t(steps[step].title)}</h3>
+          {employeeId != null && <button type="button" className={styles.historyLink} ref={historyTriggerRef}
+            disabled={isSending} onClick={() => setShowHistory(true)}><SwapHistoryIcon size={16} />{t("My requests")}</button>}
+          </div>
 
           {isLoadingSchedules && <p role="status" className={styles.hint}>{t("Loading correction schedules...")}</p>}
           {schedulesErrorMessage && <div className={styles.schedulesError}>
@@ -405,7 +553,11 @@ function ShiftCorrectionWizard({
         </div>
 
         <footer className={styles.footer} data-submitted={submitted || undefined}>
-          {submitted ? <IosButton label={t("Done")} size="compact" onClick={onCancel} /> : <>
+          {showHistory ? <IosButton label={t("Back")} size="compact" variant="secondary" className={styles.footerSecondary}
+            customColor="#f1f5f9" customBorderColor="#dfe6ef" icon={<ChevronLeftIcon size={16} />} disabled={historyBusy} onClick={() => {
+            restoreHistoryFocus.current = true;
+            setShowHistory(false);
+          }} /> : submitted ? <IosButton label={t("Done")} size="compact" onClick={onCancel} /> : <>
           <IosButton label={t(step === 0 ? "Cancel" : "Back")} variant="secondary" size="compact" disabled={isSending}
             className={styles.footerSecondary} customColor="#f1f5f9" customBorderColor="#dfe6ef"
             icon={step === 0 ? <CloseIcon size={16} /> : <ChevronLeftIcon size={16} />}

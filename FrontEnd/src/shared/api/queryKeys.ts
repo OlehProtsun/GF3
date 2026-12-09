@@ -58,6 +58,7 @@ export const queryKeys = {
     all: ["employeeSchedules"] as const,
     list: () => ["employeeSchedules", "list"] as const,
     publicList: () => ["employeeSchedules", "publicCatalog"] as const,
+    publicDetail: (scheduleId: number) => ["employeeSchedules", "publicDetail", scheduleId] as const,
   },
   shiftSwaps: {
     employeeApprovals: () => ["shiftSwaps", "employeeApprovals"] as const,
@@ -70,6 +71,8 @@ export const queryKeys = {
     employee: () => ["shiftSwaps", "employee"] as const,
     employees: () => ["shiftSwaps", "employees"] as const,
     employeeCorrections: () => ["shiftSwaps", "employeeCorrections"] as const,
+    employeeCorrectionHistory: (beforeId?: number, reviewedSince?: string) =>
+      ["shiftSwaps", "employeeCorrectionHistory", beforeId, reviewedSince] as const,
     graphCorrections: (containerId: number, graphId: number) => ["shiftSwaps", "graphCorrections", containerId, graphId] as const,
     graphCorrectionById: (containerId: number, graphId: number, id: number) =>
       ["shiftSwaps", "graphCorrections", containerId, graphId, "request", id] as const,

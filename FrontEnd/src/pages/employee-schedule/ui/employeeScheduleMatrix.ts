@@ -67,8 +67,16 @@ export function buildScheduleMatrixColumns(
   const employees = schedule?.employees ?? [];
   const parsedGraphNote = parseGraphNoteContent(schedule?.note);
   const manualColumns = parsedGraphNote.manualColumns.map(buildManualScheduleMatrixColumn);
+  const knownIds = new Set([...employees.map(employee => employee.employeeId), ...manualColumns.map(column => column.employeeId)]);
+  const historicalColumns: GraphMatrixColumn[] = [];
+  for (const cell of schedule?.cellStatuses ?? []) {
+    if (knownIds.has(cell.rowId) || !cell.rowLabel.trim()) continue;
+    knownIds.add(cell.rowId);
+    historicalColumns.push(cell.rowId > 0 ? buildScheduleMatrixColumn(cell.rowId, cell.rowLabel)
+      : buildManualScheduleMatrixColumn({ id: -cell.rowId, label: cell.rowLabel }));
+  }
 
-  if (employees.length === 0 && manualColumns.length === 0) {
+  if (employees.length === 0 && manualColumns.length === 0 && historicalColumns.length === 0) {
     return fallbackEmployeeId === null ? [] : [buildScheduleMatrixColumn(fallbackEmployeeId, fallbackLabel)];
   }
 
@@ -105,7 +113,7 @@ export function buildScheduleMatrixColumns(
     }
   });
 
-  return resolvedColumns;
+  return [...resolvedColumns, ...historicalColumns];
 }
 
 export function buildScheduleMatrixCellMap(schedule: EmployeeSchedule | null, fallbackEmployeeId: number): GraphMatrixCellMap {

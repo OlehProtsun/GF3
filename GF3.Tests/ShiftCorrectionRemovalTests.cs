@@ -94,7 +94,14 @@ public sealed class ShiftCorrectionRemovalTests
         var request = Removal(fixture, reason == "empty" ? 13 : reason == "invalid-day" ? 32 : 12,
             reason == "times" ? "10:00" : null);
 
-        await Assert.ThrowsAsync<ValidationException>(() => EmployeeController(db, fixture, locks).Create(request, default));
+        var employee = EmployeeController(db, fixture, locks);
+        if (reason is "locked" or "open-swap")
+        {
+            var conflict = Assert.IsType<ConflictObjectResult>((await employee.Create(request, default)).Result);
+            Assert.Equal(reason == "locked" ? "edit_lock_conflict" : "pending_swap",
+                Assert.IsType<ProblemDetails>(conflict.Value).Type);
+        }
+        else await Assert.ThrowsAsync<ValidationException>(() => employee.Create(request, default));
         Assert.Empty(await db.ShiftCorrectionRequests.ToListAsync());
         Assert.Equal(before, await Slots(db));
     }

@@ -20,11 +20,11 @@ import {
   useEmployeeShiftCorrectionsQuery,
   type CreateShiftCorrectionInput,
 } from "@entities/shift-corrections";
-import { getGraphCellKey, type GraphMatrixColumn } from "@entities/containers/model/graphWorkspace";
+import type { GraphMatrixColumn } from "@entities/containers/model/graphWorkspace";
 import { ContainerGraphMatrix } from "@entities/containers/ui/ContainerGraphMatrix";
 import { employeeUiStateApi, useEmployeeUiStateQuery } from "@entities/employee-ui-state";
 import { useEmployeeShiftSwapsQuery } from "@entities/shift-swaps";
-import { getErrorMessage } from "@shared/api/httpClient";
+import { ApiError, getErrorMessage } from "@shared/api/httpClient";
 import { queryKeys } from "@shared/api/queryKeys";
 import { downloadExportFile } from "@entities/exports/lib/download";
 import { employeeScheduleApi } from "@entities/employee-schedule/api/employeeScheduleApi";
@@ -38,8 +38,8 @@ import loadingStyles from "@shared/ui/SavingOverlay/SavingOverlay.module.css";
 import { EmployeeScheduleColumnOrderDialog } from "./EmployeeScheduleColumnOrderDialog";
 import { EmployeeScheduleSelectDialog } from "./EmployeeScheduleSelectDialog";
 import { rankEmployeeSchedules } from "./rankEmployeeSchedules";
-import { ScheduleShiftBadges } from "./PendingCorrectionBadge";
-import { buildScheduleShiftStatuses, getScheduleStatusTone } from "./scheduleShiftStatuses";
+import { buildScheduleStatusAdornments } from "./PendingCorrectionBadge";
+import { buildScheduleShiftStatuses } from "./scheduleShiftStatuses";
 import { getPendingCorrectionDays } from "./pendingScheduleCorrections";
 import { EmployeeShiftCorrectionDialog } from "./EmployeeShiftCorrectionDialog";
 import { buildScheduleMatrixCellMap, buildScheduleMatrixColumns, buildScheduleMatrixDisplayCellMap } from "./employeeScheduleMatrix";
@@ -450,17 +450,7 @@ export function EmployeeSchedulePage() {
     () => buildScheduleShiftStatuses(selectedSchedule, currentEmployeeId, displayName, pendingCorrectionDays, shiftSwapsQuery.data ?? []),
     [selectedSchedule, currentEmployeeId, displayName, pendingCorrectionDays, shiftSwapsQuery.data],
   );
-  const matrixBadges = useMemo(() => new Map(
-    [...shiftStatuses].flatMap(([day, employees]) => [...employees].map(([id, status]) => [
-      getGraphCellKey(id, day),
-      {
-        content: <ScheduleShiftBadges status={status} />,
-        tone: getScheduleStatusTone(status),
-        count: Number(Boolean(status.correctionPending)) + Number(status.open.length > 0) +
-          Number(Boolean(status.correctionApproved)) + Number(status.accepted.length > 0),
-      },
-    ] as const)),
-  ), [language, shiftStatuses]);
+  const matrixBadges = buildScheduleStatusAdornments(shiftStatuses);
   const fallbackMatrixEmployeeId = currentEmployeeId ?? 1;
   const dailyScheduleDays = useMemo(
     () => buildDailyScheduleDays(selectedSchedule, currentEmployeeId),
@@ -583,6 +573,10 @@ export function EmployeeSchedulePage() {
       onError: error => {
         correctionSendingRef.current = false;
         setShiftCorrectionError(getErrorMessage(error, t("Could not send the shift correction request.")));
+        if (error instanceof ApiError && error.status === 409) {
+          void queryClient.invalidateQueries({ queryKey: queryKeys.shiftSwaps.all });
+          void queryClient.invalidateQueries({ queryKey: queryKeys.employeeSchedules.all });
+        }
       },
     });
   };

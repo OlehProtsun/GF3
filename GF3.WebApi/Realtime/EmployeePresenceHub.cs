@@ -177,6 +177,19 @@ public sealed class EmployeePresenceHub : Hub<IEmployeePresenceClient>
         return result.RequestedStates;
     }
 
+    public IReadOnlyList<ManagerEditLockState> GetActiveScheduleEditLocks()
+    {
+        if (!string.Equals(Context.User?.FindFirstValue(ClaimTypes.Role), AuthRoles.Manager, StringComparison.Ordinal))
+        {
+            throw new HubException("Only managers can observe schedules being edited.");
+        }
+
+        RequirePcMode();
+        return _managerEditLockService.GetActiveLocks()
+            .Where(state => state.ResourceType == ManagerEditResourceTypes.Schedule)
+            .ToList();
+    }
+
     public async Task<IReadOnlyList<ScheduleEditLockState>> SetScheduleEditLocks(IReadOnlyList<ScheduleEditLockTarget> locks)
     {
         RequirePcMode();

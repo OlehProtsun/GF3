@@ -9,11 +9,11 @@ import { HomeApprovalDialog } from "./HomeApprovalDialog";
 import type { HomeApprovalTarget } from "./homeActivity";
 
 const mocks = vi.hoisted(() => ({
-  lock: vi.fn(), lockMessage: vi.fn(), correction: vi.fn(), contract: vi.fn(), reject: vi.fn(), review: vi.fn(),
+  lock: vi.fn(), lockMessage: vi.fn(), correction: vi.fn(), contract: vi.fn(), approve: vi.fn(), reject: vi.fn(), review: vi.fn(),
 }));
 vi.mock("@app/providers/PresenceProvider", () => ({ useManagerEditLocks: mocks.lock, buildManagerEditLockMessage: mocks.lockMessage }));
 vi.mock("@entities/shift-corrections/api/shiftCorrectionsApi", () => ({ shiftCorrectionsApi: {
-  getGraphRequest: mocks.correction, reject: mocks.reject,
+  getGraphRequest: mocks.correction, approve: mocks.approve, reject: mocks.reject,
 } }));
 vi.mock("@entities/shift-swap-approvals/api/shiftSwapApprovalsApi", () => ({ shiftSwapApprovalsApi: {
   getGraphRequest: mocks.contract, review: mocks.review,
@@ -28,7 +28,7 @@ const contract = { ...common, kind: "claim", fromTime: "08:00", toTime: "12:00",
 beforeEach(() => {
   setLanguage("en");
   vi.resetAllMocks();
-  mocks.lock.mockReturnValue({ isCheckingLocks: false, isLockedByOther: false });
+  mocks.lock.mockReturnValue({ hasAcknowledgedLocks: true, isCheckingLocks: false, isLockedByOther: false });
   mocks.correction.mockResolvedValue(correction);
   mocks.contract.mockResolvedValue(contract);
 });
@@ -113,6 +113,17 @@ test("a missing exact request is unavailable without review controls", async () 
   expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
 });
 
+test.each(["correction", "contract"] as const)("blocks %s decisions after the check times out without ownership", async kind => {
+  mocks.lock.mockReturnValue({ hasAcknowledgedLocks: false, isCheckingLocks: false, isLockedByOther: false });
+  const { open } = mount(kind);
+  await open();
+  const dialog = within(screen.getByRole("dialog", { name: "Review request" }));
+  expect(await dialog.findByRole("button", { name: "Approve" })).toBeDisabled();
+  expect(dialog.getByRole("button", { name: "Reject" })).toBeDisabled();
+  expect(dialog.getByRole("button", { name: "Close" })).toBeEnabled();
+  expect(dialog.getByRole("status")).toHaveTextContent("Close and reopen this request to try again");
+});
+
 test("a review conflict refreshes the exact request and displays its current status", async () => {
   mocks.reject.mockImplementationOnce(async () => {
     mocks.correction.mockResolvedValue({ ...correction, status: "approved" });
@@ -128,3 +139,49 @@ test("a review conflict refreshes the exact request and displays its current sta
   expect(mocks.reject).toHaveBeenCalledTimes(1);
   expect(mocks.correction.mock.calls.map(args => args.slice(0, 3))).toEqual([[3, 9, 25], [3, 9, 25]]);
 });
+
+const correctionReviewCases = ["adjustShift", "addShift", "removeShift"] as const;
+const contractReviewCases = ["below_minimum_give", "claim"] as const;
+
+test.each(correctionReviewCases.flatMap(requestType => (["Approve", "Reject"] as const).map(action => ({ requestType, action }))))(
+  "reviews a $requestType correction from Home using the graph decision endpoint ($action)", async ({ requestType, action }) => {
+    const request = { ...correction, requestType, isDayOffRequest: requestType === "addShift", originalFromTime: "09:00", originalToTime: "13:00" };
+    const isApproval = action === "Approve";
+    const terminal = { ...request, status: isApproval ? "approved" : "rejected" };
+    const decision = isApproval ? mocks.approve : mocks.reject;
+    mocks.correction.mockResolvedValue(request);
+    decision.mockImplementationOnce(async () => {
+      mocks.correction.mockResolvedValue(terminal);
+      return terminal;
+    });
+    const { open, user } = mount("correction");
+    await open();
+    const dialog = within(screen.getByRole("dialog", { name: "Review request" }));
+    await user.click(await dialog.findByRole("button", { name: action }));
+    expect(await dialog.findByText(isApproval ? "Approved" : "Rejected", { exact: true })).toBeVisible();
+    expect(decision.mock.calls).toEqual([isApproval ? [3, 9, 25, undefined] : [3, 9, 25]]);
+  },
+);
+
+test.each(contractReviewCases.flatMap(kind => (["Approve", "Reject"] as const).map(action => ({ kind, action }))))(
+  "reviews a $kind contract exception from Home using the graph decision endpoint ($action)", async ({ kind, action }) => {
+    const request = { ...contract, kind };
+    const isApproval = action === "Approve";
+    const terminal = { ...request, status: isApproval ? "approved" : "rejected" };
+    mocks.contract.mockResolvedValue(request);
+    mocks.review.mockImplementationOnce(async () => {
+      mocks.contract.mockResolvedValue(terminal);
+      return terminal;
+    });
+    const { open, user } = mount("contract");
+    await open();
+    const dialog = within(screen.getByRole("dialog", { name: "Review request" }));
+    await user.click(await dialog.findByRole("button", { name: action }));
+    if (kind === "claim" && isApproval) {
+      const confirm = within(screen.getByRole("dialog", { name: "Approve shift transfer?" }));
+      await user.click(confirm.getByRole("button", { name: "Approve" }));
+    }
+    expect(await dialog.findByText(isApproval ? "Approved" : "Rejected", { exact: true })).toBeVisible();
+    expect(mocks.review).toHaveBeenCalledExactlyOnceWith({ containerId: 3, graphId: 9, id: 25, action: isApproval ? "approve" : "reject" });
+  },
+);

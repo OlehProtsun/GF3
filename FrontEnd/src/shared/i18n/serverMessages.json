@@ -1,4 +1,8 @@
 [
+  "Only pending shift corrections can be cancelled.",
+  "This correction request was cancelled.",
+  "Resolve the pending swap first.",
+  "Resolve the pending correction first.",
   "Invalid communication content blocks.",
   "New attachments cannot exceed 8 MB per save.",
   "Message is too long.",

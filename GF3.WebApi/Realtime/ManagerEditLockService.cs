@@ -83,6 +83,13 @@ public interface IManagerEditLockService
 
     IReadOnlyList<ManagerEditLockState> ReleaseConnection(string connectionId);
 
+    ManagerEditLockState? TryAcquireReview(
+        string holderId,
+        int managerId,
+        string lockedBy,
+        IEnumerable<ManagerEditLockTarget> targets,
+        out IReadOnlyList<ManagerEditLockState> changes);
+
     ManagerEditLockState? GetLockState(ManagerEditLockTarget target);
 
     IReadOnlyList<ManagerEditLockState> GetActiveLocks();
@@ -113,6 +120,41 @@ public sealed class ManagerEditLockService : IManagerEditLockService, IScheduleE
     private readonly object _gate = new();
     private readonly Dictionary<string, HashSet<ManagerEditLockTarget>> _locksByConnection = new(StringComparer.Ordinal);
     private readonly Dictionary<ManagerEditLockTarget, Dictionary<string, LockOwner>> _holdersByLock = new();
+
+    public ManagerEditLockState? TryAcquireReview(
+        string holderId,
+        int managerId,
+        string lockedBy,
+        IEnumerable<ManagerEditLockTarget> targets,
+        out IReadOnlyList<ManagerEditLockState> changes)
+    {
+        var schedules = targets.Select(target => NormalizeTarget(target) is
+                { ResourceType: ManagerEditResourceTypes.Schedule } schedule
+                    ? schedule
+                    : throw new ArgumentException("Review targets must be schedules.", nameof(targets)))
+            .Distinct()
+            .OrderBy(target => target.ContainerId)
+            .ThenBy(target => target.GraphId)
+            .ToArray();
+        var owner = new LockOwner(holderId, managerId, NormalizeDisplayName(lockedBy));
+
+        lock (_gate)
+        {
+            foreach (var target in schedules)
+            {
+                if (!IsHeldByAnotherOwner(target, owner.OwnerKey))
+                {
+                    continue;
+                }
+
+                changes = [];
+                return BuildState(target, DateTimeOffset.UtcNow);
+            }
+
+            changes = SetLocks(holderId, managerId, lockedBy, schedules).ChangedStates;
+            return null;
+        }
+    }
 
     public ManagerEditLockSetResult SetLocks(
         string connectionId,

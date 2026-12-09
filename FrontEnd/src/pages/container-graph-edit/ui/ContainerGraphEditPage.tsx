@@ -1790,11 +1790,11 @@ function ContainerGraphEditSession() {
     ),
     [containerId, isCreate, openGraphIds],
   );
-  const { lockedByOtherState, isCheckingLocks } = useManagerEditLocks(editLockTargets);
+  const { lockedByOtherState, isCheckingLocks, hasAcknowledgedLocks } = useManagerEditLocks(editLockTargets, true);
   const editLockMessage = lockedByOtherState
     ? buildManagerEditLockMessage(lockedByOtherState, t("This schedule"))
     : null;
-  const canEdit = !editLockMessage && !isCheckingLocks;
+  const canEdit = hasAcknowledgedLocks && !editLockMessage;
 
   const dayConflictMap = useMemo(
     () => buildGraphConflictDayMap(effectiveGraph, effectiveSlots),
@@ -1941,20 +1941,12 @@ function ContainerGraphEditSession() {
   });
 
   const handleEditLockDialogClose = () => {
+    if (containerId && graphId !== null) {
+      navigate(`/container/${containerId}/graphs/${graphId}${sessionSearch}`);
+      return;
+    }
 
-    runWithoutPrompt(() => {
-      if (containerId && graphId !== null) {
-        navigate(`/container/${containerId}/graphs/${graphId}${sessionSearch}`);
-        return;
-      }
-
-      if (containerId) {
-        navigate(`/container?openContainerId=${containerId}`);
-        return;
-      }
-
-      navigate("/container");
-    });
+    navigate(containerId ? `/container?openContainerId=${containerId}` : "/container");
   };
 
   useEffect(() => {
@@ -2833,7 +2825,7 @@ function ContainerGraphEditSession() {
       return;
     }
 
-    if (isCheckingLocks) {
+    if (!canEdit) {
       setSubmitError(t("Checking edit access. Please wait a moment."));
       return;
     }
@@ -3596,10 +3588,10 @@ function ContainerGraphEditSession() {
         />
       ) : null}
 
-      {editLockMessage ? (
+      {!canEdit && !isCheckingLocks ? (
         <ManagerEditLockDialog
           open
-          message={editLockMessage}
+          message={editLockMessage ?? t("Could not confirm edit access. Return to the schedule and try again.")}
           actionText={t("Back to schedule")}
           onClose={handleEditLockDialogClose}
         />

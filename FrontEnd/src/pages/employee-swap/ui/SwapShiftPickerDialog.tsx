@@ -101,8 +101,8 @@ export function SwapShiftPickerDialog({ shifts, selection, outgoing, returnMode 
           {item.reservedWindows?.map(window => <span key={window.fromTime}>{t("Awaiting confirmation")} · {window.fromTime}–{window.toTime}</span>)}
           {item.canSelect && item.eligibleWindows?.map(window => <span className={styles.available} key={window.fromTime}>{t("Available")} · {window.fromTime}–{window.toTime}</span>)}
         </span>}
-        {!item.canSelect && <small>{item.reservedWindows?.length && !item.eligibleWindows?.length
-          ? t("Entire shift is pending") : translateServerMessage(item.unavailableReason ?? t("Shift unavailable."))}</small>}
+        {!item.canSelect && <small>{item.unavailableReason ? translateServerMessage(item.unavailableReason)
+          : t(item.reservedWindows?.length && !item.eligibleWindows?.length ? "Entire shift is pending" : "Shift unavailable.")}</small>}
       </button>)}
       {!loading && shifts.length === 0 && <p>{t("No shifts available.")}</p>}
       {loading && <p role="status">{t("Loading...")}</p>}
