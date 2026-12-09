@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { queryKeys } from "@shared/api/queryKeys";
 import { setLanguage, t } from "@shared/i18n";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { EmployeeSchedule } from "@entities/employee-schedule";
 import type { ShiftSwap, ShiftSwapEmployee } from "@entities/shift-swaps";
 import { EmployeeSwapPage } from "./EmployeeSwapPage";
@@ -301,7 +301,7 @@ describe("EmployeeSwapPage", () => {
 
   test("query navigation clears obstructing filters, scrolls the app list and cancels old highlights", async () => {
     const user = userEvent.setup();
-    mocks.swapsQuery.mockReturnValue({ data: [createSwap({ id: 5 }), createSwap({ id: 6, scheduleName: "Other schedule" })], error: null });
+    mocks.swapsQuery.mockReturnValue({ data: [createSwap({ id: 5 }), createSwap({ id: 6, year: 2000, scheduleName: "Other schedule" })], error: null });
     renderPage();
     await user.type(screen.getByRole("searchbox"), "no match");
     expect(screen.queryByRole("button", { name: "View offer details for Other schedule" })).not.toBeInTheDocument();
@@ -311,6 +311,8 @@ describe("EmployeeSwapPage", () => {
     act(() => { window.history.pushState({}, "", "/swap?swapId=6"); window.dispatchEvent(new PopStateEvent("popstate")); });
     const target = await screen.findByRole("button", { name: "View offer details for Other schedule" });
     await waitFor(() => expect(target).toHaveFocus());
+    expect(target.closest("article")).toHaveClass(styles.deepLinkedOffer);
+    expect(within(list).getByRole("heading", { name: "Past shift offers" })).toBeVisible();
     expect(screen.getByRole("searchbox")).toHaveValue("");
     expect(list.scrollTop).toBeGreaterThanOrEqual(0);
     expect(window.scrollTo).not.toHaveBeenCalled();
@@ -399,7 +401,7 @@ describe("EmployeeSwapPage", () => {
     await user.click(screen.getByRole("button", { name: "View offer details for May Schedule" }));
     const details = screen.getByRole("dialog", { name: "Offer details" });
     expect(details).toHaveTextContent("Owner Worker");
-    expect(details).toHaveTextContent("09:17–13:43"); expect(details).toHaveTextContent("10:00–16:00");
+    expect(details).toHaveTextContent("09:17 – 13:43"); expect(details).toHaveTextContent("10:00 – 16:00");
     await user.click(within(details).getByRole("button", { name: "Accept shift" }));
     const confirmation = screen.getByRole("dialog", { name: "Accept this shift?" });
     for (const text of ["May Schedule", "June Return", "09:17–13:43", "10:00–16:00", "Owner Worker"]) expect(confirmation).toHaveTextContent(text);
@@ -838,7 +840,7 @@ describe("EmployeeSwapPage", () => {
     const user = userEvent.setup();
     const swap = createSwap({ requestKind: "exchange", fromEmployeeId: 7, targetEmployeeId: 9,
       targetEmployeeName: "Return Worker", visibility: "private", fromTime: "08:15", shiftHours: 7.75,
-      returnScheduleName: "June Return", returnShopName: "North Store", returnYear: 2026, returnMonth: 6,
+      returnScheduleId: 20, returnScheduleName: "June Return", returnShopName: "North Store", returnYear: 2026, returnMonth: 6,
       returnDayOfMonth: 3, returnFromTime: "10:00", returnToTime: "14:15", returnShiftHours: 4.25,
       isCreatedByCurrentEmployee: viewpoint === "creator", canAccept: viewpoint === "recipient",
       ...(viewpoint === "recipient" ? { targetEmployeeId: 12 } : {}),
@@ -851,18 +853,25 @@ describe("EmployeeSwapPage", () => {
     expect(within(launcher).queryByText("June Return")).not.toBeInTheDocument();
     await user.click(launcher);
     const details = within(screen.getByRole("dialog", { name: "Offer details" }));
-    const source = details.getByRole("region", { name: viewpoint === "creator" ? "Your shift (you give)" : viewpoint === "neutral" ? "Offered shift" : "Shift you receive" });
-    const returned = details.getByRole("region", { name: viewpoint === "creator" ? "Shift you receive" : viewpoint === "neutral" ? "Return shift" : "Your shift (you give)" });
-    expect(source).toHaveTextContent("May Schedule"); expect(source).toHaveTextContent("Central Shop");
-    expect(source).toHaveTextContent("08:15–16:00"); expect(source).toHaveTextContent("7.75h");
-    expect(returned).toHaveTextContent("June Return"); expect(returned).toHaveTextContent("North Store");
-    expect(returned).toHaveTextContent("10:00–14:15"); expect(returned).toHaveTextContent("4.25h");
-    if (viewpoint !== "neutral") {
-      expect(within(source).getByText(viewpoint === "creator" ? "Give" : "Receive")).toBeInTheDocument();
-      expect(within(returned).getByText(viewpoint === "creator" ? "Receive" : "Give")).toBeInTheDocument();
+    if (viewpoint === "recipient") {
+      const current = details.getByRole("region", { name: "Shift you receive" });
+      const author = details.getByRole("region", { name: "Employee shift (they give)" });
+      expect(current).toHaveTextContent(/Give.*10:00 – 14:15.*June Return.*North Store.*4\.25h.*Receive.*08:15 – 16:00.*May Schedule.*Central Shop.*7\.75h/);
+      expect(author).toHaveTextContent(/Give.*08:15 – 16:00.*Receive.*10:00 – 14:15/);
     } else {
-      expect(details.queryByText("Give", { exact: true })).not.toBeInTheDocument();
-      expect(details.queryByText("Receive", { exact: true })).not.toBeInTheDocument();
+      const source = details.getByRole("region", { name: viewpoint === "creator" ? "Your shift (you give)" : viewpoint === "neutral" ? "Offered shift" : "Shift you receive" });
+      const returned = details.getByRole("region", { name: viewpoint === "creator" ? "Shift you receive" : viewpoint === "neutral" ? "Return shift" : "Your shift (you give)" });
+      expect(source).toHaveTextContent("May Schedule"); expect(source).toHaveTextContent("Central Shop");
+      expect(source).toHaveTextContent("08:15–16:00"); expect(source).toHaveTextContent("7.75h");
+      expect(returned).toHaveTextContent("June Return"); expect(returned).toHaveTextContent("North Store");
+      expect(returned).toHaveTextContent("10:00–14:15"); expect(returned).toHaveTextContent("4.25h");
+      if (viewpoint !== "neutral") {
+        expect(within(source).getByText(viewpoint === "creator" ? "Give" : "Receive")).toBeInTheDocument();
+        expect(within(returned).getByText(viewpoint === "creator" ? "Receive" : "Give")).toBeInTheDocument();
+      } else {
+        expect(details.queryByText("Give", { exact: true })).not.toBeInTheDocument();
+        expect(details.queryByText("Receive", { exact: true })).not.toBeInTheDocument();
+      }
     }
     expect(details.queryByText("Your month")).not.toBeInTheDocument();
     if (swap.status === "accepted") {
@@ -1076,8 +1085,8 @@ test("strict details omits custom banner, modes and controls", async () => {
 
 test("details retains errors and blocks footer and close actions while busy", () => {
   const onAccept = vi.fn(), onClose = vi.fn(), onCancel = vi.fn();
-  render(<SwapOfferDetailsDialog swap={createSwap({ canCancel: true })} currentEmployeeId={12}
-    busy error="Server conflict" onAccept={onAccept} onClose={onClose} onCancel={onCancel} />);
+  render(<QueryClientProvider client={queryClient}><SwapOfferDetailsDialog swap={createSwap({ canCancel: true })} currentEmployeeId={12}
+    busy error="Server conflict" onAccept={onAccept} onClose={onClose} onCancel={onCancel} /></QueryClientProvider>);
   const dialog = within(screen.getByRole("dialog", { name: "Offer details" }));
   expect(dialog.getByText("Server conflict")).toBeVisible();
   const accept = dialog.getByRole("button", { name: "Accept shift" });
@@ -1099,4 +1108,150 @@ test("flexible claim cannot span disjoint free windows", async () => {
   await user.click(screen.getByRole("button", { name: "Accept shift" }));
   await user.click(screen.getByRole("button", { name: "Accept shift" }));
   expect(mocks.acceptMutate).toHaveBeenCalledWith({ id: 5, fromTime: "15:00", toTime: "21:00" }, expect.anything());
+});
+
+describe("Past shift offers", () => {
+  const divider = "Past shift offers";
+  const list = () => screen.getByRole("region", { name: t("Swap offers") });
+  const order = () => Array.from(list().children).flatMap(child => {
+    const id = child.getAttribute("data-swap-id");
+    if (id) return [id];
+    return child.matches("h3") ? [child.textContent] : [];
+  });
+  const november = (id: number, dayOfMonth: number, overrides: Partial<ShiftSwap> = {}) =>
+    createSwap({ id, month: 11, dayOfMonth, ...overrides });
+  const showOffers = (...data: ShiftSwap[]) => mocks.swapsQuery.mockReturnValue({ data, error: null });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-12T12:00:00Z"));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    setLanguage("en");
+  });
+
+  test("stably partitions pinned and regular offers by their valid source date", () => {
+    mocks.initialPinnedSwapIds = [3, 5];
+    showOffers(
+      november(1, 3, { requestKind: "exchange", returnYear: 2026, returnMonth: 11, returnDayOfMonth: 15 }),
+      november(2, 12, { isFinished: true, canAccept: false }),
+      november(3, 8, { allowPartialAcceptance: true }),
+      november(4, 29, { month: 2 }),
+      november(5, 15),
+      november(6, 9),
+      november(7, 9, { dayOfMonth: undefined }),
+    );
+    renderPage();
+    expect(order()).toEqual(["5", "2", "4", "7", divider, "3", "1", "6"]);
+    expect(within(list()).getAllByRole("heading", { name: divider })).toHaveLength(1);
+    expect(screen.getByText("7 offers")).toBeVisible();
+  });
+
+  test("groups filtered results and counts only cards toward scrolling", async () => {
+    const user = userEvent.setup();
+    mocks.initialPinnedSwapIds = [3, 4];
+    showOffers(
+      november(1, 3, { scheduleName: "Old mine", isCreatedByCurrentEmployee: true, canAccept: false }),
+      november(2, 12, { scheduleName: "Current available" }),
+      november(3, 6, { scheduleName: "Old pinned", canAccept: false }),
+      november(4, 4, { scheduleName: "Past available" }),
+      november(5, 14, { scheduleName: "Future locked", canAccept: false }),
+    );
+    renderPage();
+    expect(list()).toHaveClass(styles.offerListScrollable);
+    const filters = within(screen.getByRole("group", { name: "Filter swap offers" }));
+    await user.click(filters.getByRole("button", { name: "My offers" }));
+    expect(order()).toEqual([divider, "1"]);
+    await user.click(filters.getByRole("button", { name: "Can" }));
+    expect(order()).toEqual(["2", divider, "4"]);
+    await user.click(filters.getByRole("button", { name: "Pinned" }));
+    expect(order()).toEqual([divider, "3", "4"]);
+    await user.click(filters.getByRole("button", { name: "All" }));
+    const search = screen.getByRole("searchbox");
+    await user.type(search, "available");
+    expect(order()).toEqual(["2", divider, "4"]);
+    expect(screen.getByText("2 of 5")).toBeVisible();
+    await user.clear(search);
+    await user.type(search, "Current");
+    expect(order()).toEqual(["2"]);
+    await user.clear(search);
+    await user.type(search, "no matches");
+    expect(order()).toEqual([]);
+    await user.clear(search);
+    showOffers(november(1, 3), november(2, 12), november(3, 6), november(4, 4));
+    fireEvent.click(filters.getByRole("button", { name: "Pinned" }));
+    fireEvent.click(filters.getByRole("button", { name: "All" }));
+    expect(order()).toEqual(["2", divider, "3", "4", "1"]);
+    expect(list()).not.toHaveClass(styles.offerListScrollable);
+  });
+
+  test("keeps accepted and cancelled offers in history without a divider", async () => {
+    showOffers(november(5, 3, { status: "accepted" }), november(6, 4, { status: "cancelled" }));
+    renderPage();
+    expect(order()).toEqual([]);
+    expect(within(list()).getByText("Your next shift swap starts here.")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Swap history" }));
+    const history = screen.getByRole("dialog", { name: "Recent swap activity" });
+    expect(within(history).getByRole("region", { name: "Swap history" }).querySelectorAll("[data-swap-id]")).toHaveLength(2);
+    expect(within(history).queryByRole("heading", { name: divider })).not.toBeInTheDocument();
+  });
+
+  test.each([
+    ["2026-11-11T22:59:59Z", 11],
+    ["2026-07-11T21:59:59Z", 7],
+  ])("moves the same card at Warsaw midnight from %s", (instant, month) => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(new Date(instant));
+    showOffers(november(5, 11, { month }));
+    const page = renderPage();
+    const card = list().querySelector('[data-swap-id="5"]');
+    expect(order()).toEqual(["5"]);
+    act(() => vi.advanceTimersByTime(1000));
+    expect(order()).toEqual([divider, "5"]);
+    expect(list().querySelector('[data-swap-id="5"]')).toBe(card);
+    page.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test("cancels the timer while hidden and resynchronizes after the Warsaw new year", () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(new Date("2026-12-31T22:59:59Z"));
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    showOffers(november(5, 31, { month: 12 }));
+    const page = renderPage();
+    expect(order()).toEqual(["5"]);
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => vi.advanceTimersByTime(1000));
+    expect(order()).toEqual(["5"]);
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(order()).toEqual([divider, "5"]);
+    expect(vi.getTimerCount()).toBe(1);
+    page.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test("opens a past Polish offer and accepts it while finished manual offers stay blocked", async () => {
+    setLanguage("pl");
+    const user = userEvent.setup();
+    showOffers(november(5, 3), november(6, 4, {
+      scheduleName: "Manual", isManagerCreated: true, manualColumnId: 3, isFinished: true, canAccept: false,
+    }));
+    renderPage();
+    expect(order()).toEqual(["Po terminie", "5", "6"]);
+    expect(within(list()).getByRole("heading", { name: "Po terminie" })).toBeVisible();
+    await user.click(within(list()).getByRole("button", { name: t("View offer details for {0}", "Manual") }));
+    const details = screen.getByRole("dialog", { name: t("Offer details") });
+    expect(within(details).getByRole("button", { name: t("Accept shift") })).toBeDisabled();
+    await user.click(within(details).getByRole("button", { name: t("Close") }));
+    await user.click(within(list()).getByRole("button", { name: t("View offer details for {0}", "May Schedule") }));
+    await user.click(within(screen.getByRole("dialog", { name: t("Offer details") })).getByRole("button", { name: t("Accept shift") }));
+    await user.click(within(screen.getByRole("dialog", { name: t("Accept this shift?") })).getByRole("button", { name: t("Accept shift") }));
+    expect(mocks.acceptMutate).toHaveBeenCalledExactlyOnceWith({ id: 5 }, expect.anything());
+  });
 });

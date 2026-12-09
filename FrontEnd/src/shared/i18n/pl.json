@@ -1,4 +1,5 @@
 {
+  "Past shift offers": "Po terminie",
   "No shift": "Brak zmiany",
   "Schedule unavailable": "Grafik niedostępny",
   "Published schedules": "Opublikowane grafiki",
@@ -2582,6 +2583,7 @@
   "Open status": "Otwarte",
   "Search by employee, date or schedule": "Szukaj pracownika, daty lub grafiku",
   "Giveaway to {0}": "Przekazanie dla: {0}",
+  "Private giveaway": "Przekazanie prywatne",
   "By {0}": "Od: {0}",
   "To {0}": "Dla: {0}",
   "Swap filters": "Filtry zamian",

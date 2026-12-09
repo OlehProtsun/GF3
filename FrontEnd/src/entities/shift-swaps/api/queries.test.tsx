@@ -1,4 +1,4 @@
-import { render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -140,6 +140,21 @@ describe("shift swap query mutations", () => {
     expect(apiMocks.listReturnCandidates).toHaveBeenCalledTimes(2);
     expect(apiMocks.listReturnCandidates).toHaveBeenLastCalledWith(expect.objectContaining({ targetEmployeeId: 7, page: 2 }), expect.any(AbortSignal));
   });
+  test("marks previews stale without revalidating the offer that was just created", async () => {
+    const client = new QueryClient();
+    const payload = { requestKind: "give", scheduleId: 10, scheduleSlotId: 20, fromTime: "14:00", toTime: "15:00" } as const;
+    const wrapper = ({ children }: { children: React.ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    apiMocks.previewEmployee.mockResolvedValueOnce({ isValid: true }).mockRejectedValue(new Error("This shift already has an open swap offer."));
+    const { result } = renderHook(() => ({
+      preview: useShiftSwapPreviewQuery(payload),
+      create: useCreateEmployeeShiftSwapMutation(),
+    }), { wrapper });
+    await waitFor(() => expect(result.current.preview.data?.isValid).toBe(true));
+    await act(async () => { result.current.create.mutate(payload); });
+    await waitFor(() => expect(client.getQueryState(queryKeys.shiftSwaps.preview(payload)).updatedAt).toBe(0));
+    expect(apiMocks.previewEmployee).toHaveBeenCalledTimes(1);
+  });
+
   test("invalidates employee swap and schedule caches after employee actions", async () => {
     const user = userEvent.setup();
     const client = new QueryClient();

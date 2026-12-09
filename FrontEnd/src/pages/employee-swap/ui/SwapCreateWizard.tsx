@@ -87,7 +87,7 @@ export function SwapCreateWizard({ schedules, employees, employeeId, employeeNam
     }
     return { ...base, requestKind: "give", targetEmployeeId: null };
   }, [source, recipient, recipientMode, allowPartialAcceptance, wholeShiftOnly]);
-  const previewQuery = useShiftSwapPreviewQuery(!confirmation && step === 3 && view === "wizard" ? payload : null);
+  const previewQuery = useShiftSwapPreviewQuery(!confirmation && step === 3 && view === "wizard" ? payload : null, !busy);
   useEffect(() => () => {
     submitGuard.current?.abort();
     submitGuard.current = null;
@@ -166,6 +166,7 @@ export function SwapCreateWizard({ schedules, employees, employeeId, employeeNam
     onClick={event => { if (event.target === event.currentTarget && !busy && !confirmation) onClose(); }}>
     <div className={styles.shell}>
       <header className={styles.header}>
+        {(view === "source" || view === "return") && <span className={styles.pickerHandle} aria-hidden="true" />}
         {!confirmation && view === "wizard" && step > 1 && <button type="button" className={styles.previousStep} disabled={busy} onClick={back} aria-label={t("Back")}>‹</button>}
         {view === "wizard" && <ol className={styles.steps} aria-label={t("Request progress")}>{(["Schedule", "Recipient", "Review"] as const).map((label, index) => {
           const complete = Boolean(confirmation) || step > index + 1;

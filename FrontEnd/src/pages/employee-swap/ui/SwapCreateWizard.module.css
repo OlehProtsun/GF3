@@ -26,6 +26,7 @@
 .body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; padding: 4px 16px 0; overscroll-behavior: none; }
 .recipientDialog .body { overflow: clip; }
 .header { position: relative; display: flex; align-items: center; gap: 8px; flex: none; min-height: 52px; padding: 8px 12px 4px; z-index: 5; }
+.pickerHandle { position: absolute; top: 12px; left: calc(50% - 22px); width: 44px; height: 5px; border-radius: 5px; background: #cbd0da; }
 .header > button:last-child { margin-left: auto; flex: none; }
 .dialog button:where(:not(.successDone)) { font: inherit; color: inherit; cursor: pointer; min-height: 44px; border: 1px solid #e5eaf1; border-radius: 14px; padding: 8px 12px; background: white; }
 .dialog button:disabled { cursor: default; opacity: .5; }

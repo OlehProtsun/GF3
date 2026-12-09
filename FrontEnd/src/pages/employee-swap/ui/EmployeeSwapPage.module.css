@@ -1572,6 +1572,21 @@
   -webkit-mask-image: linear-gradient(to bottom, transparent, #000 4px, #000 calc(100% - 32px), transparent);
 }
 .offersSection > .offerList > * { flex: none; }
+.pastOffersHeading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  color: #53617a;
+  font-size: 12px;
+  font-weight: 600;
+}
+.pastOffersHeading::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid #dce3ed;
+}
 .offersSection > .offerList:focus-visible { outline: 2px solid #729dff; outline-offset: -2px; }
 
 .offerTitle.managerManualTitle { display: flex; align-items: center; gap: 6px; min-width: 0; }

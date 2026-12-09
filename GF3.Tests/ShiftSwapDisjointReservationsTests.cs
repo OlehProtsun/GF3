@@ -178,7 +178,12 @@ public sealed class ShiftSwapDisjointReservationsTests
         var fixture = await SeedSixHourShift(database);
         await using var db = database.CreateContext();
         var left = await Create(db, fixture.Owner, Give(fixture, "09:00", "13:00", fixture.Target));
-        var right = await Create(db, fixture.Owner, Give(fixture, "13:00", "15:00", fixture.Third));
+        var rightRequest = Give(fixture, "13:00", "15:00", fixture.Third);
+        var result = await EmployeeController(db, fixture.Owner).Preview(rightRequest, default);
+        var preview = Assert.IsType<ShiftSwapOfferPreviewDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.True(preview.IsValid);
+        Assert.Equal(("13:00", "15:00"), (preview.Source.FromTime, preview.Source.ToTime));
+        var right = await Create(db, fixture.Owner, rightRequest);
         await Assert.ThrowsAsync<ValidationException>(() => EmployeeController(db, fixture.Owner)
             .Create(Give(fixture, "13:00", "15:00", fixture.Target), default));
         Assert.All(await db.ShiftSwapRequests.ToListAsync(), request => Assert.Equal(fixture.SourceSlot, request.ScheduleSlotId));

@@ -39,6 +39,8 @@ test("shows container totals, filters by tabs and searches exchange metadata", a
   await user.click(screen.getByRole("tab", { name: "Exchange 1" }));
   expect(screen.getAllByRole("article")).toHaveLength(1);
   const exchangeCard = screen.getByRole("article");
+  expect(within(exchangeCard).getByText("Accepted")).toBeVisible();
+  expect(within(exchangeCard).getByText("Exchange")).toBeVisible();
   expect(within(exchangeCard).getByRole("group", { name: "Judyta Noga" })).toHaveTextContent("F27");
   expect(within(exchangeCard).getByRole("group", { name: "Oleh Protsun" })).toHaveTextContent("F35");
   await user.type(screen.getByRole("searchbox"), "F35");
@@ -54,6 +56,8 @@ test("keeps view comparison, cancel, delete and close actions wired to handlers"
   render(<ContainerSwapsDialog {...props} />);
   await user.click(screen.getAllByRole("button", { name: "View" })[0]);
   expect(callbacks.onView).toHaveBeenCalledWith(base);
+  await user.click(screen.getByRole("button", { name: "View Comparison" }));
+  expect(callbacks.onView).toHaveBeenCalledWith(exchange);
   await user.click(screen.getByRole("tab", { name: "Open 1" }));
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   expect(callbacks.onCancel).toHaveBeenCalledWith(open);
@@ -61,6 +65,32 @@ test("keeps view comparison, cancel, delete and close actions wired to handlers"
   expect(callbacks.onDelete).toHaveBeenCalledWith(open);
   await user.click(screen.getByRole("button", { name: "Close" }));
   expect(callbacks.onClose).toHaveBeenCalledOnce();
+});
+
+test("shows private transfer direction and keeps action availability in status tabs", async () => {
+  const user = userEvent.setup();
+  const accepted: ShiftSwap = { ...base, visibility: "private", acceptedByEmployeeName: "Actual Recipient" };
+  const cancelled: ShiftSwap = { ...open, id: 4, visibility: "private", status: "cancelled" };
+  render(<ContainerSwapsDialog {...props} swaps={[accepted, cancelled, open]} isActionPending />);
+
+  await user.click(screen.getByRole("tab", { name: "Accepted 1" }));
+  expect(screen.getByRole("article")).toHaveTextContent("Judyta Noga → Actual Recipient");
+  expect(within(screen.getByRole("article")).getByText("Accepted")).toBeVisible();
+  expect(within(screen.getByRole("article")).getByText("Private")).toBeVisible();
+  expect(screen.getByRole("button", { name: "View" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole("tab", { name: "Cancelled 1" }));
+  expect(screen.getByRole("article")).toHaveTextContent("Judyta Noga → Oleh Protsun");
+  expect(within(screen.getByRole("article")).getByText("Cancelled")).toBeVisible();
+  expect(within(screen.getByRole("article")).getByText("Private")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole("tab", { name: "Open 1" }));
+  expect(within(screen.getByRole("article")).getByText("Open")).toBeVisible();
+  expect(within(screen.getByRole("article")).getByText("Public")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
 });
 
 test("supports loading, retry and empty results", async () => {

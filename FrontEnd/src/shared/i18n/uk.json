@@ -1,4 +1,5 @@
 {
+  "Past shift offers": "Минулі зміни",
   "No shift": "Немає зміни",
   "Schedule unavailable": "Графік недоступний",
   "Published schedules": "Опубліковані графіки",
@@ -2582,6 +2583,7 @@
   "Open status": "Відкрито",
   "Search by employee, date or schedule": "Пошук працівника, дати або графіка",
   "Giveaway to {0}": "Передача для: {0}",
+  "Private giveaway": "Приватна передача",
   "By {0}": "Від: {0}",
   "To {0}": "Для: {0}",
   "Swap filters": "Фільтри замін",

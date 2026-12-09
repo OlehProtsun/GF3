@@ -119,6 +119,14 @@ test("swap wizard keeps free windows beside two pending offers and disables a re
   await page.getByRole("button", { name: "Create offer", exact: true }).click();
   const modal = page.getByRole("dialog", { name: "Create a swap offer" });
   await modal.getByRole("button", { name: /F27/ }).click();
+  const handle = modal.locator('header > span[aria-hidden="true"]');
+  await expect(handle).toBeVisible();
+  expect(await handle.evaluate(element => {
+    const handleBox = element.getBoundingClientRect();
+    const dialogBox = element.closest("dialog")!.getBoundingClientRect();
+    return handleBox.top - dialogBox.top < 20 &&
+      Math.abs((handleBox.left + handleBox.right) - (dialogBox.left + dialogBox.right)) < 2;
+  })).toBeTruthy();
   const shift = modal.getByRole("radio");
   await expect(shift).toContainText("Awaiting confirmation · 09:00–11:00");
   await expect(shift).toContainText("Awaiting confirmation · 13:00–14:00");
