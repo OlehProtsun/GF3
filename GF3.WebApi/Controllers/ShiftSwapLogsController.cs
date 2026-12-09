@@ -87,6 +87,7 @@ public sealed class ShiftSwapLogsController(
             .ConfigureAwait(false)
             ?? throw new KeyNotFoundException($"Graph with id {graphId} was not found.");
 
+        if (CreateEditLockConflictResult(containerId, graphId) is { } conflict) return conflict;
         schedule.AcceptedSwapHighlightColor = color;
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         return Ok(new ShiftSwapHighlightSettingDto { HighlightColor = color });

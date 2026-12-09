@@ -6,7 +6,7 @@ import { queryKeys } from "@shared/api/queryKeys";
 import { setAuthAccessToken } from "@shared/api/httpClient";
 import { beginGraphSaveTraffic, finishGraphSaveTraffic } from "@shared/api/graphSaveTraffic";
 
-const realtime = vi.hoisted(() => ({ handlers: new Map<string, (update: unknown) => void>(), invocations: vi.fn(),
+const realtime = vi.hoisted(() => ({ handlers: new Map<string, (update: unknown) => void>(), invocations: vi.fn(), snapshots: vi.fn(),
   start: vi.fn(), stop: vi.fn(), reconnected: null as (() => void) | null }));
 const session = { role: "manager", managerId: 3, employeeId: undefined as number | undefined, userName: "chief", workspaceMode: "pc" };
 vi.mock("@app/providers/AuthProvider", () => ({
@@ -25,10 +25,16 @@ vi.mock("@microsoft/signalr", () => ({
         state: "connected",
         on: (name: string, handler: (update: unknown) => void) => realtime.handlers.set(name, handler),
         off: (name: string) => realtime.handlers.delete(name),
+        onreconnecting: vi.fn(),
+        onclose: vi.fn(),
         onreconnected: (handler: () => void) => { realtime.reconnected = handler; },
         start: async () => { realtime.start(); },
         stop: async () => { realtime.stop(); },
-        invoke: async (_method: string, locks: unknown) => { realtime.invocations(locks); return []; },
+        invoke: async (method: string, locks: unknown) => {
+          if (method === "GetActiveScheduleEditLocks") realtime.snapshots();
+          if (method === "SetManagerEditLocks") realtime.invocations(locks);
+          return [];
+        },
       };
     }
   },
@@ -214,6 +220,7 @@ test("leaving PC releases the connection, phone setters are inert and old lock t
   expect(invalidate).not.toHaveBeenCalled();
   realtime.invocations.mockClear();
   fireEvent.click(screen.getByText("lock")); expect(realtime.invocations).not.toHaveBeenCalled();
-  session.workspaceMode = "pc"; view.rerender(element()); await waitFor(() => expect(realtime.invocations).toHaveBeenCalled());
+  realtime.snapshots.mockClear();
+  session.workspaceMode = "pc"; view.rerender(element()); await waitFor(() => expect(realtime.snapshots).toHaveBeenCalledOnce());
   expect(realtime.invocations.mock.calls.every(([locks]) => locks.length === 0)).toBe(true);
 });

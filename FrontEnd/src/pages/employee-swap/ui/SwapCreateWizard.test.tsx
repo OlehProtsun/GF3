@@ -47,6 +47,7 @@ test("scroll cues follow overflow, scroll, content and resize without resetting 
     const list = screen.getByRole("region", { name: "Rows" }); const frame = list.parentElement!;
     expect(frame).toHaveAttribute("data-scroll-top", "false");
     expect(frame).toHaveAttribute("data-scroll-bottom", "false");
+    list.style.overflowY = "auto";
     Object.defineProperties(list, { clientHeight: { configurable: true, value: 100 }, scrollHeight: { configurable: true, value: 300 } });
     act(() => resize()); expect(frame).toHaveAttribute("data-scroll-bottom", "true");
     list.scrollTop = 100; fireEvent.scroll(list); expect(frame).toHaveAttribute("data-scroll-top", "true");

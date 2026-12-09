@@ -18,6 +18,7 @@ public sealed class DatabaseMigrationStartupTests
     private const string AddCommunicationContentBlocks = "20261123140000_AddCommunicationContentBlocks";
     private const string ExpandManagerNotepad = "20261126170000_ExpandManagerNotepad";
     private const string AddManagerNoteEditSessions = "20261126180000_AddManagerNoteEditSessions";
+    private const string AddShiftCorrectionCancelledAtUtc = "20261208122529_AddShiftCorrectionCancelledAtUtc";
     private static readonly string[] NotepadTables =
         ["manager_note", "manager_note_folder", "manager_note_share", "manager_note_tag", "manager_note_tag_link", "manager_note_version"];
 
@@ -158,10 +159,11 @@ public sealed class DatabaseMigrationStartupTests
             {
                 var result = await DatabaseMigrationStartup.ApplyAsync(clone, cloneWorkspace,
                     requireExistingDatabase: true, backupBeforeMigrate: true, NullLogger.Instance);
-                Assert.Equal(expectedMigrations.Append(ExpandManagerNotepad).Append(AddManagerNoteEditSessions), result.AppliedMigrations);
+                Assert.Equal(expectedMigrations.Append(ExpandManagerNotepad).Append(AddManagerNoteEditSessions).Append(AddShiftCorrectionCancelledAtUtc), result.AppliedMigrations);
                 var correction = await clone.ShiftCorrectionRequests.SingleAsync();
                 Assert.Equal(ShiftCorrectionOperation.ChangeTimes, correction.Operation);
                 Assert.Null(correction.RemovalSnapshotJson);
+                Assert.Null(correction.CancelledAtUtc);
                 Assert.Equal(("08:00", "16:00", "08:00", "16:30"),
                     (correction.OriginalFromTime, correction.OriginalToTime,
                      correction.RequestedFromTime, correction.RequestedToTime));
@@ -303,7 +305,7 @@ public sealed class DatabaseMigrationStartupTests
                             SELECT id FROM manager_note WHERE edit_session_id IS NOT NULL OR edit_manager_id IS NOT NULL
                             OR edit_started_at_ms IS NOT NULL OR edit_expires_at_ms IS NOT NULL
                             """));
-                        Assert.Empty(await copy.Database.GetPendingMigrationsAsync());
+                        Assert.Equal(new[] { AddShiftCorrectionCancelledAtUtc }, await copy.Database.GetPendingMigrationsAsync());
                         Assert.False(copy.Database.HasPendingModelChanges());
                     }
                     await copy.Database.CloseConnectionAsync();
@@ -553,7 +555,7 @@ public sealed class DatabaseMigrationStartupTests
             {
                 var result = await DatabaseMigrationStartup.ApplyAsync(clone, cloneWorkspace, true, true,
                     NullLogger.Instance);
-                Assert.Equal(new[] { correction, refresh, disjointSwaps, launchModes, launchLog, removal, gif, photo, contentBlocks, ExpandManagerNotepad, AddManagerNoteEditSessions },
+                Assert.Equal(new[] { correction, refresh, disjointSwaps, launchModes, launchLog, removal, gif, photo, contentBlocks, ExpandManagerNotepad, AddManagerNoteEditSessions, AddShiftCorrectionCancelledAtUtc },
                     result.AppliedMigrations);
                 Assert.Empty(await clone.Database.GetPendingMigrationsAsync());
                 Assert.Equal(new[] { "Owner", "Recipient" }, await clone.Employees.OrderBy(employee => employee.Id).Select(employee => employee.FirstName).ToArrayAsync());

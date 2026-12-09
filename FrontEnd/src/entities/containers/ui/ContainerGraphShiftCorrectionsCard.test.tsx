@@ -1,6 +1,6 @@
 import { beforeEach as beforeEnglishTest } from "vitest";
 import { setLanguage as setTestLanguage } from "@shared/i18n";
-import { render as renderComponent, screen, waitFor, within } from "@testing-library/react";
+import { act, render as renderComponent, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement, ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
@@ -69,7 +69,7 @@ describe("ContainerGraphShiftCorrectionsCard", () => {
       expect(mocks.reject).toHaveBeenCalledWith({ containerId: 2, graphId: 9, id: 4 }, expect.anything());
       await userEvent.click(screen.getByRole("button", { name: "Approve" }));
       await waitFor(() => expect(onApproved).toHaveBeenCalledOnce());
-      expect(mocks.commit).toHaveBeenCalledWith(2, 9);
+      expect(mocks.commit).not.toHaveBeenCalled();
     } else expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
   });
 
@@ -114,7 +114,7 @@ describe("ContainerGraphShiftCorrectionsCard", () => {
     expect(screen.getByRole("button", { name: "Reject" })).toBeEnabled();
   });
 
-  test("commits a version before calling onApproved", async () => {
+  test("refreshes after the server commits approval and version together", async () => {
     const onApproved = vi.fn();
     mocks.commit.mockResolvedValue(undefined);
     mocks.approve.mockImplementation((_input, options) => options.onSuccess());
@@ -123,7 +123,7 @@ describe("ContainerGraphShiftCorrectionsCard", () => {
     await userEvent.click(screen.getByRole("listitem"));
     await userEvent.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(onApproved).toHaveBeenCalledOnce());
-    expect(mocks.commit).toHaveBeenCalledWith(2, 9);
+    expect(mocks.commit).not.toHaveBeenCalled();
   });
 
   test("keeps a failed approval pending with a readable error", async () => {
@@ -242,15 +242,16 @@ function showHistory(data: typeof historyRequest[]) {
 
 const cardProps = { containerId: 2, graphId: 9, hasUnsavedChanges: false, disabled: false, onApproved: vi.fn() };
 
-test("focused correction waits for fresh details and preserves approved status after version failure", async () => {
+test("focused correction waits for fresh details and stays busy until the atomic review completes", async () => {
   const busy = vi.fn();
   const record = { ...historyRequest, comment: "Focused correction details" };
   mocks.graphQuery.mockReturnValue({ data: [record], isFetching: true, isError: false });
-  let failVersion: (error: Error) => void = () => {};
-  mocks.commit.mockReturnValue(new Promise((_, reject) => { failVersion = reject; }));
+  let finishApproval = () => {};
   mocks.approve.mockImplementation((_input, options) => {
-    showHistory([{ ...record, status: "approved" }]);
-    options.onSuccess();
+    finishApproval = () => {
+      showHistory([{ ...record, status: "approved" }]);
+      options.onSuccess();
+    };
   });
   const props = { ...cardProps, reviewRequestId: record.id, onReviewBusyChange: busy };
   const view = render(<ContainerGraphShiftCorrectionsCard {...props} />);
@@ -265,8 +266,9 @@ test("focused correction waits for fresh details and preserves approved status a
   await userEvent.click(screen.getByRole("button", { name: "Approve" }));
   expect(mocks.approve).toHaveBeenCalledExactlyOnceWith({ containerId: 2, graphId: 9, id: record.id }, expect.anything());
   expect(busy).toHaveBeenLastCalledWith(true);
-  failVersion(new Error("Disconnected"));
-  expect(await screen.findByText("The correction was applied, but its schedule version could not be recorded.")).toBeVisible();
+  act(finishApproval);
+  view.rerender(<ContainerGraphShiftCorrectionsCard {...props} />);
+  expect(mocks.commit).not.toHaveBeenCalled();
   expect(screen.getByText("Approved")).toBeVisible();
   expect(busy.mock.calls).toEqual([[true], [false]]);
   expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();

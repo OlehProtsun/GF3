@@ -1,4 +1,7 @@
 using System.Security.Claims;
+using System.Net;
+using System.Net.Http.Json;
+using Microsoft.Extensions.DependencyInjection;
 using System.Reflection;
 using BusinessLogicLayer.Common;
 using BusinessLogicLayer.Services;
@@ -189,6 +192,106 @@ public sealed class ScheduleReviewConcurrencyTests
         var workflow = Assert.Single(await persisted.WorkflowLogEntries.ToListAsync());
         Assert.StartsWith(cancelFirst ? "Cancelled shift correction" : "Approved ", workflow.Action);
         Assert.Empty(locks.GetActiveLocks());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AssignedCorrectionRevalidatesEmployeeAndPublishedSchedule(bool unpublish)
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        await using var db = database.CreateContext();
+        var fixture = await ShiftCorrectionControllerTests.SeedAsync(db);
+        var employee = ShiftCorrectionControllerTests.EmployeeController(db, fixture);
+        var created = Assert.IsType<ShiftCorrectionRequestDto>(Assert.IsType<CreatedAtActionResult>((await employee.Create(new()
+        {
+            ScheduleId = fixture.ScheduleId, ScheduleSlotId = fixture.MorningSlotId,
+            RequestedFromTime = "08:00", RequestedToTime = "12:30",
+        }, default)).Result).Value);
+        if (unpublish)
+            (await db.Schedules.FindAsync(fixture.ScheduleId))!.PublicationStatus = SchedulePublicationStatus.Private;
+        else
+            (await db.Employees.FindAsync(fixture.EmployeeId))!.IsDeleted = true;
+        await db.SaveChangesAsync();
+
+        await using var review = database.CreateContext();
+        var manager = ShiftCorrectionControllerTests.ManagerController(review, fixture);
+        await Assert.ThrowsAsync<ValidationException>(() => manager.Approve(fixture.ContainerId, fixture.ScheduleId, created.Id, new(), default));
+        db.ChangeTracker.Clear();
+        Assert.Equal(ShiftCorrectionStatus.Pending, (await db.ShiftCorrectionRequests.SingleAsync()).Status);
+        Assert.Equal("12:00", (await db.ScheduleSlots.FindAsync(fixture.MorningSlotId))!.ToTime);
+        Assert.Empty(await db.ScheduleVersions.ToListAsync());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConcurrentHttpRequestsRespectReviewOwnershipAndCommitExactlyOneOutcome(bool cancel)
+    {
+        var notifier = DispatchProxy.Create<IRealtimeNotifier, PausedLockNotifier>();
+        var pause = (PausedLockNotifier)(object)notifier;
+        await using var host = await ManagerWorkspaceTestHost.CreateAsync(configureServices: services => services.AddSingleton(notifier));
+        await using var setup = host.Database.CreateContext();
+        var graph = await setup.Schedules.SingleAsync();
+        graph.PublicationStatus = SchedulePublicationStatus.Public;
+        await setup.SaveChangesAsync();
+        await host.Login("employee");
+        using var employee = NewClient();
+        var corrections = "/api/employee-shift-corrections";
+        var command = new { scheduleId = graph.Id, dayOfMonth = 12, requestedFromTime = "08:00", requestedToTime = "12:00" };
+        using var creation = await employee.PostAsJsonAsync(corrections, command);
+        Assert.Equal(HttpStatusCode.Created, creation.StatusCode);
+        var request = (await creation.Content.ReadFromJsonAsync<ShiftCorrectionRequestDto>())!;
+        var schedule = $"/api/containers/{graph.ContainerId}/graphs/{graph.Id}";
+        var approve = $"{schedule}/shift-corrections/{request.Id}/approve";
+        await host.Login("system");
+        await host.Exchange("pc");
+        using var otherManager = NewClient();
+        await host.Login("manager");
+        await host.Exchange("pc");
+        var review = host.Client.PostAsJsonAsync(approve, new { });
+        try
+        {
+            await pause.Acquired.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            var competing = await Task.WhenAll(otherManager.PostAsJsonAsync(approve, new { }),
+                employee.PostAsJsonAsync(corrections, command),
+                otherManager.PutAsJsonAsync($"{schedule}/shift-swaps/highlight-setting", new { highlightColor = "#112233" }),
+                otherManager.PutAsJsonAsync($"{schedule}/slots", new { slots = Array.Empty<object>() }));
+            foreach (var response in competing)
+            {
+                using (response)
+                {
+                    Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+                    var problem = await response.Content.ReadFromJsonAsync<ProblemDetails>();
+                    Assert.Equal("edit_lock_conflict", problem?.Type);
+                }
+            }
+            Assert.Equal(HttpStatusCode.OK, (await otherManager.GetAsync(schedule)).StatusCode);
+            if (cancel)
+                Assert.Equal(HttpStatusCode.OK, (await employee.PostAsync($"{corrections}/{request.Id}/cancel", null)).StatusCode);
+            Assert.False(review.IsCompleted);
+        }
+        finally
+        {
+            pause.Continue.TrySetResult();
+        }
+        Assert.Equal(cancel ? HttpStatusCode.Conflict : HttpStatusCode.OK, (await review).StatusCode);
+        var retry = await host.Client.PostAsJsonAsync(approve, new { });
+        Assert.Equal(cancel ? HttpStatusCode.Conflict : HttpStatusCode.BadRequest, retry.StatusCode);
+        Assert.Empty(host.App.Services.GetRequiredService<IManagerEditLockService>().GetActiveLocks());
+        await using var persisted = host.Database.CreateContext();
+        Assert.Equal(cancel ? ShiftCorrectionStatus.Cancelled : ShiftCorrectionStatus.Approved,
+            (await persisted.ShiftCorrectionRequests.SingleAsync()).Status);
+        Assert.Equal(cancel ? 0 : 1, await persisted.ScheduleVersions.CountAsync());
+        Assert.Equal(cancel ? 0 : 1, await persisted.ScheduleSlots.CountAsync());
+        Assert.Equal(cancel ? 0 : 1, await persisted.ScheduleEmployees.CountAsync());
+
+        HttpClient NewClient()
+        {
+            var client = new HttpClient { BaseAddress = host.Client.BaseAddress };
+            client.DefaultRequestHeaders.Authorization = host.Client.DefaultRequestHeaders.Authorization;
+            return client;
+        }
     }
 
     private static void SignIn(ControllerBase controller, string role, string claim, int id)

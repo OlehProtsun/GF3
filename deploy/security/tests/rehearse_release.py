@@ -53,6 +53,8 @@ HISTORICAL_PRIOR = "353f8e23dbd3f6c9989e7df2198346b72c700487"
 HISTORICAL_TARGET = "1175c39461e149a7bb35f428babed28279727899"
 HISTORICAL_TARGET_IMAGE = "gf3-web:maintenance-target"
 NOTEPAD_BASELINE_IMAGE = "gf3-web:prod2-notepad-baseline"
+CORRECTION_BASELINE = "b392451c32fa990cc86391cee53f57577b17ea28"
+CORRECTION_BASELINE_IMAGE = "gf3-web:prod2-correction-baseline"
 CANDIDATE_IMAGE = "gf3-web:ci"
 ONE_BUNDLE_SCENARIOS = ("full-chain", "final-backup-failure", "final-backup-fence-lost")
 
@@ -157,7 +159,7 @@ def rehearse_notepad_migrations(root, candidate_image):
     def git(*args):
         return release.git(*args, root=repo)
 
-    revision = git("rev-parse", "HEAD").strip()
+    revision = CORRECTION_BASELINE
     _, before, target = maintenance.classify(
         git, maintenance.NOTEPAD_RELEASE_BASELINE, revision,
         lambda path: path in maintenance.BOOTSTRAP_PATHS | maintenance.REVIEWED_BUILD_INPUTS
@@ -572,7 +574,7 @@ def main(scenario=None, historical_pair=False, reviewed_chain=None):
         previous_image, candidate_image = {
             "historical": ("gf3-web:maintenance-prior", HISTORICAL_TARGET_IMAGE),
             "seven": (HISTORICAL_TARGET_IMAGE, NOTEPAD_BASELINE_IMAGE),
-            "notepad": (NOTEPAD_BASELINE_IMAGE, CANDIDATE_IMAGE),
+            "notepad": (NOTEPAD_BASELINE_IMAGE, CORRECTION_BASELINE_IMAGE),
             None: (CANDIDATE_IMAGE, CANDIDATE_IMAGE),
         }["historical" if historical_pair else reviewed_chain]
         env_file.write_text("\n".join([
@@ -736,7 +738,6 @@ def main(scenario=None, historical_pair=False, reviewed_chain=None):
                 def repository_git(*args):
                     return release.git(*args, root=HERE.parents[1])
 
-                revision = repository_git("rev-parse", "HEAD").strip()
                 if historical_pair:
                     added = ("20261114225324_AddShiftCorrectionComment", "20261115135735_RefreshManualShiftOffer")
                     plan = maintenance.migration_plan(repository_git, HISTORICAL_PRIOR, HISTORICAL_TARGET, added)
@@ -749,7 +750,7 @@ def main(scenario=None, historical_pair=False, reviewed_chain=None):
                     assert reviewed_chain == "notepad"
                     assert migration_history[-1][0] == maintenance.NOTEPAD_SCHEMA_PREFIX_CONTRACTS[0]["migrationId"]
                     added = maintenance.NOTEPAD_RELEASE_MIGRATIONS
-                    plan = maintenance.migration_plan(repository_git, maintenance.NOTEPAD_RELEASE_BASELINE, revision, added)
+                    plan = maintenance.migration_plan(repository_git, maintenance.NOTEPAD_RELEASE_BASELINE, CORRECTION_BASELINE, added)
                 with patch.object(release, "verify_web", verify):
                     maintenance_scenario(root, previous, candidate, baseline, git_dir, before, sha,
                                          scenario, sql, tags, plan, added, candidate_image)
@@ -980,12 +981,14 @@ def prepare_rehearsal_images(repo):
     build_rehearsal_image(repo, HISTORICAL_PRIOR, "gf3-web:maintenance-prior")
     build_rehearsal_image(repo, HISTORICAL_TARGET, HISTORICAL_TARGET_IMAGE)
     build_rehearsal_image(repo, maintenance.NOTEPAD_RELEASE_BASELINE, NOTEPAD_BASELINE_IMAGE)
+    build_rehearsal_image(repo, CORRECTION_BASELINE, CORRECTION_BASELINE_IMAGE)
 
 
 def verify_rehearsal_images(repo):
     candidate = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
     for tag, revision in (
-        (CANDIDATE_IMAGE, candidate), ("gf3-web:maintenance-prior", HISTORICAL_PRIOR),
+        (CANDIDATE_IMAGE, candidate), (CORRECTION_BASELINE_IMAGE, CORRECTION_BASELINE),
+        ("gf3-web:maintenance-prior", HISTORICAL_PRIOR),
         (HISTORICAL_TARGET_IMAGE, HISTORICAL_TARGET), (NOTEPAD_BASELINE_IMAGE, maintenance.NOTEPAD_RELEASE_BASELINE),
     ):
         image, = release.docker_json("image", "inspect", tag)
@@ -1014,7 +1017,23 @@ def run_full_rehearsal(scenarios, reviewed_scenarios, *, images_prepared=False):
         historical = root / "seven"
         historical.mkdir()
         rehearse_migrations(historical, maintenance.NOTEPAD_RELEASE_BASELINE, NOTEPAD_BASELINE_IMAGE)
-        rehearse_notepad_migrations(root / "notepad", CANDIDATE_IMAGE)
+        rehearse_notepad_migrations(root / "notepad", CORRECTION_BASELINE_IMAGE)
+        correction = root / "correction"
+        correction.mkdir()
+        def git(*args):
+            return release.git(*args, root=repo)
+        revision = git("rev-parse", "HEAD").strip()
+        before = maintenance.migration_ids(git, CORRECTION_BASELINE)
+        target = maintenance.migration_ids(git, revision)
+        assert target == before + ("20261208122529_AddShiftCorrectionCancelledAtUtc",)
+        columns = maintenance.migration_plan(git, CORRECTION_BASELINE, revision, target[len(before):])
+        assert columns == (("shift_correction_request", "cancelled_at_utc", "TEXT"),)
+        frozen = correction / "SQLite.db"
+        shutil.copyfile(fixtures / "notepad" / "prefixes" / "prefix-2.db", frozen)
+        shutil.copytree(fixtures / "notepad" / maintenance.MEDIA_DIRECTORY, correction / maintenance.MEDIA_DIRECTORY)
+        image, = release.docker_json("image", "inspect", CANDIDATE_IMAGE)
+        maintenance.rehearse(release.command, release.docker_json, image["Id"], correction, frozen,
+                             before, target, columns, verify_modes=True)
     main()
     runner = [*privileged, "env", "GF3_DISPOSABLE_CI_RUNNER=true", "/usr/bin/python3", "-u", str(Path(__file__).resolve())]
     for chain in ("seven", "notepad"):

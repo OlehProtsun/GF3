@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using WebApi.Contracts.ShiftSwaps;
 using WebApi.Services;
 using WebApi.Realtime;
+using WebApi.ShiftSwaps;
 using static GF3.Tests.Infrastructure.ShiftSwapScenarioFactory;
 
 namespace GF3.Tests;
@@ -147,7 +148,16 @@ public sealed class ShiftSwapExchangeMatrixTests
         }
         await db.SaveChangesAsync();
         var before = await SnapshotAsync(db);
-        await Assert.ThrowsAsync<ValidationException>(() => EmployeeController(db, f.Owner, locks).Create(request, default));
+        var employee = EmployeeController(db, f.Owner, locks);
+        if (invalid == "locked")
+        {
+            var conflict = await Assert.ThrowsAsync<ContractShiftConflictException>(() => employee.Create(request, default));
+            Assert.Equal("edit_lock_conflict", conflict.Code);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<ValidationException>(() => employee.Create(request, default));
+        }
         await AssertUnchangedAfterFailure(database, before);
     }
 

@@ -1,3 +1,4 @@
+import { HubConnectionBuilder, HttpTransportType } from "@microsoft/signalr";
 import { expect } from "@playwright/test";
 import { test } from "./fixtures/isolatedBackend";
 import { createEmployeeAccount, loginWithCredentials } from "./helpers";
@@ -100,5 +101,53 @@ test("foreign editor is observed by cold container and profile views", async ({ 
     await expect(edit).toBeEnabled({ timeout: 25_000 });
   } finally {
     await observer.close();
+  }
+});
+
+test("three managers contest a schedule and release only their own connections", async ({ request, isolatedBackend }) => {
+  const { managerAccessToken } = await createEmployeeAccount(request, "lock-contenders");
+  const post = async (path: string, data: object, token?: string) => {
+    const response = await request.post(isolatedBackend.url + path, { data, headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    expect(response.ok(), path + " returned " + response.status()).toBe(true);
+    return response.json();
+  };
+  const container = await post("/api/containers", { name: "Concurrent editing" }, managerAccessToken);
+  const shop = await post("/api/shops", { name: "Concurrent shop", address: "Test" }, managerAccessToken);
+  const graph = async (month: number) => post(`/api/containers/${container.id}/graphs`, {
+    name: "Schedule " + month, year: 2027, month, shopId: shop.id, publicationStatus: "public", allowSwap: true,
+    peoplePerShift: 1, shift1Time: "08:00 - 12:00", shift2Time: "12:00 - 16:00",
+    maxHoursPerEmpMonth: 160, maxConsecutiveDays: 5, maxConsecutiveFull: 3, maxFullPerMonth: 10,
+  }, managerAccessToken);
+  const target = (graphId: number) => ({ resourceType: "schedule", resourceId: `${container.id}:${graphId}`, containerId: container.id, graphId });
+  const first = target((await graph(1)).id);
+  const second = target((await graph(2)).id);
+  const managers = await Promise.all(["Ada", "Bea", "Cora"].map(async name => {
+    const password = "824681";
+    await post("/api/manager-profile/managers", { userName: name, displayName: name, password }, managerAccessToken);
+    const login = await post("/api/auth/login", { username: name, password });
+    const pc = await post("/api/auth/manager-mode", { mode: "pc" }, login.accessToken);
+    return { name, connection: new HubConnectionBuilder().withUrl(isolatedBackend.url + "/api/realtime/presence",
+      { accessTokenFactory: () => pc.accessToken, transport: HttpTransportType.LongPolling }).build() };
+  }));
+  try {
+    await Promise.all(managers.map(manager => manager.connection.start()));
+    const acquire = (manager: typeof managers[number], schedule: typeof first) =>
+      manager.connection.invoke<{ lockedBy: string }[]>("SetManagerEditLocks", [schedule]);
+    const states = await Promise.all(managers.map(manager => acquire(manager, first)));
+    const owners = states.map(([state]) => state.lockedBy);
+    expect(new Set(owners).size).toBe(1);
+    const winner = managers.find(manager => manager.name === owners[0])!;
+    expect(winner).toBeDefined();
+    const [next, independent] = managers.filter(manager => manager !== winner);
+    expect((await acquire(independent, second))[0].lockedBy).toBe(independent.name);
+    await winner.connection.stop();
+    await expect.poll(async () => (await acquire(next, first))[0].lockedBy).toBe(next.name);
+    const active = await next.connection.invoke<{ graphId: number; lockedBy: string }[]>("GetActiveScheduleEditLocks");
+    expect(active).toEqual(expect.arrayContaining([
+      expect.objectContaining({ graphId: first.graphId, lockedBy: next.name }),
+      expect.objectContaining({ graphId: second.graphId, lockedBy: independent.name }),
+    ]));
+  } finally {
+    await Promise.all(managers.map(manager => manager.connection.stop()));
   }
 });

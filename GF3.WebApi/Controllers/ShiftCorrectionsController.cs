@@ -498,8 +498,9 @@ public sealed class ManagerShiftCorrectionsController(
         }
         else
         {
-            if (!await db.ScheduleEmployees.AnyAsync(item => item.ScheduleId == graphId &&
-                    item.EmployeeId == correction.EmployeeId, cancellationToken).ConfigureAwait(false))
+            if (correction.Schedule.PublicationStatus != SchedulePublicationStatus.Public ||
+                !await db.ScheduleEmployees.AnyAsync(item => item.ScheduleId == graphId &&
+                    item.EmployeeId == correction.EmployeeId && !item.Employee.IsDeleted, cancellationToken).ConfigureAwait(false))
                 throw new ValidationException("Published schedule was not found for this employee.");
             var originalSlot = await db.ScheduleSlots
                 .SingleOrDefaultAsync(item => item.Id == correction.ScheduleSlotId && item.ScheduleId == graphId, cancellationToken)

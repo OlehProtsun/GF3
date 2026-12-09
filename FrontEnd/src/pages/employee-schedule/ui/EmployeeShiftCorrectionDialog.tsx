@@ -115,8 +115,8 @@ function CorrectionHistory({ titleRef, busy, onBusyChange }: {
     {!history.isFetching && !history.isError && rows.length === 0 && <p>{t("No shift correction requests.")}</p>}
     {rows.map(row => {
       const decision = row.cancelledAtUtc ?? row.reviewedAtUtc;
-      const status = row.status === "cancelled" ? "Cancelled"
-        : row.status === "approved" ? "Approved" : row.status === "rejected" ? "Rejected" : "Pending approval";
+      const status = t(row.status === "cancelled" ? "Cancelled"
+        : row.status === "approved" ? "Approved" : row.status === "rejected" ? "Rejected" : "Pending approval");
       const original = row.originalShifts?.length ? row.originalShifts.map(shift => formatShift(shift.fromTime, shift.toTime)).join(", ")
         : row.originalFromTime && row.originalToTime ? formatShift(row.originalFromTime, row.originalToTime) : t("Day off");
       const proposed = row.requestedFromTime && row.requestedToTime ? formatShift(row.requestedFromTime, row.requestedToTime) : t("Day off");
@@ -134,7 +134,7 @@ function CorrectionHistory({ titleRef, busy, onBusyChange }: {
         <div className={styles.historyMeta}>
           <span className={styles.historyStatus} data-status={row.status}>
             {row.status === "pending" ? <ClockIcon size={14} /> : row.status === "approved" ? <CheckIcon size={14} /> : <CloseIcon size={14} />}
-            {t(status)}
+            {status}
           </span>
           {decision && <span className={styles.historyDecision}>{decisionFormatter.format(new Date(decision))}</span>}
           {row.status === "pending" && confirmId !== row.id && <button type="button" className={styles.historyCancel}

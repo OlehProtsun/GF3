@@ -334,7 +334,7 @@ function SwapReview({ preview, employeeId, employeeName, requirePickupApproval, 
           : preview.targetEmployeeId ? t("After sending, {0} will receive a request and must confirm it.", recipientName)
           : t("After sending, eligible employees will be able to view and accept your offer.")}</p>
         {!exchange && <p>{t(preview.allowPartialAcceptance ? "The recipient may accept a shorter interval." : "Only the exact shift")}</p>}
-        {requirePickupApproval && <p>{t("Manager approval is required when the shift owner or recipient has an employment contract.")}</p>}
+        {requirePickupApproval && <p role="note">{t("Manager approval is required when the shift owner or recipient has an employment contract.")}</p>}
         {preview.requiresManagerException && <div role="status">
           <strong>{t("Manager exception required")}</strong>
           <p>{translateServerMessage(preview.managerExceptionReason ?? "Monthly minimum exception required.")}</p>
