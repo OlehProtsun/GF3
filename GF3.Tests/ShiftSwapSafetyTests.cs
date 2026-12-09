@@ -24,6 +24,7 @@ using WebApi.Contracts.ShiftSwaps;
 using WebApi.Controllers;
 using WebApi.Options;
 using WebApi.Realtime;
+using WebApi.ShiftSwaps;
 using WebApi.Services;
 
 namespace GF3.Tests;
@@ -272,7 +273,15 @@ public sealed class ShiftSwapSafetyTests
             [new ScheduleEditLockTarget(fixture.Container, fixture.Schedule)]);
         await db.SaveChangesAsync();
         var controller = Employee(db, fixture.Target, locks: locks);
-        await Assert.ThrowsAsync<ValidationException>(() => controller.Accept(fixture.Swap, default));
+        if (guard == "locked")
+        {
+            var conflict = await Assert.ThrowsAsync<ContractShiftConflictException>(() => controller.Accept(fixture.Swap, default));
+            Assert.Equal("edit_lock_conflict", conflict.Code);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<ValidationException>(() => controller.Accept(fixture.Swap, default));
+        }
         Assert.Equal(0, await db.ShiftSwapHistories.CountAsync());
         await AssertOriginalSlotAsync(db, fixture);
     }

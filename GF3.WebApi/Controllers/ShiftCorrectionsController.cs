@@ -166,136 +166,156 @@ public sealed class EmployeeShiftCorrectionsController(
         if (request.RequestType is not (null or "removeShift"))
             throw ValidationException.ForField(nameof(request.RequestType), "Invalid shift correction request type.");
 
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        if (!await db.Employees.AnyAsync(item => item.Id == employeeId && !item.IsDeleted, cancellationToken).ConfigureAwait(false))
-            throw ValidationException.ForField(nameof(request.ScheduleId), "Published schedule was not found for your account.");
-        var schedule = await db.Schedules
-            .Include(item => item.Container)
-            .Include(item => item.Shop)
-            .Include(item => item.Slots)
-            .FirstOrDefaultAsync(item =>
-                item.Id == request.ScheduleId &&
-                item.PublicationStatus == SchedulePublicationStatus.Public &&
-                ((!removeShift && request.ScheduleSlotId == null) ||
-                    item.Employees.Any(employee => employee.EmployeeId == employeeId)),
-                cancellationToken)
-            .ConfigureAwait(false)
-            ?? throw ValidationException.ForField(nameof(request.ScheduleId), "Published schedule was not found for your account.");
-
-        if (scheduleEditLockService.IsLocked(schedule.ContainerId, schedule.Id))
-        {
-            return Conflict(new ProblemDetails
-            {
-                Type = "edit_lock_conflict",
-                Status = StatusCodes.Status409Conflict,
-                Detail = "This schedule is being edited by a manager. Try again after the manager saves changes.",
-            });
-        }
-
-        if ((request.ScheduleSlotId is null) == (request.DayOfMonth is null) || request.ScheduleSlotId is <= 0)
-        {
-            throw new ValidationException("Choose either an assigned shift or a day off.");
-        }
-
-        if (removeShift && (request.DayOfMonth is null || request.RequestedFromTime is not null || request.RequestedToTime is not null))
-            throw ValidationException.ForField(nameof(request.DayOfMonth), "Choose a day with assigned shifts to request the day off.");
-
-        var requestedFromTime = removeShift ? null : ShiftCorrectionRules.NormalizeTime(request.RequestedFromTime, nameof(request.RequestedFromTime));
-        var requestedToTime = removeShift ? null : ShiftCorrectionRules.NormalizeTime(request.RequestedToTime, nameof(request.RequestedToTime));
-        if (!removeShift) ShiftCorrectionRules.ValidatePeriod(requestedFromTime!, requestedToTime!);
-        var comment = string.IsNullOrWhiteSpace(request.Comment) ? null : request.Comment.Trim();
-        if (comment is { Length: > 1000 })
-            throw ValidationException.ForField(nameof(request.Comment), "The comment must be at most 1000 characters.");
-
+        ScheduleModel schedule;
         ScheduleSlotModel? slot = null;
         ShiftCorrectionRemovalSnapshot? removal = null;
+        ShiftCorrectionRequestModel model;
         int day;
-        if (request.ScheduleSlotId is { } slotId)
+        var committed = false;
+        try
         {
-            slot = schedule.Slots.SingleOrDefault(item => item.Id == slotId)
-                ?? throw ValidationException.ForField(nameof(request.ScheduleSlotId), "Shift was not found in this schedule.");
-            if (slot.EmployeeId != employeeId)
-                throw ValidationException.ForField(nameof(request.ScheduleSlotId), "You can only correct your own assigned shift.");
-            if (slot.FromTime == requestedFromTime && slot.ToTime == requestedToTime)
-                throw new ValidationException("Change at least one boundary before sending the request.");
-            day = slot.DayOfMonth;
-        }
-        else
-        {
-            day = request.DayOfMonth!.Value;
-            if (removeShift)
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            if (!await db.Employees.AnyAsync(item => item.Id == employeeId && !item.IsDeleted, cancellationToken).ConfigureAwait(false))
+                throw ValidationException.ForField(nameof(request.ScheduleId), "Published schedule was not found for your account.");
+            schedule = await db.Schedules
+                .Include(item => item.Container)
+                .Include(item => item.Shop)
+                .Include(item => item.Slots)
+                .FirstOrDefaultAsync(item =>
+                    item.Id == request.ScheduleId &&
+                    item.PublicationStatus == SchedulePublicationStatus.Public &&
+                    ((!removeShift && request.ScheduleSlotId == null) ||
+                        item.Employees.Any(employee => employee.EmployeeId == employeeId)),
+                    cancellationToken)
+                .ConfigureAwait(false)
+                ?? throw ValidationException.ForField(nameof(request.ScheduleId), "Published schedule was not found for your account.");
+
+            if (scheduleEditLockService.IsLocked(schedule.ContainerId, schedule.Id))
             {
-                if (day < 1 || day > DateTime.DaysInMonth(schedule.Year, schedule.Month))
-                    throw ValidationException.ForField(nameof(request.DayOfMonth), "Choose a valid day of this month.");
-                removal = ShiftCorrectionRules.CaptureRemoval(schedule, schedule.Slots.Where(item =>
-                    item.EmployeeId == employeeId && item.DayOfMonth == day));
-                if (removal.Shifts.Count == 0)
-                    throw ValidationException.ForField(nameof(request.DayOfMonth), "Choose a day with assigned shifts to request the day off.");
+                return Conflict(new ProblemDetails
+                {
+                    Type = "edit_lock_conflict",
+                    Status = StatusCodes.Status409Conflict,
+                    Detail = "This schedule is being edited by a manager. Try again after the manager saves changes.",
+                });
+            }
+
+            if ((request.ScheduleSlotId is null) == (request.DayOfMonth is null) || request.ScheduleSlotId is <= 0)
+            {
+                throw new ValidationException("Choose either an assigned shift or a day off.");
+            }
+
+            if (removeShift && (request.DayOfMonth is null || request.RequestedFromTime is not null || request.RequestedToTime is not null))
+                throw ValidationException.ForField(nameof(request.DayOfMonth), "Choose a day with assigned shifts to request the day off.");
+
+            var requestedFromTime = removeShift ? null : ShiftCorrectionRules.NormalizeTime(request.RequestedFromTime, nameof(request.RequestedFromTime));
+            var requestedToTime = removeShift ? null : ShiftCorrectionRules.NormalizeTime(request.RequestedToTime, nameof(request.RequestedToTime));
+            if (!removeShift) ShiftCorrectionRules.ValidatePeriod(requestedFromTime!, requestedToTime!);
+            var comment = string.IsNullOrWhiteSpace(request.Comment) ? null : request.Comment.Trim();
+            if (comment is { Length: > 1000 })
+                throw ValidationException.ForField(nameof(request.Comment), "The comment must be at most 1000 characters.");
+
+            if (request.ScheduleSlotId is { } slotId)
+            {
+                slot = schedule.Slots.SingleOrDefault(item => item.Id == slotId)
+                    ?? throw ValidationException.ForField(nameof(request.ScheduleSlotId), "Shift was not found in this schedule.");
+                if (slot.EmployeeId != employeeId)
+                    throw ValidationException.ForField(nameof(request.ScheduleSlotId), "You can only correct your own assigned shift.");
+                if (slot.FromTime == requestedFromTime && slot.ToTime == requestedToTime)
+                    throw new ValidationException("Change at least one boundary before sending the request.");
+                day = slot.DayOfMonth;
             }
             else
             {
-                await ShiftCorrectionRules.ValidateDayOffAsync(db, schedule, employeeId, day,
-                    requestedFromTime!, requestedToTime!, cancellationToken).ConfigureAwait(false);
+                day = request.DayOfMonth!.Value;
+                if (removeShift)
+                {
+                    if (day < 1 || day > DateTime.DaysInMonth(schedule.Year, schedule.Month))
+                        throw ValidationException.ForField(nameof(request.DayOfMonth), "Choose a valid day of this month.");
+                    removal = ShiftCorrectionRules.CaptureRemoval(schedule, schedule.Slots.Where(item =>
+                        item.EmployeeId == employeeId && item.DayOfMonth == day));
+                    if (removal.Shifts.Count == 0)
+                        throw ValidationException.ForField(nameof(request.DayOfMonth), "Choose a day with assigned shifts to request the day off.");
+                }
+                else
+                {
+                    await ShiftCorrectionRules.ValidateDayOffAsync(db, schedule, employeeId, day,
+                        requestedFromTime!, requestedToTime!, cancellationToken).ConfigureAwait(false);
+                    if (await ShiftRequestConflictRules.HasIncomingSwapReservationAsync(db, schedule, employeeId, day,
+                        new(requestedFromTime!, requestedToTime!), cancellationToken))
+                        return Conflict(ShiftCorrectionRules.PendingSwapConflict());
+                }
             }
+
+            var affectedSlotIds = slot is not null ? [slot.Id] : removal?.Shifts.Select(shift => shift.SlotId) ?? [];
+            if ((await ShiftRequestConflictRules.ReadReservedSlotIdsAsync(db, affectedSlotIds, cancellationToken)).Count > 0)
+                return Conflict(ShiftCorrectionRules.PendingSwapConflict());
+
+            if (await db.ShiftCorrectionRequests.AnyAsync(item =>
+                    item.ScheduleId == schedule.Id && item.EmployeeId == employeeId && item.DayOfMonth == day &&
+                    item.Status == ShiftCorrectionStatus.Pending &&
+                    (removeShift || item.Operation == ShiftCorrectionOperation.RemoveShift), cancellationToken).ConfigureAwait(false))
+                return Conflict(new ProblemDetails { Status = 409, Title = "This day already has a pending correction request." });
+
+            if (!removeShift)
+                await ShiftCorrectionRules.ValidateEmployeeOverlapAsync(
+                    db, schedule, employeeId, day, slot?.Id, requestedFromTime!, requestedToTime!, cancellationToken).ConfigureAwait(false);
+
+            var hasPendingRequest = slot is not null && await db.ShiftCorrectionRequests
+                .AnyAsync(item =>
+                    (item.ScheduleSlotId == slot.Id ||
+                        (item.ScheduleId == schedule.Id && item.EmployeeId == employeeId &&
+                         item.DayOfMonth == day && item.OriginalFromTime == slot.FromTime &&
+                         item.OriginalToTime == slot.ToTime)) &&
+                    item.Status == ShiftCorrectionStatus.Pending,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (hasPendingRequest)
+            {
+                throw ValidationException.ForField(nameof(request.ScheduleSlotId), "This shift already has a pending correction request.");
+            }
+
+            model = new ShiftCorrectionRequestModel
+            {
+                ScheduleId = schedule.Id,
+                ScheduleSlotId = slot?.Id,
+                DayOfMonth = day,
+                EmployeeId = employeeId,
+                OriginalFromTime = slot?.FromTime,
+                OriginalToTime = slot?.ToTime,
+                RequestedFromTime = requestedFromTime,
+                RequestedToTime = requestedToTime,
+                Operation = removeShift ? ShiftCorrectionOperation.RemoveShift : ShiftCorrectionOperation.ChangeTimes,
+                RemovalSnapshotJson = removal is null ? null : JsonSerializer.Serialize(removal),
+                Comment = comment,
+                Status = ShiftCorrectionStatus.Pending,
+                CreatedAtUtc = DateTimeOffset.UtcNow,
+            };
+            db.ShiftCorrectionRequests.Add(model);
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (DbUpdateException error) when (ShiftCorrectionRules.IsPendingDuplicate(error))
+            {
+                return Conflict(new ProblemDetails { Status = 409, Title = "A correction request is already pending." });
+            }
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            committed = true;
         }
-
-        var affectedSlotIds = slot is not null ? [slot.Id] : removal?.Shifts.Select(shift => shift.SlotId) ?? [];
-        if ((await ShiftRequestConflictRules.ReadReservedSlotIdsAsync(db, affectedSlotIds, cancellationToken)).Count > 0)
-            return Conflict(ShiftCorrectionRules.PendingSwapConflict());
-
-        if (await db.ShiftCorrectionRequests.AnyAsync(item =>
-                item.ScheduleId == schedule.Id && item.EmployeeId == employeeId && item.DayOfMonth == day &&
-                item.Status == ShiftCorrectionStatus.Pending &&
-                (removeShift || item.Operation == ShiftCorrectionOperation.RemoveShift), cancellationToken).ConfigureAwait(false))
-            return Conflict(new ProblemDetails { Status = 409, Title = "This day already has a pending correction request." });
-
-        if (!removeShift)
-            await ShiftCorrectionRules.ValidateEmployeeOverlapAsync(
-                db, schedule, employeeId, day, slot?.Id, requestedFromTime!, requestedToTime!, cancellationToken).ConfigureAwait(false);
-
-        var hasPendingRequest = slot is not null && await db.ShiftCorrectionRequests
-            .AnyAsync(item =>
-                (item.ScheduleSlotId == slot.Id ||
-                    (item.ScheduleId == schedule.Id && item.EmployeeId == employeeId &&
-                     item.DayOfMonth == day && item.OriginalFromTime == slot.FromTime &&
-                     item.OriginalToTime == slot.ToTime)) &&
-                item.Status == ShiftCorrectionStatus.Pending,
-                cancellationToken)
-            .ConfigureAwait(false);
-        if (hasPendingRequest)
+        catch (Exception error) when (!committed && ShiftSwapRules.IsSqliteWriterConflict(error))
         {
-            throw ValidationException.ForField(nameof(request.ScheduleSlotId), "This shift already has a pending correction request.");
+            db.ChangeTracker.Clear();
+            return Conflict(new ProblemDetails
+            {
+                Type = "database_conflict",
+                Status = StatusCodes.Status409Conflict,
+                Detail = ShiftRequestConflictRules.ConcurrentChangeMessage,
+            });
         }
-
-        var model = new ShiftCorrectionRequestModel
-        {
-            ScheduleId = schedule.Id,
-            ScheduleSlotId = slot?.Id,
-            DayOfMonth = day,
-            EmployeeId = employeeId,
-            OriginalFromTime = slot?.FromTime,
-            OriginalToTime = slot?.ToTime,
-            RequestedFromTime = requestedFromTime,
-            RequestedToTime = requestedToTime,
-            Operation = removeShift ? ShiftCorrectionOperation.RemoveShift : ShiftCorrectionOperation.ChangeTimes,
-            RemovalSnapshotJson = removal is null ? null : JsonSerializer.Serialize(removal),
-            Comment = comment,
-            Status = ShiftCorrectionStatus.Pending,
-            CreatedAtUtc = DateTimeOffset.UtcNow,
-        };
-        db.ShiftCorrectionRequests.Add(model);
-        try
-        {
-            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (DbUpdateException error) when (ShiftCorrectionRules.IsPendingDuplicate(error))
-        {
-            return Conflict(new ProblemDetails { Status = 409, Title = "A correction request is already pending." });
-        }
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 
         var change = removal is null
-            ? $"{(slot is null ? "day off" : $"{slot.FromTime}-{slot.ToTime}")} to {requestedFromTime}-{requestedToTime}"
+            ? $"{(slot is null ? "day off" : $"{slot.FromTime}-{slot.ToTime}")} to {model.RequestedFromTime}-{model.RequestedToTime}"
             : $"day off requested ({removal.Shifts.Count} assigned shifts)";
         await PostCommitActions.RunAsync(HttpContext, () => workflowLogService.LogAsync(
             User,
@@ -481,6 +501,9 @@ public sealed class ManagerShiftCorrectionsController(
             await ShiftCorrectionRules.ValidateEmployeeOverlapAsync(db, correction.Schedule, correction.EmployeeId,
                 correction.DayOfMonth, null, requestedFrom!, requestedTo!,
                 cancellationToken).ConfigureAwait(false);
+            if (await ShiftRequestConflictRules.HasIncomingSwapReservationAsync(db, correction.Schedule,
+                correction.EmployeeId, correction.DayOfMonth, new(requestedFrom!, requestedTo!), cancellationToken))
+                return Conflict(ShiftCorrectionRules.PendingSwapConflict());
             await db.Entry(correction.Schedule).Collection(schedule => schedule.Employees)
                 .LoadAsync(cancellationToken).ConfigureAwait(false);
             ScheduleEmployeeEnrollment.Ensure(correction.Schedule, correction.EmployeeId);

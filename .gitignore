@@ -420,3 +420,13 @@ tmp-schedule-profile.png
 !/deploy/security/runtime/*/.gitkeep
 /deploy/security/*.local.*
 /ops/gfctl
+
+# GF3 local verification evidence and shareable project profiles
+!/.codex/
+/.codex/*
+!/.codex/config.toml
+!/.codex/agents/
+/.codex/agents/*
+!/.codex/agents/gf3-*.toml
+/.gf3-agent/
+/scripts/agent/__pycache__/

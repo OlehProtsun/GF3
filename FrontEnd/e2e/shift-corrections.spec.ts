@@ -1,3 +1,4 @@
+import { mockManagerPresence } from "./fixtures/managerPresence";
 import { captureDemoScreenshots } from "./fixtures/visualEvidence";
 import { expect, test, type Page } from "@playwright/test";
 import { createEmployeeAccount, dismissEmployeeInstallPrompt, loginAsManager, loginWithCredentials } from "./helpers";
@@ -65,28 +66,10 @@ async function correctionFixture(page: Page, language: string, includeScheduleAc
     else if (path === "/api/employees") body = [{ id: 2, firstName: "Oleh", lastName: "Protsun" }];
     else if (path === "/api/shops") body = [{ id: 4, name: "Central" }];
     else if (path.includes("notepad")) body = { notes: [], state: { isExpanded: false, isPinned: false, height: 700 } };
-    else if (path === "/api/realtime/presence/negotiate") body = {
-      negotiateVersion: 1, connectionId: "correction-connection", connectionToken: "correction-connection",
-      availableTransports: [{ transport: "WebSockets", transferFormats: ["Text"] }],
-    };
     if (/\/graphs\/\d+\/(shift-corrections|shift-swap-approvals|shift-swaps)/.test(path)) activityRequests.push(path);
     await route.fulfill({ json: body });
   });
-  await page.routeWebSocket(/\/api\/realtime\/presence\?/, socket => {
-    socket.onMessage(message => {
-      for (const frame of String(message).split("\u001e").filter(Boolean)) {
-        const request = JSON.parse(frame);
-        if (request.protocol) socket.send("{}\u001e");
-        if (request.type === 6) socket.send('{"type":6}\u001e');
-        if (request.type === 1 && request.invocationId !== undefined) {
-          const result = request.target === "SetManagerEditLocks" ? request.arguments[0].map((target: object) => ({
-            ...target, isLocked: true, lockedByManagerId: 1, lockedBy: "Manager", changedAtUtc: new Date().toISOString(),
-          })) : [];
-          socket.send(JSON.stringify({ type: 3, invocationId: request.invocationId, result }) + "\u001e");
-        }
-      }
-    });
-  });
+  await mockManagerPresence(page, 1);
   return activityRequests;
 }
 

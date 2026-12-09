@@ -12,6 +12,7 @@ internal static class ShiftRequestConflictRules
     internal const string PendingCorrection = "pending_correction";
     internal const string PendingSwapMessage = "Resolve the pending swap first.";
     internal const string PendingCorrectionMessage = "Resolve the pending correction first.";
+    internal const string ConcurrentChangeMessage = "This request changed during another operation. Refresh and try again.";
 
     internal sealed record Slot(int Id, int ScheduleId, int Year, int Month, int DayOfMonth,
         int? EmployeeId, string FromTime, string ToTime)
@@ -41,6 +42,50 @@ internal static class ShiftRequestConflictRules
             .Select(item => new { Source = (int?)item.ScheduleSlotId, Return = item.ReturnScheduleSlotId }).ToListAsync(ct);
         return offers.Concat(approvals).SelectMany(item => new[] { item.Source, item.Return })
             .OfType<int>().Intersect(ids).ToHashSet();
+    }
+
+    internal static async Task<bool> HasIncomingSwapReservationAsync(AppDbContext db, ScheduleModel schedule,
+        int employeeId, int day, ShiftSwapPeriod period, CancellationToken ct)
+    {
+        var openOffers = db.ShiftSwapRequests.AsNoTracking().Where(offer => offer.Status == ShiftSwapStatus.Open &&
+            offer.Schedule.PublicationStatus == SchedulePublicationStatus.Public);
+        var sourceOffers = await openOffers.Where(offer => offer.TargetEmployeeId == employeeId &&
+            offer.Schedule.Year == schedule.Year && offer.Schedule.Month == schedule.Month &&
+            offer.ScheduleSlot != null && offer.ScheduleSlot.DayOfMonth == day)
+            .Include(offer => offer.ScheduleSlot).ToListAsync(ct);
+        if (sourceOffers.Any(offer => HasSideOverlap(offer, offer.ScheduleSlot!, isReturnSide: false)))
+            return true;
+
+        var returnOffers = await (from offer in openOffers
+            where offer.RequestKind == ShiftSwapRequestKind.Exchange && offer.FromEmployeeId == employeeId
+            join slot in db.ScheduleSlots on offer.ReturnScheduleSlotId equals (int?)slot.Id
+            where slot.Schedule.Year == schedule.Year && slot.Schedule.Month == schedule.Month &&
+                slot.Schedule.PublicationStatus == SchedulePublicationStatus.Public && slot.DayOfMonth == day
+            select new { Offer = offer, Slot = slot }).ToListAsync(ct);
+        if (returnOffers.Any(item => HasSideOverlap(item.Offer, item.Slot, isReturnSide: true)))
+            return true;
+
+        var pendingApprovals = db.ContractShiftApprovalRequests.AsNoTracking().Where(item => item.Status == "pending");
+        var sourcePeriods = pendingApprovals.Where(item =>
+                ((item.Kind == "claim" && item.EmployeeId == employeeId) ||
+                 (item.Kind == "below_minimum_give" && item.TargetEmployeeId == employeeId)) &&
+                item.Year == schedule.Year && item.Month == schedule.Month && item.OriginalDayOfMonth == day &&
+                db.Schedules.Any(source => source.Id == item.ScheduleId &&
+                    source.PublicationStatus == SchedulePublicationStatus.Public))
+            .Select(item => new { item.FromTime, item.ToTime });
+        var returnPeriods = pendingApprovals.Where(item => item.Kind == "below_minimum_give" &&
+                item.RequestKind == "exchange" && item.EmployeeId == employeeId &&
+                item.ReturnYear == schedule.Year && item.ReturnMonth == schedule.Month &&
+                item.ReturnOriginalDayOfMonth == day && item.ReturnFromTime != null && item.ReturnToTime != null &&
+                db.Schedules.Any(returned => returned.Id == item.ReturnScheduleId &&
+                    returned.PublicationStatus == SchedulePublicationStatus.Public))
+            .Select(item => new { FromTime = item.ReturnFromTime!, ToTime = item.ReturnToTime! });
+        var approvalPeriods = await sourcePeriods.Concat(returnPeriods).ToListAsync(ct);
+        return approvalPeriods.Any(item => ShiftSwapReservationRules.Overlaps(period, new(item.FromTime, item.ToTime)));
+
+        bool HasSideOverlap(ShiftSwapRequestModel offer, ScheduleSlotModel slot, bool isReturnSide)
+            => ShiftSwapReservationRules.ForSlot([offer], slot).Any(reservation =>
+                reservation.IsReturnSide == isReturnSide && ShiftSwapReservationRules.Overlaps(period, reservation.Period));
     }
 
     internal static async Task<List<Correction>> ReadPendingCorrectionsAsync(AppDbContext db,

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { PresenceProvider, useRealtime } from "./PresenceProvider";
+import { PresenceProvider, useManagerEditLocks, useRealtime, type ManagerEditLockState } from "./PresenceProvider";
 import { queryKeys } from "@shared/api/queryKeys";
 import { setAuthAccessToken } from "@shared/api/httpClient";
 import { beginGraphSaveTraffic, finishGraphSaveTraffic } from "@shared/api/graphSaveTraffic";
@@ -31,8 +31,8 @@ vi.mock("@microsoft/signalr", () => ({
         start: async () => { realtime.start(); },
         stop: async () => { realtime.stop(); },
         invoke: async (method: string, locks: unknown) => {
-          if (method === "GetActiveScheduleEditLocks") realtime.snapshots();
-          if (method === "SetManagerEditLocks") realtime.invocations(locks);
+          if (method === "GetActiveScheduleEditLocks") return realtime.snapshots();
+          if (method === "SetManagerEditLocks") return realtime.invocations(locks);
           return [];
         },
       };
@@ -40,8 +40,55 @@ vi.mock("@microsoft/signalr", () => ({
   },
 }));
 
-beforeEach(() => { session.role = "manager"; session.employeeId = undefined; session.workspaceMode = "pc"; realtime.handlers.clear(); realtime.invocations.mockClear(); realtime.start.mockClear(); realtime.stop.mockClear(); realtime.reconnected = null; setAuthAccessToken("old-token"); });
+beforeEach(() => { session.role = "manager"; session.employeeId = undefined; session.workspaceMode = "pc"; realtime.handlers.clear(); realtime.invocations.mockReset().mockResolvedValue([]); realtime.snapshots.mockReset().mockResolvedValue({ sequence: 0, states: [] }); realtime.start.mockClear(); realtime.stop.mockClear(); realtime.reconnected = null; setAuthAccessToken("old-token"); });
 afterEach(() => { cleanup(); vi.useRealTimers(); setAuthAccessToken(null); });
+
+function scheduleLock(sequence: number, managerId: number | null, graphId = 34): ManagerEditLockState {
+  return {
+    resourceType: "schedule", resourceId: "7:" + graphId, containerId: 7, graphId,
+    isLocked: managerId !== null, lockedByManagerId: managerId,
+    changedAtUtc: "2026-11-09T10:00:00Z", sequence,
+  };
+}
+
+test("reconciles delayed transitions against the snapshot and retains unlock ordering", async () => {
+  let completeSnapshot!: (snapshot: { sequence: number; states: ManagerEditLockState[] }) => void;
+  realtime.snapshots.mockReturnValue(new Promise(resolve => { completeSnapshot = resolve; }));
+  function Locks() {
+    const { scheduleLocks } = useRealtime();
+    return <output>{scheduleLocks ? [...scheduleLocks.values()].map(state => state.lockedByManagerId).join(",") || "unlocked" : "loading"}</output>;
+  }
+  render(<QueryClientProvider client={new QueryClient()}><PresenceProvider><Locks /></PresenceProvider></QueryClientProvider>);
+  await waitFor(() => expect(realtime.snapshots).toHaveBeenCalledOnce());
+  const emit = realtime.handlers.get("ManagerEditLockChanged")!;
+  act(() => emit(scheduleLock(3, null)));
+  await act(async () => completeSnapshot({ sequence: 4, states: [scheduleLock(4, 20)] }));
+  expect(screen.getByText("20")).toBeVisible();
+
+  act(() => emit(scheduleLock(2, 10, 35)));
+  expect(screen.getByText("20")).toBeVisible();
+  act(() => emit(scheduleLock(6, null)));
+  act(() => emit(scheduleLock(5, 10)));
+  expect(screen.getByText("unlocked")).toBeVisible();
+  act(() => emit(scheduleLock(7, 30)));
+  act(() => emit(scheduleLock(6, null)));
+  expect(screen.getByText("30")).toBeVisible();
+});
+
+test("does not grant ownership from an acknowledgement superseded by a realtime owner", async () => {
+  const target = scheduleLock(1, 3);
+  let completeAcquisition!: (states: ManagerEditLockState[]) => void;
+  realtime.invocations.mockReturnValue(new Promise(resolve => { completeAcquisition = resolve; }));
+  function Locks() {
+    const { hasAcknowledgedLocks, isCheckingLocks } = useManagerEditLocks([target]);
+    return <output>{hasAcknowledgedLocks ? "owned" : isCheckingLocks ? "checking" : "blocked"}</output>;
+  }
+  render(<QueryClientProvider client={new QueryClient()}><PresenceProvider><Locks /></PresenceProvider></QueryClientProvider>);
+  await waitFor(() => expect(realtime.invocations).toHaveBeenCalled());
+  act(() => realtime.handlers.get("ManagerEditLockChanged")!(scheduleLock(2, 20)));
+  await act(async () => completeAcquisition([target]));
+  expect(screen.getByText("blocked")).toBeVisible();
+});
 
 function scheduleBurst(graphId: number, reason = "manager-schedule-style-updated") {
   const update = { containerId: 7, graphId, reason, changedAtUtc: "2026-11-09T10:00:00Z" };

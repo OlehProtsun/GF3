@@ -13,6 +13,7 @@ using WebApi.Auth;
 using WebApi.Contracts.ShiftSwaps;
 using WebApi.Controllers;
 using WebApi.Realtime;
+using WebApi.ShiftSwaps;
 
 namespace GF3.Tests;
 
@@ -284,9 +285,18 @@ public sealed class ShiftSwapSlotNoConflictTests
     {
         var before = await ReadSlotsAsync(context);
         var notifier = new RecordingNotifier(database, context, fixture.SwapId);
-        var error = await Assert.ThrowsAsync<ValidationException>(() =>
-            CreateController(context, employeeId, notifier, locks).Accept(fixture.SwapId, CancellationToken.None));
-        Assert.Equal(message, error.Message);
+        var controller = CreateController(context, employeeId, notifier, locks);
+        if (locks is not null)
+        {
+            var conflict = await Assert.ThrowsAsync<ContractShiftConflictException>(() => controller.Accept(fixture.SwapId, CancellationToken.None));
+            Assert.Equal("edit_lock_conflict", conflict.Code);
+            Assert.Equal(message, conflict.Message);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<ValidationException>(() => controller.Accept(fixture.SwapId, CancellationToken.None));
+            Assert.Equal(message, error.Message);
+        }
         await using var persisted = database.CreateContext();
         Assert.Equal(before, await ReadSlotsAsync(persisted));
         var swap = await persisted.ShiftSwapRequests.SingleAsync();

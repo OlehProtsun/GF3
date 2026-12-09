@@ -25,11 +25,18 @@ public sealed class ContractShiftApprovalService(AppDbContext db, ShiftSwapExecu
         HttpContext context, CancellationToken ct)
     {
         ContractShiftApprovalRequestModel draft;
-        await using (var transaction = await db.Database.BeginTransactionAsync(ct))
+        var committed = false;
+        try
         {
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
             draft = await build();
             db.ContractShiftApprovalRequests.Add(draft);
-            try { await db.SaveChangesAsync(ct); await transaction.CommitAsync(ct); }
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+                committed = true;
+            }
             catch (DbUpdateException exception) when (exception.InnerException is SqliteException { SqliteExtendedErrorCode: 2067 })
             {
                 await transaction.RollbackAsync(ct);
@@ -41,6 +48,11 @@ public sealed class ContractShiftApprovalService(AppDbContext db, ShiftSwapExecu
                     throw new ContractShiftConflictException("CONTRACT_OFFER_PENDING_APPROVAL", "This offer is awaiting manager approval.");
                 throw new ContractShiftConflictException("CONTRACT_DUPLICATE_PENDING", "An equivalent approval request is already pending.");
             }
+        }
+        catch (Exception exception) when (!committed && ShiftSwapRules.IsSqliteWriterConflict(exception))
+        {
+            db.ChangeTracker.Clear();
+            throw new ContractShiftConflictException("CONTRACT_CONCURRENT_CHANGE", ShiftRequestConflictRules.ConcurrentChangeMessage);
         }
         await NotifyAsync(draft, context, "contract-approval-submitted", ct);
         return (await MapAsync([draft], ct)).Single();

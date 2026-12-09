@@ -98,6 +98,7 @@ public sealed class RealtimeNotifier(IHubContext<EmployeePresenceHub, IEmployeeP
             LockedBy = state.LockedBy,
             LockedByManagerId = state.LockedByManagerId,
             ChangedAtUtc = state.ChangedAtUtc,
+            Sequence = state.Sequence,
         }).ConfigureAwait(false);
 
         if (state.ResourceType == ManagerEditResourceTypes.Schedule &&

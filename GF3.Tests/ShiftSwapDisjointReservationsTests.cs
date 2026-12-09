@@ -170,6 +170,142 @@ public sealed class ShiftSwapDisjointReservationsTests
     }
 
     [Theory]
+    [InlineData("public-offer", false)]
+    [InlineData("public-claim", true)]
+    [InlineData("targeted-offer", true)]
+    [InlineData("targeted-exception", true)]
+    [InlineData("exchange-return", true)]
+    public async Task IncomingReservationBlocksAnOverlappingDayOffCorrection(string reservation, bool blocksOverlap)
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        await using var db = database.CreateContext();
+        var isException = reservation == "targeted-exception";
+        var fixture = await ContractTestFactory.SeedAsync(db, ownerContract: isException);
+        await db.EmploymentContractSettings.ExecuteUpdateAsync(update => update
+            .SetProperty(settings => settings.RequireBelowMinimumGiveApproval, isException)
+            .SetProperty(settings => settings.RequirePickupApproval, true)
+            .SetProperty(settings => settings.RestrictSwapsToEightHours, false));
+
+        var approvals = ContractTestFactory.Approvals(db);
+        var isReturn = reservation == "exchange-return";
+        var recipient = isReturn ? fixture.Owner : fixture.Target;
+        var scheduleId = isReturn ? fixture.ReturnSchedule : fixture.SourceSchedule;
+        var day = isReturn ? 2 : 1;
+        if (isException)
+        {
+            await approvals.CreateGiveExceptionRequestAsync(fixture.Owner,
+                Give(fixture, "09:00", "13:00", recipient), ContractTestFactory.Employee(fixture.Owner));
+        }
+        else
+        {
+            var offer = isReturn
+                ? Exchange(fixture, "09:00", "13:00", "09:00", "13:00")
+                : Give(fixture, "09:00", reservation == "public-claim" ? "17:00" : "13:00",
+                    reservation == "targeted-offer" ? recipient : null);
+            offer.AllowPartialAcceptance = reservation == "public-claim";
+            var created = await Create(db, fixture.Owner, offer);
+            if (reservation == "public-claim")
+            {
+                await approvals.CreateClaimRequestAsync(recipient, new()
+                {
+                    ShiftSwapRequestId = created.Id, FromTime = "09:00", ToTime = "13:00",
+                }, ContractTestFactory.Employee(recipient));
+            }
+        }
+
+        var corrections = CorrectionController(db, recipient);
+        var result = await corrections.Create(Correction("12:00", "13:00"), default);
+        if (blocksOverlap)
+        {
+            var conflict = Assert.IsType<ConflictObjectResult>(result.Result);
+            Assert.Equal("pending_swap", Assert.IsType<ProblemDetails>(conflict.Value).Type);
+            await using var snapshot = database.CreateContext();
+            Assert.Empty(await snapshot.ShiftCorrectionRequests.ToListAsync());
+        }
+        else
+        {
+            Assert.IsType<CreatedAtActionResult>(result.Result);
+            return;
+        }
+
+        var legacy = new ShiftCorrectionRequestModel
+        {
+            ScheduleId = scheduleId, EmployeeId = recipient, DayOfMonth = day,
+            RequestedFromTime = "12:00", RequestedToTime = "13:00", CreatedAtUtc = DateTimeOffset.UtcNow,
+        };
+        db.ShiftCorrectionRequests.Add(legacy);
+        await db.SaveChangesAsync();
+        var manager = new ManagerShiftCorrectionsController(db, new NoopWorkflowLogService(), new NoopRealtimeNotifier())
+        {
+            ControllerContext = new() { HttpContext = ContractTestFactory.Manager() },
+        };
+        var review = Assert.IsType<ConflictObjectResult>((await manager.Approve(fixture.Container, scheduleId,
+            legacy.Id, new(), default)).Result);
+        Assert.Equal("pending_swap", Assert.IsType<ProblemDetails>(review.Value).Type);
+        Assert.IsType<OkObjectResult>((await corrections.Cancel(legacy.Id, default)).Result);
+
+        Assert.IsType<CreatedAtActionResult>((await corrections.Create(Correction("13:00", "15:00"), default)).Result);
+        await using var verification = database.CreateContext();
+        Assert.Equal(ShiftCorrectionStatus.Cancelled, (await verification.ShiftCorrectionRequests.FindAsync(legacy.Id))!.Status);
+        Assert.False(await verification.ScheduleSlots.AnyAsync(slot =>
+            slot.ScheduleId == scheduleId && slot.DayOfMonth == day && slot.EmployeeId == recipient));
+        var saved = await verification.ShiftCorrectionRequests.SingleAsync(item => item.Status == ShiftCorrectionStatus.Pending);
+        Assert.Equal((recipient, scheduleId, day, "13:00", "15:00", ShiftCorrectionStatus.Pending),
+            (saved.EmployeeId, saved.ScheduleId, saved.DayOfMonth, saved.RequestedFromTime, saved.RequestedToTime, saved.Status));
+
+        CreateShiftCorrectionRequest Correction(string from, string to) => new()
+        {
+            ScheduleId = scheduleId, DayOfMonth = day, RequestedFromTime = from, RequestedToTime = to,
+        };
+    }
+
+    [Fact]
+    public async Task HeldSqliteWriterMakesEmployeeRequestsRetryable()
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        await using var writer = database.CreateContext();
+        var fixture = await ContractTestFactory.SeedAsync(writer);
+        await writer.EmploymentContractSettings.ExecuteUpdateAsync(update => update
+            .SetProperty(settings => settings.RequireBelowMinimumGiveApproval, false)
+            .SetProperty(settings => settings.RequirePickupApproval, true)
+            .SetProperty(settings => settings.RestrictSwapsToEightHours, false));
+        var offer = await Create(writer, fixture.Owner, Give(fixture, "09:00", "13:00"));
+
+        await using var db = database.CreateContext();
+        ((SqliteConnection)db.Database.GetDbConnection()).DefaultTimeout = 1;
+        var approvals = ContractTestFactory.Approvals(db);
+        var correction = new CreateShiftCorrectionRequest
+        {
+            ScheduleId = fixture.SourceSchedule, DayOfMonth = 1,
+            RequestedFromTime = "13:00", RequestedToTime = "15:00",
+        };
+        var claim = new CreateContractClaimApprovalRequest { ShiftSwapRequestId = offer.Id };
+        var employee = ContractTestFactory.Employee(fixture.Target);
+        await using (var transaction = await writer.Database.BeginTransactionAsync())
+        {
+            var error = await Assert.ThrowsAsync<ContractShiftConflictException>(
+                () => approvals.CreateClaimRequestAsync(fixture.Target, claim, employee));
+            Assert.Equal("CONTRACT_CONCURRENT_CHANGE", error.Code);
+            var result = Assert.IsType<ConflictObjectResult>((await CorrectionController(db, fixture.Target)
+                .Create(correction, default)).Result);
+            Assert.Equal("database_conflict", Assert.IsType<ProblemDetails>(result.Value).Type);
+        }
+
+        Assert.Empty(await db.ShiftCorrectionRequests.ToListAsync());
+        Assert.Empty(await db.ContractShiftApprovalRequests.ToListAsync());
+        await approvals.CreateClaimRequestAsync(fixture.Target, claim, employee);
+        Assert.IsType<CreatedAtActionResult>((await CorrectionController(db, fixture.Target).Create(correction, default)).Result);
+        Assert.Single(await db.ShiftCorrectionRequests.ToListAsync());
+        Assert.Single(await db.ContractShiftApprovalRequests.ToListAsync());
+    }
+
+    private static EmployeeShiftCorrectionsController CorrectionController(AppDbContext db, int employeeId) =>
+        new(db, new ManagerEditLockService(), new NoopWorkflowLogService(), new NoopRealtimeNotifier())
+        {
+            ControllerContext = EmployeeController(db, employeeId).ControllerContext,
+        };
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task AdjacentGiveOffersRemainAcceptableInEitherOrder(bool acceptRightFirst)

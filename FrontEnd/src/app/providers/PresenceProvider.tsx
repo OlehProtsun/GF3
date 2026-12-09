@@ -103,7 +103,10 @@ export type ManagerEditLockState = ManagerEditLockTarget & {
   lockedBy?: string | null;
   lockedByManagerId?: number | null;
   changedAtUtc: string;
+  sequence: number;
 };
+
+type ScheduleLockSnapshot = { sequence: number; states: ManagerEditLockState[] };
 
 export type EmployeeRealtimeNotification = {
   id: string;
@@ -200,7 +203,8 @@ function managerEditLockStatesEqual(left: ManagerEditLockState | undefined, righ
     left.isLocked === right.isLocked &&
     left.lockedBy === right.lockedBy &&
     left.lockedByManagerId === right.lockedByManagerId &&
-    left.changedAtUtc === right.changedAtUtc
+    left.changedAtUtc === right.changedAtUtc &&
+    left.sequence === right.sequence
   );
 }
 
@@ -214,7 +218,7 @@ function managerEditLockTargetKey(targets: ManagerEditLockTarget[]) {
 }
 
 export function useManagerEditLocks(targets: ManagerEditLockTarget[], releaseOnFailure = false) {
-  const { setManagerEditLocks, managerEditLocks, lockResponse, lockConnectionGeneration } = useRealtime();
+  const { setManagerEditLocks, managerEditLocks, scheduleLocks, lockResponse, lockConnectionGeneration } = useRealtime();
   const { session } = useAuth();
   const setManagerEditLocksRef = useRef(setManagerEditLocks);
   const targetKey = useMemo(
@@ -279,7 +283,14 @@ export function useManagerEditLocks(targets: ManagerEditLockTarget[], releaseOnF
   const hasAcknowledgedLocks = !targetKey || Boolean(
     session?.managerId != null && acknowledgedStates &&
     managerEditLockStatesCoverTargets(stableTargets, acknowledgedStates) &&
-    acknowledgedStates.every(state => state.isLocked && state.lockedByManagerId === session.managerId),
+    acknowledgedStates.every(state => {
+      if (!state.isLocked || state.lockedByManagerId !== session.managerId) return false;
+      if (state.resourceType !== managerEditResourceTypes.schedule) return true;
+      const latest = scheduleLocks
+        ? scheduleLocks.get(state.resourceId)
+        : managerEditLocks[buildManagerEditLockKey(state)];
+      return latest?.isLocked && latest.lockedByManagerId === session.managerId;
+    }),
   );
   const foreignState = (releaseOnFailure ? acknowledgedStates ?? [] : states).find(state =>
     state.isLocked &&
@@ -386,6 +397,10 @@ export function PresenceProvider({ children }: PropsWithChildren) {
   const [lockResponse, setLockResponse] = useState<RealtimeContextValue["lockResponse"]>(null);
   const [managerEditLocks, setManagerEditLocksState] = useState<Record<string, ManagerEditLockState>>({});
   const [scheduleLocks, setScheduleLocks] = useState<ReadonlyMap<string, ManagerEditLockState> | null>(null);
+  const scheduleLockObservation = useRef({
+    sequence: -1,
+    states: new Map<string, ManagerEditLockState>(),
+  });
   const [notifications, setNotifications] = useState<EmployeeRealtimeNotification[]>([]);
 
   useEffect(() => {
@@ -657,6 +672,34 @@ export function PresenceProvider({ children }: PropsWithChildren) {
     });
   }, []);
 
+  const applyObservedScheduleLocks = useCallback((states: ManagerEditLockState[], snapshotSequence?: number) => {
+    const observation = scheduleLockObservation.current;
+    if (snapshotSequence !== undefined) {
+      // The snapshot includes every transition through its sequence, including absent locks.
+      observation.sequence = snapshotSequence;
+      for (const [key, state] of observation.states) {
+        if (state.sequence <= snapshotSequence) observation.states.delete(key);
+      }
+    }
+
+    let changed = false;
+    for (const state of states) {
+      if (state.resourceType !== managerEditResourceTypes.schedule ||
+          !Number.isSafeInteger(state.sequence) || !state.containerId || !state.graphId) continue;
+      const previous = observation.states.get(state.resourceId);
+      if (state.sequence <= (previous?.sequence ?? -1) ||
+          (snapshotSequence === undefined && state.sequence <= observation.sequence)) continue;
+      // Retain unlocks so a delayed acquisition cannot restore an older owner.
+      observation.states.set(state.resourceId, state);
+      changed = true;
+    }
+
+    if (observation.sequence >= 0 && (changed || snapshotSequence !== undefined)) {
+      setScheduleLocks(new Map([...observation.states].filter(([, state]) => state.isLocked)));
+    }
+    return changed;
+  }, []);
+
   const publishManagerEditLocks = useCallback(async (locks: ManagerEditLockTarget[]) => {
     const version = ++lockRequestVersion.current;
     const connection = connectionRef.current;
@@ -668,8 +711,15 @@ export function PresenceProvider({ children }: PropsWithChildren) {
       const states = await connection.invoke<ManagerEditLockState[]>(setManagerEditLocksMethodName, locks);
       if (version !== lockRequestVersion.current || connectionRef.current !== connection ||
           connection.state !== HubConnectionState.Connected) return [];
+      applyObservedScheduleLocks(states);
+      const observation = scheduleLockObservation.current;
+      applyManagerEditLockStates(states.flatMap(state => {
+        if (state.resourceType !== managerEditResourceTypes.schedule) return [state];
+        const latest = observation.states.get(state.resourceId);
+        if (latest) return [latest];
+        return !state.isLocked && state.sequence === observation.sequence ? [state] : [];
+      }));
       setLockResponse({ targetKey: managerEditLockTargetKey(locks), states });
-      applyManagerEditLockStates(states);
       return states;
     } catch (error) {
       if (isDev) {
@@ -677,7 +727,7 @@ export function PresenceProvider({ children }: PropsWithChildren) {
       }
       return [];
     }
-  }, [applyManagerEditLockStates, managerPcMode]);
+  }, [applyManagerEditLockStates, applyObservedScheduleLocks, managerPcMode]);
 
   const applyManagerEditLockChanged = useEffectEvent((update: ManagerEditLockState) => {
     applyManagerEditLockStates([update]);
@@ -772,13 +822,14 @@ export function PresenceProvider({ children }: PropsWithChildren) {
       .build();
     connectionRef.current = connection;
     let isDisposed = false;
-    let snapshotEvents: ManagerEditLockState[] | null = null;
+    let snapshotRequest: symbol | null = null;
     let snapshotTimer: number | undefined;
     let startTimer: number | undefined;
 
     function clearSnapshot() {
       window.clearTimeout(snapshotTimer);
-      snapshotEvents = null;
+      snapshotRequest = null;
+      scheduleLockObservation.current = { sequence: -1, states: new Map() };
       setScheduleLocks(null);
     }
 
@@ -790,43 +841,33 @@ export function PresenceProvider({ children }: PropsWithChildren) {
       setLockConnectionGeneration(generation => generation + 1);
     }
 
-    function applyScheduleLock(map: Map<string, ManagerEditLockState>, state: ManagerEditLockState) {
-      if (state.resourceType !== managerEditResourceTypes.schedule ||
-          !state.containerId || !state.graphId) return;
-      const key = `${state.containerId}:${state.graphId}`;
-      if (state.isLocked) map.set(key, state);
-      else map.delete(key);
-    }
-
     function loadScheduleLocks() {
       if (isDisposed || !managerPcMode || connection.state !== HubConnectionState.Connected) return;
 
-      const events: ManagerEditLockState[] = [];
-      snapshotEvents = events;
+      const request = Symbol();
+      snapshotRequest = request;
       const retry = () => {
-        if (snapshotEvents !== events) return;
-        snapshotEvents = null;
+        if (snapshotRequest !== request) return;
+        snapshotRequest = null;
         window.clearTimeout(snapshotTimer);
         snapshotTimer = window.setTimeout(loadScheduleLocks, 2000);
       };
       snapshotTimer = window.setTimeout(retry, managerEditLockCheckTimeoutMs);
 
-      void connection.invoke<ManagerEditLockState[]>(getActiveScheduleEditLocksMethodName).then(states => {
-        if (isDisposed || snapshotEvents !== events ||
+      void connection.invoke<ScheduleLockSnapshot>(getActiveScheduleEditLocksMethodName).then(snapshot => {
+        if (isDisposed || snapshotRequest !== request ||
             connection.state !== HubConnectionState.Connected) return;
-        if (!Array.isArray(states) || states.some(state =>
-          state?.resourceType !== managerEditResourceTypes.schedule ||
-          !state.containerId || !state.graphId || !state.isLocked)) {
+        if (!Number.isSafeInteger(snapshot?.sequence) || snapshot.sequence < 0 ||
+            !Array.isArray(snapshot.states) || snapshot.states.some(state =>
+              state?.resourceType !== managerEditResourceTypes.schedule ||
+              !state.containerId || !state.graphId || !state.isLocked || state.sequence !== snapshot.sequence)) {
           retry();
           return;
         }
 
         window.clearTimeout(snapshotTimer);
-        snapshotEvents = null;
-        const next = new Map<string, ManagerEditLockState>();
-        states.forEach(state => applyScheduleLock(next, state));
-        events.forEach(state => applyScheduleLock(next, state));
-        setScheduleLocks(next);
+        snapshotRequest = null;
+        applyObservedScheduleLocks(snapshot.states, snapshot.sequence);
       }).catch(retry);
     }
 
@@ -845,15 +886,8 @@ export function PresenceProvider({ children }: PropsWithChildren) {
       connection.on(scheduleEditLockChangedMethodName, applyScheduleEditLockChanged);
       connection.on(managerEditLockChangedMethodName, (update: ManagerEditLockState) => {
         if (isDisposed) return;
-        if (managerPcMode && update.resourceType === managerEditResourceTypes.schedule) {
-          if (snapshotEvents) snapshotEvents.push(update);
-          else setScheduleLocks(current => {
-            if (!current) return null;
-            const next = new Map(current);
-            applyScheduleLock(next, update);
-            return next;
-          });
-        }
+        if (managerPcMode && update.resourceType === managerEditResourceTypes.schedule &&
+            !applyObservedScheduleLocks([update])) return;
         applyManagerEditLockChanged(update);
       });
     }
@@ -923,6 +957,7 @@ export function PresenceProvider({ children }: PropsWithChildren) {
       void connection.stop();
     };
   }, [
+    applyObservedScheduleLocks,
     queryClient,
     managerPcMode,
     managerPhoneMode,

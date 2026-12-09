@@ -13,6 +13,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using WebApi.Auth;
 using WebApi.Contracts.ShiftCorrections;
+using WebApi.Contracts.ShiftSwaps;
 using WebApi.Controllers;
 using WebApi.Realtime;
 using WebApi.Services;
@@ -44,6 +45,31 @@ public sealed class ScheduleReviewConcurrencyTests
         Assert.Single(locks.ReleaseConnection("review"));
         Assert.False(locks.GetLockState(source)?.IsLocked);
         Assert.True(locks.GetLockState(returned)?.IsLocked);
+    }
+
+    [Fact]
+    public void ReviewTransitionsSnapshotAndAcknowledgementShareTheSequence()
+    {
+        var locks = new ManagerEditLockService();
+        var target = ManagerEditLockTargets.Schedule(1, 10);
+        Assert.Null(locks.TryAcquireReview("review", 1, "Reviewer", [target], out var changes));
+        var original = Assert.Single(changes);
+        var reviewSnapshot = locks.GetScheduleLockSnapshot();
+        var unlocked = Assert.Single(locks.ReleaseConnection("review"));
+        var empty = locks.GetScheduleLockSnapshot();
+        var replacement = locks.SetLocks("replacement", 2, "Replacement", [target]);
+        var acquired = Assert.Single(replacement.ChangedStates);
+        var active = locks.GetScheduleLockSnapshot();
+
+        Assert.Equal(original.Sequence, reviewSnapshot.Sequence);
+        Assert.Equal(original.Sequence, Assert.Single(reviewSnapshot.States).Sequence);
+        Assert.True(original.Sequence < unlocked.Sequence);
+        Assert.Equal(unlocked.Sequence, empty.Sequence);
+        Assert.Empty(empty.States);
+        Assert.True(unlocked.Sequence < acquired.Sequence);
+        Assert.Equal(acquired.Sequence, Assert.Single(replacement.RequestedStates).Sequence);
+        Assert.Equal(acquired.Sequence, active.Sequence);
+        Assert.Equal(acquired.Sequence, Assert.Single(active.States).Sequence);
     }
 
     [Theory]
@@ -138,6 +164,13 @@ public sealed class ScheduleReviewConcurrencyTests
         await using var createDb = database.CreateContext();
         var fixture = await ShiftCorrectionControllerTests.SeedAsync(createDb);
         var locks = new ManagerEditLockService();
+        var recipient = TestDataFactory.CreateDalEmployee("Ava", "Jones", email: "ava-swap@example.com");
+        createDb.Add(recipient);
+        await createDb.SaveChangesAsync();
+        createDb.Add(new ScheduleEmployeeModel { ScheduleId = fixture.ScheduleId, EmployeeId = recipient.Id });
+        var returnSlot = TestDataFactory.CreateDalSlot(fixture.ScheduleId, 13, 1, recipient.Id, "15:00", "19:00");
+        createDb.Add(returnSlot);
+        await createDb.SaveChangesAsync();
         var creator = new EmployeeShiftCorrectionsController(createDb, locks, new NoopWorkflowLogService(), new NoopRealtimeNotifier());
         SignIn(creator, AuthRoles.Employee, "employee_id", fixture.EmployeeId);
         var created = Assert.IsType<ShiftCorrectionRequestDto>(Assert.IsType<CreatedAtActionResult>((await creator.Create(new()
@@ -169,6 +202,16 @@ public sealed class ScheduleReviewConcurrencyTests
                 ScheduleId = fixture.ScheduleId, ScheduleSlotId = fixture.AfternoonSlotId,
                 RequestedFromTime = "15:00", RequestedToTime = "19:30",
             }, default)).Result);
+            var swap = new ShiftSwapExecutionService(employeeDb, locks, new NoopWorkflowLogService(), notifier,
+                new ScheduleVersionCommitService(employeeDb));
+            var conflict = await Assert.ThrowsAsync<ContractShiftConflictException>(() => swap.Create(
+                fixture.EmployeeId, employee.HttpContext, new CreateEmployeeShiftSwapRequest
+                {
+                    RequestKind = "exchange", ScheduleId = fixture.ScheduleId, ScheduleSlotId = fixture.AfternoonSlotId,
+                    TargetEmployeeId = recipient.Id, ReturnScheduleId = fixture.ScheduleId, ReturnScheduleSlotId = returnSlot.Id,
+                    ReturnFromTime = "15:00", ReturnToTime = "19:00",
+                }, default));
+            Assert.Equal("edit_lock_conflict", conflict.Code);
             if (cancelFirst) Assert.IsType<OkObjectResult>((await employee.Cancel(created.Id, default)).Result);
         }
         finally
@@ -189,9 +232,50 @@ public sealed class ScheduleReviewConcurrencyTests
             (await persisted.ShiftCorrectionRequests.SingleAsync()).Status);
         Assert.Equal(cancelFirst ? "12:00" : "12:30", (await persisted.ScheduleSlots.SingleAsync(x => x.Id == fixture.MorningSlotId)).ToTime);
         Assert.Equal(cancelFirst ? 0 : 1, await persisted.ScheduleVersions.CountAsync());
+        Assert.Empty(await persisted.ShiftSwapRequests.ToListAsync());
         var workflow = Assert.Single(await persisted.WorkflowLogEntries.ToListAsync());
         Assert.StartsWith(cancelFirst ? "Cancelled shift correction" : "Approved ", workflow.Action);
         Assert.Empty(locks.GetActiveLocks());
+    }
+
+    [Fact]
+    public async Task AbortedReviewReleasesHolderWhileAcquisitionNotificationIsStalled()
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        await using var db = database.CreateContext();
+        var fixture = await ShiftCorrectionControllerTests.SeedAsync(db);
+        var employee = ShiftCorrectionControllerTests.EmployeeController(db, fixture);
+        var created = Assert.IsType<ShiftCorrectionRequestDto>(Assert.IsType<CreatedAtActionResult>((await employee.Create(new()
+        {
+            ScheduleId = fixture.ScheduleId, ScheduleSlotId = fixture.MorningSlotId,
+            RequestedFromTime = "08:00", RequestedToTime = "12:30",
+        }, default)).Result).Value);
+        var locks = new ManagerEditLockService();
+        var notifier = DispatchProxy.Create<IRealtimeNotifier, PausedLockNotifier>();
+        var pause = (PausedLockNotifier)(object)notifier;
+        await using var managerDb = database.CreateContext();
+        var manager = new ManagerShiftCorrectionsController(managerDb, new NoopWorkflowLogService(), notifier, locks);
+        SignIn(manager, AuthRoles.Manager, "manager_id", fixture.ManagerId);
+        using var request = new CancellationTokenSource();
+        manager.HttpContext.RequestAborted = request.Token;
+        var target = ManagerEditLockTargets.Schedule(fixture.ContainerId, fixture.ScheduleId);
+        var review = manager.Approve(fixture.ContainerId, fixture.ScheduleId, created.Id, new(), default);
+        try
+        {
+            await pause.Acquired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(locks.GetLockState(target)?.IsLocked);
+            request.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => review.WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.False(pause.Continue.Task.IsCompleted);
+            Assert.False(locks.GetLockState(target)?.IsLocked);
+            db.ChangeTracker.Clear();
+            Assert.Equal(ShiftCorrectionStatus.Pending, (await db.ShiftCorrectionRequests.SingleAsync()).Status);
+            Assert.Empty(await db.ScheduleVersions.ToListAsync());
+        }
+        finally
+        {
+            pause.Continue.TrySetResult();
+        }
     }
 
     [Theory]

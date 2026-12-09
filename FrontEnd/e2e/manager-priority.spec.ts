@@ -1,9 +1,10 @@
+import { mockManagerPresence } from "./fixtures/managerPresence";
 import { expect, test } from "@playwright/test";
 
 test.use({ reducedMotion: "reduce" });
 
 test("mocked API: fresh graph priority settings and flags survive preview, save and reload at 320px", async ({ page }) => {
-  test.setTimeout(60_000); // Both editor visits include the existing eight-second edit-lock fallback.
+  test.setTimeout(60_000);
   let settings = { shiftHours: 8, weekendsOff: true, respectAvailability: true };
   const settingsWrites: typeof settings[] = [];
   const employees = [1, 2].map(id => ({ id, firstName: id === 1 ? "Ada" : "Grace", lastName: "Synthetic", hasLoginAccount: false, isOnline: false }));
@@ -69,13 +70,13 @@ test("mocked API: fresh graph priority settings and flags survive preview, save 
       body = { slots: [{ id: 0, scheduleId: 0, dayOfMonth: 1, slotNo: 1, employeeId: 1, status: 1, fromTime: "09:00", toTime: "19:00" },
         { id: 0, scheduleId: 0, dayOfMonth: 1, slotNo: 1, employeeId: null, status: 0, fromTime: "15:00", toTime: "21:00" }] };
     }
-    else if (path.includes("negotiate")) return route.fulfill({ status: 503 });
     else if (path.includes("notepad")) body = { notes: [], state: { isExpanded: false, isPinned: false, height: 400 } };
     else if (path === "/api/manager-profile/me") body = { id: 1, userName: "synthetic", displayName: "Synthetic", createdAtUtc: "2026-01-01T00:00:00Z" };
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
   });
   await page.setViewportSize({ width: 320, height: 900 });
   await page.waitForLoadState("networkidle");
+  await mockManagerPresence(page, 1);
   await page.goto("/settings");
   const collapse = page.getByRole("button", { name: "Collapse sidebar", exact: true });
   const duration = page.getByRole("textbox", { name: "Priority shift duration", exact: true });

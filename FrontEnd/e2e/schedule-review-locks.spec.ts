@@ -113,39 +113,59 @@ test("three managers contest a schedule and release only their own connections",
   };
   const container = await post("/api/containers", { name: "Concurrent editing" }, managerAccessToken);
   const shop = await post("/api/shops", { name: "Concurrent shop", address: "Test" }, managerAccessToken);
-  const graph = async (month: number) => post(`/api/containers/${container.id}/graphs`, {
+  const graph = (month: number) => ({
     name: "Schedule " + month, year: 2027, month, shopId: shop.id, publicationStatus: "public", allowSwap: true,
     peoplePerShift: 1, shift1Time: "08:00 - 12:00", shift2Time: "12:00 - 16:00",
     maxHoursPerEmpMonth: 160, maxConsecutiveDays: 5, maxConsecutiveFull: 3, maxFullPerMonth: 10,
-  }, managerAccessToken);
+  });
+  const graphApi = `/api/containers/${container.id}/graphs`;
   const target = (graphId: number) => ({ resourceType: "schedule", resourceId: `${container.id}:${graphId}`, containerId: container.id, graphId });
-  const first = target((await graph(1)).id);
-  const second = target((await graph(2)).id);
+  const first = target((await post(graphApi, graph(1), managerAccessToken)).id);
+  const second = target((await post(graphApi, graph(2), managerAccessToken)).id);
   const managers = await Promise.all(["Ada", "Bea", "Cora"].map(async name => {
     const password = "824681";
     await post("/api/manager-profile/managers", { userName: name, displayName: name, password }, managerAccessToken);
     const login = await post("/api/auth/login", { username: name, password });
     const pc = await post("/api/auth/manager-mode", { mode: "pc" }, login.accessToken);
-    return { name, connection: new HubConnectionBuilder().withUrl(isolatedBackend.url + "/api/realtime/presence",
+    return { name, token: pc.accessToken, connection: new HubConnectionBuilder().withUrl(isolatedBackend.url + "/api/realtime/presence",
       { accessTokenFactory: () => pc.accessToken, transport: HttpTransportType.LongPolling }).build() };
   }));
   try {
     await Promise.all(managers.map(manager => manager.connection.start()));
     const acquire = (manager: typeof managers[number], schedule: typeof first) =>
-      manager.connection.invoke<{ lockedBy: string }[]>("SetManagerEditLocks", [schedule]);
+      manager.connection.invoke<{ lockedBy: string; sequence: number }[]>("SetManagerEditLocks", [schedule]);
     const states = await Promise.all(managers.map(manager => acquire(manager, first)));
     const owners = states.map(([state]) => state.lockedBy);
     expect(new Set(owners).size).toBe(1);
     const winner = managers.find(manager => manager.name === owners[0])!;
     expect(winner).toBeDefined();
     const [next, independent] = managers.filter(manager => manager !== winner);
+    const scheduleUrl = `${isolatedBackend.url}${graphApi}/${first.graphId}`;
+    const rename = (manager: typeof winner, name: string) => request.put(scheduleUrl, {
+      headers: { Authorization: `Bearer ${manager.token}` }, data: { ...graph(1), name },
+    });
+    const readName = async () => {
+      const response = await request.get(scheduleUrl, { headers: { Authorization: `Bearer ${next.token}` } });
+      expect(response.ok()).toBe(true);
+      return (await response.json()).name;
+    };
+    const denied = await rename(next, "Rejected edit");
+    expect(denied.status()).toBe(409);
+    expect((await denied.json()).type).toBe("edit_lock_conflict");
+    expect(await readName()).toBe("Schedule 1");
+    expect((await rename(winner, "Owner edit")).status()).toBe(204);
+    expect(await readName()).toBe("Owner edit");
     expect((await acquire(independent, second))[0].lockedBy).toBe(independent.name);
     await winner.connection.stop();
     await expect.poll(async () => (await acquire(next, first))[0].lockedBy).toBe(next.name);
-    const active = await next.connection.invoke<{ graphId: number; lockedBy: string }[]>("GetActiveScheduleEditLocks");
-    expect(active).toEqual(expect.arrayContaining([
-      expect.objectContaining({ graphId: first.graphId, lockedBy: next.name }),
-      expect.objectContaining({ graphId: second.graphId, lockedBy: independent.name }),
+    const active = await next.connection.invoke<{
+      sequence: number;
+      states: { graphId: number; lockedBy: string; sequence: number }[];
+    }>("GetActiveScheduleEditLocks");
+    expect(active.sequence).toBeGreaterThanOrEqual(Math.max(...states.flat().map(state => state.sequence)));
+    expect(active.states).toEqual(expect.arrayContaining([
+      expect.objectContaining({ graphId: first.graphId, lockedBy: next.name, sequence: active.sequence }),
+      expect.objectContaining({ graphId: second.graphId, lockedBy: independent.name, sequence: active.sequence }),
     ]));
   } finally {
     await Promise.all(managers.map(manager => manager.connection.stop()));

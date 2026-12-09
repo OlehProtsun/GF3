@@ -1,3 +1,4 @@
+import { mockManagerPresence } from "./fixtures/managerPresence";
 import { captureDemoScreenshots } from "./fixtures/visualEvidence";
 import { expect, test, type Page } from "@playwright/test";
 import { assertIsolatedBackend } from "./fixtures/isolatedBackend";
@@ -103,7 +104,6 @@ async function fixture(page: Page, language: string, availableShiftCount?: numbe
     const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     if (path === "/api/auth/session") return json(actor ? { role:"employee", employeeId:actor, userName:`employee${actor}`,displayName:`Worker ${actor}` } : { role: "manager", workspaceMode, managerId: 1, userName: "manager", displayName: "Manager", isSystemManager: true });
     if (path === "/api/account-language") return json({ language });
-    if (path.includes("negotiate")) return route.fulfill({ status: 503 });
     if (path === "/api/containers/1/graphs/generate-preview") {
       const generated = Array.from({ length: 28 }, (_, i) => [0, 1].flatMap(shift => [1, 2].map(employeeId => ({
         id: i * 4 + shift * 2 + employeeId, scheduleId: 1, dayOfMonth: i + 1, slotNo: employeeId,
@@ -202,6 +202,7 @@ async function fixture(page: Page, language: string, availableShiftCount?: numbe
     if (path.includes("notepad")) return json({ notes: [], state: { isExpanded: false, isPinned: false, height: 700 } });
     return json([]);
   });
+  await mockManagerPresence(page, 1);
   return { publications, claims, offers, graphWrites, getNote: () => graph.note, useEmployee: (id: number) => { actor = id; } };
 }
 

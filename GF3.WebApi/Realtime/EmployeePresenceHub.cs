@@ -119,6 +119,8 @@ public sealed class ManagerEditLockChangedMessage
     public int? LockedByManagerId { get; init; }
 
     public DateTimeOffset ChangedAtUtc { get; init; }
+
+    public long Sequence { get; init; }
 }
 
 /// <summary>
@@ -177,7 +179,7 @@ public sealed class EmployeePresenceHub : Hub<IEmployeePresenceClient>
         return result.RequestedStates;
     }
 
-    public IReadOnlyList<ManagerEditLockState> GetActiveScheduleEditLocks()
+    public ScheduleEditLockSnapshot GetActiveScheduleEditLocks()
     {
         if (!string.Equals(Context.User?.FindFirstValue(ClaimTypes.Role), AuthRoles.Manager, StringComparison.Ordinal))
         {
@@ -185,9 +187,7 @@ public sealed class EmployeePresenceHub : Hub<IEmployeePresenceClient>
         }
 
         RequirePcMode();
-        return _managerEditLockService.GetActiveLocks()
-            .Where(state => state.ResourceType == ManagerEditResourceTypes.Schedule)
-            .ToList();
+        return _managerEditLockService.GetScheduleLockSnapshot();
     }
 
     public async Task<IReadOnlyList<ScheduleEditLockState>> SetScheduleEditLocks(IReadOnlyList<ScheduleEditLockTarget> locks)

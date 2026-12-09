@@ -85,7 +85,7 @@ for (const language of ["pl", "uk"] as const) {
             await page.getByRole("radio", { name: /09:00.*16:30/ }).click();
             await expect(page.locator("dialog:modal")).toContainText(labels["{0}h"].replace("{0}", "7,5"));
           }
-          if (!manager && path === "/notifications") await expect(page.getByText(labels["New schedule published"], { exact: true })).toBeVisible();
+          if (!manager && path === "/notifications") await expect(page.getByText(labels["New schedule"], { exact: true })).toBeVisible();
           await page.evaluate(async () => {
             await document.fonts.ready;
             for (const animation of document.getAnimations()) {

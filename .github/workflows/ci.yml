@@ -92,7 +92,16 @@ jobs:
               echo "Running the full backend suite for backend or unclassified changes."
             fi
           fi
-          dotnet test GF3.Tests/GF3.Tests.csproj --configuration Release --no-restore --filter "$filter" --logger trx
+          dotnet test GF3.Tests/GF3.Tests.csproj --configuration Release --no-restore --filter "$filter" --logger "trx;LogFileName=backend.trx" --results-directory "$RUNNER_TEMP/gf3-backend"
+      - name: Record executed backend release scenarios
+        if: env.GF3_FULL == 'true'
+        run: python3 scripts/agent/release_proof.py write backend "$RUNNER_TEMP/gf3-backend/backend.trx" "$RUNNER_TEMP/backend-proof/proof.json"
+      - uses: actions/upload-artifact@v4
+        if: env.GF3_FULL == 'true'
+        with:
+          name: gf3-proof-backend-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/backend-proof/proof.json
+          if-no-files-found: error
       - name: Upload synthetic migration fixtures
         if: env.GF3_FULL == 'true'
         uses: actions/upload-artifact@v4
@@ -121,7 +130,20 @@ jobs:
           cache-dependency-path: FrontEnd/package-lock.json
       - run: npm ci
       - run: npm run lint
-      - run: npm run test
+      - if: env.GF3_FULL != 'true'
+        run: npm run test
+      - name: Test and record all frontend release suites
+        if: env.GF3_FULL == 'true'
+        run: |
+          node node_modules/vitest/vitest.mjs list --filesOnly --json "$RUNNER_TEMP/frontend-inventory.json"
+          npm run test -- --reporter=default --reporter=json --outputFile.json "$RUNNER_TEMP/frontend-results.json"
+          python3 ../scripts/agent/release_proof.py write frontend "$RUNNER_TEMP/frontend-results.json" "$RUNNER_TEMP/frontend-proof/proof.json" --inventory "$RUNNER_TEMP/frontend-inventory.json"
+      - uses: actions/upload-artifact@v4
+        if: env.GF3_FULL == 'true'
+        with:
+          name: gf3-proof-frontend-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/frontend-proof/proof.json
+          if-no-files-found: error
       - id: proof
         run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
 

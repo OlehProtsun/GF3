@@ -782,10 +782,10 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 360, height: 750 }
       await expect(page.getByRole("region", { name: "Your shift (you give)", exact: true })).toHaveCount(1);
       await expect(page.getByRole("region", { name: "Employee shift (they give)", exact: true })).toHaveCount(mode === "exchange" ? 1 : 0);
       expect(state.offers).toHaveLength(0);
-      if (viewport.width === 390) {
-        if (captureDemoScreenshots) await page.screenshot({ path: test.info().outputPath(`review-${mode}-top.png`) });
-        await page.locator("dialog:modal").getByText("Type of request", { exact: true }).scrollIntoViewIfNeeded();
-        if (captureDemoScreenshots) await page.screenshot({ path: test.info().outputPath(`review-${mode}-request.png`) });
+      if (viewport.width === 390 && captureDemoScreenshots) {
+        await page.screenshot({ path: test.info().outputPath(`review-${mode}-top.png`) });
+        await page.getByRole("heading", { name: "Schedule changes", exact: true }).scrollIntoViewIfNeeded();
+        await page.screenshot({ path: test.info().outputPath(`review-${mode}-changes.png`) });
       }
 
       const transitions = page.locator("section").filter({ has: page.getByRole("heading", { name: "Schedule changes" }) });
@@ -1002,7 +1002,7 @@ for (const width of [320, 375, 390, 430, 1280]) {
     await dialog.getByRole("button", { name: "Continue", exact: true }).click();
     const card = dialog.getByRole("region", { name: "Your shift (you give)", exact: true });
     await expect(card).toContainText("09:15"); await expect(card).toContainText("7.25h");
-    await expect(card.getByText("Custom period", { exact: true })).toBeVisible();
+    await expect(card.getByText("7.25h · Custom period", { exact: true })).toBeVisible();
     await dialog.getByRole("button", { name: "Edit schedule", exact: true }).click();
     await expect(dialog.getByText("Custom period", { exact: true })).toBeVisible();
     await dialog.getByRole("button", { name: "Continue", exact: true }).click();
@@ -1011,9 +1011,9 @@ for (const width of [320, 375, 390, 430, 1280]) {
     await expect(dialog.getByRole("button", { name: "Everyone", exact: true })).toHaveAttribute("aria-pressed", "true");
     await dialog.getByRole("button", { name: "Continue", exact: true }).click();
     const scroller = dialog.getByRole("region", { name: "Review details" });
-    await dialog.getByText("Type of request", { exact: true }).scrollIntoViewIfNeeded();
+    await scroller.getByRole("heading", { name: "Schedule changes", exact: true }).scrollIntoViewIfNeeded();
     await expect(dialog.getByText("Your statistics", { exact: true })).toHaveCount(0);
-    await expect(dialog.getByText("Give shift", { exact: true })).toBeVisible();
+    await expect(card.getByText("Give", { exact: true })).toBeVisible();
     await expect(dialog.getByRole("button", { name: "Send request", exact: true })).toBeInViewport({ ratio: 1 });
     expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1)).toBeTruthy();
     expect(await scroller.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy();
@@ -1166,7 +1166,7 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 375, height: 667 }
   test(`compact offers and review details ${viewport.width}x${viewport.height}`, async ({ page }) => {
     await page.setViewportSize(viewport);
     const state = { offers: [
-      offer({ id: 2, requestKind: "exchange", targetEmployeeId: 2, returnFromTime: "10:00", returnToTime: "14:15", returnShiftHours: 4.25, returnShopName: "North Store" }),
+      offer({ id: 2, requestKind: "exchange", targetEmployeeId: 2, returnScheduleId: 20, returnScheduleSlotId: 200, returnFromTime: "10:00", returnToTime: "14:15", returnShiftHours: 4.25, returnShopName: "North Store" }),
       offer({ id: 1, requestKind: "give", targetEmployeeName: null }),
       offer({ id: 3, requestKind: "give", targetEmployeeId: 2 })] };
     await mockApi(page, 2, state); await page.goto("/swap");
@@ -1200,7 +1200,7 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 375, height: 667 }
     expect(activatedAt).not.toBeNull();
     const scrollTop = Number(activatedAt);
     if (viewport.width === 375) expect(scrollTop).toBeGreaterThan(0);
-    await expect(details.getByRole("region", { name: "Shift you receive" })).toContainText("09:00–16:30");
+    await expect(details.getByRole("region", { name: "Shift you receive" })).toContainText("09:00 – 16:30");
     await expect(details.getByText("Public", { exact: true })).toBeVisible();
     await expect(details.getByRole("button", { name: "Accept shift" })).toBeInViewport({ ratio: 1 });
     await expect(area).toHaveCSS("overflow-y", "hidden");
@@ -1215,17 +1215,21 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 375, height: 667 }
     expect(await giveCard.evaluate(el => el.offsetHeight)).toBe(initialHeight);
     await expect(giveCard).not.toHaveAttribute("data-expanded");
     await exchangeCard.getByRole("button", { name: "View offer details for F27" }).click();
-    const sourceCard = details.getByRole("region", { name: "Shift you receive" });
-    const returnCard = details.getByRole("region", { name: "Your shift (you give)" });
-    await expect(sourceCard).toContainText("7.5h"); await expect(sourceCard.getByText("Receive", { exact: true })).toHaveCSS("color", "rgb(0, 132, 95)");
-    await expect(sourceCard.getByText("Receive", { exact: true })).toHaveCSS("background-color", "rgb(221, 246, 236)");
-    await expect(returnCard).toContainText("F35"); await expect(returnCard).toContainText("North Store");
-    await expect(returnCard).toContainText("4.25h"); await expect(returnCard.getByText("Give", { exact: true })).toHaveCSS("color", "rgb(102, 85, 182)");
-    await expect(returnCard.getByText("Give", { exact: true })).toHaveCSS("background-color", "rgb(238, 240, 255)");
+    const recipient = details.getByRole("region", { name: "Shift you receive" });
+    const receive = recipient.getByText("Receive", { exact: true });
+    const give = recipient.getByText("Give", { exact: true });
+    await expect(receive.locator("..")).toContainText("F27");
+    await expect(receive.locator("..")).toContainText("7.5h · Full shift");
+    await expect(receive).toHaveCSS("color", "rgb(22, 101, 52)");
+    await expect(receive).toHaveCSS("background-color", "rgb(222, 246, 230)");
+    await expect(give.locator("..")).toContainText("F35 · North Store");
+    await expect(give.locator("..")).toContainText("4.25h");
+    await expect(give).toHaveCSS("color", "rgb(156, 37, 56)");
+    await expect(give).toHaveCSS("background-color", "rgb(253, 231, 235)");
     await expect(details.getByRole("button", { name: "Accept shift" })).toBeInViewport({ ratio: 1 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
     if (captureDemoScreenshots) await page.screenshot({ path: test.info().outputPath("exchange-details.png") });
-    await returnCard.getByText("Shift hours: 4.25h", { exact: true }).scrollIntoViewIfNeeded();
+    await details.getByRole("heading", { name: "Schedule changes", exact: true }).scrollIntoViewIfNeeded();
     await expect(details.getByRole("button", { name: "Accept shift" })).toBeInViewport({ ratio: 1 });
     if (captureDemoScreenshots) await page.screenshot({ path: test.info().outputPath("exchange-details-bottom.png") });
     await details.getByRole("button", { name: "Close", exact: true }).click();

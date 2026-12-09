@@ -14,6 +14,7 @@ using WebApi.Auth;
 using WebApi.Contracts.ShiftSwaps;
 using WebApi.Controllers;
 using WebApi.Realtime;
+using WebApi.ShiftSwaps;
 
 namespace GF3.Tests;
 
@@ -1067,7 +1068,7 @@ public sealed class ShiftSwapControllerWorkflowTests
             new NoopRealtimeNotifier(), new WebApi.Services.ScheduleVersionCommitService(context));
         SetEmployeeUser(controller, fixture.OwnerEmployeeId);
 
-        var lockedException = await Assert.ThrowsAsync<ValidationException>(() =>
+        var lockedException = await Assert.ThrowsAsync<ContractShiftConflictException>(() =>
             controller.Create(new CreateEmployeeShiftSwapRequest
             {
                 ScheduleId = fixture.ScheduleId,
@@ -1086,6 +1087,7 @@ public sealed class ShiftSwapControllerWorkflowTests
                 ToTime = "10:00",
             }, CancellationToken.None));
 
+        Assert.Equal("edit_lock_conflict", lockedException.Code);
         Assert.Equal("This schedule is being edited by a manager. Try again after the manager saves changes.", lockedException.Message);
         Assert.Equal(["The end time must be after the start time."], invalidPeriodException.Errors[nameof(CreateEmployeeShiftSwapRequest.ToTime)]);
     }
