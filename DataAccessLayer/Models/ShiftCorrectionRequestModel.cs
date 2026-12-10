@@ -60,6 +60,9 @@ public sealed class ShiftCorrectionRequestModel
     [Column("reviewed_at_utc")]
     public DateTimeOffset? ReviewedAtUtc { get; set; }
 
+    [Column("cancelled_at_utc")]
+    public DateTimeOffset? CancelledAtUtc { get; set; }
+
     [Column("reviewed_by_manager_id")]
     public int? ReviewedByManagerId { get; set; }
 

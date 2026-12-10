@@ -2,7 +2,6 @@
 .picker > h2, .picker > p, .info, .period, .footer { flex-shrink: 0; }
 .picker h2, .picker p { margin: 0; }
 .picker > p { overflow-wrap: anywhere; color: #66758c; font-size: 14px; line-height: 1.45; }
-.handle { position: absolute; top: 12px; left: calc(50% - 22px); width: 44px; height: 5px; border-radius: 5px; background: #cbd0da; }
 .list { display: flex; flex-direction: column; gap: 10px; padding: 2px; }
 .picker .row { position: relative; flex: none; display: grid; grid-template-columns: minmax(0, 1fr) 24px; gap: 5px 10px; min-height: 66px; padding: 10px 12px; text-align: left; border-radius: 14px; }
 .row > span:first-child { color: #66758c; font-size: 13px; }

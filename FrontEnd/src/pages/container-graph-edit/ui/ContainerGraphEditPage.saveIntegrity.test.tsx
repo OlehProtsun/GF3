@@ -45,7 +45,7 @@ const m = vi.hoisted(() => ({
   urlopFailed: false,
   retrySlots: vi.fn(),
   retryUrlop: vi.fn(),
-  locks: { lockedByOtherState: null as null | { owner: string }, isCheckingLocks: false },
+  locks: { lockedByOtherState: null as null | { owner: string }, isCheckingLocks: false, hasAcknowledgedLocks: true },
   prompt: vi.fn(),
 }));
 

@@ -10,7 +10,7 @@ import { HomePage } from "./HomePage";
 import { shiftCorrectionsApi } from "@entities/shift-corrections";
 vi.mock("./homeDashboard", () => ({ loadHomeDashboard: vi.fn() }));
 vi.mock("../api/managerHomeActivityApi", () => ({ managerHomeActivityApi: { list: vi.fn(), navBadges: vi.fn() } }));
-vi.mock("@app/providers/PresenceProvider", () => ({ useManagerEditLocks: () => ({ isCheckingLocks: false, isLockedByOther: false }) }));
+vi.mock("@app/providers/PresenceProvider", () => ({ useManagerEditLocks: () => ({ hasAcknowledgedLocks: true, isCheckingLocks: false, isLockedByOther: false }) }));
 vi.mock("@entities/shift-corrections/api/shiftCorrectionsApi", () => ({ shiftCorrectionsApi: { getGraphRequest: vi.fn(), reject: vi.fn() } }));
 const event: ManagerHomeActivityItem = { id: "swap:1", kind: "swap_created", occurredAtUtc: "2026-11-04T10:00:00Z", employeeName: "Personal name", status: "open", requiresApproval: false, targetType: "graph", containerId: 8, graphId: 20 };
 const row = { id: "r1", employeeId: 99, containerId: 8, graphId: 20, employee: "Personal name", shopId: 1, shop: "Central", dateLabel: "4 November 2026", fromTime: "08:00", toTime: "16:00", shift: "08:00 – 16:00", hoursText: "8h 0m" };

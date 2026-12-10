@@ -103,8 +103,7 @@ internal static class ShiftSwapExchangeRules
         ScheduleSlotModel? incoming = null, ShiftSwapPeriod? incomingPeriod = null,
         IReadOnlyList<(int Year, int Month)>? extraMonths = null)
     {
-        var before = assignments.Where(slot => slot.EmployeeId == employeeId && slot.Status == SlotStatus.ASSIGNED)
-            .Select(slot => new Interval(Date(slot), ParseTimeMinutes(slot.FromTime)!.Value, ParseTimeMinutes(slot.ToTime)!.Value)).ToList();
+        var before = Project(assignments, employeeId, null, null, null, null);
         var after = Project(assignments, employeeId, outgoing, outgoingPeriod, incoming, incomingPeriod);
         var months = new[] { Date(outgoing), incoming is null ? Date(outgoing) : Date(incoming) }
             .Select(date => (date.Year, date.Month)).Concat(extraMonths ?? []).Distinct().OrderBy(month => month.Year).ThenBy(month => month.Month);
@@ -148,7 +147,35 @@ internal static class ShiftSwapExchangeRules
         }
     }
 
-    private sealed record Interval(DateOnly Date, int Start, int End);
+    internal static IReadOnlyList<ShiftSwapPreviewDayDto> ProjectDays(
+        IReadOnlyList<ScheduleSlotModel> assignments, int ownerId, int? targetId,
+        ScheduleSlotModel source, ShiftSwapPeriod transferred, ScheduleSlotModel? returned, ShiftSwapPeriod? returnPeriod,
+        IReadOnlyDictionary<int, string> shops)
+    {
+        var dates = returned is null ? new[] { Date(source) } : new[] { Date(source), Date(returned) }.Distinct().ToArray();
+        var result = new List<ShiftSwapPreviewDayDto>();
+        AddDays(ownerId, source, transferred, returned, returnPeriod);
+        AddDays(targetId, returned, returnPeriod, source, transferred);
+        return result;
+
+        void AddDays(int? employeeId, ScheduleSlotModel? outgoing, ShiftSwapPeriod? outgoingPeriod,
+            ScheduleSlotModel? incoming, ShiftSwapPeriod? incomingPeriod)
+        {
+            var before = Project(assignments, employeeId, null, null, null, null);
+            var after = Project(assignments, employeeId, outgoing, outgoingPeriod, incoming, incomingPeriod);
+            foreach (var date in dates)
+                result.Add(new(employeeId, date, employeeId.HasValue ? ForDate(before, date) : null, ForDate(after, date)));
+        }
+
+        ShiftSwapPreviewDayIntervalDto[] ForDate(IEnumerable<Interval> intervals, DateOnly date)
+            => intervals.Where(interval => interval.Date == date).OrderBy(interval => interval.Start)
+                .ThenBy(interval => interval.End).ThenBy(interval => interval.Schedule.Id)
+                .Select(interval => new ShiftSwapPreviewDayIntervalDto(interval.Schedule.Id, interval.Schedule.Name,
+                    shops.GetValueOrDefault(interval.Schedule.ShopId) ?? string.Empty,
+                    Time(interval.Start), Time(interval.End), interval.Kind)).ToArray();
+    }
+
+    private sealed record Interval(DateOnly Date, int Start, int End, ScheduleModel Schedule, string Kind);
     internal static bool Matches(ShiftSwapReturnCandidateDto expected, ScheduleSlotModel slot)
         => expected.SlotId == slot.Id && expected.ScheduleId == slot.ScheduleId && expected.Year == slot.Schedule.Year &&
             expected.Month == slot.Schedule.Month && expected.DayOfMonth == slot.DayOfMonth &&
@@ -159,26 +186,26 @@ internal static class ShiftSwapExchangeRules
         => remaining.Any(item => item.Date == Date(incoming) && item.Start < ParseTimeMinutes(period.ToTime) &&
             ParseTimeMinutes(period.FromTime) < item.End);
 
-    private static List<Interval> Project(IReadOnlyList<ScheduleSlotModel> assignments, int employeeId,
-        ScheduleSlotModel outgoing, ShiftSwapPeriod outgoingPeriod, ScheduleSlotModel? incoming, ShiftSwapPeriod? incomingPeriod)
+    private static List<Interval> Project(IReadOnlyList<ScheduleSlotModel> assignments, int? employeeId,
+        ScheduleSlotModel? outgoing, ShiftSwapPeriod? outgoingPeriod, ScheduleSlotModel? incoming, ShiftSwapPeriod? incomingPeriod)
     {
         var result = new List<Interval>();
-        foreach (var slot in assignments.Where(slot => slot.EmployeeId == employeeId && slot.Status == SlotStatus.ASSIGNED))
+        foreach (var slot in assignments.Where(slot => employeeId.HasValue && slot.EmployeeId == employeeId && slot.Status == SlotStatus.ASSIGNED))
         {
             var start = ParseTimeMinutes(slot.FromTime)!.Value;
             var end = ParseTimeMinutes(slot.ToTime)!.Value;
-            if (slot.Id != outgoing.Id)
-                result.Add(new(Date(slot), start, end));
+            if (slot.Id != outgoing?.Id || outgoingPeriod is not { } slice)
+                result.Add(new(Date(slot), start, end, slot.Schedule, "unchanged"));
             else
             {
-                var from = ParseTimeMinutes(outgoingPeriod.FromTime)!.Value;
-                var to = ParseTimeMinutes(outgoingPeriod.ToTime)!.Value;
-                if (start < from) result.Add(new(Date(slot), start, from));
-                if (to < end) result.Add(new(Date(slot), to, end));
+                var from = ParseTimeMinutes(slice.FromTime)!.Value;
+                var to = ParseTimeMinutes(slice.ToTime)!.Value;
+                if (start < from) result.Add(new(Date(slot), start, from, slot.Schedule, "changed"));
+                if (to < end) result.Add(new(Date(slot), to, end, slot.Schedule, "changed"));
             }
         }
         if (incoming is not null && incomingPeriod is { } period)
-            result.Add(new(Date(incoming), ParseTimeMinutes(period.FromTime)!.Value, ParseTimeMinutes(period.ToTime)!.Value));
+            result.Add(new(Date(incoming), ParseTimeMinutes(period.FromTime)!.Value, ParseTimeMinutes(period.ToTime)!.Value, incoming.Schedule, "received"));
         return result;
     }
 }

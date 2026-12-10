@@ -2,11 +2,13 @@ import { useEmployeeProfileQuery } from "@features/employee-profile/api/queries"
 import { useEmploymentContractSettingsQuery } from "@entities/employment-contracts";
 import { useEmployeeContractApprovalsQuery, useCreateContractClaimMutation, useCreateGiveawayExceptionMutation, useCancelContractApprovalMutation } from "@entities/shift-swap-approvals";
 import { swapMinutes, type SwapPeriod } from "./SwapShiftPickerDialog";
+import { SwapAcceptanceResult } from "./SwapResultPanel";
 import { createPortal, flushSync } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@shared/api/queryKeys";
 import { dateTimeFormat, numberFormat, translateServerMessage, t } from "@shared/i18n";
 import {
+  Fragment,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -51,12 +53,38 @@ const swapOfferDateFormatter = dateTimeFormat("en-GB", {
   timeZone: "UTC",
 });
 
+const warsawDateFormatter = new Intl.DateTimeFormat("en", {
+  timeZone: "Europe/Warsaw",
+  calendar: "gregory",
+  numberingSystem: "latn",
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
+});
+
+function warsawDayKey(now: Date): number {
+  const parts = warsawDateFormatter.formatToParts(now);
+  const year = Number(parts.find(part => part.type === "year")?.value);
+  const month = Number(parts.find(part => part.type === "month")?.value);
+  const day = Number(parts.find(part => part.type === "day")?.value);
+  return year * 10000 + month * 100 + day;
+}
+
+function isPastOffer({ year, month, dayOfMonth }: ShiftSwap, today: number): boolean {
+  if (!Number.isInteger(year) || year < 1 || year > 9999 ||
+    !Number.isInteger(month) || month < 1 || month > 12 ||
+    !Number.isInteger(dayOfMonth) || dayOfMonth < 1) return false;
+
+  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const monthLengths = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return dayOfMonth <= monthLengths[month - 1] && year * 10000 + month * 100 + dayOfMonth < today;
+}
+
 type SwapFilter = "all" | "mine" | "available" | "pinned";
 
 function formatSwapDate(value: Pick<ShiftSwap, "year" | "month" | "dayOfMonth">) {
-  return swapOfferDateFormatter
-    .format(new Date(Date.UTC(value.year, value.month - 1, value.dayOfMonth)))
-    .replaceAll("/", ".");
+  const date = new Date(Date.UTC(value.year, value.month - 1, value.dayOfMonth));
+  return Number.isNaN(date.getTime()) ? t("Not available") : swapOfferDateFormatter.format(date).replaceAll("/", ".");
 }
 
 function getSwapCode(swap: ShiftSwap) {
@@ -185,6 +213,26 @@ function SwapOfferCard({ swap, isPinned, highlighted, onTogglePin, onViewDetails
 export function EmployeeSwapPage() {
   const { search } = useLocation();
   const linkedId = parseSwapLinkId(search);
+  const [today, setToday] = useState(() => warsawDayKey(new Date()));
+
+  useEffect(() => {
+    const hourMs = 3600000;
+    let timer: ReturnType<typeof setTimeout>;
+    const syncDay = () => {
+      clearTimeout(timer);
+      if (document.hidden) return;
+      const now = new Date();
+      setToday(warsawDayKey(now));
+      timer = setTimeout(syncDay, hourMs - now.getTime() % hourMs);
+    };
+
+    syncDay();
+    document.addEventListener("visibilitychange", syncDay);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", syncDay);
+    };
+  }, []);
   const offerListRef = useRef<HTMLDivElement>(null);
   const historyListRef = useRef<HTMLDivElement>(null);
   const [highlightedId, setHighlightedId] = useState<number | null>(null);
@@ -254,6 +302,8 @@ export function EmployeeSwapPage() {
   const [pendingUnpinSwapId, setPendingUnpinSwapId] = useState<number | null>(null);
   const [pendingAcceptance, setPendingAcceptSwap] = useState<{ swap: ShiftSwap; claimedPeriod?: SwapPeriod } | null>(null);
   const pendingAcceptSwap = pendingAcceptance?.swap ?? null;
+  const [acceptanceOutcome, setAcceptanceOutcome] = useState<"completed" | "manager" | null>(null);
+  const resultFocusRef = useRef<HTMLElement | null>(null);
   const [isAcceptSubmitting, setIsAcceptSubmitting] = useState(false);
   const acceptInFlightRef = useRef(false);
   const cancelInFlightRef = useRef(false);
@@ -293,6 +343,14 @@ export function EmployeeSwapPage() {
 
     return filterShiftSwaps(swapsForFilter, deferredSwapSearchQuery);
   }, [deferredSwapSearchQuery, openSwaps, pinnedSwapIdSet, swapFilter]);
+  const { orderedOffers, pastStart } = useMemo(() => {
+    const current: ShiftSwap[] = [];
+    const past: ShiftSwap[] = [];
+    for (const swap of filteredOpenSwaps) {
+      (isPastOffer(swap, today) ? past : current).push(swap);
+    }
+    return { orderedOffers: [...current, ...past], pastStart: past.length ? current.length : -1 };
+  }, [filteredOpenSwaps, today]);
   const swapHistory = useMemo(() => sortedSwaps.filter(swap => swap.status !== "open"), [sortedSwaps]);
   const linkedSwap = linkedId === null ? undefined : swaps.find(swap => swap.id === linkedId);
   const linkedStatus = linkedSwap?.status;
@@ -395,9 +453,14 @@ export function EmployeeSwapPage() {
       setIsAcceptSubmitting(false);
       setPendingAcceptSwap(null);
     };
-    const acceptAction = currentSwap.requiresManagerApproval ? claimApprovalMutation : acceptSwapMutation;
+    const needsApproval = currentSwap.requiresManagerApproval;
+    const acceptAction = needsApproval ? claimApprovalMutation : acceptSwapMutation;
     acceptAction.mutate({ id: currentSwap.id, ...pendingAcceptance?.claimedPeriod }, {
-      onSuccess: finish,
+      onSuccess: () => {
+        resultFocusRef.current = detailsLauncherRef.current?.isConnected ? detailsLauncherRef.current : createOfferTriggerRef.current;
+        setAcceptanceOutcome(needsApproval ? "manager" : "completed");
+        finish();
+      },
       onError: error => {
         finish();
         setActionError(getErrorMessage(error, t("Could not accept this swap offer.")));
@@ -523,15 +586,17 @@ export function EmployeeSwapPage() {
                 <p className={`${styles.emptyText} ${styles.emptyState}`}><span aria-hidden="true">↔</span>{t("Your next shift swap starts here.")}</p>
               ) : filteredOpenSwaps.length === 0 ? (
                 <p className={styles.emptyText}>{hasSwapSearch ? t("No open swap offers match \"{0}\".", swapSearchQuery.trim()) : t("No swap offers match this filter.")}</p>
-              ) : filteredOpenSwaps.map(swap => (
-                <SwapOfferCard
-                  key={swap.id}
-                  swap={swap}
-                  highlighted={highlightedId === swap.id}
-                  isPinned={pinnedSwapIdSet.has(String(swap.id))}
-                  onTogglePin={handleToggleSwapPin}
-                  onViewDetails={handleViewDetails}
-                />
+              ) : orderedOffers.map((swap, index) => (
+                <Fragment key={swap.id}>
+                  {index === pastStart && <h3 className={styles.pastOffersHeading}>{t("Past shift offers")}</h3>}
+                  <SwapOfferCard
+                    swap={swap}
+                    highlighted={highlightedId === swap.id}
+                    isPinned={pinnedSwapIdSet.has(String(swap.id))}
+                    onTogglePin={handleToggleSwapPin}
+                    onViewDetails={handleViewDetails}
+                  />
+                </Fragment>
               ))}
             </div>
           </section>
@@ -604,6 +669,7 @@ export function EmployeeSwapPage() {
 
       </dialog>, document.body)}
       {selectedDetailsSwap && <SwapOfferDetailsDialog key={selectedDetailsSwap.id} swap={selectedDetailsSwap} currentEmployeeId={employeeId}
+        currentEmployeeName={session?.displayName ?? ""} schedules={schedules}
         busy={isActionBusy} error={detailsError} onClose={closeDetails} onAccept={handleAccept} onCancel={handleCancel}
         returnFocusRef={detailsLauncherRef} />}
       {isGiveAwayExpanded && employeeId && <SwapCreateWizard
@@ -621,7 +687,8 @@ export function EmployeeSwapPage() {
         onRequestException={payload => { setActionError(null); exceptionMutation.mutate(payload, {
           onSuccess: () => setSwapConfirmation("manager"),
           onError: error => { setActionError(getErrorMessage(error, t("Could not request a manager exception.")));
-            void queryClient.invalidateQueries({ queryKey: queryKeys.shiftSwaps.all }); },
+            void queryClient.invalidateQueries({ queryKey: queryKeys.shiftSwaps.all });
+            void queryClient.invalidateQueries({ queryKey: queryKeys.employeeSchedules.all }); },
         }); }}
         onSubmit={payload => { setActionError(null); createSwapMutation.mutate(payload, {
           onSuccess: swap => setSwapConfirmation(swap.isAwaitingManagerApproval ? "manager" : "acceptance"),
@@ -657,6 +724,8 @@ export function EmployeeSwapPage() {
         onCancel={() => { if (!acceptInFlightRef.current && !acceptSwapMutation.isPending) setPendingAcceptSwap(null); }}
         onConfirm={handleConfirmAccept}
       />, document.body)}
+      {acceptanceOutcome && <SwapAcceptanceResult outcome={acceptanceOutcome} returnFocusRef={resultFocusRef}
+        onDone={() => setAcceptanceOutcome(null)} />}
       {createPortal(<ConfirmDialog
         open={pendingUnpinSwapId !== null}
         variant="confirm"

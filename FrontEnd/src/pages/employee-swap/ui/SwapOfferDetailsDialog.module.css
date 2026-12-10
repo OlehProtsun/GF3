@@ -70,15 +70,19 @@
 .claim .helper { margin-top: 10px; font-size: 11px; line-height: 1.5; }
 .claim p[role="alert"] { color: #bb304a; }
 .metadata { margin: 12px 0 0; padding: 2px 12px; border: 1px solid #e1e7f1; border-radius: 18px; background: #fff; }
+.acceptanceMetadata { margin: 0 0 12px; }
 .metadata > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 10px; padding: 10px 0; }
 .metadata > div + div { border-top: 1px solid #edf0f5; }
 .metadata dt { display: flex; align-items: center; gap: 9px; min-width: 0; color: #75829a; font-size: 12px; }
 .metadata dt svg { flex: none; color: #74829a; }
 .metadata dd { margin: 0; text-align: right; min-width: 0; font-size: 12px; }
+.review h3 { margin: 0; font-size: 16px; }
 .exchangeArrows { display: grid; place-items: center; margin: 8px 0; color: #246bff; font-size: 20px; }
 .footer { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px max(12px, env(safe-area-inset-bottom)); background: #fff; flex: none; }
 .footer button { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 46px; border: 1px solid #e1e7f1; border-radius: 999px; padding: 10px 12px; background: #f5f7fb; color: #526079; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; overflow-wrap: anywhere; }
 .footer .primary { background: #246bff; border-color: #246bff; color: #fff; }
+.acceptanceFooter { border-top: 1px solid #edf0f5; }
+.acceptanceFooter .primary { min-height: 48px; border-radius: 12px; border-color: #2f6df5; background: #2f6df5; font-size: 16px; }
 .footer button:disabled { opacity: .5; cursor: default; }
 .footer button > svg { flex: none; }
 .dialog button:focus-visible, .dialog input:focus-visible { outline: 2px solid #729dff; outline-offset: 2px; }

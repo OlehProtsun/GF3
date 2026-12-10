@@ -96,6 +96,11 @@ export function ContainerGraphContractApprovalsCard({ containerId, graphId, disa
       onError: failure => {
         setConfirm(null); setError(getErrorMessage(failure, t("Could not review this request.")));
         client.invalidateQueries({ queryKey });
+        if (failure instanceof ApiError && failure.status === 409) {
+          client.invalidateQueries({ queryKey: queryKeys.shiftSwaps.graphApprovals(containerId, graphId) });
+          client.invalidateQueries({ queryKey: queryKeys.containers.graphById(containerId, graphId) });
+          client.invalidateQueries({ queryKey: queryKeys.containers.graphSlots(containerId, graphId) });
+        }
         if (focused) {
           client.invalidateQueries({ queryKey: queryKeys.home.activity() });
           client.invalidateQueries({ queryKey: queryKeys.home.navBadges() });

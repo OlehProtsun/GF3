@@ -25,11 +25,18 @@ public sealed class ContractShiftApprovalService(AppDbContext db, ShiftSwapExecu
         HttpContext context, CancellationToken ct)
     {
         ContractShiftApprovalRequestModel draft;
-        await using (var transaction = await db.Database.BeginTransactionAsync(ct))
+        var committed = false;
+        try
         {
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
             draft = await build();
             db.ContractShiftApprovalRequests.Add(draft);
-            try { await db.SaveChangesAsync(ct); await transaction.CommitAsync(ct); }
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+                committed = true;
+            }
             catch (DbUpdateException exception) when (exception.InnerException is SqliteException { SqliteExtendedErrorCode: 2067 })
             {
                 await transaction.RollbackAsync(ct);
@@ -41,6 +48,11 @@ public sealed class ContractShiftApprovalService(AppDbContext db, ShiftSwapExecu
                     throw new ContractShiftConflictException("CONTRACT_OFFER_PENDING_APPROVAL", "This offer is awaiting manager approval.");
                 throw new ContractShiftConflictException("CONTRACT_DUPLICATE_PENDING", "An equivalent approval request is already pending.");
             }
+        }
+        catch (Exception exception) when (!committed && ShiftSwapRules.IsSqliteWriterConflict(exception))
+        {
+            db.ChangeTracker.Clear();
+            throw new ContractShiftConflictException("CONTRACT_CONCURRENT_CHANGE", ShiftRequestConflictRules.ConcurrentChangeMessage);
         }
         await NotifyAsync(draft, context, "contract-approval-submitted", ct);
         return (await MapAsync([draft], ct)).Single();
@@ -67,27 +79,61 @@ public sealed class ContractShiftApprovalService(AppDbContext db, ShiftSwapExecu
     }
 
     public async Task<ContractShiftApprovalDto> ApproveAsync(int managerId, int containerId, int graphId, int id,
-        HttpContext context, CancellationToken ct = default)
+        HttpContext context, CancellationToken ct = default, IReadOnlyList<ManagerEditLockTarget>? reviewTargets = null)
     {
-        await execution.ExecuteReviewedAsync(managerId, containerId, graphId, id, context, ct);
+        await execution.ExecuteReviewedAsync(managerId, containerId, graphId, id, context, ct, reviewTargets);
         var approval = await db.ContractShiftApprovalRequests.AsNoTracking().SingleAsync(x => x.Id == id, ct);
         await NotifyAsync(approval, context, "contract-approval-approved", ct);
         return (await MapAsync([approval], ct)).Single();
     }
 
     public async Task<ContractShiftApprovalDto> RejectAsync(int managerId, int containerId, int graphId, int id,
-        HttpContext context, CancellationToken ct = default)
+        HttpContext context, CancellationToken ct = default, IReadOnlyList<ManagerEditLockTarget>? reviewTargets = null)
     {
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         await EnsureGraphAsync(containerId, graphId, ct);
         var approval = await db.ContractShiftApprovalRequests.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.ScheduleId == graphId, ct)
             ?? throw new KeyNotFoundException("The approval request was not found in this graph.");
+        await EnsureReviewTargetsAsync(db, containerId, approval, reviewTargets, ct);
         var now = DateTimeOffset.UtcNow;
         if (await db.ContractShiftApprovalRequests.Where(x => x.Id == id && x.Status == "pending").ExecuteUpdateAsync(update =>
             update.SetProperty(x => x.Status, "rejected").SetProperty(x => x.ReviewedAtUtc, now)
                 .SetProperty(x => x.ReviewedByManagerId, managerId), ct) != 1) throw AlreadyReviewed();
+        await transaction.CommitAsync(ct);
         approval.Status = "rejected"; approval.ReviewedAtUtc = now; approval.ReviewedByManagerId = managerId;
         await NotifyAsync(approval, context, "contract-approval-rejected", ct);
         return (await MapAsync([approval], ct)).Single();
+    }
+
+    internal async Task<IReadOnlyList<ManagerEditLockTarget>> GetReviewTargetsAsync(
+        int containerId, int graphId, int id, CancellationToken ct)
+    {
+        await EnsureGraphAsync(containerId, graphId, ct);
+        var approval = await db.ContractShiftApprovalRequests.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.Id == id && x.ScheduleId == graphId, ct)
+            ?? throw new KeyNotFoundException("The approval request was not found in this graph.");
+        return await ReadReviewTargetsAsync(db, containerId, approval, ct);
+    }
+
+    internal static async Task EnsureReviewTargetsAsync(AppDbContext db, int containerId,
+        ContractShiftApprovalRequestModel approval, IReadOnlyList<ManagerEditLockTarget>? acquired, CancellationToken ct)
+    {
+        if (acquired is not null && !acquired.SequenceEqual(await ReadReviewTargetsAsync(db, containerId, approval, ct)))
+        {
+            throw new ContractShiftConflictException("CONTRACT_CONCURRENT_CHANGE",
+                "This request changed during another operation. Refresh and try again.");
+        }
+    }
+
+    private static async Task<IReadOnlyList<ManagerEditLockTarget>> ReadReviewTargetsAsync(
+        AppDbContext db, int containerId, ContractShiftApprovalRequestModel approval, CancellationToken ct)
+    {
+        var source = ManagerEditLockTargets.Schedule(containerId, approval.ScheduleId);
+        if (approval.ReturnScheduleId is not { } returnId || returnId == approval.ScheduleId) return [source];
+
+        var returnContainer = await db.Schedules.AsNoTracking().Where(x => x.Id == returnId)
+            .Select(x => (int?)x.ContainerId).SingleOrDefaultAsync(ct);
+        return returnContainer is { } id ? [source, ManagerEditLockTargets.Schedule(id, returnId)] : [source];
     }
 
     public async Task<ContractShiftApprovalDto> CancelAsync(int employeeId, int id, HttpContext context, CancellationToken ct = default)

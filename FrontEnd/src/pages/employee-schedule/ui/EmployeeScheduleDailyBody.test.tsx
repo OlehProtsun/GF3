@@ -41,5 +41,5 @@ test("shows an approved day-off correction on the historical own row", async () 
   const badge = within(row).getByRole("button", { name: "Correction approved" });
   expect(badge.querySelector("svg")).toBeInTheDocument();
   await userEvent.click(badge);
-  expect(screen.getByText("Your manager approved a correction for this day and updated the schedule.")).toBeVisible();
+  expect(screen.getByText("A manager approved a correction for this day and updated the schedule.")).toBeVisible();
 });

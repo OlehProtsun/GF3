@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { EmployeeSchedule } from "@entities/employee-schedule";
 import type { ShiftSwap } from "@entities/shift-swaps";
-import { buildScheduleShiftStatuses, getScheduleStatusTone } from "./scheduleShiftStatuses";
+import { buildScheduleShiftStatuses, getScheduleStatusKinds, getScheduleStatusTone } from "./scheduleShiftStatuses";
 
 test("shows own pending correction and relevant current or historical swap badges", () => {
   const graph = { id: 3, year: 2026, month: 8, slots: [
@@ -25,4 +25,16 @@ test("shows own pending correction and relevant current or historical swap badge
   expect(getScheduleStatusTone(statuses.get(10)!.get(1)!)).toBe("corrected");
   expect(statuses.get(14)?.size).toBe(1);
   expect(getScheduleStatusTone(statuses.get(14)!.get(1)!)).toBe("corrected");
+});
+
+test("projects all kinds for other employees and treats an empty projection as authoritative", () => {
+  const graph = { id: 3, year: 2026, month: 8, slots: [], approvedCorrectionDays: [12], cellStatuses: [
+    { dayOfMonth: 12, rowId: 7, rowLabel: "Colleague", kinds: ["swapCompleted", "correctionApproved"] },
+    { dayOfMonth: 12, rowId: 7, rowLabel: "Colleague", kinds: ["swapPending", "correctionPending"] },
+  ] } as EmployeeSchedule;
+  const day = buildScheduleShiftStatuses(graph, 1, "Viewer", new Set([12]), []).get(12)!;
+  expect([...day.keys()]).toEqual([7]);
+  expect(getScheduleStatusKinds(day.get(7)!)).toEqual(["correctionPending", "swapPending", "correctionApproved", "swapCompleted"]);
+  expect(getScheduleStatusTone(day.get(7)!)).toBe("correction");
+  expect(buildScheduleShiftStatuses({ ...graph, cellStatuses: [] }, 1, "Viewer", new Set([12]), []).size).toBe(0);
 });

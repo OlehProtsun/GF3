@@ -87,6 +87,7 @@ public sealed class ShiftSwapLogsController(
             .ConfigureAwait(false)
             ?? throw new KeyNotFoundException($"Graph with id {graphId} was not found.");
 
+        if (CreateEditLockConflictResult(containerId, graphId) is { } conflict) return conflict;
         schedule.AcceptedSwapHighlightColor = color;
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         return Ok(new ShiftSwapHighlightSettingDto { HighlightColor = color });
@@ -393,6 +394,7 @@ public sealed class ShiftSwapLogsController(
             var slotModel = new ScheduleSlotModel
             {
                 ScheduleId = schedule.Id,
+                Schedule = schedule,
                 DayOfMonth = request.DayOfMonth,
                 SlotNo = nextSlotNo,
                 EmployeeId = null,
@@ -400,6 +402,8 @@ public sealed class ShiftSwapLogsController(
                 FromTime = period.FromTime,
                 ToTime = period.ToTime,
             };
+
+            await ShiftRequestConflictRules.EnsureNoPendingCorrectionAsync(db, slotModel, period, targetEmployeeId, cancellationToken);
 
             var swapModel = new ShiftSwapRequestModel
             {
@@ -568,6 +572,8 @@ public sealed class ShiftSwapLogsController(
                 throw new ValidationException("This swap changed during another request. Refresh and try again.");
             if (CreateEditLockConflictResult(containerId, graphId) is { } writingConflict) return writingConflict;
 
+            await ShiftRequestConflictRules.EnsureNoPendingCorrectionAsync(db, swap.ScheduleSlot!,
+                ShiftSwapRules.GetSwapPeriod(swap, swap.ScheduleSlot!), swap.TargetEmployeeId, cancellationToken);
             swap.RefreshedAtUtc = now;
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);

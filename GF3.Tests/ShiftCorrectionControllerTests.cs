@@ -23,6 +23,58 @@ namespace GF3.Tests;
 public sealed class ShiftCorrectionControllerTests
 {
     [Fact]
+    public async Task CancellationMigrationPreservesHistoryAndPendingIndexes()
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        await using var db = database.CreateContext();
+        var fixture = await SeedAsync(db);
+        const string previous = "20261126180000_AddManagerNoteEditSessions";
+        await db.Database.GetService<IMigrator>().MigrateAsync(previous);
+        var date = DateTimeOffset.UtcNow;
+        await InsertLegacyAsync(13, "Pending", null);
+        await InsertLegacyAsync(14, "Approved", date);
+        await InsertLegacyAsync(15, "Rejected", date);
+        await db.Database.MigrateAsync();
+        var history = await db.ShiftCorrectionRequests.AsNoTracking().OrderBy(row => row.DayOfMonth).ToListAsync();
+        Assert.Equal(new[] { ShiftCorrectionStatus.Pending, ShiftCorrectionStatus.Approved, ShiftCorrectionStatus.Rejected },
+            history.Select(row => row.Status));
+        Assert.All(history, row => Assert.Null(row.CancelledAtUtc));
+        Assert.Equal(date, history[1].ReviewedAtUtc);
+        Assert.Equal(date, history[2].ReviewedAtUtc);
+        var indexes = await db.Database.SqlQueryRaw<string>("""
+            SELECT sql AS Value FROM sqlite_master WHERE name IN ('ux_shift_correction_pending_slot','ux_shift_correction_pending_day_off')
+            """).ToListAsync();
+        Assert.Equal(2, indexes.Count);
+        Assert.All(indexes, definition => Assert.Contains("status = 'Pending'", definition));
+
+        var intruder = new EmployeeShiftCorrectionsController(db, new ManagerEditLockService(), new NoopWorkflowLogService(), new NoopRealtimeNotifier());
+        SetEmployeeUser(intruder, fixture.EmployeeId + 100);
+        Assert.IsType<NotFoundResult>((await intruder.Cancel(history[0].Id, default)).Result);
+        var employee = EmployeeController(db, fixture);
+        var cancelled = Assert.IsType<ShiftCorrectionRequestDto>(Assert.IsType<OkObjectResult>(
+            (await employee.Cancel(history[0].Id, default)).Result).Value);
+        Assert.Equal("cancelled", cancelled.Status);
+        Assert.NotNull(cancelled.CancelledAtUtc);
+        Assert.Null(cancelled.ReviewedAtUtc);
+        Assert.IsType<ConflictObjectResult>((await employee.Cancel(history[0].Id, default)).Result);
+        Assert.IsType<CreatedAtActionResult>((await employee.Create(new()
+        {
+            ScheduleId = fixture.ScheduleId, DayOfMonth = 13, RequestedFromTime = "08:00", RequestedToTime = "12:00",
+        }, default)).Result);
+        Assert.Empty(await db.ScheduleVersions.ToListAsync());
+        await db.Database.GetService<IMigrator>().MigrateAsync(previous);
+        await db.Database.MigrateAsync();
+        Assert.Equal(4, await db.ShiftCorrectionRequests.CountAsync());
+
+        Task<int> InsertLegacyAsync(int day, string status, DateTimeOffset? reviewed) =>
+            db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO shift_correction_request (schedule_id, employee_id, day_of_month, status,
+                    requested_from_time, requested_to_time, created_at_utc, reviewed_at_utc)
+                VALUES ({fixture.ScheduleId}, {fixture.EmployeeId}, {day}, {status}, '08:00', '12:00', {date}, {reviewed})
+                """);
+    }
+
+    [Fact]
     public void EnrollmentAddsOnlyMissingEmployeesAfterTheLargestDisplayOrder()
     {
         var schedule = new ScheduleModel { Id = 19 };
@@ -264,12 +316,18 @@ public sealed class ShiftCorrectionControllerTests
             [ManagerEditLockTargets.Schedule(fixture.ContainerId, fixture.ScheduleId)]);
         var employee = EmployeeController(db, fixture, locks);
         var beforeSlots = await db.ScheduleSlots.CountAsync();
-        await Assert.ThrowsAsync<ValidationException>(() => employee.Create(new CreateShiftCorrectionRequest {
+        var input = new CreateShiftCorrectionRequest {
             ScheduleId = fixture.ScheduleId, DayOfMonth = scenario == "neither" ? null : scenario == "own-workday" ? 12 : 13,
             ScheduleSlotId = scenario == "both" ? fixture.MorningSlotId : null,
             RequestedFromTime = scenario == "bad-time" ? "25:00" : "08:00",
             RequestedToTime = scenario == "equal" ? "08:00" : scenario == "reverse" ? "07:00" : "16:00",
-        }, default));
+        };
+        if (scenario == "locked")
+        {
+            var conflict = Assert.IsType<ConflictObjectResult>((await employee.Create(input, default)).Result);
+            Assert.Equal("edit_lock_conflict", Assert.IsType<ProblemDetails>(conflict.Value).Type);
+        }
+        else await Assert.ThrowsAsync<ValidationException>(() => employee.Create(input, default));
         Assert.Equal(beforeSlots, await db.ScheduleSlots.CountAsync());
         Assert.Null((await db.ScheduleCellStyles.SingleAsync()).BackgroundColorArgb);
         Assert.Equal(scenario == "pending-correction" ? 1 : 0, await db.ShiftCorrectionRequests.CountAsync());

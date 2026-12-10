@@ -1,12 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { PresenceProvider, useRealtime } from "./PresenceProvider";
+import { PresenceProvider, useManagerEditLocks, useRealtime, type ManagerEditLockState } from "./PresenceProvider";
 import { queryKeys } from "@shared/api/queryKeys";
 import { setAuthAccessToken } from "@shared/api/httpClient";
 import { beginGraphSaveTraffic, finishGraphSaveTraffic } from "@shared/api/graphSaveTraffic";
 
-const realtime = vi.hoisted(() => ({ handlers: new Map<string, (update: unknown) => void>(), invocations: vi.fn(),
+const realtime = vi.hoisted(() => ({ handlers: new Map<string, (update: unknown) => void>(), invocations: vi.fn(), snapshots: vi.fn(),
   start: vi.fn(), stop: vi.fn(), reconnected: null as (() => void) | null }));
 const session = { role: "manager", managerId: 3, employeeId: undefined as number | undefined, userName: "chief", workspaceMode: "pc" };
 vi.mock("@app/providers/AuthProvider", () => ({
@@ -25,17 +25,70 @@ vi.mock("@microsoft/signalr", () => ({
         state: "connected",
         on: (name: string, handler: (update: unknown) => void) => realtime.handlers.set(name, handler),
         off: (name: string) => realtime.handlers.delete(name),
+        onreconnecting: vi.fn(),
+        onclose: vi.fn(),
         onreconnected: (handler: () => void) => { realtime.reconnected = handler; },
         start: async () => { realtime.start(); },
         stop: async () => { realtime.stop(); },
-        invoke: async (_method: string, locks: unknown) => { realtime.invocations(locks); return []; },
+        invoke: async (method: string, locks: unknown) => {
+          if (method === "GetActiveScheduleEditLocks") return realtime.snapshots();
+          if (method === "SetManagerEditLocks") return realtime.invocations(locks);
+          return [];
+        },
       };
     }
   },
 }));
 
-beforeEach(() => { session.role = "manager"; session.employeeId = undefined; session.workspaceMode = "pc"; realtime.handlers.clear(); realtime.invocations.mockClear(); realtime.start.mockClear(); realtime.stop.mockClear(); realtime.reconnected = null; setAuthAccessToken("old-token"); });
+beforeEach(() => { session.role = "manager"; session.employeeId = undefined; session.workspaceMode = "pc"; realtime.handlers.clear(); realtime.invocations.mockReset().mockResolvedValue([]); realtime.snapshots.mockReset().mockResolvedValue({ sequence: 0, states: [] }); realtime.start.mockClear(); realtime.stop.mockClear(); realtime.reconnected = null; setAuthAccessToken("old-token"); });
 afterEach(() => { cleanup(); vi.useRealTimers(); setAuthAccessToken(null); });
+
+function scheduleLock(sequence: number, managerId: number | null, graphId = 34): ManagerEditLockState {
+  return {
+    resourceType: "schedule", resourceId: "7:" + graphId, containerId: 7, graphId,
+    isLocked: managerId !== null, lockedByManagerId: managerId,
+    changedAtUtc: "2026-11-09T10:00:00Z", sequence,
+  };
+}
+
+test("reconciles delayed transitions against the snapshot and retains unlock ordering", async () => {
+  let completeSnapshot!: (snapshot: { sequence: number; states: ManagerEditLockState[] }) => void;
+  realtime.snapshots.mockReturnValue(new Promise(resolve => { completeSnapshot = resolve; }));
+  function Locks() {
+    const { scheduleLocks } = useRealtime();
+    return <output>{scheduleLocks ? [...scheduleLocks.values()].map(state => state.lockedByManagerId).join(",") || "unlocked" : "loading"}</output>;
+  }
+  render(<QueryClientProvider client={new QueryClient()}><PresenceProvider><Locks /></PresenceProvider></QueryClientProvider>);
+  await waitFor(() => expect(realtime.snapshots).toHaveBeenCalledOnce());
+  const emit = realtime.handlers.get("ManagerEditLockChanged")!;
+  act(() => emit(scheduleLock(3, null)));
+  await act(async () => completeSnapshot({ sequence: 4, states: [scheduleLock(4, 20)] }));
+  expect(screen.getByText("20")).toBeVisible();
+
+  act(() => emit(scheduleLock(2, 10, 35)));
+  expect(screen.getByText("20")).toBeVisible();
+  act(() => emit(scheduleLock(6, null)));
+  act(() => emit(scheduleLock(5, 10)));
+  expect(screen.getByText("unlocked")).toBeVisible();
+  act(() => emit(scheduleLock(7, 30)));
+  act(() => emit(scheduleLock(6, null)));
+  expect(screen.getByText("30")).toBeVisible();
+});
+
+test("does not grant ownership from an acknowledgement superseded by a realtime owner", async () => {
+  const target = scheduleLock(1, 3);
+  let completeAcquisition!: (states: ManagerEditLockState[]) => void;
+  realtime.invocations.mockReturnValue(new Promise(resolve => { completeAcquisition = resolve; }));
+  function Locks() {
+    const { hasAcknowledgedLocks, isCheckingLocks } = useManagerEditLocks([target]);
+    return <output>{hasAcknowledgedLocks ? "owned" : isCheckingLocks ? "checking" : "blocked"}</output>;
+  }
+  render(<QueryClientProvider client={new QueryClient()}><PresenceProvider><Locks /></PresenceProvider></QueryClientProvider>);
+  await waitFor(() => expect(realtime.invocations).toHaveBeenCalled());
+  act(() => realtime.handlers.get("ManagerEditLockChanged")!(scheduleLock(2, 20)));
+  await act(async () => completeAcquisition([target]));
+  expect(screen.getByText("blocked")).toBeVisible();
+});
 
 function scheduleBurst(graphId: number, reason = "manager-schedule-style-updated") {
   const update = { containerId: 7, graphId, reason, changedAtUtc: "2026-11-09T10:00:00Z" };
@@ -214,6 +267,7 @@ test("leaving PC releases the connection, phone setters are inert and old lock t
   expect(invalidate).not.toHaveBeenCalled();
   realtime.invocations.mockClear();
   fireEvent.click(screen.getByText("lock")); expect(realtime.invocations).not.toHaveBeenCalled();
-  session.workspaceMode = "pc"; view.rerender(element()); await waitFor(() => expect(realtime.invocations).toHaveBeenCalled());
+  realtime.snapshots.mockClear();
+  session.workspaceMode = "pc"; view.rerender(element()); await waitFor(() => expect(realtime.snapshots).toHaveBeenCalledOnce());
   expect(realtime.invocations.mock.calls.every(([locks]) => locks.length === 0)).toBe(true);
 });

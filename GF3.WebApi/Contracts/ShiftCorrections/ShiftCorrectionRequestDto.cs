@@ -24,7 +24,10 @@ public sealed class ShiftCorrectionRequestDto
     public string Status { get; init; } = string.Empty;
     public DateTimeOffset CreatedAtUtc { get; init; }
     public DateTimeOffset? ReviewedAtUtc { get; init; }
+    public DateTimeOffset? CancelledAtUtc { get; init; }
     public string? ReviewedByManagerName { get; init; }
 }
 
 public sealed record ShiftCorrectionOriginalShiftDto(int SlotId, string FromTime, string ToTime);
+
+public sealed record ShiftCorrectionHistoryDto(IReadOnlyList<ShiftCorrectionRequestDto> Items, int? NextBeforeId);

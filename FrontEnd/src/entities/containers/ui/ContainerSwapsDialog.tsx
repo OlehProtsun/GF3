@@ -1,11 +1,10 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { filterShiftSwaps, type ShiftSwap } from "@entities/shift-swaps";
-import { dateTimeFormat, numberFormat, t } from "@shared/i18n";
-import { ArrowRightIcon, CheckIcon, ClockIcon, CloseIcon, EyeIcon, SearchIcon, StatisticsIcon, SwapOffersIcon } from "@shared/ui/icons";
+import { numberFormat, t } from "@shared/i18n";
+import { CheckIcon, ClockIcon, CloseIcon, EyeIcon, ScheduleIcon, SearchIcon, StatisticsIcon, SwapOffersIcon, TrashIcon } from "@shared/ui/icons";
 import { ErrorBanner } from "@shared/ui/components/ErrorBanner";
-import { getSwapHistoryShifts, type SwapHistoryShift } from "./shiftSwapHistoryPresentation";
-import historyStyles from "./ContainerGraphSwapLogPanel.module.css";
+import { formatHistoryDate, formatHistoryPeriod, getSwapHistoryShifts, type SwapHistoryShift } from "./shiftSwapHistoryPresentation";
 import styles from "./ContainerSwapsDialog.module.css";
 
 type TabKey = "all" | "open" | "accepted" | "cancelled" | "exchange";
@@ -24,41 +23,61 @@ type Props = {
 };
 
 const tabKeys: TabKey[] = ["all", "open", "accepted", "cancelled", "exchange"];
-const dateFormatter = dateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" });
-const time = (value?: string | null) => value ? value.slice(0, 5) : t("Not available");
 const schedule = (shift: SwapHistoryShift) => {
   const name = shift.scheduleName?.trim();
   const shop = shift.shopName?.trim();
   return [name, shop?.toLocaleLowerCase() === name?.toLocaleLowerCase() ? null : shop].filter(Boolean).join(" · ") || t("Not available");
 };
-function date(shift: SwapHistoryShift) {
-  return shift.year && shift.month && shift.day
-    ? dateFormatter.format(new Date(Date.UTC(shift.year, shift.month - 1, shift.day)))
-    : t("Not available");
-}
-function initials(name: string) {
-  return name.match(/\p{L}+/gu)?.slice(0, 2).map(part => Array.from(part)[0]).join("").toLocaleUpperCase() ?? "";
-}
 function filterForTab(items: ShiftSwap[], tab: TabKey) {
   if (tab === "all") return items;
   if (tab === "exchange") return items.filter(item => item.requestKind === "exchange");
   return items.filter(item => item.status === tab);
 }
 
-function ExchangeSide({ shift, recipient }: { shift: SwapHistoryShift; recipient: string }) {
-  const name = shift.employeeName || t("Unknown employee");
+function ShiftDetails({ shift }: { shift: SwapHistoryShift }) {
   const duration = shift.hours != null && Number.isFinite(shift.hours)
     ? t("{0}h", numberFormat("en-GB", { maximumFractionDigits: 1 }).format(shift.hours))
     : null;
-  return <div className={`${historyStyles.exchangeShift} ${styles.exchangeSide}`} role="group" aria-label={name}>
-    <div className={`${historyStyles.giver} ${styles.exchangeGiver}`}><span className={`${historyStyles.avatar} ${styles.exchangeAvatar}`} aria-hidden="true">{initials(name)}</span><strong>{name}</strong></div>
-    <div className={`${historyStyles.recipient} ${styles.exchangeRecipient}`}>{t("Gives to")} <strong>{recipient || t("Unknown employee")}</strong></div>
-    <dl className={`${historyStyles.exchangeDetails} ${styles.exchangeDetails}`}>
-      <div><dt>{t("Schedule")}</dt><dd className={historyStyles.exchangeLocation}>{schedule(shift)}</dd></div>
-      <div><dt>{t("Date")}</dt><dd>{date(shift)}</dd></div>
-      <div><dt>{t("Shift:")}</dt><dd>{shift.from && shift.to ? `${time(shift.from)}–${time(shift.to)}${duration ? ` (${duration})` : ""}` : t("Not available")}</dd></div>
-    </dl>
+  return <div className={styles.shiftDetails}>
+    <span className={styles.schedule}>{schedule(shift)}</span>
+    <span className={styles.shiftDate}><ScheduleIcon size={15} />{formatHistoryDate(shift)}</span>
+    <strong className={styles.shiftTime}>{formatHistoryPeriod(shift)}</strong>
+    {duration && <span className={styles.duration}>{duration}</span>}
   </div>;
+}
+
+function ExchangeSide({ shift, recipient }: { shift: SwapHistoryShift; recipient: string }) {
+  const name = shift.employeeName || t("Unknown employee");
+  return <div className={styles.exchangeSide} role="group" aria-label={name}>
+    <strong className={styles.employee}>{name}</strong>
+    <div className={styles.caption}>{t("Gives to")} {recipient || t("Unknown employee")}</div>
+    <ShiftDetails shift={shift} />
+  </div>;
+}
+
+const badgePaths = {
+  open: "M12 7v5l3 2 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z",
+  accepted: "m8 12 3 3 5-6 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z",
+  cancelled: "m9 9 6 6m0-6-6 6 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z",
+  public: "M2 12h20 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z M16 12c0 5.5-1.8 10-4 10s-4-4.5-4-10 1.8-10 4-10 4 4.5 4 10Z",
+  private: "M7 10V7a5 5 0 0 1 10 0v3 M6 10h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Z",
+  exchange: "M3 7h17m-4-4 4 4-4 4 M21 17H4m4-4-4 4 4 4",
+};
+
+function SwapBadge({ kind, label, tone }: { kind: keyof typeof badgePaths; label: string; tone: string }) {
+  return <span className={`${styles.status} ${tone}`}>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={badgePaths[kind]} />
+    </svg>
+    {label}
+  </span>;
+}
+
+function GiveawayIcon() {
+  return <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="3" y="8" width="18" height="5" rx="1.5" />
+    <path d="M5 13v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7M12 8v13M12 8H8.5A2.5 2.5 0 1 1 11 5.5L12 8Zm0 0h3.5A2.5 2.5 0 1 0 13 5.5L12 8Z" />
+  </svg>;
 }
 
 function OpenContainerSwapsDialog(props: Omit<Props, "open">) {
@@ -156,34 +175,42 @@ function OpenContainerSwapsDialog(props: Omit<Props, "open">) {
         {actionError ? <ErrorBanner className={styles.error}>{actionError}</ErrorBanner> : null}
         {isLoading ? <p className={styles.state}>{t("Loading swaps...")}</p> : isError ? <div className={styles.state}>{t("Could not load swaps for this container.")} <button type="button" onClick={onRetry}>{t("Retry")}</button></div> : shown.length === 0 ? <p className={styles.state}>{swaps.length === 0 ? t("No swaps in this container.") : t("No swaps match this search.")}</p> : (
           <div className={styles.list}>{shown.map(swap => {
-            const exchange = swap.requestKind === "exchange" ? getSwapHistoryShifts(swap) : null;
+            const { source, returned } = getSwapHistoryShifts(swap);
+            const exchange = swap.requestKind === "exchange";
+            const isPrivate = swap.visibility === "private";
             const recipient = swap.status === "accepted" ? swap.acceptedByEmployeeName ?? t("Employee") : swap.targetEmployeeName ?? t("Everyone");
             const statusTone = swap.status === "open" ? styles.statusOpen : swap.status === "accepted" ? styles.statusAccepted : styles.statusCancelled;
-            const day = dateFormatter.format(new Date(Date.UTC(swap.year, swap.month - 1, swap.dayOfMonth)));
+            const status = t(swap.status === "open" ? "Open status" : swap.status === "accepted" ? "Accepted" : "Cancelled");
             return <article key={swap.id} className={`${styles.swapCard} ${exchange ? styles.exchangeCard : styles.regularCard}`}>
-              <div className={styles.cardHeading}>
-                <span className={styles.cardIcon}><SwapOffersIcon size={18} /></span>
-                <div className={styles.cardTitle}>
-                  <strong>{exchange ? `${swap.fromEmployeeName} ↔ ${exchange.returned.employeeName || t("Unknown employee")}` : t("Giveaway to {0}", recipient)}</strong>
-                  {!exchange ? <div className={styles.transfer}><span>{t("By {0}", swap.fromEmployeeName)}</span><ArrowRightIcon size={14} /><span>{t("To {0}", recipient)}</span></div> : null}
-                </div>
-                {exchange ? <div className={styles.cardControls}>
-                  <div className={styles.badges}><span className={`${styles.status} ${statusTone}`}>{t(swap.status === "open" ? "Open status" : swap.status === "accepted" ? "Accepted" : "Cancelled")}</span><span className={`${styles.status} ${styles.statusExchange}`}>{t("Exchange")}</span></div>
-                  <button type="button" className={styles.viewIcon} onClick={() => onView(swap)} aria-label={t("View {0} swap", swap.scheduleName)}><EyeIcon size={15} /></button>
-                </div> : null}
-              </div>
+              <span className={styles.cardIcon} aria-hidden="true">{exchange ? <SwapOffersIcon size={24} /> : <GiveawayIcon />}</span>
               {exchange ? <div className={styles.exchange}>
-                <ExchangeSide shift={exchange.source} recipient={exchange.returned.employeeName || t("Unknown employee")} />
-                <span className={`${historyStyles.exchangeArrow} ${styles.exchangeArrow}`} aria-hidden="true"><SwapOffersIcon size={15} /></span>
-                <ExchangeSide shift={exchange.returned} recipient={exchange.source.employeeName || t("Unknown employee")} />
-              </div> : <div className={styles.giveawayDetails}>
-                <div className={styles.pills}><span>{[swap.scheduleName, swap.shopName?.trim().toLocaleLowerCase() === swap.scheduleName?.trim().toLocaleLowerCase() ? null : swap.shopName].filter(Boolean).join(" · ") || t("Not available")}</span><span>{day}</span><span>{time(swap.fromTime)}–{time(swap.toTime)}</span><span>{t("{0}h", numberFormat("en-GB", { maximumFractionDigits: 1 }).format(swap.shiftHours))}</span></div>
-              </div>}
-              <div className={styles.cardFooter}>{!exchange ? <div className={styles.badges}><span className={`${styles.status} ${statusTone}`}>{t(swap.status === "open" ? "Open status" : swap.status === "accepted" ? "Accepted" : "Cancelled")} · {t(swap.visibility === "public" ? "Public" : "Private")}</span></div> : null}<div className={styles.actions}>
-                <button type="button" onClick={() => onView(swap)}><EyeIcon size={14} />{exchange ? t("View Comparison") : t("View")}</button>
-                {swap.canCancel && swap.status === "open" ? <button type="button" disabled={isActionPending} onClick={() => onCancel(swap)}>{t("Cancel")}</button> : null}
-                <button type="button" className={styles.delete} disabled={isActionPending} onClick={() => onDelete(swap)}>{t("Delete")}</button>
-              </div></div>
+                <ExchangeSide shift={source} recipient={returned.employeeName ?? ""} />
+                <span className={styles.exchangeArrow} aria-hidden="true"><SwapOffersIcon size={20} /></span>
+                <ExchangeSide shift={returned} recipient={source.employeeName} />
+              </div> : <>
+                <div className={styles.cardTitle}>
+                  <strong className={styles.employee}>
+                    {swap.fromEmployeeName}{isPrivate && <> <span className={styles.transferArrow}>→</span> {recipient}</>}
+                  </strong>
+                  <div className={styles.caption}>{isPrivate ? t("Private giveaway") : t("Giveaway to {0}", recipient)}</div>
+                </div>
+                <ShiftDetails shift={source} />
+              </>}
+              <div className={styles.cardFooter}>
+                <div className={styles.badges}>
+                  <SwapBadge kind={swap.status} label={status} tone={statusTone} />
+                  <SwapBadge
+                    kind={exchange ? "exchange" : swap.visibility}
+                    label={t(exchange ? "Exchange" : isPrivate ? "Private" : "Public")}
+                    tone={exchange ? styles.statusExchange : styles.statusVisibility}
+                  />
+                </div>
+                <div className={styles.actions}>
+                  <button type="button" onClick={() => onView(swap)}><EyeIcon size={15} />{exchange ? t("View Comparison") : t("View")}</button>
+                  {swap.canCancel && swap.status === "open" && <button type="button" className={styles.cancel} disabled={isActionPending} onClick={() => onCancel(swap)}><CloseIcon size={15} />{t("Cancel")}</button>}
+                  <button type="button" className={styles.delete} disabled={isActionPending} onClick={() => onDelete(swap)}><TrashIcon size={15} />{t("Delete")}</button>
+                </div>
+              </div>
             </article>;
           })}</div>
         )}

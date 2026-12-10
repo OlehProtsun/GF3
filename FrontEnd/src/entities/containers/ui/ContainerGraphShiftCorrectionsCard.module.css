@@ -15,6 +15,7 @@
 .statuspending { composes: pending from "./ContainerGraphActivity.module.css"; }
 .statusapproved { composes: success from "./ContainerGraphActivity.module.css"; }
 .statusrejected { composes: danger from "./ContainerGraphActivity.module.css"; }
+.statuscancelled { color: #475569; background: #e9edf3; }
 .statusMark,.reviewMark { width:14px; height:14px; flex-shrink:0; display:inline-grid; place-items:center; border-radius:50%; background:currentColor; }
 .statusMark svg,.reviewMark svg { color:#fff; }
 .statusapproved .statusMark { background:#059669; }

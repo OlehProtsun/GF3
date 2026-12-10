@@ -257,8 +257,8 @@ test("approval-required claim invokes only the pending route, without an instant
   expect(contract.claim).toHaveBeenCalledWith({id:5},expect.anything()); expect(mocks.acceptMutate).not.toHaveBeenCalled();
 });
 test("pending requests prevent duplicate claim actions", () => {
-  const onAccept = vi.fn(); render(<SwapOfferDetailsDialog swap={createSwap({requiresManagerApproval:true,approvalPendingForCurrentEmployee:true})}
-    currentEmployeeId={12} busy={false} onClose={vi.fn()} onAccept={onAccept} onCancel={vi.fn()} />);
+  const onAccept = vi.fn(); render(<QueryClientProvider client={new QueryClient()}><SwapOfferDetailsDialog swap={createSwap({requiresManagerApproval:true,approvalPendingForCurrentEmployee:true})}
+    currentEmployeeId={12} busy={false} onClose={vi.fn()} onAccept={onAccept} onCancel={vi.fn()} /></QueryClientProvider>);
   expect(screen.getByRole("button",{name:"Awaiting manager approval"})).toBeDisabled(); expect(onAccept).not.toHaveBeenCalled();
 });
 test("whole-shift contract disables shortened source controls", async () => {
@@ -374,8 +374,8 @@ test("publication review shows the employment-contract pickup notice before send
 
 
 test("an ineligible approval recipient has no request action", () => {
-  render(<SwapOfferDetailsDialog swap={createSwap({ requiresManagerApproval: true, canRequestManagerApproval: false, canAccept: false })}
-    currentEmployeeId={12} busy={false} onClose={vi.fn()} onAccept={vi.fn()} onCancel={vi.fn()} />);
+  render(<QueryClientProvider client={new QueryClient()}><SwapOfferDetailsDialog swap={createSwap({ requiresManagerApproval: true, canRequestManagerApproval: false, canAccept: false })}
+    currentEmployeeId={12} busy={false} onClose={vi.fn()} onAccept={vi.fn()} onCancel={vi.fn()} /></QueryClientProvider>);
   expect(screen.queryByRole("button", { name: "Request manager approval" })).toBeNull();
   expect(screen.getByRole("button", { name: "Not available" })).toBeDisabled();
 });

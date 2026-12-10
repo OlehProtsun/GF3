@@ -16,6 +16,7 @@ type IosButtonProps = {
   customColor?: string;
   customBorderColor?: string;
   type?: ButtonHTMLAttributes<HTMLButtonElement>["type"];
+  "aria-describedby"?: string;
   onClick?: () => void;
 };
 
@@ -32,6 +33,7 @@ export function IosButton({
   customColor,
   customBorderColor,
   type = "button",
+  "aria-describedby": describedBy,
 }: IosButtonProps) {
   const classes = [styles.button, styles[variant], styles[size], className].filter(Boolean).join(" ");
   const style = {
@@ -40,7 +42,7 @@ export function IosButton({
   } as CSSProperties;
 
   return (
-    <button type={type} className={classes} onClick={onClick} disabled={disabled || busy} aria-busy={busy || undefined} style={{
+    <button type={type} className={classes} onClick={onClick} disabled={disabled || busy} aria-describedby={describedBy} aria-busy={busy || undefined} style={{
       ...style,
       paddingTop: "24.8px",
       paddingBottom: "24.8px",

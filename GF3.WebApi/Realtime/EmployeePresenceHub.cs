@@ -119,6 +119,8 @@ public sealed class ManagerEditLockChangedMessage
     public int? LockedByManagerId { get; init; }
 
     public DateTimeOffset ChangedAtUtc { get; init; }
+
+    public long Sequence { get; init; }
 }
 
 /// <summary>
@@ -175,6 +177,17 @@ public sealed class EmployeePresenceHub : Hub<IEmployeePresenceClient>
         }
 
         return result.RequestedStates;
+    }
+
+    public ScheduleEditLockSnapshot GetActiveScheduleEditLocks()
+    {
+        if (!string.Equals(Context.User?.FindFirstValue(ClaimTypes.Role), AuthRoles.Manager, StringComparison.Ordinal))
+        {
+            throw new HubException("Only managers can observe schedules being edited.");
+        }
+
+        RequirePcMode();
+        return _managerEditLockService.GetScheduleLockSnapshot();
     }
 
     public async Task<IReadOnlyList<ScheduleEditLockState>> SetScheduleEditLocks(IReadOnlyList<ScheduleEditLockTarget> locks)

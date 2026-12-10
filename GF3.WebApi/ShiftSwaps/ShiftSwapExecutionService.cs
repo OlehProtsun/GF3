@@ -132,7 +132,7 @@ public sealed class ShiftSwapExecutionService(
             await db.Database.OpenConnectionAsync(cancellationToken);
             await using var sqliteTransaction = review is null ? ((SqliteConnection)db.Database.GetDbConnection()).BeginTransaction(deferred: false) : null;
             await using var createTransaction = sqliteTransaction is null ? null : await db.Database.UseTransactionAsync(sqliteTransaction, cancellationToken);
-            var validated = await ValidateOfferAsync(request, employeeId, cancellationToken).ConfigureAwait(false);
+            var validated = await ValidateOfferAsync(request, employeeId, cancellationToken, writing: true).ConfigureAwait(false);
             var schedule = validated.Source.Schedule;
             slot = validated.Source;
             offeredPeriod = validated.Period;
@@ -246,7 +246,7 @@ public sealed class ShiftSwapExecutionService(
             }
         }
 
-        EnsureScheduleIsNotLocked(swap.Schedule);
+        EnsureScheduleIsNotLocked(swap.Schedule, writing: true);
         var slot = swap.Schedule.Slots.FirstOrDefault(slot => slot.Id == swap.ScheduleSlotId)
             ?? throw new ValidationException("This shift is no longer available.");
         EnsureValidSwapDate(slot);
@@ -269,6 +269,7 @@ public sealed class ShiftSwapExecutionService(
             throw new ValidationException(acceptanceUnavailableReason);
         }
         var claimedPeriod = ValidateClaimedPeriod(swap, offeredPeriod, request, employeeMonthSlots, employeeId);
+        await ShiftRequestConflictRules.EnsureNoPendingCorrectionAsync(db, slot, claimedPeriod, employeeId, cancellationToken);
         if (!swap.IsManagerCreated && ShiftSwapReservationRules.HasConflict(
                 await LoadOpenOffersAsync([slot.Id], cancellationToken), slot, offeredPeriod, swap.Id))
             throw new ValidationException("This swap changed during another request. Refresh and try again.");
@@ -299,7 +300,7 @@ public sealed class ShiftSwapExecutionService(
         var writingVersion = false;
         try
         {
-            EnsureScheduleIsNotLocked(swap.Schedule);
+            EnsureScheduleIsNotLocked(swap.Schedule, writing: true);
             EnsurePeriodWithinSlot(slot, offeredPeriod);
             ValidateClaimedPeriod(swap, offeredPeriod, request, employeeMonthSlots, employeeId);
             await urlop.EnsureAssignmentsAllowedAsync(swap.Schedule.ShopId, swap.Schedule.Year, swap.Schedule.Month,
@@ -424,6 +425,7 @@ public sealed class ShiftSwapExecutionService(
         catch (DbUpdateException exception) when (writingVersion && exception.InnerException is SqliteException { SqliteExtendedErrorCode: 2067 })
         {
             if (review is null) await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+            else throw new ContractShiftConflictException("CONTRACT_CONCURRENT_CHANGE", "This schedule's version history changed during another request. Refresh and try again.");
             throw new ValidationException("This schedule's version history changed during another request. Refresh and try again.");
         }
         catch (DbUpdateException exception) when (!writingVersion && exception.InnerException is SqliteException { SqliteErrorCode: 19 })
@@ -434,6 +436,7 @@ public sealed class ShiftSwapExecutionService(
         catch (Exception exception) when (IsSqliteWriterConflict(exception))
         {
             if (review is null) await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+            else throw;
             throw new ValidationException("This swap changed during another request. Refresh and try again.");
         }
 
@@ -568,6 +571,9 @@ public sealed class ShiftSwapExecutionService(
             candidates.Select(slot => slot.Schedule).Append(source.Source.Schedule).ToList(), cancellationToken);
         var slotIds = candidates.Select(slot => slot.Id).Append(source.Source.Id).ToArray();
         var offers = await LoadOpenOffersAsync(slotIds, cancellationToken);
+        var correctionSlots = candidates.ToDictionary(slot => slot.Id, ShiftRequestConflictRules.Slot.FromModel);
+        var corrections = await ShiftRequestConflictRules.ReadPendingCorrectionsAsync(db,
+            correctionSlots.Values, [employeeId], cancellationToken);
         var settings = await policy.GetSettingsAsync(cancellationToken);
         var types = await policy.GetContractTypesAsync([employeeId, targetEmployeeId], cancellationToken);
         var restricted = settings.RestrictSwapsToEightHours && types.Values.Contains(EmploymentContractTypes.OPrace);
@@ -578,10 +584,21 @@ public sealed class ShiftSwapExecutionService(
             var windows = ShiftSwapExchangeRules.FindEligibleReturnWindows(input, candidate);
             if (restricted)
                 windows = windows.Where(window => EmploymentSwapRules.IsWholeEightHourShift(candidate, window)).ToList();
+            var correctionSlot = correctionSlots[candidate.Id];
+            var pendingAdds = ShiftRequestConflictRules.IncomingReservations(corrections, correctionSlot, employeeId).ToArray();
+            var unblockedWindows = ShiftRequestConflictRules.BlocksOutgoing(corrections, correctionSlot)
+                ? []
+                : pendingAdds.Length == 0 ? windows
+                : windows.SelectMany(window => ShiftSwapReservationRules.GetFreeWindows(window, pendingAdds))
+                    .Where(window => (!restricted || EmploymentSwapRules.IsWholeEightHourShift(candidate, window)) &&
+                        ShiftSwapExchangeRules.GetExchangeConflictReason(input with { ReturnPeriod = window }) is null).ToList();
+            var blockedByCorrection = windows.Count > 0 && unblockedWindows.Count == 0;
+            windows = unblockedWindows;
             var dto = CandidateSummary(candidate, new(candidate.FromTime, candidate.ToTime));
             dto.RequiresWholeShift = restricted;
             dto.CanSelect = windows.Count > 0;
-            dto.UnavailableReason = dto.CanSelect ? null : ShiftSwapExchangeRules.GetExchangeConflictReason(input)
+            dto.UnavailableReason = dto.CanSelect ? null : blockedByCorrection ? ShiftRequestConflictRules.PendingCorrectionMessage
+                : ShiftSwapExchangeRules.GetExchangeConflictReason(input)
                 ?? (restricted ? EmploymentSwapRules.EightHourReason : "No compatible return period.");
             dto.SuggestedFromTime = windows.FirstOrDefault().FromTime;
             dto.SuggestedToTime = windows.FirstOrDefault().ToTime;
@@ -597,7 +614,20 @@ public sealed class ShiftSwapExecutionService(
         var valid = await ValidateOfferAsync(request, employeeId, cancellationToken);
         var minimum = await EmploymentSwapRules.CheckOutgoingMinimumAsync(employeeId, valid.Source.Schedule, valid.Period,
             valid.Return?.Schedule, valid.ReturnPeriod, policy, cancellationToken);
-        var target = request.TargetEmployeeId is { } id ? await db.Employees.AsNoTracking().SingleAsync(e => e.Id == id, cancellationToken) : null;
+        var participantIds = new[] { (int?)employeeId, request.TargetEmployeeId }.OfType<int>().Distinct().ToArray();
+        var participants = await db.Employees.AsNoTracking().Where(e => participantIds.Contains(e.Id))
+            .ToDictionaryAsync(e => e.Id, cancellationToken);
+        var owner = new ShiftSwapPreviewParticipantDto(employeeId, GetEmployeeName(participants.GetValueOrDefault(employeeId), employeeId));
+        var target = request.TargetEmployeeId is { } id
+            ? new ShiftSwapPreviewParticipantDto(id, GetEmployeeName(participants.GetValueOrDefault(id), id))
+            : null;
+        var changes = new List<ShiftSwapPreviewChangeDto> { PreviewChange(valid.Source, valid.Period, owner, target) };
+        if (valid.Return is { } returned && valid.ReturnPeriod is { } returnPeriod && target is not null)
+            changes.Add(PreviewChange(returned, returnPeriod, target, owner));
+        var shopIds = valid.Assignments.Select(slot => slot.Schedule.ShopId).Append(valid.Source.Schedule.ShopId)
+            .Concat(valid.Return is null ? [] : new[] { valid.Return.Schedule.ShopId }).Distinct().ToArray();
+        var shops = await db.Shops.AsNoTracking().Where(shop => shopIds.Contains(shop.Id))
+            .ToDictionaryAsync(shop => shop.Id, shop => shop.Name, cancellationToken);
         return new ShiftSwapOfferPreviewDto
         {
             RequiresManagerException = minimum?.RequiresException == true,
@@ -606,20 +636,34 @@ public sealed class ShiftSwapExecutionService(
             AllowPartialAcceptance = request.AllowPartialAcceptance,
             RequestKind = valid.Kind == ShiftSwapRequestKind.Exchange ? "exchange" : "give",
             TargetEmployeeId = request.TargetEmployeeId,
-            TargetEmployeeName = target is null ? "Everyone" : GetEmployeeName(target, target.Id),
+            TargetEmployeeName = target?.Name ?? "Everyone",
             Source = CandidateSummary(valid.Source, valid.Period),
             Return = valid.Return is null ? null : CandidateSummary(valid.Return, valid.ReturnPeriod!.Value),
             IsValid = true,
+            ShiftChanges = changes,
+            DailyChanges = ShiftSwapExchangeRules.ProjectDays(valid.Assignments, employeeId, target?.Id,
+                valid.Source, valid.Period, valid.Return, valid.ReturnPeriod, shops),
             ProjectedMonths = ShiftSwapExchangeRules.CalculateProjectedOwnerStats(valid.Assignments, employeeId,
                 valid.Source, valid.Period, valid.Return, valid.ReturnPeriod),
         };
+    }
+
+    private static ShiftSwapPreviewChangeDto PreviewChange(ScheduleSlotModel slot, ShiftSwapPeriod transferred,
+        ShiftSwapPreviewParticipantDto owner, ShiftSwapPreviewParticipantDto? recipient)
+    {
+        var schedule = slot.Schedule;
+        var original = new ShiftSwapPeriod(slot.FromTime, slot.ToTime);
+        return new(slot.ScheduleId, schedule.Name, schedule.Shop?.Name ?? string.Empty,
+            new DateOnly(schedule.Year, schedule.Month, slot.DayOfMonth), owner,
+            new(original.FromTime, original.ToTime), new(transferred.FromTime, transferred.ToTime), recipient,
+            RemainingAfterTransfer(original, transferred).Select(period => new ShiftSwapPreviewPeriodDto(period.FromTime, period.ToTime)).ToArray());
     }
 
     private sealed record ValidatedOffer(ShiftSwapRequestKind Kind, ScheduleSlotModel Source, ShiftSwapPeriod Period,
         ScheduleSlotModel? Return, ShiftSwapPeriod? ReturnPeriod, IReadOnlyList<ScheduleSlotModel> Assignments);
 
     private async Task<ValidatedOffer> ValidateOfferAsync(CreateEmployeeShiftSwapRequest request, int employeeId,
-        CancellationToken ct, int? requestId = null, ShiftSwapArchive.ExchangeReservationSnapshot? expected = null, bool forApproval = false)
+        CancellationToken ct, int? requestId = null, ShiftSwapArchive.ExchangeReservationSnapshot? expected = null, bool writing = false)
     {
         var kind = request.RequestKind switch
         {
@@ -639,7 +683,7 @@ public sealed class ShiftSwapExecutionService(
             throw new ValidationException("An exchange requires a recipient and a complete return shift period.");
         var schedule = await LoadEmployeePublishedScheduleAsync(request.ScheduleId, employeeId, ct);
         EnsureSwapAllowed(schedule);
-        EnsureScheduleIsNotLocked(schedule, forApproval);
+        EnsureScheduleIsNotLocked(schedule, writing);
         var slot = schedule.Slots.FirstOrDefault(slot => slot.Id == request.ScheduleSlotId)
             ?? throw ValidationException.ForField(nameof(request.ScheduleSlotId), "Shift was not found in this schedule.");
         if (slot.EmployeeId != employeeId || slot.Status != SlotStatus.ASSIGNED)
@@ -659,7 +703,7 @@ public sealed class ShiftSwapExecutionService(
                 .SingleOrDefaultAsync(s => s.Id == request.ReturnScheduleId && s.ContainerId == schedule.ContainerId &&
                     s.PublicationStatus == SchedulePublicationStatus.Public && s.AllowSwap, ct)
                 ?? throw new ValidationException("Return shift unavailable.");
-            EnsureScheduleIsNotLocked(returnSchedule, forApproval);
+            EnsureScheduleIsNotLocked(returnSchedule, writing);
             returnSlot = returnSchedule.Slots.FirstOrDefault(s => s.Id == request.ReturnScheduleSlotId && s.EmployeeId == request.TargetEmployeeId)
                 ?? throw new ValidationException("Return shift unavailable.");
             returnPeriod = NormalizePeriod(request.ReturnFromTime!, request.ReturnToTime!, "ReturnFromTime", "ReturnToTime");
@@ -669,12 +713,16 @@ public sealed class ShiftSwapExecutionService(
         var offers = await LoadOpenOffersAsync(returnSlot is null ? [slot.Id] : [slot.Id, returnSlot.Id], ct);
         if (kind == ShiftSwapRequestKind.Exchange)
         {
-            var reason = ShiftSwapExchangeRules.GetExchangeConflictReason(ExchangeInput(employeeId, request.TargetEmployeeId!.Value,
-                slot, period, returnSlot!, returnPeriod!.Value, slots, offers, requestId, expected));
+            var input = ExchangeInput(employeeId, request.TargetEmployeeId!.Value,
+                slot, period, returnSlot!, returnPeriod!.Value, slots, offers, requestId, expected);
+            if (writing && (input.SourceLocked || input.ReturnLocked)) throw ScheduleEditConflict();
+            var reason = ShiftSwapExchangeRules.GetExchangeConflictReason(input);
             if (reason is not null) throw new ValidationException(reason);
         }
         else if (ShiftSwapReservationRules.HasConflict(offers, slot, period, requestId))
             throw ValidationException.ForField(nameof(request.ScheduleSlotId), "This shift already has an open swap offer.");
+        await ShiftRequestConflictRules.EnsureNoPendingCorrectionAsync(db, slot, period, request.TargetEmployeeId, ct,
+            returnSlot, returnPeriod, returnSlot is not null ? employeeId : null);
         await ValidateEmploymentPeriodsAsync(slot, period, employeeId, request.TargetEmployeeId, ct);
         if (returnSlot is not null)
             await ValidateEmploymentPeriodsAsync(returnSlot, returnPeriod!.Value, employeeId, request.TargetEmployeeId, ct);
@@ -848,7 +896,7 @@ public sealed class ShiftSwapExecutionService(
             FromTime = swap.OfferedFromTime, ToTime = swap.OfferedToTime, TargetEmployeeId = swap.TargetEmployeeId,
             ReturnScheduleId = swap.ReturnScheduleId, ReturnScheduleSlotId = swap.ReturnScheduleSlotId,
             ReturnFromTime = swap.ReturnFromTime, ReturnToTime = swap.ReturnToTime,
-        }, swap.FromEmployeeId.Value, ct, swap.Id, ShiftSwapArchive.ReadReservation(swap));
+        }, swap.FromEmployeeId.Value, ct, swap.Id, ShiftSwapArchive.ReadReservation(swap), writing: true);
         var source = valid.Source;
         var back = valid.Return!;
         if (review is null && await RequiresPickupApprovalAsync(swap, employeeId, ct))
@@ -940,6 +988,7 @@ public sealed class ShiftSwapExecutionService(
             exception is DbUpdateException { InnerException: SqliteException { SqliteExtendedErrorCode: 2067 } })
         {
             if (review is null) await transaction.RollbackAsync(ct);
+            else throw new ContractShiftConflictException("CONTRACT_CONCURRENT_CHANGE", "This exchange changed during another request. Refresh and try again.");
             throw new ValidationException("This exchange changed during another request. Refresh and try again.");
         }
         catch
@@ -1153,7 +1202,7 @@ public sealed class ShiftSwapExecutionService(
     internal async Task<ContractShiftApprovalRequestModel> BuildGiveExceptionDraftAsync(int employeeId,
         CreateEmployeeShiftSwapRequest command, CancellationToken ct)
     {
-        var valid = await ValidateOfferAsync(command, employeeId, ct, forApproval: true);
+        var valid = await ValidateOfferAsync(command, employeeId, ct, writing: true);
         var minimum = await EmploymentSwapRules.CheckOutgoingMinimumAsync(employeeId, valid.Source.Schedule,
             valid.Period, valid.Return?.Schedule, valid.ReturnPeriod, policy, ct);
         if (minimum?.RequiresException != true)
@@ -1195,7 +1244,7 @@ public sealed class ShiftSwapExecutionService(
             throw OfferPendingApproval();
         }
         EnsureSwapAllowed(swap.Schedule);
-        EnsureScheduleIsNotLocked(swap.Schedule, forApproval: true);
+        EnsureScheduleIsNotLocked(swap.Schedule, writing: true);
         var slot = swap.ScheduleSlot ?? throw new ContractShiftConflictException("CONTRACT_OFFER_STALE", "This shift is no longer available.");
         EnsureValidSwapDate(slot);
         var offered = GetSwapPeriod(swap, slot);
@@ -1207,7 +1256,7 @@ public sealed class ShiftSwapExecutionService(
         {
             if (swap.TargetEmployeeId != employeeId || swap.FromEmployeeId is not > 0)
                 throw new ValidationException("This private exchange is for another employee.");
-            var valid = await ValidateOfferAsync(CommandFor(swap), swap.FromEmployeeId.Value, ct, swap.Id, ShiftSwapArchive.ReadReservation(swap), forApproval: true);
+            var valid = await ValidateOfferAsync(CommandFor(swap), swap.FromEmployeeId.Value, ct, swap.Id, ShiftSwapArchive.ReadReservation(swap), writing: true);
             returned = valid.Return;
             returnPeriodSnapshot = valid.ReturnPeriod;
             selected = command?.FromTime is null && command?.ToTime is null ? offered :
@@ -1230,6 +1279,7 @@ public sealed class ShiftSwapExecutionService(
             var reason = GetAcceptanceUnavailableReason(swap, employeeId, false, assignments, slot, offered);
             if (reason is not null) throw new ValidationException(reason);
             selected = ValidateClaimedPeriod(swap, offered, command, assignments, employeeId);
+            await ShiftRequestConflictRules.EnsureNoPendingCorrectionAsync(db, slot, selected, employeeId, ct);
             await ValidateEmploymentPeriodsAsync(slot, selected, swap.IsManagerCreated ? null : swap.FromEmployeeId, employeeId, ct);
             if (!swap.IsManagerCreated && swap.FromEmployeeId is { } giver &&
                 (await EmploymentSwapRules.CheckOutgoingMinimumAsync(giver, swap.Schedule, selected, null, null, policy, ct))?.RequiresException == true &&
@@ -1275,7 +1325,7 @@ public sealed class ShiftSwapExecutionService(
     };
 
     internal async Task<ShiftSwapExecutionResult> ExecuteReviewedAsync(int managerId, int containerId, int graphId,
-        int approvalId, HttpContext context, CancellationToken ct)
+        int approvalId, HttpContext context, CancellationToken ct, IReadOnlyList<ManagerEditLockTarget>? reviewTargets = null)
     {
         if (!context.User.IsInRole(AuthRoles.Manager) || context.User.FindFirstValue("manager_id") != managerId.ToString(CultureInfo.InvariantCulture))
             throw new UnauthorizedAccessException("Only the reviewing manager can execute an approval.");
@@ -1285,6 +1335,7 @@ public sealed class ShiftSwapExecutionService(
             ?? throw new KeyNotFoundException("The approval request was not found in this graph.");
         if (approval.Status != "pending")
             throw new ContractShiftConflictException("CONTRACT_ALREADY_REVIEWED", "Only pending requests can be reviewed.");
+        await ContractShiftApprovalService.EnsureReviewTargetsAsync(db, containerId, approval, reviewTargets, ct);
         var review = new ReviewExecution(transaction, approval, []);
         reviewingManagerId = managerId;
         ShiftSwapDto result;
@@ -1325,7 +1376,8 @@ public sealed class ShiftSwapExecutionService(
             await transaction.RollbackAsync(ct);
             await transaction.DisposeAsync();
             db.ChangeTracker.Clear();
-            if (exception is ContractShiftConflictException { Code: "edit_lock_conflict" or "CONTRACT_ALREADY_REVIEWED" or "CONTRACT_CONCURRENT_CHANGE" }) throw;
+            if (exception is ContractShiftConflictException
+                { Code: "edit_lock_conflict" or "CONTRACT_ALREADY_REVIEWED" or "CONTRACT_CONCURRENT_CHANGE" or ShiftRequestConflictRules.PendingCorrection }) throw;
             var reason = exception.Message.Length > 250 ? exception.Message[..250] : exception.Message;
             if (await db.ContractShiftApprovalRequests.Where(x => x.Id == approvalId && x.Status == "pending")
                 .ExecuteUpdateAsync(update => update.SetProperty(x => x.Status, "expired").SetProperty(x => x.FailureReason, reason), ct) != 1)
@@ -1346,15 +1398,18 @@ public sealed class ShiftSwapExecutionService(
             ? managerLocks.IsLockedByAnotherManager(ManagerEditLockTargets.Schedule(schedule.ContainerId, schedule.Id), managerId)
             : scheduleEditLockService.IsLocked(schedule.ContainerId, schedule.Id);
 
-    private void EnsureScheduleIsNotLocked(ScheduleModel schedule, bool forApproval = false)
+    private void EnsureScheduleIsNotLocked(ScheduleModel schedule, bool writing = false)
     {
         if (IsScheduleLocked(schedule))
         {
-            const string reason = "This schedule is being edited by a manager. Try again after the manager saves changes.";
-            if (forApproval || reviewingManagerId.HasValue) throw new ContractShiftConflictException("edit_lock_conflict", reason);
-            throw new ValidationException(reason);
+            var conflict = ScheduleEditConflict();
+            if (writing || reviewingManagerId.HasValue) throw conflict;
+            throw new ValidationException(conflict.Message);
         }
     }
+
+    private static ContractShiftConflictException ScheduleEditConflict()
+        => new("edit_lock_conflict", "This schedule is being edited by a manager. Try again after the manager saves changes.");
 
     private static void EnsureSwapAllowed(ScheduleModel schedule)
     {

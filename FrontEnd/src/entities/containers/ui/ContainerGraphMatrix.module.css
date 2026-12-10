@@ -608,14 +608,14 @@
   background: var(--schedule-status-fill, transparent);
   box-shadow: inset 0 0 0 1px var(--schedule-status-border, transparent);
 }
+.matrixCell[data-cell-adornment-tone="correction"] { --schedule-status-fill: #fff4e6; --schedule-status-border: #f6d1a4; }
+.matrixCell[data-cell-adornment-tone="open"] { --schedule-status-fill: #eff6ff; --schedule-status-border: #bfdbfe; }
+.matrixCell[data-cell-adornment-tone="accepted"] { --schedule-status-fill: #ecfdf3; --schedule-status-border: #b7e4c7; }
+.matrixCell[data-cell-adornment-tone="corrected"] { --schedule-status-fill: #f7fee7; --schedule-status-border: #d9f99d; }
 
 .readOnlyAdornment {
   position: absolute;
-  inset-inline-end: 3px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: flex;
-  gap: 1px;
+  inset: 0;
 }
 
 .matrixCell:is([data-cell-adornment-count="2"], [data-cell-adornment-count="3"], [data-cell-adornment-count="4"]) .readOnlyAdornment {

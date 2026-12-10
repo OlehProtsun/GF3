@@ -26,7 +26,7 @@ import type { Employee } from "@entities/employees/model/types";
 import type { Shop } from "@entities/shops/model/types";
 import { ErrorBanner } from "@shared/ui/components/ErrorBanner";
 import { IosButton } from "@shared/ui/components/IosButton";
-import { InformationIcon, ScheduleDetailsIcon, SearchIcon, StatisticsIcon, NoteIcon, ScheduleIcon, ShopIcon, CheckIcon, EmployeeIcon, ContainerIcon, ChevronRightIcon, CloseIcon, ClockIcon, GroupIcon, AvailabilityIcon, PencilIcon, TrashIcon } from "@shared/ui/icons";
+import { InformationIcon, ScheduleDetailsIcon, SearchIcon, StatisticsIcon, NoteIcon, ScheduleIcon, ShopIcon, CheckIcon, EmployeeIcon, ContainerIcon, ChevronRightIcon, CloseIcon, ClockIcon, GroupIcon, AvailabilityIcon, LockIcon, PencilIcon, TrashIcon } from "@shared/ui/icons";
 import { formatScheduleLastUpdate } from "@shared/lib/scheduleLastUpdate";
 import { CardSection } from "@shared/ui/sections/CardSection";
 import { ContainerGraphMatrix } from "./ContainerGraphMatrix";
@@ -52,6 +52,8 @@ type ContainerGraphProfileWorkspaceProps = {
   compactSize?: boolean;
   showEditAction?: boolean;
   showManagementActions?: boolean;
+  editLockedByOther?: boolean;
+  isCheckingEditAccess?: boolean;
   onEdit: () => void;
   onDelete: () => void;
 };
@@ -167,12 +169,16 @@ export function ContainerGraphProfileWorkspace({
   compactSize = false,
   showEditAction = true,
   showManagementActions = true,
+  editLockedByOther = false,
+  isCheckingEditAccess = false,
   onEdit,
   onDelete,
 }: ContainerGraphProfileWorkspaceProps) {
   const showPublicHolidays = usePublicHolidayVisibility();
   const informationDialogRef = useRef<HTMLDialogElement>(null);
   const informationTitleId = useId();
+  const editDescriptionId = useId();
+  const editUnavailable = editLockedByOther || isCheckingEditAccess;
   const [activeRelatedHintCellKey, setActiveRelatedHintCellKey] = useState<string | null>(null);
   const [selectedCellKeys, setSelectedCellKeys] = useState<string[]>([]);
   const [summarySearchQuery, setSummarySearchQuery] = useState("");
@@ -377,7 +383,9 @@ export function ContainerGraphProfileWorkspace({
       enableSelectionWhenReadOnly
       selectedCellKeys={selectedCellKeys}
       onSelectedCellKeysChange={setSelectedCellKeys}
-      helperText={showManagementActions ? t("This schedule is read-only. Open edit to update details, assigned employees, matrix values or cell styles.") : t("This schedule is read-only.")}
+      helperText={showManagementActions && !editUnavailable
+        ? t("This schedule is read-only. Open edit to update details, assigned employees, matrix values or cell styles.")
+        : t("This schedule is read-only.")}
       onVisualHintClick={detail => setActiveRelatedHintCellKey(`${detail.employeeId}:${detail.dayOfMonth}`)}
       headerRightSlot={phoneMatrixViewport ? badges : (
         <>
@@ -398,13 +406,22 @@ export function ContainerGraphProfileWorkspace({
             {showManagementActions && (
               <>
                 {showEditAction && (
-                  <IosButton
-                    className={joinClassNames(styles.matrixAction, styles.editAction)}
-                    size="compact"
-                    label={t("Edit Schedule")}
-                    icon={<PencilIcon />}
-                    onClick={onEdit}
-                  />
+                  <div className={editUnavailable ? styles.editUnavailable : undefined}>
+                    <IosButton
+                      className={joinClassNames(styles.matrixAction, styles.editAction)}
+                      size="compact"
+                      label={t("Edit Schedule")}
+                      icon={editLockedByOther ? <LockIcon /> : <PencilIcon />}
+                      aria-describedby={editUnavailable ? editDescriptionId : undefined}
+                      disabled={editUnavailable}
+                      onClick={onEdit}
+                    />
+                    {editUnavailable && (
+                      <span className={styles.editExplanation} id={editDescriptionId} role="status">
+                        {t(editLockedByOther ? "Currently being edited by another manager" : "Checking edit access")}
+                      </span>
+                    )}
+                  </div>
                 )}
                 <IosButton
                   className={joinClassNames(styles.matrixAction, styles.deleteAction)}

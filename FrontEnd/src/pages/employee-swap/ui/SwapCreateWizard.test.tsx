@@ -47,6 +47,7 @@ test("scroll cues follow overflow, scroll, content and resize without resetting 
     const list = screen.getByRole("region", { name: "Rows" }); const frame = list.parentElement!;
     expect(frame).toHaveAttribute("data-scroll-top", "false");
     expect(frame).toHaveAttribute("data-scroll-bottom", "false");
+    list.style.overflowY = "auto";
     Object.defineProperties(list, { clientHeight: { configurable: true, value: 100 }, scrollHeight: { configurable: true, value: 300 } });
     act(() => resize()); expect(frame).toHaveAttribute("data-scroll-bottom", "true");
     list.scrollTop = 100; fireEvent.scroll(list); expect(frame).toHaveAttribute("data-scroll-top", "true");
@@ -335,15 +336,15 @@ test("specific Exchange edits return bounds independently in a single modal", as
   await user.click(screen.getByRole("button", { name: "Confirm selection" }));
   await user.click(screen.getByRole("button", { name: "Save selection" }));
   await user.click(screen.getByRole("button", { name: "Continue" }));
-  expect(screen.getByText("Employee shift (they give)")).toBeInTheDocument();
-  expect(screen.getByLabelText("Reciprocal exchange")).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "Employee shift (they give)" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Swap summary" })).toBeInTheDocument();
   expect(screen.queryByText("Your statistics")).not.toBeInTheDocument();
   expect(screen.getAllByRole("dialog")).toEqual([modal]);
   expect(result.onSubmit).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Back", exact: true }));
   expect(screen.getByRole("button", { name: /Target Worker/ })).toHaveTextContent("Swap shifts");
   await user.click(screen.getByRole("button", { name: "Continue" }));
-  expect(screen.getByLabelText("Reciprocal exchange")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Swap summary" })).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Send request" }));
   expect(result.onSubmit).toHaveBeenCalledWith(expect.objectContaining({ requestKind: "exchange", allowPartialAcceptance: false, targetEmployeeId: 2, returnScheduleId: 20, returnScheduleSlotId: 200, returnFromTime: "09:15", returnToTime: "16:30" }));
   await user.click(screen.getByRole("button", { name: "Edit recipient" }));
@@ -417,6 +418,22 @@ test("Review omits projected statistics without changing preview or Send gating"
     return { ...query, data: query.data ? { ...query.data, projectedMonths: [
       { year: 2026, month: 10, hoursBefore: 298.48, hoursAfter: 293.48, workDaysBefore: 26, workDaysAfter: 26, freeDaysBefore: 5, freeDaysAfter: 5 },
       { year: 2026, month: 11, hoursBefore: 154, hoursAfter: 146.5, workDaysBefore: 22, workDaysAfter: 21, freeDaysBefore: 8, freeDaysAfter: 9 },
+    ], shiftChanges: [{
+      scheduleId: 10, scheduleName: "F27", shopName: "Central", date: "2026-10-01",
+      currentOwner: { id: 1, name: "Owner Worker" },
+      originalInterval: { fromTime: "08:00", toTime: "18:00" },
+      transferredInterval: { fromTime: "09:00", toTime: "16:30" },
+      proposedRecipient: null,
+      remainingIntervals: [{ fromTime: "08:00", toTime: "09:00" }, { fromTime: "16:30", toTime: "18:00" }],
+    }], dailyChanges: [
+      { employeeId: 1, date: "2026-10-01",
+        before: [{ scheduleId: 10, scheduleName: "F27", shopName: "Central", fromTime: "08:00", toTime: "18:00", kind: "unchanged" }],
+        after: [
+          { scheduleId: 10, scheduleName: "F27", shopName: "Central", fromTime: "08:00", toTime: "09:00", kind: "changed" },
+          { scheduleId: 10, scheduleName: "F27", shopName: "Central", fromTime: "16:30", toTime: "18:00", kind: "changed" },
+        ] },
+      { employeeId: null, date: "2026-10-01", before: null,
+        after: [{ scheduleId: 10, scheduleName: "F27", shopName: "Central", fromTime: "09:00", toTime: "16:30", kind: "received" }] },
     ] } : undefined };
   });
   await user.click(screen.getByRole("button", { name: "Continue" }));
@@ -425,6 +442,13 @@ test("Review omits projected statistics without changing preview or Send gating"
   expect(screen.queryByText("298.48 → 293.48")).not.toBeInTheDocument();
   expect(screen.queryByText("View details")).not.toBeInTheDocument();
   expect(screen.getByRole("region", { name: "Your shift (you give)" })).toBeInTheDocument();
+  const changes = screen.getByRole("heading", { name: "Schedule changes" }).closest("section")!;
+  expect(changes).toHaveTextContent("Before (current)");
+  expect(changes).toHaveTextContent("08:00 – 18:00");
+  expect(changes).toHaveTextContent("Whoever accepts");
+  expect(changes).toHaveTextContent("09:00 – 16:30");
+  expect(changes).toHaveTextContent("08:00 – 09:00");
+  expect(changes).toHaveTextContent("16:30 – 18:00");
   expect(screen.getByRole("button", { name: "Send request" })).toBeEnabled();
   expect(result.onSubmit).not.toHaveBeenCalled();
 });

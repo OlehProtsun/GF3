@@ -8,5 +8,19 @@
     "schedule-public:1:2026-10-19T11:00:00+00:00",
     "swap-accepted:3",
     "swap-public:1"
-  ]
+  ],
+  "correctionDecisions": {
+    "en": [
+      { "id": "correction-approved:1", "title": "Correction approved", "body": "„October” · 02.10.2026 · 08:00–16:00" },
+      { "id": "correction-rejected:2", "title": "Correction rejected", "body": "„October” · 03.10.2026 · Day off" }
+    ],
+    "pl": [
+      { "id": "correction-approved:1", "title": "Korekta zatwierdzona", "body": "„October” · 02.10.2026 · 08:00–16:00" },
+      { "id": "correction-rejected:2", "title": "Korekta odrzucona", "body": "„October” · 03.10.2026 · Dzień wolny" }
+    ],
+    "uk": [
+      { "id": "correction-approved:1", "title": "Коригування схвалено", "body": "„October” · 02.10.2026 · 08:00–16:00" },
+      { "id": "correction-rejected:2", "title": "Коригування відхилено", "body": "„October” · 03.10.2026 · Вихідний" }
+    ]
+  }
 }

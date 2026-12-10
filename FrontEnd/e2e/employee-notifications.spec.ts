@@ -24,6 +24,7 @@ for (const language of ['en', 'pl', 'uk'] as const) {
       if (path === '/api/auth/session') body = { role: 'employee', employeeId: 1, userName: 'worker', displayName: 'Worker' };
       else if (path === '/api/account-language') body = { language };
       else if (path === '/api/employee-ui-state') body = { scheduleColumnOrders: {}, pinnedSwapIds: [], readNotificationIds: [...readIds] };
+      else if (path === '/api/employee-shift-corrections/history') body = { items: [], nextBeforeId: null };
       else if (path === '/api/employee-shift-swaps') body = [{
         id: 31, scheduleId: 2, scheduleName: 'LINKED-SWAP', containerName: 'Container', shopName: 'Shop',
         year: 2026, month: 9, dayOfMonth: 19, fromTime: '08:00', toTime: '16:00', fromEmployeeName: 'Coworker',

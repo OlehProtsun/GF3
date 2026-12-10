@@ -460,12 +460,6 @@ internal static class ShiftSwapRules
         IReadOnlyCollection<ScheduleSlotModel> scheduleSlots)
     {
         var remainingSlots = new List<ScheduleSlotModel>();
-        var originalFrom = slot.FromTime;
-        var originalTo = slot.ToTime;
-        var originalFromMinutes = ParseTimeMinutes(originalFrom)!.Value;
-        var originalToMinutes = ParseTimeMinutes(originalTo)!.Value;
-        var periodFromMinutes = ParseTimeMinutes(period.FromTime)!.Value;
-        var periodToMinutes = ParseTimeMinutes(period.ToTime)!.Value;
 
         int AllocateSlotNo(string fromTime, string toTime)
         {
@@ -483,16 +477,10 @@ internal static class ShiftSwapRules
             return slotNo;
         }
 
-        if (periodFromMinutes > originalFromMinutes)
+        foreach (var remaining in RemainingAfterTransfer(new(slot.FromTime, slot.ToTime), period))
         {
-            remainingSlots.Add(CreateRemainingSlot(slot, originalEmployeeId, originalFrom, period.FromTime,
-                AllocateSlotNo(originalFrom, period.FromTime)));
-        }
-
-        if (periodToMinutes < originalToMinutes)
-        {
-            remainingSlots.Add(CreateRemainingSlot(slot, originalEmployeeId, period.ToTime, originalTo,
-                AllocateSlotNo(period.ToTime, originalTo)));
+            remainingSlots.Add(CreateRemainingSlot(slot, originalEmployeeId, remaining.FromTime, remaining.ToTime,
+                AllocateSlotNo(remaining.FromTime, remaining.ToTime)));
         }
 
         if (remainingSlots.Count > 0)
@@ -504,6 +492,14 @@ internal static class ShiftSwapRules
         slot.Status = SlotStatus.ASSIGNED;
 
         return remainingSlots;
+    }
+
+    internal static IEnumerable<ShiftSwapPeriod> RemainingAfterTransfer(ShiftSwapPeriod original, ShiftSwapPeriod transferred)
+    {
+        if (ParseTimeMinutes(transferred.FromTime) > ParseTimeMinutes(original.FromTime))
+            yield return new(original.FromTime, transferred.FromTime);
+        if (ParseTimeMinutes(transferred.ToTime) < ParseTimeMinutes(original.ToTime))
+            yield return new(transferred.ToTime, original.ToTime);
     }
 
     internal static ScheduleSlotModel CreateRemainingSlot(ScheduleSlotModel sourceSlot, int? employeeId, string fromTime, string toTime, int slotNo)

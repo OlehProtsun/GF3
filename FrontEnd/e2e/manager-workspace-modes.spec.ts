@@ -1,3 +1,4 @@
+import { mockManagerPresence } from "./fixtures/managerPresence";
 import { captureDemoScreenshots } from "./fixtures/visualEvidence";
 import { expectRouteReady } from "./fixtures/routeReadiness";
 import { writeFile } from "node:fs/promises";
@@ -102,7 +103,6 @@ async function fixture(page: Page, initialMode: "choose" | "pc" | "phone" | "gue
     if (path === "/api/regulations/9/accept") { pending = false; return json({ id: 1 }); }
     if (path === "/api/regulations/pending") return json(pending ? [{ id: 9, title: "Required rules", version: "1", message: "Read these rules", pdfFileName: "rules.pdf" }] : []);
     if (path === "/api/regulations/9/pdf") return route.fulfill({ contentType: "application/pdf", body: "%PDF-1.7 test" });
-    if (path === "/api/realtime/presence/negotiate" && method === "POST" && (mode === "pc" || mode === "phone")) return json({ status: 503 }, 503);
     if (mode === "phone" && !["GET", "HEAD", "OPTIONS"].includes(method)) { unsafe.push(path); return json({ code: "manager_phone_read_only" }, 403); }
     if (mode === "choose" && !path.startsWith("/api/regulations/")) return json({ code: "manager_workspace_mode_required" }, 403);
     let data: unknown = [];
@@ -127,7 +127,6 @@ async function fixture(page: Page, initialMode: "choose" | "pc" | "phone" | "gue
     else if (path.includes("notepad")) data = { notes: [], state: { isExpanded: false, isPinned: false, height: 700 } };
     else if (path === "/api/employee-ui-state") data = { scheduleColumnOrders: {}, readNotificationIds: [], pinnedSwapIds: [] };
     else if (path === "/api/employee-profile/me") data = { employeeId: 12, username: "worker", displayName: "Worker", recoveryEmail: "worker@example.com" };
-    else if (path.includes("negotiate")) return route.fulfill({ status: 503 });
     return json(data);
   };
   let pendingApiRoutes = 0;
@@ -144,6 +143,7 @@ async function fixture(page: Page, initialMode: "choose" | "pc" | "phone" | "gue
       lastApiActivity = Date.now();
     }
   });
+  await mockManagerPresence(page, 1);
   const waitForApi = () => expect.poll(() => ({
     pending: pendingApiRoutes,
     quiet: Date.now() - lastApiActivity >= 300,

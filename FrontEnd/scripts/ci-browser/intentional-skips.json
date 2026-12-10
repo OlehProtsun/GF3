@@ -98,6 +98,9 @@
   "[\"mobile-chrome\",\"e2e/manager-notepad.spec.ts\",\"two manager tabs coordinate a public note lease\"]": [
     "Desktop editor across tabs"
   ],
+  "[\"mobile-chrome\",\"e2e/schedule-review-locks.spec.ts\",\"foreign editor is observed by cold container and profile views\"]": [
+    "PC manager workspaces"
+  ],
   "[\"mobile-chrome\",\"e2e/shift-corrections.spec.ts\",\"an unenrolled employee joins a public schedule only when Home approves the addition\"]": [
     "Manager PC review"
   ],
@@ -187,6 +190,9 @@
   ],
   "[\"webkit-iphone-x\",\"e2e/manager-notepad.spec.ts\",\"two manager tabs coordinate a public note lease\"]": [
     "Desktop editor across tabs"
+  ],
+  "[\"webkit-iphone-x\",\"e2e/schedule-review-locks.spec.ts\",\"foreign editor is observed by cold container and profile views\"]": [
+    "PC manager workspaces"
   ],
   "[\"webkit-iphone-x\",\"e2e/shift-corrections.spec.ts\",\"an unenrolled employee joins a public schedule only when Home approves the addition\"]": [
     "Manager PC review"

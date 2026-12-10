@@ -21,9 +21,9 @@ export const useShiftSwapReturnCandidatesQuery = (params: ShiftSwapCandidatePara
   },
 });
 
-export const useShiftSwapPreviewQuery = (payload: SwapWizardRequest | null) => useQuery({
+export const useShiftSwapPreviewQuery = (payload: SwapWizardRequest | null, enabled = true) => useQuery({
   queryKey: queryKeys.shiftSwaps.preview(payload),
-  enabled: payload !== null,
+  enabled: enabled && payload !== null,
   staleTime: 0,
   queryFn: ({ signal }) => shiftSwapsApi.previewEmployee(payload!, signal),
 });
@@ -106,7 +106,7 @@ export function useCreateEmployeeShiftSwapMutation() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.shiftSwaps.employee() });
       queryClient.invalidateQueries({ queryKey: ["shiftSwaps", "returnCandidates"] });
-      queryClient.invalidateQueries({ queryKey: ["shiftSwaps", "preview"] });
+      queryClient.invalidateQueries({ queryKey: ["shiftSwaps", "preview"], refetchType: "none" });
       queryClient.invalidateQueries({ queryKey: queryKeys.employeeSchedules.all });
     },
   });

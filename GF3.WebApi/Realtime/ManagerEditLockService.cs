@@ -57,7 +57,10 @@ public sealed record ManagerEditLockState(
     bool IsLocked,
     string? LockedBy,
     int? LockedByManagerId,
-    DateTimeOffset ChangedAtUtc);
+    DateTimeOffset ChangedAtUtc,
+    long Sequence = 0);
+
+public sealed record ScheduleEditLockSnapshot(long Sequence, IReadOnlyList<ManagerEditLockState> States);
 
 public sealed record ManagerEditLockSetResult(
     IReadOnlyList<ManagerEditLockState> RequestedStates,
@@ -83,7 +86,16 @@ public interface IManagerEditLockService
 
     IReadOnlyList<ManagerEditLockState> ReleaseConnection(string connectionId);
 
+    ManagerEditLockState? TryAcquireReview(
+        string holderId,
+        int managerId,
+        string lockedBy,
+        IEnumerable<ManagerEditLockTarget> targets,
+        out IReadOnlyList<ManagerEditLockState> changes);
+
     ManagerEditLockState? GetLockState(ManagerEditLockTarget target);
+
+    ScheduleEditLockSnapshot GetScheduleLockSnapshot();
 
     IReadOnlyList<ManagerEditLockState> GetActiveLocks();
 
@@ -113,6 +125,42 @@ public sealed class ManagerEditLockService : IManagerEditLockService, IScheduleE
     private readonly object _gate = new();
     private readonly Dictionary<string, HashSet<ManagerEditLockTarget>> _locksByConnection = new(StringComparer.Ordinal);
     private readonly Dictionary<ManagerEditLockTarget, Dictionary<string, LockOwner>> _holdersByLock = new();
+    private long _sequence;
+
+    public ManagerEditLockState? TryAcquireReview(
+        string holderId,
+        int managerId,
+        string lockedBy,
+        IEnumerable<ManagerEditLockTarget> targets,
+        out IReadOnlyList<ManagerEditLockState> changes)
+    {
+        var schedules = targets.Select(target => NormalizeTarget(target) is
+                { ResourceType: ManagerEditResourceTypes.Schedule } schedule
+                    ? schedule
+                    : throw new ArgumentException("Review targets must be schedules.", nameof(targets)))
+            .Distinct()
+            .OrderBy(target => target.ContainerId)
+            .ThenBy(target => target.GraphId)
+            .ToArray();
+        var owner = new LockOwner(holderId, managerId, NormalizeDisplayName(lockedBy));
+
+        lock (_gate)
+        {
+            foreach (var target in schedules)
+            {
+                if (!IsHeldByAnotherOwner(target, owner.OwnerKey))
+                {
+                    continue;
+                }
+
+                changes = [];
+                return BuildState(target, DateTimeOffset.UtcNow);
+            }
+
+            changes = SetLocks(holderId, managerId, lockedBy, schedules).ChangedStates;
+            return null;
+        }
+    }
 
     public ManagerEditLockSetResult SetLocks(
         string connectionId,
@@ -146,7 +194,7 @@ public sealed class ManagerEditLockService : IManagerEditLockService, IScheduleE
                 currentLocks.Remove(target);
                 if (HasExternallyVisibleChange(before, after))
                 {
-                    changes.Add(after);
+                    changes.Add(after with { Sequence = ++_sequence });
                 }
             }
 
@@ -168,7 +216,7 @@ public sealed class ManagerEditLockService : IManagerEditLockService, IScheduleE
                 var after = BuildState(target, nowUtc);
                 if (HasExternallyVisibleChange(before, after))
                 {
-                    changes.Add(after);
+                    changes.Add(after with { Sequence = ++_sequence });
                 }
             }
 
@@ -206,7 +254,7 @@ public sealed class ManagerEditLockService : IManagerEditLockService, IScheduleE
                 var after = BuildState(target, nowUtc);
                 if (HasExternallyVisibleChange(before, after))
                 {
-                    changes.Add(after);
+                    changes.Add(after with { Sequence = ++_sequence });
                 }
             }
         }
@@ -225,6 +273,18 @@ public sealed class ManagerEditLockService : IManagerEditLockService, IScheduleE
         lock (_gate)
         {
             return BuildState(normalizedTarget, DateTimeOffset.UtcNow);
+        }
+    }
+
+    public ScheduleEditLockSnapshot GetScheduleLockSnapshot()
+    {
+        lock (_gate)
+        {
+            var nowUtc = DateTimeOffset.UtcNow;
+            return new ScheduleEditLockSnapshot(_sequence, _holdersByLock.Keys
+                .Where(target => target.ResourceType == ManagerEditResourceTypes.Schedule)
+                .Select(target => BuildState(target, nowUtc))
+                .ToList());
         }
     }
 
@@ -341,7 +401,8 @@ public sealed class ManagerEditLockService : IManagerEditLockService, IScheduleE
                 IsLocked: false,
                 LockedBy: null,
                 LockedByManagerId: null,
-                changedAtUtc);
+                changedAtUtc,
+                _sequence);
         }
 
         var visibleOwner = holders.Values
@@ -357,7 +418,8 @@ public sealed class ManagerEditLockService : IManagerEditLockService, IScheduleE
             IsLocked: true,
             visibleOwner.DisplayName,
             visibleOwner.ManagerId,
-            changedAtUtc);
+            changedAtUtc,
+            _sequence);
     }
 
     private static bool HasExternallyVisibleChange(ManagerEditLockState before, ManagerEditLockState after)

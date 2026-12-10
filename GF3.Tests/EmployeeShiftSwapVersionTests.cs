@@ -11,6 +11,7 @@ using Microsoft.EntityFrameworkCore;
 using WebApi.Auth;
 using WebApi.Controllers;
 using WebApi.Realtime;
+using WebApi.ShiftSwaps;
 using WebApi.Services;
 
 namespace GF3.Tests;
@@ -179,7 +180,10 @@ public sealed class EmployeeShiftSwapVersionTests
         var beforePointer = (await db.ScheduleVersionStates.SingleAsync()).CurrentVersionId;
         var beforeSlots = await db.ScheduleSlots.AsNoTracking().Where(s => s.ScheduleId == f.Schedule).OrderBy(s => s.SlotNo).Select(s => new { s.EmployeeId, s.FromTime, s.ToTime }).ToListAsync();
         var error = await Record.ExceptionAsync(() => Employee(db, reason == "unauthorized" ? f.Owner : f.Target, locks: locks).Accept(reason == "missing" ? -1 : f.Swap, default));
-        Assert.True(error is ValidationException or KeyNotFoundException, error?.ToString());
+        if (reason == "locked")
+            Assert.Equal("edit_lock_conflict", Assert.IsType<ContractShiftConflictException>(error).Code);
+        else
+            Assert.True(error is ValidationException or KeyNotFoundException, error?.ToString());
         db.ChangeTracker.Clear();
         Assert.Equal(beforeVersions, await db.ScheduleVersions.CountAsync());
         Assert.Equal(beforePointer, (await db.ScheduleVersionStates.SingleAsync()).CurrentVersionId);

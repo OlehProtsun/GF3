@@ -11,4 +11,5 @@ public sealed class ShiftCorrectionScheduleDto
     public string PublicationStatus { get; init; } = "public";
     public DateTimeOffset? LastUpdatedAtUtc { get; init; }
     public IReadOnlyList<EmployeeScheduleSlotDto> Slots { get; init; } = [];
+    public IReadOnlyDictionary<int, string> BlockedSlotReasons { get; init; } = new Dictionary<int, string>();
 }

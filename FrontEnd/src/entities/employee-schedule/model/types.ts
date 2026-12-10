@@ -1,4 +1,5 @@
 export type EmployeeScheduleSlot = {
+  hasPendingCorrection?: boolean;
   id: number;
   dayOfMonth: number;
   slotNo: number;
@@ -7,7 +8,6 @@ export type EmployeeScheduleSlot = {
   toTime: string;
   status: string;
 };
-
 export type EmployeeScheduleEmployee = {
   id: number;
   employeeId: number;
@@ -37,6 +37,7 @@ export type EmployeeSchedule = {
   month: number;
   publicationStatus: "public" | "private";
   approvedCorrectionDays?: number[];
+  cellStatuses?: ScheduleCellStatus[];
   allowSwap?: boolean;
   lastUpdatedAtUtc?: string | null;
   publishedAtUtc?: string | null;
@@ -47,4 +48,12 @@ export type EmployeeSchedule = {
 
 export type PublicScheduleSummary = Pick<EmployeeSchedule, "id" | "name" | "year" | "month" | "lastUpdatedAtUtc"> & {
   publicationStatus: "public";
+};
+export type ScheduleCellStatusKind = "correctionPending" | "swapPending" | "correctionApproved" | "swapCompleted";
+
+export type ScheduleCellStatus = {
+  dayOfMonth: number;
+  rowId: number;
+  rowLabel: string;
+  kinds: ScheduleCellStatusKind[];
 };

@@ -250,6 +250,8 @@
 }
 .dailyScheduleWorker[data-schedule-status] > strong { grid-area: 2 / 1 / auto / -1; }
 .dailyScheduleStatusBadges { grid-area: 1 / 2; display: flex; align-items: center; gap: 4px; }
+.dailyScheduleWorker[data-schedule-status] { position: relative; }
+.dailyScheduleStatusBadges > button { padding-inline-end: 14px; }
 .dailyScheduleEmpty { min-height: 120px; display: grid; place-items: center; align-content: center; gap: 5px; padding: 20px; border: 1px dashed rgba(244, 63, 94, 0.22); border-radius: 18px; background: rgba(255, 241, 242, 0.72); color: #64748b; text-align: center; }
 .dailyScheduleEmpty strong { color: #9f1239; font-size: 0.88rem; }
 .dailyScheduleEmpty span { font-size: 0.76rem; font-weight: 750; }

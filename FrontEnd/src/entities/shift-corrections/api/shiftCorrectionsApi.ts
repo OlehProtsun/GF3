@@ -1,6 +1,7 @@
 import { request } from "@shared/api/httpClient";
 import type {
   CreateShiftCorrectionInput,
+  ShiftCorrectionHistory,
   ShiftCorrectionRequest,
   ShiftCorrectionSchedule,
   ShiftCorrectionSetting,
@@ -9,6 +10,15 @@ import type {
 export const shiftCorrectionsApi = {
   listEmployee: (signal?: AbortSignal) =>
     request<ShiftCorrectionRequest[]>("employee-shift-corrections", { signal }),
+  history: (beforeId?: number, reviewedSince?: string, signal?: AbortSignal) => {
+    const query = new URLSearchParams();
+    if (beforeId !== undefined) query.set("beforeId", String(beforeId));
+    if (reviewedSince !== undefined) query.set("reviewedSince", reviewedSince);
+    const search = query.toString();
+    return request<ShiftCorrectionHistory>(`employee-shift-corrections/history${search ? `?${search}` : ""}`, { signal });
+  },
+  cancelEmployee: (id: number) =>
+    request<ShiftCorrectionRequest>(`employee-shift-corrections/${id}/cancel`, { method: "POST" }),
   listSchedules: (signal?: AbortSignal) =>
     request<ShiftCorrectionSchedule[]>("employee-shift-corrections/schedules", { signal }),
   createEmployee: (payload: CreateShiftCorrectionInput) =>

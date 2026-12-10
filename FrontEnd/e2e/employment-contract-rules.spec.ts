@@ -1,3 +1,4 @@
+import { mockManagerPresence } from "./fixtures/managerPresence";
 import { expect, test, type APIRequestContext, type APIResponse, type Route } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -139,7 +140,6 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
       body = [{id:1,name:"Contract availability",year:2026,month:12,isAutomatic:automatic,canSubmit:!automatic,isEditLocked:false,slots:days,members:[{employeeId:1,firstName:"Ada",lastName:"Synthetic",displayOrder:1,slots:days}]}];
     }
     else if (path === "/api/employee-urlop") body = { shops: [], months: [] };
-    else if (path.includes("negotiate")) return route.fulfill({status:503});
     else if (path.includes("notepad")) body = {notes:[],state:{isExpanded:false,isPinned:false,height:400}};
     else if (path === "/api/manager-profile/me") body = {id:1,userName:"manager",displayName:"Synthetic",createdAtUtc:"2026-01-01T00:00:00Z"};
     await route.fulfill({json:body});
@@ -156,6 +156,7 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
       lastApiActivity = Date.now();
     }
   });
+  await mockManagerPresence(page, 1);
   const navigate = async (path: string, workspace?: "pc" | "phone" | "employee") => {
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await expect.poll(() => ({
@@ -205,10 +206,14 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
   await page.getByRole("button",{name:"Request manager approval",exact:true}).click();
   await page.getByRole("dialog",{name:"Request manager approval?"}).getByRole("button",{name:"Request manager approval",exact:true}).click();
   await expect.poll(()=>approvals.length).toBe(1); expect(slots[0].employeeId).toBe(2); expect(directAcceptWrites).toBe(0);
+  const approvalResult = page.getByRole("dialog", { name: "Request sent for approval", exact: true });
+  await approvalResult.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(approvalResult).toBeHidden();
   await expect(page.getByText("Awaiting approval", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "View offer details for Contract graph" }).click();
-  await expect(page.getByRole("button", { name: "Awaiting manager approval", exact: true })).toBeDisabled();
-  await page.getByRole("dialog", { name: "Offer details" }).getByRole("button", { name: "Close", exact: true }).click();
+  const offerDetails = page.getByRole("dialog", { name: "Offer details" });
+  await expect(offerDetails.getByRole("button", { name: "Awaiting manager approval", exact: true })).toBeDisabled();
+  await offerDetails.getByRole("button", { name: "Close", exact: true }).click();
   await navigate("/container/1/graphs/1/edit", "pc");
   await page.getByRole("button", { name: "Expand Publication", exact: true }).waitFor({ state: "visible", timeout: 30_000 });
   const preview = page.locator("section").filter({ has: page.getByText("Availability Preview", { exact: true }) });
@@ -483,7 +488,7 @@ test("contract approval cards show participants and remain usable at narrow view
   const base={kind:"claim",employeeId:2,employeeName:"ANNA MINIEIEVA",fromEmployeeId:1,fromEmployeeName:"OLEH PROTSUN",toEmployeeId:2,toEmployeeName:"ANNA MINIEIEVA",
     scheduleId:1,scheduleSlotId:1,scheduleName:"F35",shopId:1,shopName:"F35",year:2026,month:10,dayOfMonth:5,fromTime:"09:00",toTime:"15:00",createdAtUtc:"2026-10-03T10:20:00Z",isStale:false};
   const approvals=[{...base,id:1,status:"pending",shiftSwapRequestId:15},
-    {...base,id:2,status:"pending",employeeName:"Aleksandra Katarzyna Verylongsurname-Piotrowska",fromEmployeeName:"Władysław Aleksander Verylongsurname-Kowalski",toEmployeeName:"Aleksandra Katarzyna Verylongsurname-Piotrowska",requestKind:"exchange",returnDayOfMonth:7,returnMonth:10,returnYear:2026,returnFromTime:"12:00",returnToTime:"18:00"},
+    {...base,id:2,status:"pending",employeeName:"Aleksandra Katarzyna Verylongsurname-Piotrowska",fromEmployeeName:"Władysław Aleksander Verylongsurname-Kowalski",toEmployeeName:"Aleksandra Katarzyna Verylongsurname-Piotrowska",requestKind:"exchange",returnScheduleId:1,returnDayOfMonth:7,returnMonth:10,returnYear:2026,returnFromTime:"12:00",returnToTime:"18:00"},
     ...["approved","rejected","cancelled","expired"].map((status,index)=>({...base,id:index+3,status}))];
   const mutations:string[]=[]; const errors:string[]=[]; page.on("pageerror",error=>errors.push(error.message));
   await page.addInitScript(()=>localStorage.setItem("gf3.auth.access-token","isolated-approval-ui"));
@@ -501,10 +506,10 @@ test("contract approval cards show participants and remain usable at narrow view
       const row=approvals.find(item=>item.id===Number(path.split("/").at(-2)))!;
       row.status=path.endsWith("/approve")?"approved":"rejected"; mutations.push(path);body=row;
     }
-    else if(path.includes("negotiate")) return route.fulfill({status:503});
     else if(path.includes("notepad")) body={notes:[],state:{isExpanded:false,isPinned:false,height:400}};
     await route.fulfill({json:body});
   });
+  await mockManagerPresence(page, 1);
   await page.goto("/container/1/graphs/1/edit");
   const sidebar=page.getByRole("button",{name:"Collapse sidebar",exact:true}); if(await sidebar.isVisible()) await sidebar.click();
   await expect(page.getByRole("button",{name:"Open sidebar",exact:true})).toBeVisible();

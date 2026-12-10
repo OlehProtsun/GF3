@@ -78,7 +78,6 @@ export function SwapShiftPickerDialog({ shifts, selection, outgoing, returnMode 
     return allowed(shift, { ...period, [edge]: swapTime(next) });
   };
   return <section className={styles.picker} aria-label={returnMode ? t("Choose their shift") : t("Select your shift")}>
-    <span className={styles.handle} aria-hidden="true" />
     <h2 tabIndex={-1} data-subview-heading>{returnMode ? t("Choose their shift") : t("Select your shift")}</h2>
     <p><SwapSelectionContext message={returnMode ? "Select a shift from {0}'s schedule to swap with yours." : "Choose a shift from {0}'s schedule."} employeeName={employeeName ?? ""} own={!returnMode} /></p>
     {returnMode && <div className={styles.info}><span aria-hidden="true">ⓘ</span><p>{t("Only compatible shifts are selectable. Shifts that overlap with your schedule are unavailable.")}</p></div>}
@@ -101,8 +100,8 @@ export function SwapShiftPickerDialog({ shifts, selection, outgoing, returnMode 
           {item.reservedWindows?.map(window => <span key={window.fromTime}>{t("Awaiting confirmation")} · {window.fromTime}–{window.toTime}</span>)}
           {item.canSelect && item.eligibleWindows?.map(window => <span className={styles.available} key={window.fromTime}>{t("Available")} · {window.fromTime}–{window.toTime}</span>)}
         </span>}
-        {!item.canSelect && <small>{item.reservedWindows?.length && !item.eligibleWindows?.length
-          ? t("Entire shift is pending") : translateServerMessage(item.unavailableReason ?? t("Shift unavailable."))}</small>}
+        {!item.canSelect && <small>{item.unavailableReason ? translateServerMessage(item.unavailableReason)
+          : t(item.reservedWindows?.length && !item.eligibleWindows?.length ? "Entire shift is pending" : "Shift unavailable.")}</small>}
       </button>)}
       {!loading && shifts.length === 0 && <p>{t("No shifts available.")}</p>}
       {loading && <p role="status">{t("Loading...")}</p>}

@@ -5,6 +5,7 @@ using DataAccessLayer.Models.Enums;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using WebApi.ShiftSwaps;
+using WebApi.Controllers;
 
 namespace WebApi.Services;
 
@@ -32,6 +33,29 @@ public sealed class EmployeePushNotificationSource(AppDbContext db, IOptions<Mic
         var result = new List<EmployeePushCandidate>();
         var legacyWithoutKnownEvent = new HashSet<string>(StringComparer.Ordinal);
         var cutoff = nowUtc - EmployeeNotificationRetention.Duration;
+        var decisions = await ShiftCorrectionRules.ReviewedSince(db, cutoff).AsNoTracking()
+            .Where(item => item.EmployeeId == employeeId)
+            .Select(item => new { item.Id, item.Status, item.Operation, item.RemovalSnapshotJson, item.ReviewedAtUtc, item.Schedule.Name,
+                item.Schedule.Year, item.Schedule.Month, item.DayOfMonth,
+                From = item.RequestedFromTime ?? item.OriginalFromTime,
+                To = item.RequestedToTime ?? item.OriginalToTime })
+            .ToListAsync(ct);
+        foreach (var decision in decisions)
+        {
+            var removal = ShiftCorrectionRules.TryReadRemovalSnapshot(decision.RemovalSnapshotJson);
+            var year = removal?.Year ?? decision.Year;
+            var month = removal?.Month ?? decision.Month;
+            if (decision.ReviewedAtUtc is not { } reviewed || reviewed <= cutoff || reviewed > nowUtc ||
+                year is < 1 or > 9999 || month is < 1 or > 12 ||
+                decision.DayOfMonth < 1 || decision.DayOfMonth > DateTime.DaysInMonth(year, month)) continue;
+            var approved = decision.Status == ShiftCorrectionStatus.Approved;
+            var kind = approved ? EmployeePushMessageKind.CorrectionApproved : EmployeePushMessageKind.CorrectionRejected;
+            var message = messages.Format(kind, decision.Name, year, month,
+                day: decision.DayOfMonth, from: decision.From, to: decision.To,
+                dayOff: decision.Operation == ShiftCorrectionOperation.RemoveShift);
+            result.Add(new($"correction-{(approved ? "approved" : "rejected")}:{decision.Id}", reviewed,
+                message.Title, message.Body, "/schedule", "schedule"));
+        }
         var schedules = await db.Schedules.AsNoTracking()
             .Where(x => x.PublicationStatus == SchedulePublicationStatus.Public && x.Employees.Any(e => e.EmployeeId == employeeId))
             .Select(x => new { x.Id, x.PublishedAtUtc, x.Name, x.Year, x.Month }).ToListAsync(ct);
@@ -80,11 +104,20 @@ public sealed class EmployeePushNotificationSource(AppDbContext db, IOptions<Mic
                 x.Schedule.Name, x.Schedule.Year, x.Schedule.Month, Day = x.ScheduleSlot == null ? (int?)null : x.ScheduleSlot.DayOfMonth,
                 From = x.OfferedFromTime ?? (x.ScheduleSlot == null ? null : x.ScheduleSlot.FromTime),
                 To = x.OfferedToTime ?? (x.ScheduleSlot == null ? null : x.ScheduleSlot.ToTime) }).ToListAsync(ct);
+        var archivedIds = swaps.Where(swap => swap.Status == ShiftSwapStatus.Accepted && swap.Day is null &&
+                swap.AcceptedAtUtc > cutoff && swap.AcceptedAtUtc <= nowUtc)
+            .Select(swap => swap.Id).ToArray();
+        var archives = archivedIds.Length == 0 ? [] : await db.ShiftSwapHistories.AsNoTracking()
+            .Where(item => archivedIds.Contains(item.SourceShiftSwapRequestId))
+            .ToDictionaryAsync(item => item.SourceShiftSwapRequestId, ct);
         foreach (var swap in swaps)
         {
             if (swap.Status == ShiftSwapStatus.Accepted && swap.AcceptedAtUtc is { } accepted)
             {
-                var message = messages.Format(EmployeePushMessageKind.AcceptedSwap, swap.Name, swap.Year, swap.Month, day: swap.Day, from: swap.From, to: swap.To);
+                var archive = archives.GetValueOrDefault(swap.Id);
+                var message = messages.Format(EmployeePushMessageKind.AcceptedSwap, archive?.ScheduleName ?? swap.Name,
+                    archive?.Year ?? swap.Year, archive?.Month ?? swap.Month, day: archive?.DayOfMonth ?? swap.Day,
+                    from: archive?.FromTime ?? swap.From, to: archive?.ToTime ?? swap.To);
                 result.Add(new($"swap-accepted:{swap.Id}", accepted, message.Title, message.Body, $"/swap?swapId={swap.Id}", "swap"));
             }
             else if (swap.Status == ShiftSwapStatus.Open)

@@ -1,3 +1,4 @@
+import { mockManagerPresence } from "./fixtures/managerPresence";
 import { expect, test, type Page } from "@playwright/test";
 import type { ManagerHomeActivityItem } from "../src/pages/home/api/managerHomeActivityApi";
 
@@ -28,7 +29,6 @@ async function fixture(page: Page, items = events, language = "en", failNext = f
   if (!path.startsWith("/api/")) return route.continue();
   if (!["GET", "HEAD", "OPTIONS"].includes(request.method())) writes.push(path);
   const json = (data: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(data) });
-  if (path.includes("negotiate")) return json({}, 503);
   if (path === "/api/auth/session") return json({ role: "manager", workspaceMode: "pc", managerId: 1, userName: "fixture", displayName: "Manager", isSystemManager: false });
   if (path === "/api/account-language") return json({ language });
   const correctionDetail = /^\/api\/containers\/9\/graphs\/21\/shift-corrections\/2(?:\/(approve|reject))?$/.exec(path);
@@ -91,6 +91,7 @@ async function fixture(page: Page, items = events, language = "en", failNext = f
   if (path.includes("notepad")) return json({ notes: [], state: { isExpanded: false, isPinned: false, height: 700 } });
   return json([]);
  });
+ await mockManagerPresence(page, 1);
  return { errors, writes, offsets };
 }
 for (const [label, index, destination, title] of [

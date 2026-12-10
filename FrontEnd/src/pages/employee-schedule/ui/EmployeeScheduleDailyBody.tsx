@@ -191,7 +191,7 @@ export function EmployeeScheduleDailyBody({
   const generatedPanelId = useId();
   const contentId = panelId ?? generatedPanelId;
   const activeDayInfo = dailyScheduleDays.find(day => day.dayOfMonth === activeDailyScheduleDay);
-  const historicalWorkers = shiftStatuses ? [...shiftStatuses].filter(([id]) => id > 0 &&
+  const historicalWorkers = shiftStatuses ? [...shiftStatuses].filter(([id]) =>
     !dailyScheduleWorkers.some(worker => worker.employeeId === id)) : [];
   return (
     <div className={className ? `${styles.dailyScheduleShell} ${className}` : styles.dailyScheduleShell}>
@@ -245,14 +245,14 @@ export function EmployeeScheduleDailyBody({
               data-schedule-status={status && getScheduleStatusTone(status)}>
               <span>{worker.label}</span>
               <strong>{formatDailyWorkerShifts(worker)}</strong>
-              {status && <span className={styles.dailyScheduleStatusBadges}><ScheduleShiftBadges status={status} /></span>}
+              {status && <span className={styles.dailyScheduleStatusBadges}><ScheduleShiftBadges status={status} label={worker.label} /></span>}
             </article>;
           })}
           {historicalWorkers.map(([id, status]) => (
             <article key={id} className={styles.dailyScheduleWorker} data-schedule-status={getScheduleStatusTone(status)}>
               <span>{status.label || t("Employee #{0}", id)}</span>
               <strong>{t(status.correctionPending || status.correctionApproved ? "Day off" : "No current shift")}</strong>
-              <span className={styles.dailyScheduleStatusBadges}><ScheduleShiftBadges status={status} /></span>
+              <span className={styles.dailyScheduleStatusBadges}><ScheduleShiftBadges status={status} label={status.label} /></span>
             </article>
           ))}
           {dailyScheduleWorkers.length === 0 && historicalWorkers.length === 0 && (

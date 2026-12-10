@@ -167,7 +167,7 @@ public sealed class EmployeePushNotificationSourceTests
         Assert.Contains(candidates, x => x.Title == (language == "uk" ? "Новий графік" : language == "pl" ? "Nowy grafik" : "New schedule"));
         Assert.Contains(candidates, x => x.Title == (language == "uk" ? "Подання доступності відкрито" : language == "pl" ? "Dostępność otwarta" : "Availability is open"));
         Assert.Contains(candidates, x => x.Title == (language == "uk" ? "Доступна заміна зміни" : language == "pl" ? "Dostępna zamiana zmiany" : "Shift swap available"));
-        Assert.Contains(candidates, x => x.Title == (language == "uk" ? "Вільна зміна" : language == "pl" ? "Wolna zmiana" : "Open shift"));
+        Assert.Contains(candidates, x => x.Title == (language == "uk" ? "Вільна зміна" : language == "pl" ? "Zmiana do przejęcia" : "Open shift"));
         Assert.Contains(candidates, x => x.Title == (language == "uk" ? "Зміну прийнято" : language == "pl" ? "Zmiana przyjęta" : "Shift accepted"));
         Assert.Contains(candidates, x => x.NotificationId == $"schedule-public:{schedule.Id}:{timestamp}");
         Assert.Contains(candidates, x => x.NotificationId == $"availability-public:{group.Id}:published:{visible}");
@@ -187,6 +187,52 @@ public sealed class EmployeePushNotificationSourceTests
         schedule.PublicationStatus = SchedulePublicationStatus.Private;
         await db.SaveChangesAsync();
         Assert.Empty(await Source(db).GetCurrentAsync(recipient, Now, default));
+    }
+
+    [Theory]
+    [InlineData("en")]
+    [InlineData("pl")]
+    [InlineData("uk")]
+    public async Task CorrectionDecisionsUseDecisionTimeAndMatchInboxCopy(string language)
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        await using var db = database.CreateContext(new FixedClock());
+        var (owner, recipient, schedule, _) = await Seed(db);
+        schedule.Name = "October"; schedule.Year = 2026; schedule.Month = 10;
+        db.Add(new EmployeeAccountModel { EmployeeId = recipient, Username = "corrections", PasswordHash = "hash", Language = language });
+        db.AddRange(
+            Request(1, recipient, 2, ShiftCorrectionStatus.Approved, Now.AddMinutes(-1)),
+            Request(2, recipient, 3, ShiftCorrectionStatus.Rejected, Now, remove: true),
+            Request(3, owner, 4, ShiftCorrectionStatus.Approved, Now),
+            Request(4, recipient, 5, ShiftCorrectionStatus.Cancelled, null),
+            Request(5, recipient, 6, ShiftCorrectionStatus.Approved, null),
+            Request(6, recipient, 7, ShiftCorrectionStatus.Rejected, Now.AddDays(-5)));
+        await db.SaveChangesAsync();
+        using var contract = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "notificationContract.fixture.json")));
+        var decisions = (await Source(db).GetCurrentAsync(recipient, Now, default))
+            .Where(item => item.NotificationId.StartsWith("correction-", StringComparison.Ordinal))
+            .OrderBy(item => item.NotificationId, StringComparer.Ordinal).ToArray();
+        Assert.Equal(2, decisions.Length);
+        foreach (var (fixture, item) in contract.RootElement.GetProperty("correctionDecisions")
+            .GetProperty(language).EnumerateArray().Zip(decisions))
+        {
+            Assert.Equal(fixture.GetProperty("id").GetString(), item.NotificationId);
+            Assert.Equal(fixture.GetProperty("title").GetString(), item.Title);
+            Assert.Equal(fixture.GetProperty("body").GetString(), item.Body);
+            Assert.Equal("/schedule", item.Url);
+            Assert.Equal("schedule", item.Tone);
+        }
+
+        ShiftCorrectionRequestModel Request(int id, int employee, int day, ShiftCorrectionStatus status,
+            DateTimeOffset? reviewed, bool remove = false) => new()
+        {
+            Id = id, ScheduleId = schedule.Id, EmployeeId = employee, DayOfMonth = day, Status = status,
+            CreatedAtUtc = Now.AddMonths(-1), ReviewedAtUtc = reviewed,
+            CancelledAtUtc = status == ShiftCorrectionStatus.Cancelled ? Now : null,
+            Operation = remove ? ShiftCorrectionOperation.RemoveShift : ShiftCorrectionOperation.ChangeTimes,
+            RemovalSnapshotJson = remove ? """{"ContainerId":1,"Year":2026,"Month":10,"Shifts":[]}""" : null,
+            RequestedFromTime = remove ? null : "08:00", RequestedToTime = remove ? null : "16:00",
+        };
     }
 
     [Fact]

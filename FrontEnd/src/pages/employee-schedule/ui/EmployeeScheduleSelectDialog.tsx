@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { EmployeeSchedule } from "@entities/employee-schedule";
@@ -17,6 +17,8 @@ import { buildDailyScheduleDays, buildDailyScheduleWorkers, EmployeeScheduleDail
 import { EmployeeScheduleHeaderActions } from "./EmployeeScheduleHeaderActions";
 import { useSchedulePdfExport } from "./useSchedulePdfExport";
 import { buildScheduleMatrixCellMap, buildScheduleMatrixColumns, buildScheduleMatrixDisplayCellMap } from "./employeeScheduleMatrix";
+import { buildScheduleStatusAdornments } from "./PendingCorrectionBadge";
+import { buildScheduleShiftStatuses } from "./scheduleShiftStatuses";
 import scheduleStyles from "./EmployeeSchedulePage.module.css";
 import styles from "./EmployeeScheduleSelectDialog.module.css";
 
@@ -251,9 +253,17 @@ function PublishedScheduleInfo({ schedule, showPeriod = false }: {
 }
 
 function SchedulePreview({ scheduleId }: { scheduleId: number }) {
-  const [schedule, setSchedule] = useState<EmployeeSchedule | null>(null);
-  const [error, setError] = useState<"unavailable" | "failed" | null>(null);
-  const [attempt, setAttempt] = useState(0);
+  const queryClient = useQueryClient();
+  const queryKey = queryKeys.employeeSchedules.publicDetail(scheduleId);
+  const detail = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => employeeScheduleApi.getPublic(scheduleId, signal),
+    staleTime: 0,
+    cancelOnUnmount: true,
+  });
+  const schedule = detail.data?.publicationStatus === "public" ? detail.data : null;
+  const unavailable = Boolean(detail.data && !schedule) ||
+    detail.error instanceof ApiError && [403, 404].includes(detail.error.status);
   const [viewMode, setViewMode] = useState<"matrix" | "daily">("matrix");
   const [selectedDay, setSelectedDay] = useState<number | null>(null);
   const previewRef = useRef<HTMLDivElement>(null);
@@ -265,6 +275,7 @@ function SchedulePreview({ scheduleId }: { scheduleId: number }) {
   const days = buildDailyScheduleDays(schedule);
   const activeDay = selectedDay ?? getDefaultDailyScheduleDay(schedule, days);
   const matrixDisplay = buildScheduleMatrixDisplayCellMap(schedule, buildScheduleMatrixCellMap(schedule, 0));
+  const statuses = buildScheduleShiftStatuses(schedule);
 
   useLayoutEffect(() => {
     if (restoreToggleFocus.current) {
@@ -297,29 +308,11 @@ function SchedulePreview({ scheduleId }: { scheduleId: number }) {
       setViewMode(mode => mode === "matrix" ? "daily" : "matrix");
     }} />;
 
-  useEffect(() => {
-    const request = new AbortController();
-    employeeScheduleApi.getPublic(scheduleId, request.signal).then(
-      result => {
-        if (request.signal.aborted) return;
-        if (result.publicationStatus === "public") setSchedule(result);
-        else setError("unavailable");
-      },
-      failure => {
-        if (request.signal.aborted) return;
-        setError(failure instanceof ApiError && [403, 404].includes(failure.status) ? "unavailable" : "failed");
-      },
-    );
-    return () => request.abort();
-  }, [attempt, scheduleId]);
-
   return <div className={styles.preview} ref={previewRef}>
-    {error ? <div className={styles.message}>
-      <p role="alert">{error === "unavailable" ? t("This schedule is no longer available.") : t("Could not load the schedule preview.")}</p>
-      {error === "failed" && <button type="button" className={styles.disclosure} onClick={() => {
-        setError(null);
-        setAttempt(value => value + 1);
-      }}>{t("Retry")}</button>}
+    {unavailable || detail.isError ? <div className={styles.message}>
+      <p role="alert">{unavailable ? t("This schedule is no longer available.") : t("Could not load the schedule preview.")}</p>
+      {!unavailable && <button type="button" className={styles.disclosure}
+        onClick={() => void queryClient.invalidateQueries({ queryKey })}>{t("Retry")}</button>}
     </div>
       : !schedule ? <p className={styles.message} role="status">{t("Loading schedule preview...")}</p>
       : <>
@@ -342,6 +335,7 @@ function SchedulePreview({ scheduleId }: { scheduleId: number }) {
           columns={buildScheduleMatrixColumns(schedule, null, "")}
           cellMap={matrixDisplay.cellMap}
           mutedSuffixMap={matrixDisplay.mutedSuffixMap}
+          readOnlyCellAdornments={buildScheduleStatusAdornments(statuses)}
           readOnly
           compactSize
           compactHeader
@@ -357,6 +351,7 @@ function SchedulePreview({ scheduleId }: { scheduleId: number }) {
           title={t("Daily schedule")} headerRightSlot={headerActions} headerClassName={styles.previewViewHeader}>
           <EmployeeScheduleDailyBody className={styles.previewDailyBody} selectedSchedule={schedule} dailyScheduleDays={days}
             activeDailyScheduleDay={activeDay} dailyScheduleWorkers={buildDailyScheduleWorkers(schedule, activeDay, 0, "")}
+            shiftStatuses={statuses.get(activeDay ?? 0)}
             activeDailyScheduleDayRef={activeDayRef} showPublicHolidays={showPublicHolidays} onSelectDay={setSelectedDay} />
         </CardSection>}
       </>}

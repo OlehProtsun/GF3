@@ -68,7 +68,8 @@ test("legal links can be reached on a short phone screen", async ({ page }) => {
   }
 });
 
-test("employee profile legal links survive collapsed mobile tabs", async ({ page, isMobile }) => {
+test("employee profile legal links survive collapsed mobile tabs", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 720 });
   await page.addInitScript(() => {
     localStorage.setItem('gf3.auth.access-token', 'synthetic-legal-ui');
     sessionStorage.setItem('gf3.pwa.install.dismissed', '1');
@@ -78,15 +79,19 @@ test("employee profile legal links survive collapsed mobile tabs", async ({ page
     if (!path.startsWith('/api/')) return route.continue();
     let body: unknown = [];
     if (path === '/api/auth/session') body = { role: 'employee', employeeId: 1, userName: 'synthetic', displayName: 'Synthetic' };
+    if (path === '/api/employee-profile/me') body = { employeeId: 1, username: 'synthetic', displayName: 'Synthetic' };
     if (path === '/api/account-language') body = { language: 'en' };
     if (path === '/api/employee-ui-state') body = { readNotificationIds: [], scheduleColumnOrders: {}, pinnedSwapIds: [] };
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
   });
   await page.goto('/profile');
-  if (isMobile) await page.getByRole('button', { name: 'Collapse navigation' }).click();
+  await expect(page.getByRole('heading', { name: 'Account details', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Collapse navigation', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Open navigation', exact: true })).toBeVisible();
   const links = page.getByRole('navigation', { name: /^(Legal documents|Dokumenty prawne|Юридичні документи)$/ });
-  await expect(links).toBeVisible();
-  for (const link of await links.getByRole('link').all()) {
+  const legalLinks = links.getByRole('link');
+  await expect(legalLinks).toHaveCount(3);
+  for (const link of await legalLinks.all()) {
     await link.scrollIntoViewIfNeeded();
     await expect(link).toBeInViewport();
   }

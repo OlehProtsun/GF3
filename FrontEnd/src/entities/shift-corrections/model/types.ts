@@ -3,9 +3,9 @@ import type { EmployeeSchedule } from "@entities/employee-schedule/model/types";
 export type ShiftCorrectionSchedule = Pick<
   EmployeeSchedule,
   "id" | "name" | "year" | "month" | "publicationStatus" | "lastUpdatedAtUtc" | "slots"
->;
+> & { blockedSlotReasons?: Record<number, "pending_swap"> };
 
-export type ShiftCorrectionStatus = "pending" | "approved" | "rejected";
+export type ShiftCorrectionStatus = "pending" | "approved" | "rejected" | "cancelled";
 
 export type ShiftCorrectionRequest = {
   id: number;
@@ -30,7 +30,13 @@ export type ShiftCorrectionRequest = {
   status: ShiftCorrectionStatus;
   createdAtUtc: string;
   reviewedAtUtc?: string | null;
+  cancelledAtUtc?: string | null;
   reviewedByManagerName?: string | null;
+};
+
+export type ShiftCorrectionHistory = {
+  items: ShiftCorrectionRequest[];
+  nextBeforeId: number | null;
 };
 
 export type CreateShiftCorrectionInput = {

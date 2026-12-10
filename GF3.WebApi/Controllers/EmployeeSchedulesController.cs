@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore;
 using WebApi.Auth;
 using WebApi.Contracts.EmployeeSchedules;
 using WebApi.Services;
+using WebApi.ShiftSwaps;
 using StoredCorrectionStatus = DataAccessLayer.Models.Enums.ShiftCorrectionStatus;
 using StoredSchedule = DataAccessLayer.Models.ScheduleModel;
 using StoredPublicationStatus = DataAccessLayer.Models.Enums.SchedulePublicationStatus;
@@ -92,6 +93,8 @@ public sealed class EmployeeSchedulesController(
             .SingleOrDefaultAsync(cancellationToken);
         if (schedule is null) return NotFound();
 
+        var cellStatuses = await EmployeeScheduleCellStatusReader.ReadAsync(db, [schedule.Id], cancellationToken);
+        schedule.CellStatuses = cellStatuses.GetValueOrDefault(schedule.Id) ?? [];
         schedule.Note = GraphNoteSqlExportBuilder.BuildPublicPreviewNote(schedule.Note);
         var previewSchedule = new ScheduleModel
         {
@@ -141,6 +144,14 @@ public sealed class EmployeeSchedulesController(
             .ConfigureAwait(false);
 
         var scheduleIds = schedules.Select(schedule => schedule.Id).ToArray();
+        var cellStatuses = await EmployeeScheduleCellStatusReader.ReadAsync(db, scheduleIds, cancellationToken);
+        var pickerSlots = schedules.SelectMany(schedule => schedule.Slots
+            .Where(slot => slot.EmployeeId == employeeId)
+            .Select(slot => new ShiftRequestConflictRules.Slot(slot.Id, schedule.Id, schedule.Year,
+                schedule.Month, slot.DayOfMonth, slot.EmployeeId, slot.FromTime, slot.ToTime))).ToArray();
+        var pendingCorrections = await ShiftRequestConflictRules.ReadPendingCorrectionsAsync(db, pickerSlots, [], cancellationToken);
+        var correctionBlockedSlotIds = pickerSlots.Where(slot => ShiftRequestConflictRules.BlocksOutgoing(pendingCorrections, slot))
+            .Select(slot => slot.Id).ToHashSet();
         var approvedDays = scheduleIds.Length == 0
             ? null
             : (await db.ShiftCorrectionRequests.AsNoTracking()
@@ -157,7 +168,7 @@ public sealed class EmployeeSchedulesController(
             relatedPublishedSchedules,
             approvedDays?[schedule.Id]
                 .Where(day => day > 0 && day <= DateTime.DaysInMonth(schedule.Year, schedule.Month))
-                .Order().ToArray() ?? [])));
+                .Order().ToArray() ?? [], correctionBlockedSlotIds, cellStatuses.GetValueOrDefault(schedule.Id) ?? [])));
     }
 
     private async Task<IReadOnlyList<ScheduleModel>> GetRelatedPublishedSchedulesAsync(
@@ -220,7 +231,9 @@ public sealed class EmployeeSchedulesController(
         ScheduleModel model,
         DateTimeOffset? lastUpdatedAtUtc,
         IReadOnlyCollection<ScheduleModel> relatedPublishedSchedules,
-        IReadOnlyList<int> approvedCorrectionDays)
+        IReadOnlyList<int> approvedCorrectionDays,
+        IReadOnlySet<int> correctionBlockedSlotIds,
+        IReadOnlyList<EmployeeScheduleCellStatusDto> cellStatuses)
     {
         var displayOrderByEmployeeId = model.Employees
             .GroupBy(employee => employee.EmployeeId)
@@ -242,6 +255,7 @@ public sealed class EmployeeSchedulesController(
             LastUpdatedAtUtc = lastUpdatedAtUtc,
             PublishedAtUtc = model.PublishedAtUtc,
             ApprovedCorrectionDays = approvedCorrectionDays,
+            CellStatuses = cellStatuses,
             Employees = model.Employees
                 .OrderBy(employee => employee.DisplayOrder)
                 .ThenBy(employee => employee.Employee?.FirstName)
@@ -254,7 +268,12 @@ public sealed class EmployeeSchedulesController(
                 .OrderBy(slot => slot.DayOfMonth)
                 .ThenBy(slot => GetEmployeeDisplayOrder(slot, displayOrderByEmployeeId))
                 .ThenBy(slot => slot.SlotNo)
-                .Select(ToSlotDto)
+                .Select(slot =>
+                {
+                    var dto = ToSlotDto(slot);
+                    dto.HasPendingCorrection = correctionBlockedSlotIds.Contains(slot.Id);
+                    return dto;
+                })
                 .ToList(),
             RelatedScheduleAssignments = BuildRelatedScheduleAssignments(model, relatedPublishedSchedules),
         };

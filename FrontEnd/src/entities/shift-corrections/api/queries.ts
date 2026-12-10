@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@shared/api/queryKeys";
-import type { CreateShiftCorrectionInput } from "../model/types";
+import type { CreateShiftCorrectionInput, ShiftCorrectionRequest } from "../model/types";
 import { shiftCorrectionsApi } from "./shiftCorrectionsApi";
+import { ApiError } from "@shared/api/httpClient";
 
 export const useEmployeeShiftCorrectionsQuery = (enabled = true) =>
   useQuery({
@@ -19,6 +20,46 @@ export const useEmployeeCorrectionSchedulesQuery = (enabled: boolean) =>
     cancelOnUnmount: true,
     queryFn: ({ signal }) => shiftCorrectionsApi.listSchedules(signal),
   });
+
+export const useEmployeeCorrectionHistoryQuery = (beforeId?: number) => useQuery({
+  queryKey: queryKeys.shiftSwaps.employeeCorrectionHistory(beforeId),
+  staleTime: 0,
+  cancelOnUnmount: true,
+  queryFn: ({ signal }) => shiftCorrectionsApi.history(beforeId, undefined, signal),
+});
+
+export const useEmployeeCorrectionDecisionsQuery = (employeeId: number | null, retainedForMs: number) => useQuery({
+  queryKey: [...queryKeys.shiftSwaps.employeeCorrectionHistory(), "decisions", employeeId, retainedForMs],
+  enabled: employeeId !== null,
+  staleTime: 0,
+  cancelOnUnmount: true,
+  queryFn: async ({ signal }) => {
+    const reviewedSince = new Date(Date.now() - retainedForMs).toISOString();
+    const items: ShiftCorrectionRequest[] = [];
+    let beforeId: number | undefined;
+    do {
+      const page = await shiftCorrectionsApi.history(beforeId, reviewedSince, signal);
+      items.push(...page.items);
+      beforeId = page.nextBeforeId ?? undefined;
+    } while (beforeId !== undefined);
+    return items;
+  },
+});
+
+export function useCancelShiftCorrectionMutation() {
+  const client = useQueryClient();
+  const refresh = () => {
+    void client.invalidateQueries({ queryKey: queryKeys.shiftSwaps.all });
+    void client.invalidateQueries({ queryKey: queryKeys.employeeSchedules.all });
+    void client.invalidateQueries({ queryKey: queryKeys.home.activity() });
+    void client.invalidateQueries({ queryKey: queryKeys.home.navBadges() });
+  };
+  return useMutation({
+    mutationFn: shiftCorrectionsApi.cancelEmployee,
+    onSuccess: refresh,
+    onError: error => { if (error instanceof ApiError && error.status === 409) refresh(); },
+  });
+}
 
 export const useGraphShiftCorrectionsQuery = (containerId: number | null, graphId: number | null, reviewRequestId?: number) =>
   useQuery({
@@ -46,7 +87,10 @@ export function useCreateShiftCorrectionMutation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (payload: CreateShiftCorrectionInput) => shiftCorrectionsApi.createEmployee(payload),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.shiftSwaps.employeeCorrections() }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.shiftSwaps.all });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.employeeSchedules.all });
+    },
   });
 }
 
@@ -70,6 +114,7 @@ export function useApproveShiftCorrectionMutation() {
       queryClient.invalidateQueries({ queryKey: queryKeys.containers.graphSlots(payload.containerId, payload.graphId) });
       queryClient.invalidateQueries({ queryKey: queryKeys.containers.graphCellStyles(payload.containerId, payload.graphId) });
       queryClient.invalidateQueries({ queryKey: queryKeys.containers.graphEmployees(payload.containerId, payload.graphId) });
+      queryClient.invalidateQueries({ queryKey: queryKeys.containers.graphVersions(payload.containerId, payload.graphId) });
       queryClient.invalidateQueries({ queryKey: queryKeys.containers.graphs(payload.containerId) });
       queryClient.invalidateQueries({ queryKey: queryKeys.home.activity() });
       queryClient.invalidateQueries({ queryKey: queryKeys.home.navBadges() });
@@ -88,6 +133,7 @@ export function useRejectShiftCorrectionMutation() {
       queryClient.invalidateQueries({ queryKey: queryKeys.shiftSwaps.all });
       queryClient.invalidateQueries({ queryKey: queryKeys.home.activity() });
       queryClient.invalidateQueries({ queryKey: queryKeys.home.navBadges() });
+      queryClient.invalidateQueries({ queryKey: queryKeys.employeeSchedules.all });
     },
   });
 }

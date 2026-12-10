@@ -831,6 +831,34 @@
   background-image: linear-gradient(180deg, #ffffff0d, transparent);
 }
 
+.editUnavailable {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid #dfe3e9;
+  border-radius: 999px;
+  background: #e8ebef;
+  color: #475569;
+}
+
+.matrixActions .editUnavailable .editAction:disabled {
+  opacity: 1;
+  color: inherit;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.editExplanation {
+  border-inline-start: 1px solid #aeb8c5;
+  max-width: 15rem;
+  padding-inline: 10px 14px;
+  font-size: 0.8rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
 .matrixActions .deleteAction {
   --btn-bg-hover: #fce4e1;
   --btn-shadow: #991b1b13;

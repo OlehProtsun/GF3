@@ -2,6 +2,7 @@ import { dateTimeFormat, t } from "@shared/i18n";
 import type { ShiftSwap } from "@entities/shift-swaps";
 import type { EmployeeSchedule } from "@entities/employee-schedule";
 import type { EmployeeAvailabilityGroup } from "@entities/employee-availability";
+import type { ShiftCorrectionRequest } from "@entities/shift-corrections";
 import {
   getEmployeeAvailabilityNotificationId,
   getEmployeeOpenShiftNotificationId,
@@ -92,12 +93,37 @@ const notificationTimeFormatter = dateTimeFormat("en-GB", {
 
 const monthFormatter = dateTimeFormat("en-GB", {
   month: "long",
-  year: "numeric",
   timeZone: "UTC",
 });
 
 function formatMonth(year: number, month: number) {
-  return monthFormatter.format(new Date(Date.UTC(year, month - 1, 1)));
+  return `${monthFormatter.format(new Date(Date.UTC(year, month - 1, 1)))} ${year}`;
+}
+
+const deadlineFormatter = dateTimeFormat("en-GB", {
+  day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
+  hourCycle: "h23", timeZone: "Europe/Warsaw",
+});
+
+function formatDeadline(value: string) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  const parts = Object.fromEntries(deadlineFormatter.formatToParts(date).map(part => [part.type, part.value]));
+  return `${parts.day}.${parts.month} ${parts.hour}:${parts.minute}`;
+}
+
+function contextLine(name: string, context: string) {
+  return `„${Array.from(name).slice(0, 24).join("")}” · ${context}`;
+}
+
+function shiftContext(name: string, year: number, month: number, day: number, extra?: string) {
+  const date = `${String(day).padStart(2, "0")}.${String(month).padStart(2, "0")}.${year}`;
+  return contextLine(name, extra ? `${date} · ${extra}` : date);
+}
+
+function swapContext(swap: ShiftSwap) {
+  const interval = swap.fromTime && swap.toTime ? `${swap.fromTime}–${swap.toTime}` : undefined;
+  return shiftContext(swap.scheduleName, swap.year, swap.month, swap.dayOfMonth, interval);
 }
 
 export function formatSwapDay(swap: Pick<ShiftSwap, "year" | "month" | "dayOfMonth">) {
@@ -170,11 +196,9 @@ export function buildOpenShiftLiveNotification(
   return {
     id,
     readIds,
-    title: t("Open shift posted"),
-    body: swap
-      ? t("Open shift for {0}: {1} {2} - {3}.", swap.scheduleName, formatSwapDay(swap), swap.fromTime, swap.toTime)
-      : t("A new open shift is available."),
-    meta: formatNotificationTime(event.occurredAtUtc),
+    title: t("Open shift"),
+    body: swap ? swapContext(swap) : formatNotificationTime(event.occurredAtUtc),
+    meta: "",
     tone: "swap",
     occurredAtUtc: event.occurredAtUtc,
     actionPath: (swap?.id ?? event.shiftSwapId) != null ? `/swap?swapId=${swap?.id ?? event.shiftSwapId}` : "/swap",
@@ -187,9 +211,9 @@ export function buildOpenShiftSnapshotNotification(swap: ShiftSwap): EmployeeNot
   return {
     id,
     readIds: swap.refreshedAtUtc ? [id] : getOpenShiftSwapReadIds(swap),
-    title: t("Open shift posted"),
-    body: t("Open shift for {0}: {1} {2} - {3}.", swap.scheduleName, formatSwapDay(swap), swap.fromTime, swap.toTime),
-    meta: `${swap.shopName || t("Shop")} / ${swap.containerName || t("Container")}`,
+    title: t("Open shift"),
+    body: swapContext(swap),
+    meta: "",
     tone: "swap",
     occurredAtUtc: swap.refreshedAtUtc ?? swap.createdAtUtc,
     actionPath: `/swap?swapId=${swap.id}`,
@@ -252,9 +276,9 @@ function buildScheduleNotification(
   return {
     id,
     readIds: [id],
-    title: t("New schedule published"),
-    body: t("\"{0}\" for {1} is now available at {2}.", schedule.name, formatMonth(schedule.year, schedule.month), schedule.shopName || t("your shop")),
-    meta: `${schedule.shopName || t("Shop")} / ${schedule.containerName || t("Container")}`,
+    title: t("New schedule"),
+    body: contextLine(schedule.name, formatMonth(schedule.year, schedule.month)),
+    meta: "",
     tone: "schedule",
     occurredAtUtc: schedule.publishedAtUtc ?? event?.occurredAtUtc ?? null,
     actionPath: "/schedule",
@@ -269,16 +293,14 @@ function buildAvailabilityNotification(
 ): EmployeeNotificationItem {
   const id = availability.notificationId ?? getEmployeeAvailabilityNotificationId(availability.id, availability.visibleFromUtc, availability.publishedAtUtc);
   const closed = Boolean(availability.visibleToUtc && new Date(availability.visibleToUtc).getTime() < nowMs);
+  const deadline = !closed && availability.visibleToUtc ? formatDeadline(availability.visibleToUtc) : "";
   return {
     id,
     readIds: [id],
-    title: t("New availability published"),
-    body: closed
-      ? t("\"{0}\" for {1}: submissions have closed.", availability.name, formatMonth(availability.year, availability.month))
-      : t("\"{0}\" for {1} is open for your availability.", availability.name, formatMonth(availability.year, availability.month)),
-    meta: closed ? t("Submissions closed") : availability.visibleToUtc
-      ? t("Submit by {0}", formatNotificationTime(availability.visibleToUtc))
-      : t("Open now"),
+    title: t(closed ? "Availability closed" : "Availability is open"),
+    body: contextLine(availability.name, formatMonth(availability.year, availability.month)) +
+      (deadline ? ` · ${t("until {0}", deadline)}` : ""),
+    meta: "",
     tone: "availability",
     occurredAtUtc: availability.notificationId ? availability.notificationOccurredAtUtc
       : availability.notificationOccurredAtUtc ?? availability.visibleFromUtc ?? event?.occurredAtUtc ?? null,
@@ -306,8 +328,8 @@ function buildSwapAvailableNotification(
     id,
     readIds: uniqueIds([id, event?.id]),
     title: t("Shift swap available"),
-    body: t("{0} offered {1} {2} - {3} from \"{4}\".", swap.fromEmployeeName || t("A coworker"), formatSwapDay(swap), swap.fromTime, swap.toTime, swap.scheduleName),
-    meta: `${swap.shopName || t("Shop")} / ${swap.containerName || t("Container")}`,
+    body: swapContext(swap),
+    meta: "",
     tone: "swap",
     occurredAtUtc: swap.createdAtUtc,
     actionPath: `/swap?swapId=${swap.id}`,
@@ -323,9 +345,9 @@ function buildAcceptedOwnSwapNotification(
   return {
     id,
     readIds: uniqueIds([id, event?.id]),
-    title: t("Your shift was accepted"),
-    body: t("{0} accepted your {1} {2} - {3} shift from \"{4}\".", swap.acceptedByEmployeeName || t("A coworker"), formatSwapDay(swap), swap.fromTime, swap.toTime, swap.scheduleName),
-    meta: `${swap.shopName || t("Shop")} / ${swap.containerName || t("Container")}`,
+    title: t("Shift accepted"),
+    body: swapContext(swap),
+    meta: "",
     tone: "swap",
     occurredAtUtc: swap.acceptedAtUtc ?? swap.createdAtUtc,
     actionPath: `/swap?swapId=${swap.id}`,
@@ -339,8 +361,24 @@ export function buildEmployeeNotificationItems(
   schedules: EmployeeSchedule[],
   availabilityGroups: EmployeeAvailabilityGroup[],
   nowMs = Date.now(),
+  corrections: readonly ShiftCorrectionRequest[] = [],
+  employeeId?: number | null,
 ) {
   const items: EmployeeNotificationItem[] = [];
+  for (const correction of corrections) {
+    if (correction.employeeId !== employeeId || !correction.reviewedAtUtc ||
+        (correction.status !== "approved" && correction.status !== "rejected")) continue;
+    const id = `correction-${correction.status}:${correction.id}`;
+    const from = correction.requestedFromTime ?? correction.originalFromTime;
+    const to = correction.requestedToTime ?? correction.originalToTime;
+    const period = correction.requestType === "removeShift" ? t("Day off") : from && to ? `${from}–${to}` : undefined;
+    items.push({
+      id, readIds: [id], tone: "schedule", occurredAtUtc: correction.reviewedAtUtc,
+      title: t(correction.status === "approved" ? "Correction approved" : "Correction rejected"),
+      body: shiftContext(correction.scheduleName, correction.year, correction.month, correction.dayOfMonth, period),
+      meta: "", actionPath: "/schedule", actionLabel: t("Open schedule"),
+    });
+  }
   const latestOpenSwapByScheduleId = new Map<number, ShiftSwap>();
 
   swaps.forEach(swap => {

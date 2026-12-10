@@ -20,6 +20,49 @@ namespace GF3.Tests;
 public sealed class EmployeePublicSchedulesTests
 {
     [Fact]
+    public async Task PublicDetailProjectsTwoKindsForANonparticipantWithoutDisclosingThePrivateOffer()
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        await using var db = database.CreateContext();
+        var fixture = await Seed(db);
+        var slot = await db.ScheduleSlots.SingleAsync(item => item.ScheduleId == fixture.Preview);
+        var target = TestDataFactory.CreateDalEmployee("Hidden", "Recipient", email: "private-recipient@example.invalid");
+        db.Add(target);
+        await db.SaveChangesAsync();
+        db.Add(new ShiftSwapRequestModel
+        {
+            ScheduleId = fixture.Preview, ScheduleSlotId = slot.Id, FromEmployeeId = slot.EmployeeId,
+            TargetEmployeeId = target.Id, Visibility = ShiftSwapVisibility.Private, Status = ShiftSwapStatus.Open,
+            OfferedFromTime = "10:00", OfferedToTime = "11:00", CreatedAtUtc = DateTimeOffset.UtcNow,
+        });
+        db.Add(new ShiftCorrectionRequestModel
+        {
+            ScheduleId = fixture.Preview, ScheduleSlotId = slot.Id, EmployeeId = slot.EmployeeId!.Value,
+            DayOfMonth = slot.DayOfMonth, Comment = "Private correction comment", Status = ShiftCorrectionStatus.Pending,
+            OriginalFromTime = slot.FromTime, OriginalToTime = slot.ToTime,
+            RequestedFromTime = slot.FromTime, RequestedToTime = "14:00", CreatedAtUtc = DateTimeOffset.UtcNow,
+        });
+        await db.SaveChangesAsync();
+
+        using var services = new ServiceCollection().AddLogging().AddSingleton(TimeProvider.System)
+            .AddBusinessLogicStack(database.ConnectionString).BuildServiceProvider();
+        using var scope = services.CreateScope();
+        var controller = new EmployeeSchedulesController(scope.ServiceProvider.GetRequiredService<IContainerService>())
+        {
+            ControllerContext = Context(fixture.Owner),
+        };
+        var preview = Assert.IsType<EmployeeScheduleDto>(Assert.IsType<OkObjectResult>(
+            (await controller.GetPublicSchedule(fixture.Preview, db, default)).Result).Value);
+        var cell = Assert.Single(preview.CellStatuses);
+        Assert.Equal((slot.DayOfMonth, slot.EmployeeId!.Value, "Colleague Fixture"), (cell.DayOfMonth, cell.RowId, cell.RowLabel));
+        Assert.Equal(new[] { "correctionPending", "swapPending" }, cell.Kinds);
+        var json = System.Text.Json.JsonSerializer.Serialize(preview.CellStatuses);
+        Assert.DoesNotContain("Hidden Recipient", json);
+        Assert.DoesNotContain("Private correction comment", json);
+        Assert.IsType<NotFoundResult>((await controller.GetPublicSchedule(fixture.Hidden[0], db, default)).Result);
+    }
+
+    [Fact]
     public async Task ActiveEmployeesCanBrowseEveryPublishedScheduleInOrderWithoutEnrollment()
     {
         await using var database = await SqliteTestDatabase.CreateAsync();
