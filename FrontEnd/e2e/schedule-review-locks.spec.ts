@@ -27,7 +27,12 @@ test("foreign editor is observed by cold container and profile views", async ({ 
   await create(graphApi, { ...graph, month: 2, name: "Free schedule" });
   const observer = await browser.newContext({ baseURL: isolatedBackend.url, viewport: { width: 1440, height: 900 } });
   try {
-    await loginWithCredentials(page, "manager", "123456");
+    const language = await page.request.put("/api/account-language", { headers, data: { language: "en" } });
+    expect(language.ok()).toBe(true);
+    // Seed only the first tab. The second tab must inherit the same PC session from storage.
+    await page.addInitScript(({ origin, accessToken }) => {
+      if (location.origin === origin) localStorage.setItem("gf3.auth.access-token", accessToken);
+    }, { origin: isolatedBackend.url, accessToken: managerAccessToken });
     await page.goto(`${graphUrl}/${locked}/edit`);
     await expect(page.getByRole("button", { name: "Add manual column on the left" })).toBeVisible();
     const other = await observer.newPage();
@@ -76,12 +81,15 @@ test("foreign editor is observed by cold container and profile views", async ({ 
     await expect(other.getByRole("button", { name: "Add manual column on the left" })).toHaveCount(0);
     await other.getByRole("button", { name: "Back to schedule" }).click();
     await expect(edit).toBeDisabled();
-    await page.goto(`${graphUrl}/${locked}`);
+    // Client-side transitions keep the owner session mounted and conserve its API budget.
+    const ownerBack = page.getByRole("button", { name: "Back", exact: true });
+    await ownerBack.click();
     await expect(edit).toBeEnabled();
     await edit.click();
     await expect(other.getByRole("dialog", { name: "Edit schedule", exact: true })).toBeVisible();
 
-    await page.goto(`${graphUrl}/${locked}/edit`);
+    await page.getByRole("button", { name: "Edit Schedule", exact: true }).click();
+    await page.getByRole("dialog", { name: "Edit schedule", exact: true }).getByRole("button", { name: "Edit", exact: true }).click();
     await expect(page.getByRole("button", { name: "Add manual column on the left" })).toBeVisible();
     await expect(other.getByRole("dialog", { name: "Edit schedule", exact: true })).toHaveCount(0);
     await expect(edit).toBeDisabled();
@@ -96,7 +104,8 @@ test("foreign editor is observed by cold container and profile views", async ({ 
     await observer.setOffline(true);
     await other.evaluate(() => document.dispatchEvent(new Event("disconnect-presence")));
     await expect(other.getByText("Checking edit access", { exact: true })).toBeVisible();
-    await page.goto(`${graphUrl}/${locked}`);
+    await ownerBack.click();
+    await expect(page).toHaveURL(new RegExp(`/graphs/${locked}$`));
     await observer.setOffline(false);
     await expect(edit).toBeEnabled({ timeout: 25_000 });
   } finally {
