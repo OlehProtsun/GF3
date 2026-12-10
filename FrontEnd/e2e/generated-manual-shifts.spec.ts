@@ -585,7 +585,8 @@ for (const flexible of [true, false]) {
     await expect(page.getByRole("button",{name:"View offer details for Generated shifts"})).toHaveCount(1);
     state.useEmployee(3);await page.goto("/swap"); await dismissEmployeeInstallPrompt(page);
     await page.getByRole("button",{name:"View offer details for Generated shifts"}).click();
-    await expect(details).toContainText("15:00–21:00");
+    const receivedShift = details.getByRole("region", { name: "Shift you receive", exact: true });
+    await expect(receivedShift.getByText("15:00 – 21:00", { exact: true })).toBeVisible();
     await details.getByRole("button",{name:"Accept shift",exact:true}).click();
     await confirm.getByRole("button",{name:"Accept shift",exact:true}).click();
     await expect.poll(()=>state.claims.length).toBe(2);expect(state.offers.every(offer=>offer.status==="accepted")).toBe(true);

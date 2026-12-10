@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Page, WebSocketRoute } from "@playwright/test";
 
 type LockTarget = { resourceType: string; resourceId: string };
 type LockState = LockTarget & {
@@ -9,13 +9,14 @@ type LockState = LockTarget & {
   sequence: number;
 };
 
-export async function mockManagerPresence(page: Page, managerId: number) {
+export async function mockManagerPresence(page: Page, managerId: number, onConnect?: (socket: WebSocketRoute) => void) {
   let sequence = 0;
   await page.route("**/api/realtime/presence/negotiate*", route => route.fulfill({ json: {
     negotiateVersion: 1, connectionId: "fixture-manager", connectionToken: "fixture-manager",
     availableTransports: [{ transport: "WebSockets", transferFormats: ["Text"] }],
   } }));
   await page.routeWebSocket(/\/api\/realtime\/presence\?/, socket => {
+    onConnect?.(socket);
     let states: LockState[] = [];
     socket.onMessage(message => {
       for (const frame of String(message).split("\u001e").filter(Boolean)) {

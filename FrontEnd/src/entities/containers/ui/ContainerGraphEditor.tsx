@@ -1036,6 +1036,7 @@ export function ContainerGraphEditor({
                   compactSize && styles.matrixCardShellCompact,
                 )}
                 style={scheduleMatrixCardShellStyle}
+                data-testid="schedule-editor-matrix"
               >
                 {manualShiftPublishError && <ErrorBanner className={styles.matrixActionError}>{manualShiftPublishError}</ErrorBanner>}
                 <ContainerGraphMatrix

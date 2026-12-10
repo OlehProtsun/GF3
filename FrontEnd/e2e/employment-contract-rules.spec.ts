@@ -206,10 +206,14 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
   await page.getByRole("button",{name:"Request manager approval",exact:true}).click();
   await page.getByRole("dialog",{name:"Request manager approval?"}).getByRole("button",{name:"Request manager approval",exact:true}).click();
   await expect.poll(()=>approvals.length).toBe(1); expect(slots[0].employeeId).toBe(2); expect(directAcceptWrites).toBe(0);
+  const approvalResult = page.getByRole("dialog", { name: "Request sent for approval", exact: true });
+  await approvalResult.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(approvalResult).toBeHidden();
   await expect(page.getByText("Awaiting approval", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "View offer details for Contract graph" }).click();
-  await expect(page.getByRole("button", { name: "Awaiting manager approval", exact: true })).toBeDisabled();
-  await page.getByRole("dialog", { name: "Offer details" }).getByRole("button", { name: "Close", exact: true }).click();
+  const offerDetails = page.getByRole("dialog", { name: "Offer details" });
+  await expect(offerDetails.getByRole("button", { name: "Awaiting manager approval", exact: true })).toBeDisabled();
+  await offerDetails.getByRole("button", { name: "Close", exact: true }).click();
   await navigate("/container/1/graphs/1/edit", "pc");
   await page.getByRole("button", { name: "Expand Publication", exact: true }).waitFor({ state: "visible", timeout: 30_000 });
   const preview = page.locator("section").filter({ has: page.getByText("Availability Preview", { exact: true }) });

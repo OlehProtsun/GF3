@@ -1,5 +1,5 @@
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
-import { MessageType } from "@microsoft/signalr";
+import { mockManagerPresence } from "./fixtures/managerPresence";
 import { readFileSync } from "node:fs";
 
 type FixtureSlot = { dayOfMonth: number; slotNo: number; fromTime: string; toTime: string; employeeId: number | null; status: number | string };
@@ -9,7 +9,7 @@ const ids = [34, 36, 37, 38, 42];
 const graphRoot = "/api/containers/7/graphs";
 const editorUrl = (id: number) => "/container/7/graphs/" + id + "/edit?openGraphIds=" + ids.join(",");
 const employeeIds = [1, 2, 3, 4, 5];
-const matrix = (page: Page) => page.locator('[class*="_scheduleMatrixCardShell_"] table');
+const matrix = (page: Page) => page.getByTestId("schedule-editor-matrix").locator("table");
 const scheduleCell = (page: Page, key: string) => matrix(page).locator('[data-cell-key="' + key + '"]');
 const recovery = (page: Page) => page.getByRole("dialog", { name: "Schedule save and recovery" });
 const oldSummary = (page: Page) => page.getByRole("region", { name: "Schedule save and recovery" });
@@ -67,21 +67,6 @@ async function workspace(page: Page, baseURL: string, loseThirdBatch: boolean,
       socket?.send(JSON.stringify({ type: 1, target, arguments: [payload] }) + separator);
     }
   };
-  await page.routeWebSocket("**/api/realtime/presence**", connection => {
-    socket = connection;
-    connection.onMessage(raw => {
-      for (const frame of raw.toString().split(separator).filter(Boolean)) {
-        const { protocol, invocationId, arguments: args, type } = JSON.parse(frame);
-        if (protocol) connection.send("{}" + separator);
-        if (type === MessageType.Ping) connection.send(frame + separator);
-        if (invocationId !== undefined) {
-          const result = (args?.[0] ?? []).map((lock: object) => ({ ...lock, isLocked: true,
-            lockedByManagerId: 9, changedAtUtc: "2026-11-09T10:00:00Z" }));
-          connection.send(JSON.stringify({ type: 3, invocationId, result }) + separator);
-        }
-      }
-    });
-  });
   await page.addInitScript(() => {
     localStorage.setItem("gf3.auth.access-token", "mock-manager");
     const counter = { recording: false, active: 0, peak: 0 };
@@ -120,10 +105,6 @@ async function workspace(page: Page, baseURL: string, loseThirdBatch: boolean,
     }
     if (path === "/api/auth/session") return json({ role: "manager", managerId: 9, workspaceMode: "pc", userName: "fixture", displayName: "Manager", isSystemManager: true });
     if (path === "/api/account-language") return json({ language: "en" });
-    if (path.endsWith("/presence/negotiate")) return json({
-      connectionId: "fixture", connectionToken: "fixture", negotiateVersion: 1,
-      availableTransports: [{ transport: "WebSockets", transferFormats: ["Text"] }],
-    });
     if (path === "/api/containers/7") return json({ id: 7, name: "Container" });
     if (path === graphRoot) return json([...states.values()].map(state => state.graph));
     if (path === "/api/shops") return json([{ id: 1, name: "Shop" }]);
@@ -218,6 +199,7 @@ async function workspace(page: Page, baseURL: string, loseThirdBatch: boolean,
       }
     }
   });
+  await mockManagerPresence(page, 9, connection => { socket = connection; });
   return {
     states, traffic, burst,
     pause: (id: number, method: string) => { pause = { id, method }; paused = false; },
