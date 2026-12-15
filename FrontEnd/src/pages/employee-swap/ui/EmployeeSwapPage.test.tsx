@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   createMutate: vi.fn(),
   preview: vi.fn(),
   acceptMutate: vi.fn(),
+  rejectMutate: vi.fn(),
   claimMutate: vi.fn(),
   cancelMutate: vi.fn(),
   setPinMutate: vi.fn(),
@@ -97,6 +98,7 @@ vi.mock("@entities/shift-swaps", async importOriginal => ({
     isPending: mocks.mutationState.acceptPending,
     error: null,
   }),
+  useRejectEmployeeShiftSwapMutation: () => ({ mutate: mocks.rejectMutate, isPending: false }),
   useCancelEmployeeShiftSwapMutation: () => ({
     mutate: mocks.cancelMutate,
     isPending: mocks.mutationState.cancelPending,
@@ -217,7 +219,7 @@ beforeEach(() => {
     showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
     close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } },
   });
-  vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  vi.spyOn(window, "scrollTo").mockClear().mockImplementation(() => {});
   window.localStorage.clear();
   mocks.schedulesQuery.mockReset();
   mocks.swapsQuery.mockReset();
@@ -233,6 +235,7 @@ beforeEach(() => {
     isFetching: false, error: null,
   }));
   mocks.acceptMutate.mockReset();
+  mocks.rejectMutate.mockReset();
   mocks.cancelMutate.mockReset();
   mocks.setPinMutate.mockReset();
   mocks.initialPinnedSwapIds = [];
@@ -245,7 +248,102 @@ beforeEach(() => {
   mocks.employeesQuery.mockReturnValue({ data: targetEmployees, isLoading: false, error: null });
 });
 
+const privateRejectionOffer = {
+  visibility: "private" as const, canReject: true, targetEmployeeId: 12, fromEmployeeId: 7,
+};
+
 describe("EmployeeSwapPage", () => {
+  test.each([
+    { visibility: "public" as const }, { isCreatedByCurrentEmployee: true }, { isManagerCreated: true }, { canReject: false },
+  ])("does not offer rejection with %j", async overrides => {
+    mocks.swapsQuery.mockReturnValue({ data: [createSwap({ ...privateRejectionOffer, ...overrides })], error: null });
+    renderPage();
+    await userEvent.click(screen.getByRole("button", { name: "View offer details for May Schedule" }));
+    expect(screen.queryByRole("button", { name: "Reject" })).not.toBeInTheDocument();
+  });
+
+  test("confirms one rejection, keeps the result after refresh, and restores focus", async () => {
+    const user = userEvent.setup();
+    const swap = createSwap({ ...privateRejectionOffer, canAccept: false, isScheduleLocked: true });
+    mocks.swapsQuery.mockReturnValue({ data: [swap], error: null });
+    const view = renderPage();
+    await user.click(screen.getByRole("button", { name: "View offer details for May Schedule" }));
+    expect(screen.queryByRole("button", { name: "Accept shift" })).not.toBeInTheDocument();
+    const reject = screen.getByRole("button", { name: "Reject" });
+    await user.click(reject);
+    let dialog = screen.getByRole("dialog", { name: "Reject this offer?" });
+    expect(within(dialog).getByText(/May Schedule.*Central Shop/)).toBeVisible();
+    expect(within(dialog).getByRole("button", { name: "Back" })).toHaveFocus();
+    expect(mocks.rejectMutate).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole("button", { name: "Back" }));
+    expect(reject).toHaveFocus();
+    expect(mocks.rejectMutate).not.toHaveBeenCalled();
+
+    await user.click(reject);
+    dialog = screen.getByRole("dialog", { name: "Reject this offer?" });
+    await user.dblClick(within(dialog).getByRole("button", { name: "Reject" }));
+    expect(mocks.rejectMutate).toHaveBeenCalledExactlyOnceWith(swap.id, expect.any(Object));
+    mocks.swapsQuery.mockReturnValue({ data: [], error: null });
+    act(() => mocks.rejectMutate.mock.calls[0][1].onSuccess(swap));
+    view.rerender(<QueryClientProvider client={queryClient}><BrowserRouter><EmployeeSwapPage /></BrowserRouter></QueryClientProvider>);
+    const result = screen.getByRole("dialog", { name: "Offer rejected" });
+    expect(within(result).getByText("The sender has been notified.")).toBeVisible();
+    expect(within(result).getByText("Your schedule stays the same.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "View offer details for May Schedule" })).not.toBeInTheDocument();
+    await user.click(within(result).getByRole("button", { name: "Done" }));
+    expect(result).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create offer" })).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Swap history" }));
+    expect(screen.getByText("Accepted, cancelled and rejected swaps will appear here.")).toBeVisible();
+  });
+
+  test("shows a rejection failure and leaves the offer available", async () => {
+    const user = userEvent.setup();
+    mocks.swapsQuery.mockReturnValue({ data: [createSwap(privateRejectionOffer)], error: null });
+    renderPage();
+    await user.click(screen.getByRole("button", { name: "View offer details for May Schedule" }));
+    expect(screen.getByRole("button", { name: "Accept shift" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Reject" }));
+    await user.click(within(screen.getByRole("dialog", { name: "Reject this offer?" })).getByRole("button", { name: "Reject" }));
+    act(() => mocks.rejectMutate.mock.calls[0][1].onError(new Error("Rejection failed")));
+    expect(within(screen.getByRole("dialog", { name: "Offer details" })).getByText("Rejection failed")).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "Offer rejected" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeEnabled();
+  });
+
+  test("does not submit when the offer disappears during rejection confirmation", async () => {
+    const user = userEvent.setup();
+    mocks.swapsQuery.mockReturnValue({ data: [createSwap(privateRejectionOffer)], error: null });
+    const view = renderPage();
+    await user.click(screen.getByRole("button", { name: "View offer details for May Schedule" }));
+    await user.click(screen.getByRole("button", { name: "Reject" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Reject this offer?" }));
+    mocks.swapsQuery.mockReturnValue({ data: [], error: null });
+    view.rerender(<QueryClientProvider client={queryClient}><BrowserRouter><EmployeeSwapPage /></BrowserRouter></QueryClientProvider>);
+    expect(dialog.getByRole("button", { name: "Reject" })).toBeDisabled();
+    expect(dialog.getByText("This offer is no longer available. The swap list has been refreshed.")).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "Back" }));
+    expect(mocks.rejectMutate).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog", { name: "Offer details" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create offer" })).toHaveFocus();
+  });
+
+  test("opens rejected sender history from its link with no transition actions", async () => {
+    window.history.replaceState({}, "", "/swap?swapId=5");
+    mocks.swapsQuery.mockReturnValue({ data: [createSwap({
+      id: 5, status: "rejected", visibility: "private", isCreatedByCurrentEmployee: true,
+      targetEmployeeName: "Target Worker", rejectedAtUtc: "2026-05-10T10:00:00Z",
+    })], error: null });
+    renderPage();
+    const card = await screen.findByRole("button", { name: "View offer details for May Schedule" });
+    expect(card).toHaveTextContent("Rejected");
+    await userEvent.click(card);
+    const dialog = within(screen.getByRole("dialog", { name: "Offer details" }));
+    expect(dialog.getByText("Rejected by")).toBeVisible();
+    expect(dialog.getByText("Rejected at")).toBeVisible();
+    expect(dialog.queryByRole("button", { name: /Accept shift|Cancel offer|Reject/ })).not.toBeInTheDocument();
+  });
+
   test.each([false, true].flatMap(isManagerCreated => [false, true].flatMap(canAccept =>
     (["public", "private"] as const).map(visibility => ({ isManagerCreated, canAccept, visibility }))))) (
   "shows Partial after $visibility and eligibility for manager=$isManagerCreated, canAccept=$canAccept", ({ isManagerCreated, canAccept, visibility }) => {
@@ -694,7 +792,7 @@ describe("EmployeeSwapPage", () => {
     const lockedCard = screen.getByRole("button", { name: "Pin Locked offer swap" }).closest("article") as HTMLElement;
     await user.click(within(lockedCard).getByText("Locked offer"));
     expect(within(lockedCard).queryByRole("button", { name: "Accept shift" })).not.toBeInTheDocument();
-    expect(within(screen.getByRole("dialog", { name: "Offer details" })).getByRole("button", { name: "Accept shift" })).toBeDisabled();
+    expect(within(screen.getByRole("dialog", { name: "Offer details" })).queryByRole("button", { name: "Accept shift" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Close" }));
     const overlapCard = screen.getByRole("button", { name: "Pin Overlap offer swap" }).closest("article") as HTMLElement;
     await user.click(within(overlapCard).getByText("Overlap offer"));
@@ -808,9 +906,8 @@ describe("EmployeeSwapPage", () => {
     expect(mocks.acceptMutate).toHaveBeenCalledTimes(2);
   });
 
-  test.each(["missing", "ineligible", "terminal"])("rejects %s offer from updated cache", async kind => {
+  test.each(["missing", "ineligible", "terminal"])("disables confirmation of a %s offer from the updated cache", async kind => {
     const user = userEvent.setup();
-    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
     mocks.swapsQuery.mockReturnValue({ data: [createSwap()], error: null });
     const page = renderPage();
     await user.click(screen.getByText("May Schedule"));
@@ -818,10 +915,11 @@ describe("EmployeeSwapPage", () => {
     mocks.swapsQuery.mockReturnValue({ data: kind === "missing" ? [] :
       [createSwap(kind === "ineligible" ? { canAccept: false } : { status: "accepted" })], error: null });
     page.rerender(<QueryClientProvider client={queryClient}><BrowserRouter><EmployeeSwapPage /></BrowserRouter></QueryClientProvider>);
-    await user.click(screen.getByRole("button", { name: "Accept shift" }));
+    const confirmation = screen.getByRole("button", { name: "Accept shift" });
+    expect(confirmation).toBeDisabled();
+    await user.click(confirmation);
     expect(mocks.acceptMutate).not.toHaveBeenCalled();
     expect(screen.getByText("This offer is no longer available. The swap list has been refreshed.")).toBeInTheDocument();
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.shiftSwaps.all });
   });
 
   test("localizes acceptance confirmation in Polish", async () => {
@@ -836,51 +934,147 @@ describe("EmployeeSwapPage", () => {
     await user.click(screen.getByRole("button", { name: t("Back") }));
     expect(mocks.acceptMutate).not.toHaveBeenCalled();
   });
-  test.each(["creator", "recipient", "accepted recipient", "neutral"])("Exchange details preserve unequal durations and %s perspective", async viewpoint => {
+  test.each(["creator", "recipient", "accepted recipient", "cancelled creator", "neutral"])("Exchange details preserve unequal durations and %s perspective", async viewpoint => {
     const user = userEvent.setup();
-    const swap = createSwap({ requestKind: "exchange", fromEmployeeId: 7, targetEmployeeId: 9,
-      targetEmployeeName: "Return Worker", visibility: "private", fromTime: "08:15", shiftHours: 7.75,
-      returnScheduleId: 20, returnScheduleName: "June Return", returnShopName: "North Store", returnYear: 2026, returnMonth: 6,
+    const own = viewpoint.endsWith("creator");
+    const incoming = viewpoint.endsWith("recipient");
+    const historical = viewpoint.startsWith("accepted") || viewpoint.startsWith("cancelled");
+    const sourceId = own ? 12 : 7, targetId = incoming ? 12 : 7;
+    const differentMonth = viewpoint !== "recipient";
+    const swap = createSwap({ requestKind: "exchange", fromEmployeeId: sourceId, fromEmployeeName: own ? "Owner Worker" : "Source Worker",
+      targetEmployeeId: viewpoint === "neutral" ? 9 : targetId, targetEmployeeName: "Return Worker",
+      visibility: "private", fromTime: "08:15", shiftHours: 7.75,
+      returnScheduleId: 20, returnScheduleName: "Return Schedule", returnShopName: "North Store", returnYear: 2026, returnMonth: differentMonth ? 6 : 5,
       returnDayOfMonth: 3, returnFromTime: "10:00", returnToTime: "14:15", returnShiftHours: 4.25,
-      isCreatedByCurrentEmployee: viewpoint === "creator", canAccept: viewpoint === "recipient",
-      ...(viewpoint === "recipient" ? { targetEmployeeId: 12 } : {}),
-      ...(viewpoint === "accepted recipient" ? { status: "accepted", acceptedByEmployeeId: 12, acceptedByEmployeeName: "Viewer", canAccept: false } : {}),
+      isCreatedByCurrentEmployee: own, canCancel: viewpoint === "creator", canAccept: viewpoint === "recipient",
+      ...(viewpoint === "cancelled creator" ? { status: "cancelled" } : {}),
+      ...(viewpoint === "accepted recipient" ? {
+        status: "accepted", acceptedByEmployeeId: 12, acceptedByEmployeeName: "Recorded Recipient",
+        beforeSnapshot: { rows: [{ employeeId: 12, employeeName: "Recorded Recipient", kind: "employee", dayValues: {} }] },
+        afterSnapshot: { rows: [{ employeeId: 12, employeeName: "Recorded Recipient", kind: "employee", dayValues: { 1: "08:15 - 16:00" } }] },
+        returnBeforeSnapshot: { rows: [{ employeeId: 12, employeeName: "Recorded Recipient", kind: "employee", dayValues: { 3: "10:00 - 14:15" } }] },
+        returnAfterSnapshot: { rows: [{ employeeId: 12, employeeName: "Recorded Recipient", kind: "employee", dayValues: {} }] },
+      } : {}),
     });
+    const returnSchedule: EmployeeSchedule = { ...schedules[0], id: 20, name: "Return Schedule", shopName: "North Store",
+      month: swap.returnMonth!, slots: [{ id: 200, dayOfMonth: 3, slotNo: 1, employeeId: targetId,
+        fromTime: "10:00", toTime: "14:15", status: "ASSIGNED" }] };
+    swap.returnScheduleSlotId = 200;
+    if (!differentMonth) swap.returnDayOfMonth = returnSchedule.slots[0].dayOfMonth = 1;
+    mocks.schedulesQuery.mockReturnValue({ data: [
+      { ...schedules[0], slots: [{ ...schedules[0].slots[0], employeeId: sourceId, fromTime: "08:15" }] },
+      returnSchedule,
+    ], error: null });
     mocks.swapsQuery.mockReturnValue({ data: [swap], error: null }); renderPage();
-    if (viewpoint === "accepted recipient") await user.click(screen.getByRole("button", { name: "Swap history" }));
+    if (historical) await user.click(screen.getByRole("button", { name: "Swap history" }));
     const launcher = screen.getByRole("button", { name: "View offer details for May Schedule" });
     expect(within(launcher).getByText("Swap shifts")).toBeInTheDocument();
-    expect(within(launcher).queryByText("June Return")).not.toBeInTheDocument();
+    expect(within(launcher).queryByText("Return Schedule")).not.toBeInTheDocument();
     await user.click(launcher);
     const details = within(screen.getByRole("dialog", { name: "Offer details" }));
+    const source = details.getByRole("region", { name: own ? "Your shift (you give)" : incoming ? "Employee shift (they give)" : "Offered shift" });
+    const returned = details.getByRole("region", { name: incoming ? "Shift you receive" : "Recipient" });
+    expect(source).toHaveTextContent(/Give.*08:15 – 16:00.*May Schedule.*Central Shop.*7\.75h.*Receive.*10:00 – 14:15.*Return Schedule.*North Store.*4\.25h/);
+    expect(returned).toHaveTextContent(/Give.*10:00 – 14:15.*Receive.*08:15 – 16:00/);
+    expect(source).toHaveTextContent("1 May 2026");
+    expect(source).toHaveTextContent(differentMonth ? "3 Jun 2026" : "1 May 2026");
+    expect(source).toHaveTextContent(own ? "Owner Worker" : "Source Worker");
+    expect(returned).toHaveTextContent(viewpoint === "accepted recipient" ? "Recorded Recipient" : incoming ? "Owner Worker" : "Return Worker");
+    expect(source.parentElement?.firstElementChild).toBe(incoming ? returned : source);
+    expect(details.queryByRole("button", { name: "Accept shift" }) !== null).toBe(viewpoint === "recipient");
+    expect(details.queryByRole("button", { name: "Cancel offer" }) !== null).toBe(viewpoint === "creator");
+    if (own && !historical) {
+      expect(details.getAllByText("1 May 2026")).toHaveLength(4);
+      expect(details.getAllByText("3 Jun 2026")).toHaveLength(4);
+      expect(details.getAllByLabelText("Before (current)").map(cell => cell.textContent)).toEqual(["08:15 – 16:00", "Day off", "Day off", "10:00 – 14:15"]);
+      expect(details.getAllByLabelText("After acceptance").map(cell => cell.textContent)).toEqual(["Day off", "10:00 – 14:15", "08:15 – 16:00", "Day off"]);
+      const scroller = details.getByRole("region", { name: "Review details" });
+      expect(scroller.parentElement).toHaveAttribute("data-scroll-layout", "independent");
+      expect(scroller).toHaveAttribute("tabindex", "0");
+      expect(scroller).not.toContainElement(details.getByRole("button", { name: "Cancel offer" }));
+    }
     if (viewpoint === "recipient") {
-      const current = details.getByRole("region", { name: "Shift you receive" });
-      const author = details.getByRole("region", { name: "Employee shift (they give)" });
-      expect(current).toHaveTextContent(/Give.*10:00 – 14:15.*June Return.*North Store.*4\.25h.*Receive.*08:15 – 16:00.*May Schedule.*Central Shop.*7\.75h/);
-      expect(author).toHaveTextContent(/Give.*08:15 – 16:00.*Receive.*10:00 – 14:15/);
+      const [recipientBefore, sourceBefore] = details.getAllByLabelText("Before (current)");
+      const [recipientAfter, sourceAfter] = details.getAllByLabelText("After acceptance");
+      expect(recipientBefore).toHaveTextContent(/10:00 – 14:15.*Return Schedule/);
+      expect(recipientAfter).toHaveTextContent(/08:15 – 16:00.*May Schedule/);
+      expect(sourceBefore).toHaveTextContent(/08:15 – 16:00.*May Schedule/);
+      expect(sourceAfter).toHaveTextContent(/10:00 – 14:15.*Return Schedule/);
+    }
+    if (viewpoint === "accepted recipient") {
+      expect(details.getAllByLabelText("Before").map(cell => cell.textContent)).toEqual(["Day off", "10:00 – 14:15", "Schedule unavailable", "Schedule unavailable"]);
+      expect(details.getAllByLabelText("After").map(cell => cell.textContent)).toEqual(["08:15 – 16:00", "Day off", "Schedule unavailable", "Schedule unavailable"]);
+    }
+    if (swap.status === "cancelled") expect(details.getByText("Schedule unavailable")).toBeVisible();
+    await user.click(details.getByRole("button", { name: "Close" })); expect(launcher).toHaveFocus();
+    if (historical) expect(screen.getByRole("dialog", { name: "Recent swap activity" })).toBeInTheDocument();
+  });
+
+  test.each(["own", "public", "incoming", "accepted", "cancelled", "legacy"] as const)("Give details show the %s perspective and available schedule data", async scenario => {
+    const incoming = scenario === "incoming";
+    const accepted = scenario === "accepted" || scenario === "legacy";
+    const open = !accepted && scenario !== "cancelled";
+    const sourceId = incoming ? 7 : 12;
+    const targetId = incoming ? 12 : 7;
+    const swap = createSwap({
+      fromEmployeeId: sourceId, fromEmployeeName: incoming ? "Source Worker" : "Owner Worker",
+      targetEmployeeId: open && scenario !== "public" ? targetId : null,
+      targetEmployeeName: open && scenario !== "public" ? "Target Worker" : null,
+      visibility: open && scenario !== "public" ? "private" : "public",
+      status: open ? "open" : accepted ? "accepted" : "cancelled",
+      canAccept: incoming, canCancel: open && !incoming, allowPartialAcceptance: incoming,
+      eligibleClaimWindows: [{ fromTime: "08:00", toTime: "16:00" }],
+      ...(scenario === "accepted" ? {
+        acceptedByEmployeeId: 7, acceptedByEmployeeName: "Actual Recipient", fromTime: "10:00", toTime: "12:00",
+        beforeSnapshot: { rows: [
+          { employeeId: 12, employeeName: "Owner Worker", kind: "employee", dayValues: { 1: "08:00 - 16:00" } },
+          { employeeId: 7, employeeName: "Actual Recipient", kind: "employee", dayValues: {} },
+        ] },
+        afterSnapshot: { rows: [
+          { employeeId: 12, employeeName: "Owner Worker", kind: "employee", dayValues: { 1: "08:00 - 10:00, 12:00 - 16:00" } },
+          { employeeId: 7, employeeName: "Actual Recipient", kind: "employee", dayValues: { 1: "10:00 - 12:00" } },
+        ] },
+      } : {}),
+    });
+    const currentSchedule = { ...schedules[0],
+      slots: [{ ...schedules[0].slots[0], employeeId: sourceId, ...(open ? {} : { fromTime: "18:00", toTime: "22:00" }) }] };
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={queryClient}><SwapOfferDetailsDialog swap={swap} schedules={[currentSchedule]}
+      currentEmployeeId={12} currentEmployeeName="Owner Worker" busy={false}
+      onClose={vi.fn()} onAccept={vi.fn()} onCancel={vi.fn()} /></QueryClientProvider>);
+    const details = within(screen.getByRole("dialog", { name: "Offer details" }));
+    const source = details.getByRole("region", { name: incoming ? "Employee shift (they give)" : "Your shift (you give)" });
+    const target = details.getByRole("region", { name: incoming ? "Shift you receive" : "Recipient" });
+    const bounds = scenario === "accepted" ? "10:00 – 12:00" : "08:00 – 16:00";
+    expect(source).toHaveTextContent("Give");
+    expect(source).toHaveTextContent(bounds);
+    expect(target).toHaveTextContent("Receive");
+    expect(target).toHaveTextContent(bounds);
+    expect(target).toHaveTextContent(incoming ? "Owner Worker" : scenario === "accepted" ? "Actual Recipient"
+      : scenario === "legacy" ? "Not available" : scenario === "own" ? "Target Worker" : "Everyone");
+    expect(details.queryByRole("button", { name: "Accept shift" }) !== null).toBe(incoming);
+    expect(details.queryByRole("button", { name: "Cancel offer" }) !== null).toBe(open && !incoming);
+    if (incoming) {
+      await user.click(details.getByRole("button", { name: "Custom period" }));
+      fireEvent.change(details.getByLabelText("From", { selector: "input" }), { target: { value: "10:00" } });
+      fireEvent.change(details.getByLabelText("To", { selector: "input" }), { target: { value: "12:00" } });
+      expect(target).toHaveTextContent(/Receive.*10:00 – 12:00.*May Schedule.*Central Shop.*2h/);
+      expect(details.getAllByLabelText("Before (current)").map(cell => cell.textContent)).toEqual(["Day off", "08:00 – 16:00"]);
+      expect(details.getAllByLabelText("After acceptance").map(cell => cell.textContent)).toEqual(["10:00 – 12:00", "08:00 – 10:0012:00 – 16:00"]);
+    } else if (open) {
+      expect(details.getAllByLabelText("Before (current)").map(cell => cell.textContent)).toEqual(["08:00 – 16:00", scenario === "own" ? "Day off" : "Schedule unavailable"]);
+      expect(details.getAllByLabelText("After acceptance").map(cell => cell.textContent)).toEqual(["Day off", scenario === "own" ? "08:00 – 16:00" : "Schedule unavailable"]);
     } else {
-      const source = details.getByRole("region", { name: viewpoint === "creator" ? "Your shift (you give)" : viewpoint === "neutral" ? "Offered shift" : "Shift you receive" });
-      const returned = details.getByRole("region", { name: viewpoint === "creator" ? "Shift you receive" : viewpoint === "neutral" ? "Return shift" : "Your shift (you give)" });
-      expect(source).toHaveTextContent("May Schedule"); expect(source).toHaveTextContent("Central Shop");
-      expect(source).toHaveTextContent("08:15–16:00"); expect(source).toHaveTextContent("7.75h");
-      expect(returned).toHaveTextContent("June Return"); expect(returned).toHaveTextContent("North Store");
-      expect(returned).toHaveTextContent("10:00–14:15"); expect(returned).toHaveTextContent("4.25h");
-      if (viewpoint !== "neutral") {
-        expect(within(source).getByText(viewpoint === "creator" ? "Give" : "Receive")).toBeInTheDocument();
-        expect(within(returned).getByText(viewpoint === "creator" ? "Receive" : "Give")).toBeInTheDocument();
+      expect(details.queryByText(/18:00|22:00/)).not.toBeInTheDocument();
+      expect(details.queryByLabelText("Before (current)")).not.toBeInTheDocument();
+      if (scenario === "accepted") {
+        expect(source).toHaveTextContent("2h");
+        expect(details.getAllByLabelText("Before").map(cell => cell.textContent)).toEqual(["08:00 – 16:00", "Day off"]);
+        expect(details.getAllByLabelText("After").map(cell => cell.textContent)).toEqual(["08:00 – 10:0012:00 – 16:00", "10:00 – 12:00"]);
       } else {
-        expect(details.queryByText("Give", { exact: true })).not.toBeInTheDocument();
-        expect(details.queryByText("Receive", { exact: true })).not.toBeInTheDocument();
+        expect(details.getAllByText("Schedule unavailable").length).toBeGreaterThan(0);
       }
     }
-    expect(details.queryByText("Your month")).not.toBeInTheDocument();
-    if (swap.status === "accepted") {
-      expect(details.queryByRole("button", { name: "Accept shift" })).not.toBeInTheDocument();
-      expect(details.queryByRole("button", { name: "Cancel offer" })).not.toBeInTheDocument();
-      expect(details.getByText("Viewer")).toBeInTheDocument();
-    }
-    await user.click(details.getByRole("button", { name: "Close" })); expect(launcher).toHaveFocus();
-    if (swap.status === "accepted") expect(screen.getByRole("dialog", { name: "Recent swap activity" })).toBeInTheDocument();
   });
 
   test.each(["cancel", "backdrop", "close"])("details %s restores focus and locks background without mutating", async method => {
@@ -916,7 +1110,7 @@ describe("EmployeeSwapPage", () => {
     if (change === "missing") {
       expect(screen.queryByRole("dialog", { name: "Offer details" })).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Create offer" })).toHaveFocus();
-    } else if (change === "locked") expect(screen.getByRole("button", { name: "Accept shift" })).toBeDisabled();
+    } else if (change === "locked") expect(screen.queryByRole("button", { name: "Accept shift" })).not.toBeInTheDocument();
     else {
       expect(screen.queryByRole("button", { name: "Accept shift" })).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "Close" }));
@@ -929,10 +1123,15 @@ describe("EmployeeSwapPage", () => {
     const user = userEvent.setup(); mocks.swapsQuery.mockReturnValue({ data: [createSwap({ requestKind: "exchange", returnScheduleName: "Return", returnShiftHours: null,
       returnFromTime: valid ? "10:00" : null, returnToTime: "14:15" })], error: null }); renderPage();
     await user.click(screen.getByRole("button", { name: "View offer details for May Schedule" }));
-    const panel = screen.getByRole("region", { name: "Return shift" });
-    expect(panel).not.toHaveTextContent("undefined");
-    if (valid) expect(panel).toHaveTextContent("4.25h"); else expect(within(panel).queryByText(/Shift hours/)).not.toBeInTheDocument();
-    expect(panel).not.toHaveTextContent("Central Shop");
+    const recipient = within(screen.getByRole("region", { name: "Recipient" }));
+    const transfer = recipient.getByText("Give", { exact: true }).parentElement;
+    expect(transfer).toHaveTextContent("Return");
+    expect(transfer).not.toHaveTextContent(/undefined|Central Shop/);
+    if (valid) expect(transfer).toHaveTextContent(/10:00 – 14:15.*4\.25h/);
+    else {
+      expect(transfer).toHaveTextContent("Not available – 14:15");
+      expect(transfer).not.toHaveTextContent(/\d+h/);
+    }
   });
 
   test("History places swaps directly after the header when approvals are empty", async () => {
@@ -1236,6 +1435,102 @@ describe("Past shift offers", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  test.each([
+    ["en", "7 days until cancellation"],
+    ["pl", "7 dni do anulowania"],
+    ["uk", "Днів до скасування: 7"],
+  ] as const)("shows the rollout grace deadline and excludes manual and closed offers in %s", async (locale, badge) => {
+    setLanguage(locale);
+    const lifecycle = {
+      overdueAtUtc: "2026-11-12T12:00:00Z",
+      autoCancelAtUtc: "2026-11-19T12:00:00Z",
+    };
+    showOffers(
+      november(5, 1, { ...lifecycle, scheduleName: "Employee", allowPartialAcceptance: true }),
+      november(6, 1, { ...lifecycle, scheduleName: "Manual", isManagerCreated: true }),
+      november(7, 12, { ...lifecycle, overdueAtUtc: "2026-11-12T23:00:00Z" }),
+      november(8, 1, { ...lifecycle, status: "accepted" }),
+      november(9, 1, { ...lifecycle, status: "cancelled" }),
+    );
+    renderPage();
+    expect(within(list()).getAllByText(badge)).toHaveLength(1);
+    const button = within(list()).getByRole("button", { name: t("View offer details for {0}", "Employee") });
+    expect(button).toHaveAccessibleDescription(new RegExp(badge));
+    expect(within(list()).getByText(t("Partial"))).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: t("Swap history") }));
+    expect(within(screen.getByRole("dialog", { name: t("Recent swap activity") })).queryByText(badge)).not.toBeInTheDocument();
+  });
+
+  test("uses server time for Warsaw midnight and updates the countdown when returning from the background", () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(new Date("2026-03-26T14:00:00Z"));
+    const offer = createSwap({
+      year: 2026, month: 3, dayOfMonth: 27,
+      lifecycleObservedAtUtc: "2026-03-27T22:59:59Z",
+      overdueAtUtc: "2026-03-27T23:00:00Z",
+      autoCancelAtUtc: "2026-04-03T22:00:00Z",
+    });
+    queryClient.setQueryData(queryKeys.shiftSwaps.employee(), [offer]);
+    showOffers(offer);
+    const page = renderPage();
+    expect(within(list()).queryByText("7 days until cancellation")).not.toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1000));
+    expect(within(list()).getByRole("heading", { name: divider })).toBeVisible();
+    expect(within(list()).getByText("7 days until cancellation")).toBeVisible();
+    vi.setSystemTime(new Date("2026-03-31T01:00:00Z"));
+    fireEvent(document, new Event("visibilitychange"));
+    expect(within(list()).getByText("2 days until cancellation")).toBeVisible();
+    vi.setSystemTime(new Date("2026-04-01T01:00:00Z"));
+    fireEvent(document, new Event("visibilitychange"));
+    expect(within(list()).getByText("1 day until cancellation")).toBeVisible();
+    vi.setSystemTime(new Date("2026-04-02T03:00:00Z"));
+    fireEvent(document, new Event("visibilitychange"));
+    expect(within(list()).getByText("Less than 1 day until cancellation")).toBeVisible();
+    page.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test("blocks acceptance at the deadline and reflects an auto-cancelled offer in open details and history", async () => {
+    const offer = november(5, 5, {
+      overdueAtUtc: "2026-11-05T23:00:00Z",
+      autoCancelAtUtc: "2026-11-12T23:00:00Z",
+    });
+    showOffers(offer);
+    const page = renderPage();
+    const user = userEvent.setup();
+    await user.click(within(list()).getByRole("button", { name: "View offer details for May Schedule" }));
+    const details = screen.getByRole("dialog", { name: "Offer details" });
+    expect(within(details).getByRole("button", { name: "Accept shift" })).toBeEnabled();
+
+    vi.setSystemTime(new Date(offer.autoCancelAtUtc!));
+    fireEvent(document, new Event("visibilitychange"));
+    expect(within(details).queryByRole("button", { name: "Accept shift" })).not.toBeInTheDocument();
+
+    showOffers({ ...offer, status: "cancelled", canAccept: false });
+    page.rerender(<QueryClientProvider client={queryClient}><BrowserRouter><EmployeeSwapPage /></BrowserRouter></QueryClientProvider>);
+    expect(within(details).queryByRole("button", { name: "Accept shift" })).not.toBeInTheDocument();
+    expect(within(details).getAllByText("Cancelled").length).toBeGreaterThan(0);
+    expect(within(list()).queryByRole("heading", { name: divider })).not.toBeInTheDocument();
+    await user.click(within(details).getByRole("button", { name: "Close" }));
+    await user.click(screen.getByRole("button", { name: "Swap history" }));
+    const history = screen.getByRole("region", { name: "Swap history" });
+    expect(within(history).getByText("Cancelled")).toBeVisible();
+    expect(mocks.acceptMutate).not.toHaveBeenCalled();
+  });
+
+  test("ignores stale automatic cancellation dates for a private offer", async () => {
+    showOffers(november(5, 1, {
+      visibility: "private", fromEmployeeId: 7, targetEmployeeId: 12,
+      overdueAtUtc: "2026-11-01T23:00:00Z", autoCancelAtUtc: "2026-11-08T23:00:00Z",
+    }));
+    renderPage();
+    expect(within(list()).queryByText("Automatic cancellation due")).not.toBeInTheDocument();
+    await userEvent.click(within(list()).getByRole("button", { name: "View offer details for May Schedule" }));
+    await userEvent.click(within(screen.getByRole("dialog", { name: "Offer details" })).getByRole("button", { name: "Accept shift" }));
+    const confirmation = screen.getByRole("dialog", { name: "Accept this shift?" });
+    expect(within(confirmation).getByRole("button", { name: "Accept shift" })).toBeEnabled();
+  });
+
   test("opens a past Polish offer and accepts it while finished manual offers stay blocked", async () => {
     setLanguage("pl");
     const user = userEvent.setup();
@@ -1247,7 +1542,7 @@ describe("Past shift offers", () => {
     expect(within(list()).getByRole("heading", { name: "Po terminie" })).toBeVisible();
     await user.click(within(list()).getByRole("button", { name: t("View offer details for {0}", "Manual") }));
     const details = screen.getByRole("dialog", { name: t("Offer details") });
-    expect(within(details).getByRole("button", { name: t("Accept shift") })).toBeDisabled();
+    expect(within(details).queryByRole("button", { name: t("Accept shift") })).not.toBeInTheDocument();
     await user.click(within(details).getByRole("button", { name: t("Close") }));
     await user.click(within(list()).getByRole("button", { name: t("View offer details for {0}", "May Schedule") }));
     await user.click(within(screen.getByRole("dialog", { name: t("Offer details") })).getByRole("button", { name: t("Accept shift") }));

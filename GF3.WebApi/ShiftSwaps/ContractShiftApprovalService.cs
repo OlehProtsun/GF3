@@ -1,6 +1,7 @@
 using BusinessLogicLayer.Services.Abstractions;
 using DataAccessLayer.Models;
 using DataAccessLayer.Models.DataBaseContext;
+using DataAccessLayer.Models.Enums;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using WebApi.Contracts.ShiftSwaps;
@@ -59,7 +60,8 @@ public sealed class ContractShiftApprovalService(AppDbContext db, ShiftSwapExecu
     }
 
     public async Task<IReadOnlyList<ContractShiftApprovalDto>> GetMyRequestsAsync(int employeeId, CancellationToken ct = default)
-        => await MapAsync(await db.ContractShiftApprovalRequests.AsNoTracking().Where(x => x.EmployeeId == employeeId)
+        => await MapAsync(await db.ContractShiftApprovalRequests.AsNoTracking().Where(x => x.EmployeeId == employeeId &&
+                !db.ShiftSwapRequests.Any(swap => swap.Id == x.ShiftSwapRequestId && swap.Status == ShiftSwapStatus.Rejected))
             .OrderBy(x => x.Status == "pending" ? 0 : 1).ThenByDescending(x => x.Id).ToListAsync(ct), ct);
 
     public async Task<IReadOnlyList<ContractShiftApprovalDto>> GetGraphRequestsAsync(int containerId, int graphId, CancellationToken ct = default)

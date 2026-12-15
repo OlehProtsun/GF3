@@ -362,7 +362,23 @@ public class ContainersController(
             return conflict;
         }
 
+        await using var transaction = db is not null && request.ExpectedAssignments is not null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        if (transaction is not null)
+        {
+            var current = await containerService.GetGraphSlotsAsync(containerId, graphId, cancellationToken);
+            if (current is not null)
+            {
+                var assignments = string.Join(";", current.Where(slot => slot.EmployeeId.HasValue)
+                    .Select(slot => FormattableString.Invariant($"{slot.DayOfMonth},{slot.EmployeeId},{slot.FromTime},{slot.ToTime}"))
+                    .Order(StringComparer.Ordinal));
+                if (!string.Equals(assignments, request.ExpectedAssignments, StringComparison.Ordinal))
+                    return Conflict(new ProblemDetails { Status = 409, Title = "The schedule or request changed. Refresh and try again." });
+            }
+        }
+
         await containerService.ReplaceGraphSlotsAsync(containerId, graphId, request.ToReplaceModels(graphId), cancellationToken).ConfigureAwait(false);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         var graph = await containerService.GetGraphByIdAsync(containerId, graphId, cancellationToken).ConfigureAwait(false);
         await LogManagerActionAsync(
             $"Saved the schedule matrix for {DescribeScheduleOrFallback(graph)} with {request.Slots.Count} shifts.",

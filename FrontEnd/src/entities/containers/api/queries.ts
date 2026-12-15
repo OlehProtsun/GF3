@@ -85,6 +85,7 @@ export type SaveGraphWorkspaceInput = {
   existingGraph?: Graph;
   existingEmployees?: GraphEmployee[];
   existingSlots?: GraphSlot[];
+  verifySourceAssignments?: boolean;
   signal?: AbortSignal;
   runSaveRequest?: <T>(send: () => Promise<T>) => Promise<T>;
 };
@@ -117,6 +118,7 @@ async function syncGraphWorkspace({
   existingGraph,
   existingEmployees = [],
   existingSlots = [],
+  verifySourceAssignments,
   signal,
   runSaveRequest = send => send(),
 }: SaveGraphWorkspaceInput): Promise<SaveGraphWorkspaceResult & { changed: boolean }> {
@@ -215,7 +217,10 @@ async function syncGraphWorkspace({
     stableSerialize(normalizeGraphSlots(draft.slots)) !== stableSerialize(normalizeGraphSlots(existingSlots));
   signal?.throwIfAborted();
   if (slotsChanged) {
+    const expectedAssignments = verifySourceAssignments ? existingSlots.filter(slot => slot.employeeId != null)
+      .map(slot => [slot.dayOfMonth, slot.employeeId, slot.fromTime, slot.toTime].join(",")).sort().join(";") : undefined;
     await runSaveRequest(() => containersApi.replaceGraphSlots(containerId, resolvedGraphId as number, {
+      ...(expectedAssignments === undefined ? {} : { expectedAssignments }),
       slots: draft.slots.map(slot => ({
         dayOfMonth: slot.dayOfMonth,
         slotNo: slot.slotNo,

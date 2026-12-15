@@ -62,19 +62,22 @@ public sealed class GraphTemplateExportService : IGraphTemplateExportService
     private readonly IExcelTemplateLocator _templateLocator;
     private readonly IScheduleExcelContextBuilder _contextBuilder;
     private readonly ILogger<GraphTemplateExportService>? _logger;
+    private readonly TimeProvider _timeProvider;
 
     public GraphTemplateExportService(
         IContainerService containerService,
         IShopService shopService,
         IExcelTemplateLocator templateLocator,
         IScheduleExcelContextBuilder contextBuilder,
-        ILogger<GraphTemplateExportService>? logger = null)
+        ILogger<GraphTemplateExportService>? logger = null,
+        TimeProvider? timeProvider = null)
     {
         _containerService = containerService;
         _shopService = shopService;
         _templateLocator = templateLocator;
         _contextBuilder = contextBuilder;
         _logger = logger;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public Task<(byte[] content, string fileName)> ExportGraphToXlsxAsync(int containerId, int graphId, bool includeStyles, bool includeEmployees, CancellationToken ct = default)
@@ -126,9 +129,12 @@ public sealed class GraphTemplateExportService : IGraphTemplateExportService
         FixGray125Fills(matrixSheet, "B2:AA32");
         FixGray125Fills(statSheet);
 
+        var generatedAt = _timeProvider.GetUtcNow();
+        AddPrintFooters(workbook, generatedAt);
+        ct.ThrowIfCancellationRequested();
         using var ms = new MemoryStream();
         workbook.SaveAs(ms);
-        return (ms.ToArray(), $"GF3_Graph_{graphId}_{DateTime.UtcNow:yyyyMMdd_HHmm}.xlsx");
+        return (ms.ToArray(), $"GF3_Graph_{graphId}_{generatedAt.UtcDateTime:yyyyMMdd_HHmm}.xlsx");
     }
 
     /// <summary>
@@ -192,9 +198,30 @@ public sealed class GraphTemplateExportService : IGraphTemplateExportService
         statTemplate.Delete();
         containerTemplate.Delete();
 
+        var generatedAt = _timeProvider.GetUtcNow();
+        AddPrintFooters(workbook, generatedAt);
+        ct.ThrowIfCancellationRequested();
         using var ms = new MemoryStream();
         workbook.SaveAs(ms);
-        return (ms.ToArray(), $"GF3_Container_{containerId}_{DateTime.UtcNow:yyyyMMdd_HHmm}.xlsx");
+        return (ms.ToArray(), $"GF3_Container_{containerId}_{generatedAt.UtcDateTime:yyyyMMdd_HHmm}.xlsx");
+    }
+
+    private static void AddPrintFooters(IXLWorkbook workbook, DateTimeOffset generatedAt)
+    {
+        var timestamp = ScheduleExportFooter.FormatTimestamp(generatedAt);
+        foreach (var sheet in workbook.Worksheets)
+        {
+            var setup = sheet.PageSetup;
+            // The matrix template has a 14.14 pt bottom margin. Set the footer inset
+            // independently to leave room for both 5 pt lines inside that margin.
+            setup.Margins.Footer = Math.Min(setup.Margins.Footer, Math.Max(0, setup.Margins.Bottom - 13.5 / 72));
+            var right = setup.Footer.Right;
+            foreach (var page in new[] { XLHFOccurrence.OddPages, XLHFOccurrence.EvenPages, XLHFOccurrence.FirstPage })
+            {
+                var separator = string.IsNullOrEmpty(right.GetText(page)) ? "" : "\n";
+                right.AddText($"{separator}&5&K6E6E6E{ScheduleExportFooter.Brand}\n{timestamp}", page);
+            }
+        }
     }
 
     private async Task<LoadedGraphExportData> LoadGraphDataAsync(int containerId, int graphId, bool includeStyles, bool includeEmployees, CancellationToken ct)
@@ -454,8 +481,7 @@ public sealed class GraphTemplateExportService : IGraphTemplateExportService
         var table = matrixView?.Table;
         if (table is null || matrixView is null) return;
 
-        // The matrix template contains one date column plus a fixed employee-capacity window.
-        // We hide technical columns from the context table and map only display-ready employee columns.
+        // The matrix template contains one date column plus a fixed window for schedule columns.
         var visibleCols = table.Columns.Cast<DataColumn>()
             .Where(c => c.ColumnName != ScheduleMatrixConstants.ConflictColumnName && c.ColumnName != ScheduleMatrixConstants.WeekendColumnName)
             .ToList();
@@ -466,7 +492,7 @@ public sealed class GraphTemplateExportService : IGraphTemplateExportService
         var dataCols = visibleCols.Where(c => !ReferenceEquals(c, dayCol)).ToList();
         var capacity = M_LastDataCol - M_FirstDataCol + 1;
         if (dataCols.Count > capacity)
-            throw new InvalidOperationException($"Template supports max {capacity} employee columns (C..AA). Current: {dataCols.Count}.");
+            throw ValidationException.ForField("columns", "The export supports up to 25 employee and manual columns per schedule.");
 
         for (var i = 0; i < dataCols.Count; i++)
         {

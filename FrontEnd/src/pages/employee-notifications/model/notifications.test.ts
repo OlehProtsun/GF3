@@ -19,6 +19,33 @@ import {
 
 beforeEnglishTest(() => setTestLanguage("en"));
 
+it("retains a single owner overdue item after cancellation and keeps its read ID, deadline and deep link", () => {
+  const occurrence = "2026-05-10T10:00:00.000Z";
+  const swap = createSwap({
+    id: 21, isManagerCreated: false, isCreatedByCurrentEmployee: true, visibility: "public",
+    overdueNotifiedAtUtc: occurrence, autoCancelAtUtc: "2026-05-17T10:00:00.000Z",
+  });
+  setTestLanguage("pl");
+  const items = buildEmployeeNotificationItems([], [
+    swap, { ...swap, id: 22, isCreatedByCurrentEmployee: false }, { ...swap, id: 23, isManagerCreated: true },
+    { ...swap, id: 24, visibility: "private" },
+  ], [], [], TEST_NOW_MS).filter(item => item.id.startsWith("swap-overdue:"));
+  expect(items).toHaveLength(1);
+  expect(items[0]).toMatchObject({
+    id: "swap-overdue:21", readIds: ["swap-overdue:21"], actionPath: "/swap?swapId=21",
+    occurredAtUtc: occurrence, tone: "swap", title: "Twoja oferta jest po terminie",
+    body: "Twoja oferta z dnia 10.05.2026 jest po terminie. Zostanie automatycznie anulowana 17.05.2026, 12:00. Możesz anulować ją wcześniej samodzielnie.",
+  });
+  const targets = getUnreadEmployeeNotificationTargets([], [swap], [], [], new Set(), TEST_NOW_MS);
+  expect(targets).toMatchObject({ alerts: true, swap: true });
+  const cancelled = { ...swap, status: "cancelled" as const };
+  expect(buildEmployeeNotificationItems([], [cancelled], [], [], TEST_NOW_MS)[0]).toMatchObject({
+    id: items[0].id, body: expect.stringContaining("historii wymian"),
+  });
+  expect(isEmployeeNotificationRead(items[0], new Set([items[0].id]))).toBe(true);
+  expect(buildEmployeeNotificationItems([], [cancelled], [], [], Date.parse(occurrence) + employeeNotificationRetentionMs)).toEqual([]);
+});
+
 const TEST_NOW_MS = Date.parse("2026-05-10T12:00:00.000Z");
 
 function createSwap(overrides: Partial<ShiftSwap> = {}): ShiftSwap {
@@ -76,6 +103,24 @@ function createNotification(overrides: Partial<EmployeeRealtimeNotificationLike>
     ...overrides,
   };
 }
+
+it("derives one persistent sender-only rejection and removes the incoming notification", () => {
+  const occurrence = "2026-05-10T10:00:00.000Z";
+  const open = createSwap({ visibility: "private", isManagerCreated: false, targetEmployeeName: "Anna Nowak", status: "open" });
+  const incoming = createNotification({ id: "swap-public:1", reason: "employee-swap-created" });
+  expect(buildEmployeeNotificationItems([incoming], [open], [], [], TEST_NOW_MS).map(item => item.id)).toEqual(["swap-public:1"]);
+  expect(buildEmployeeNotificationItems([incoming], [], [], [], TEST_NOW_MS)).toEqual([]);
+  const rejected = { ...open, status: "rejected" as const, rejectedAtUtc: occurrence, isCreatedByCurrentEmployee: true };
+  const items = buildEmployeeNotificationItems([], [rejected, rejected, { ...rejected, id: 2, isCreatedByCurrentEmployee: false }], [], [], TEST_NOW_MS);
+  expect(items).toHaveLength(1);
+  expect(items[0]).toMatchObject({
+    id: "swap-rejected:1", title: "Offer rejected", body: "Your private swap offer was rejected by Anna Nowak.",
+    meta: expect.stringMatching(/Morning schedule.*09:00–14:00.*Central shop/),
+    occurredAtUtc: occurrence, actionPath: "/swap?swapId=1", actionLabel: "View swap offer",
+  });
+  expect(isEmployeeNotificationRead(items[0], new Set(["swap-rejected:1"]))).toBe(true);
+  expect(buildEmployeeNotificationItems([], [rejected], [], [], Date.parse(occurrence) + employeeNotificationRetentionMs)).toEqual([]);
+});
 
 describe("employee notification model", () => {
   it("uses publication identity and real eligibility time, retains closed forms, and preserves legacy reads", () => {

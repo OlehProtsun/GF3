@@ -23,6 +23,167 @@ namespace GF3.Tests;
 public sealed class ShiftSwapExchangeTests
 {
     [Theory]
+    [InlineData("give", false)]
+    [InlineData("give", true)]
+    [InlineData("exchange", false)]
+    public async Task PrivateRejectionArchivesOnlyForSenderAndReleasesReservations(string kind, bool createPublic)
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        await using var db = database.CreateContext();
+        var f = await Seed(db);
+        if (kind == "give")
+        {
+            f.Request.RequestKind = "give";
+            f.Request.ReturnScheduleId = null;
+            f.Request.ReturnScheduleSlotId = null;
+            f.Request.ReturnFromTime = null;
+            f.Request.ReturnToTime = null;
+        }
+        var offer = await Create(db, f);
+        var locks = new ManagerEditLockService();
+        ((IScheduleEditLockService)locks).SetLocks("manager", "Manager",
+            [new ScheduleEditLockTarget(f.Source.Schedule.ContainerId, f.Source.ScheduleId)]);
+        var notifier = new CountingNotifier();
+        var target = Employee(db, f.Target, locks, notifier);
+        var visible = Assert.Single(await Visible(target));
+        Assert.True(visible.CanReject);
+        Assert.True(visible.IsScheduleLocked);
+        if (kind == "give") Assert.False(visible.CanAccept);
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => Employee(db, f.Owner).Reject(offer.Id, default));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => Employee(db, 9999).Reject(offer.Id, default));
+
+        var slots = await db.ScheduleSlots.AsNoTracking().OrderBy(x => x.Id)
+            .Select(x => new { x.Id, x.EmployeeId, x.DayOfMonth, x.FromTime, x.ToTime }).ToListAsync();
+        var rejected = Assert.IsType<ShiftSwapDto>(Assert.IsType<OkObjectResult>((await target.Reject(offer.Id, default)).Result).Value);
+        Assert.Equal("rejected", rejected.Status);
+        Assert.Equal(f.Target, rejected.RejectedByEmployeeId);
+        Assert.NotNull(rejected.RejectedAtUtc);
+        Assert.False(rejected.CanAccept || rejected.CanCancel || rejected.CanReject);
+        Assert.Null(rejected.BeforeSnapshot);
+        Assert.Null(rejected.ReturnBeforeSnapshot);
+        Assert.Empty(await Visible(target));
+        Assert.Empty(await Visible(Employee(db, 9999)));
+        var archive = Assert.Single(await Visible(Employee(db, f.Owner)));
+        Assert.True(archive.IsCreatedByCurrentEmployee);
+        Assert.Equal("Target Worker", archive.TargetEmployeeName);
+        if (kind == "exchange")
+        {
+            Assert.Equal("F35", archive.ReturnScheduleName);
+            Assert.Equal(3, archive.ReturnDayOfMonth);
+            Assert.Equal("09:00", archive.ReturnFromTime);
+        }
+
+        await Assert.ThrowsAsync<ContractShiftConflictException>(() => target.Reject(offer.Id, default));
+        Assert.Equal(1, notifier.RejectedEvents);
+        Assert.Equal(slots, await db.ScheduleSlots.AsNoTracking().OrderBy(x => x.Id)
+            .Select(x => new { x.Id, x.EmployeeId, x.DayOfMonth, x.FromTime, x.ToTime }).ToListAsync());
+        Assert.Empty(await db.ShiftSwapHistories.ToListAsync());
+        Assert.Empty(await db.ScheduleVersions.ToListAsync());
+
+        if (kind == "exchange")
+        {
+            var reverse = new CreateEmployeeShiftSwapRequest { ScheduleId = f.Back.ScheduleId, ScheduleSlotId = f.Back.Id,
+                FromTime = "09:00", ToTime = "16:00", TargetEmployeeId = f.Owner };
+            var reverseOffer = Assert.IsType<ShiftSwapDto>(Assert.IsType<CreatedAtActionResult>(
+                (await Employee(db, f.Target).Create(reverse, default)).Result).Value);
+            await Employee(db, f.Target).Cancel(reverseOffer.Id, default);
+        }
+        if (createPublic) f.Request.TargetEmployeeId = null;
+        var replacement = await Create(db, f);
+        Assert.NotEqual(offer.Id, replacement.Id);
+        Assert.Equal(createPublic ? "public" : "private", replacement.Visibility);
+        Assert.Equal("open", replacement.Status);
+        f.Source.DayOfMonth++;
+        await db.SaveChangesAsync();
+        Assert.Equal(1, (await Visible(Employee(db, f.Owner))).Single(item => item.Id == offer.Id).DayOfMonth);
+    }
+
+    [Theory]
+    [InlineData("public")]
+    [InlineData("manager")]
+    [InlineData("accepted")]
+    [InlineData("cancelled")]
+    public async Task PrivateRejectionRejectsIneligibleStatusOrOffer(string condition)
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        await using var db = database.CreateContext();
+        var f = await Seed(db);
+        var offer = await Create(db, f);
+        var row = await db.ShiftSwapRequests.SingleAsync();
+        if (condition == "public") row.Visibility = ShiftSwapVisibility.Public;
+        if (condition == "manager") row.IsManagerCreated = true;
+        if (condition == "accepted") row.Status = ShiftSwapStatus.Accepted;
+        if (condition == "cancelled") row.Status = ShiftSwapStatus.Cancelled;
+        await db.SaveChangesAsync();
+        var target = Employee(db, f.Target);
+        Assert.False(Assert.Single(await Visible(target)).CanReject);
+        if (condition is "public" or "manager")
+            await Assert.ThrowsAsync<KeyNotFoundException>(() => target.Reject(offer.Id, default));
+        else
+            Assert.Equal("CONTRACT_OFFER_STALE", (await Assert.ThrowsAsync<ContractShiftConflictException>(() =>
+                target.Reject(offer.Id, default))).Code);
+        Assert.Equal(row.Status, (await db.ShiftSwapRequests.AsNoTracking().SingleAsync()).Status);
+    }
+
+    [Theory]
+    [InlineData("accept")]
+    [InlineData("cancel")]
+    [InlineData("reject")]
+    public async Task PrivateRejectionRacesCommitOneTerminalOutcome(string competingAction)
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        Fixture f; int id;
+        await using (var db = database.CreateContext()) { f = await Seed(db); id = (await Create(db, f)).Id; }
+        using var gate = new Barrier(2);
+        var notifier = new CountingNotifier();
+        async Task<Exception?> Race(string action)
+        {
+            await using var db = database.CreateContext();
+            Assert.True(gate.SignalAndWait(TimeSpan.FromSeconds(10)));
+            var target = Employee(db, f.Target, notifier: notifier);
+            return await Record.ExceptionAsync(async () =>
+            {
+                if (action == "accept") await target.Accept(id, default);
+                else if (action == "cancel") await Employee(db, f.Owner).Cancel(id, default);
+                else await target.Reject(id, default);
+            });
+        }
+        var results = await Task.WhenAll(Task.Run(() => Race("reject")), Task.Run(() => Race(competingAction)));
+        Assert.Single(results, error => error is null);
+        Assert.Single(results, error => error is ValidationException or ContractShiftConflictException);
+        await using var check = database.CreateContext();
+        var status = (await check.ShiftSwapRequests.SingleAsync()).Status;
+        Assert.NotEqual(ShiftSwapStatus.Open, status);
+        Assert.Equal(status == ShiftSwapStatus.Accepted ? 1 : 0, await check.ShiftSwapHistories.CountAsync());
+        Assert.Equal(status == ShiftSwapStatus.Rejected ? 1 : 0, notifier.RejectedEvents);
+        Assert.Equal(status == ShiftSwapStatus.Accepted ? f.Target : f.Owner,
+            (await check.ScheduleSlots.SingleAsync(x => x.Id == f.Source.Id)).EmployeeId);
+    }
+
+    [Fact]
+    public async Task PrivateRejectionDoesNotPublishAfterArchiveRollback()
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        await using var db = database.CreateContext();
+        var f = await Seed(db);
+        var offer = await Create(db, f);
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TRIGGER reject_archive_failure BEFORE UPDATE OF archived_views_json ON shift_swap_request
+            BEGIN SELECT RAISE(ABORT, 'rejection archive failed'); END;
+            """);
+        var notifier = new CountingNotifier();
+        await Assert.ThrowsAsync<DbUpdateException>(() => Employee(db, f.Target, notifier: notifier).Reject(offer.Id, default));
+        var persisted = await db.ShiftSwapRequests.AsNoTracking().SingleAsync();
+        Assert.Equal(ShiftSwapStatus.Open, persisted.Status);
+        Assert.Null(persisted.RejectedAtUtc);
+        Assert.Equal(0, notifier.RejectedEvents);
+    }
+
+    private static async Task<IEnumerable<ShiftSwapDto>> Visible(EmployeeShiftSwapsController controller)
+        => Assert.IsAssignableFrom<IEnumerable<ShiftSwapDto>>(Assert.IsType<OkObjectResult>(
+            (await controller.GetVisible(default)).Result).Value);
+
+    [Theory]
     [InlineData(false, "day")]
     [InlineData(true, "day")]
     [InlineData(false, "from")]
@@ -626,10 +787,12 @@ public sealed class ShiftSwapExchangeTests
     private sealed class CountingNotifier : IRealtimeNotifier
     {
         public int AcceptedEvents;
+        public int RejectedEvents;
         public bool Fail;
         private Task Record(string reason)
         {
             if (reason.Contains("accepted", StringComparison.Ordinal)) Interlocked.Increment(ref AcceptedEvents);
+            if (reason == "employee-swap-rejected") Interlocked.Increment(ref RejectedEvents);
             return Fail ? Task.FromException(new InvalidOperationException("notification failure")) : Task.CompletedTask;
         }
         public Task NotifyScheduleChangedAsync(int containerId, int graphId, string reason) => Record(reason);

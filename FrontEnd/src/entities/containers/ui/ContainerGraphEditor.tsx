@@ -19,7 +19,7 @@ import type {
   GraphMatrixStyleMap,
   GraphTotals,
 } from "@entities/containers/model/graphWorkspace";
-import { normalizeGraphCellValue } from "@entities/containers/model/graphWorkspace";
+import { getGraphCellKey, normalizeGraphCellValue } from "@entities/containers/model/graphWorkspace";
 import type {
   ManagerGraphFillColorBindDto,
   ManagerGraphTextColorBindDto,
@@ -34,7 +34,7 @@ import {
   useSaveGraphShiftSwapHighlightSettingMutation,
   type ShiftSwap,
 } from "@entities/shift-swaps";
-import { useGraphShiftCorrectionsQuery } from "@entities/shift-corrections";
+import type { ShiftCorrectionRequest } from "@entities/shift-corrections/model/types";
 import { useGraphContractApprovalsQuery } from "@entities/shift-swap-approvals";
 import { getErrorMessage } from "@shared/api/httpClient";
 import { ErrorBanner } from "@shared/ui/components/ErrorBanner";
@@ -165,6 +165,7 @@ type ContainerGraphEditorProps = {
   isGenerationBlocked?: boolean;
   isStylingBusy: boolean;
   hasUnsavedChanges?: boolean;
+  hasUnsavedCorrectionChanges?: boolean;
   showMatrixSaveAction?: boolean;
   isBindsLoading: boolean;
   isBindBusy: boolean;
@@ -200,6 +201,10 @@ type ContainerGraphEditorProps = {
   onEmployeePriorityChange: (employeeId: number, checked: boolean) => void;
   onEmployeeMinHoursChange: (employeeId: number, value: string) => void;
   onColumnMove: (employeeId: number, targetEmployeeId: number) => void;
+  corrections?: readonly ShiftCorrectionRequest[];
+  protectedCorrectionValues?: ReadonlyMap<string, string>;
+  pendingCorrectionIds?: ReadonlyMap<string, number | null>;
+  onPendingCorrectionClick?: (requestId: number, trigger: HTMLButtonElement) => void;
   onCellChange: (employeeId: number, dayOfMonth: number, value: string) => void;
   onSelectedCellKeysChange: (keys: string[]) => void;
   onPreviewSelectedCellKeysChange: (keys: string[]) => void;
@@ -382,6 +387,7 @@ export function ContainerGraphEditor({
   isGenerationBlocked,
   isStylingBusy,
   hasUnsavedChanges = false,
+  hasUnsavedCorrectionChanges = hasUnsavedChanges,
   showMatrixSaveAction = true,
   isBindsLoading,
   isBindBusy,
@@ -417,6 +423,10 @@ export function ContainerGraphEditor({
   onEmployeeMinHoursChange,
   onEmployeePriorityChange,
   onColumnMove,
+  corrections = [],
+  protectedCorrectionValues,
+  pendingCorrectionIds,
+  onPendingCorrectionClick,
   onCellChange,
   onSelectedCellKeysChange,
   onPreviewSelectedCellKeysChange,
@@ -478,7 +488,27 @@ export function ContainerGraphEditor({
   const menuColumn = columnMenu && columnMenu.graphKey === columnMenuGraphKey && !isSaving && !isGenerating
     ? scheduleColumns.find(column => column.employeeId === columnMenu.columnId) : undefined;
   if (columnMenu && !menuColumn) setColumnMenu(null);
-  const pinnedColumnIds = new Set(manualColumns.filter(column => column.source === "generated-unfilled").map(column => -column.columnId));
+  const correctionOnlyColumns = useMemo(() => {
+    const scheduled = new Set(scheduleColumns.map(column => column.employeeId));
+    const extra = new Map<number, GraphMatrixColumn>();
+    for (const request of corrections) {
+      if (request.status !== "pending" || request.scheduleId !== graph?.id || request.containerId !== graphContainerId ||
+          scheduled.has(request.employeeId)) continue;
+      extra.set(request.employeeId, {
+        employeeId: request.employeeId, label: request.employeeName, kind: "employee", graphEmployeeId: null,
+        manualColumnId: null, minHoursMonth: null, totalText: "", totalMinutes: 0,
+      });
+    }
+    return extra;
+  }, [corrections, graph?.id, graphContainerId, scheduleColumns]);
+  const displayedScheduleColumns = useMemo(() => [...scheduleColumns, ...correctionOnlyColumns.values()], [correctionOnlyColumns, scheduleColumns]);
+  const correctionOnlyCellKeys = useMemo(() => new Set([...correctionOnlyColumns.keys()].flatMap(id =>
+    Array.from({ length: 31 }, (_, index) => getGraphCellKey(id, index + 1)),
+  )), [correctionOnlyColumns]);
+  const pinnedColumnIds = new Set([
+    ...manualColumns.filter(column => column.source === "generated-unfilled").map(column => -column.columnId),
+    ...correctionOnlyColumns.keys(),
+  ]);
   const employeeMenu = menuColumn?.kind === "employee";
   const detailedColumnMenu = employeeMenu;
   const menuColumnLabel = menuColumn?.label.trim() || (detailedColumnMenu ? t("Manual column") : t("Manual column {0}", menuColumn?.manualColumnId));
@@ -492,7 +522,6 @@ export function ContainerGraphEditor({
     column.manualColumnId === manualDeleteTarget.id && !pinnedColumnIds.has(column.employeeId)) ? manualDeleteTarget : null;
   if (manualDeleteTarget && !pendingManualDelete) setManualDeleteTarget(null);
   const persistedGraphId = graph && Number.isInteger(graph.id) && graph.id > 0 ? graph.id : null;
-  const correctionsQuery = useGraphShiftCorrectionsQuery(graphContainerId, persistedGraphId);
   const contractQuery = useGraphContractApprovalsQuery(graphContainerId, persistedGraphId);
   const swapHighlightSettingQuery = useGraphShiftSwapHighlightSettingQuery(graphContainerId, persistedGraphId);
   const saveSwapHighlightSettingMutation = useSaveGraphShiftSwapHighlightSettingMutation();
@@ -625,7 +654,6 @@ export function ContainerGraphEditor({
     () => shiftSwapLog.filter(item => item.status === "open" && item.isManagerCreated && item.manualColumnId != null),
     [shiftSwapLog],
   );
-  const corrections = correctionsQuery.data ?? [];
   const contractApprovals = contractQuery.data ?? [];
   const requests = [...corrections, ...contractApprovals];
   const pendingApprovals = requests.filter(item => item.status === "pending").length;
@@ -776,9 +804,10 @@ export function ContainerGraphEditor({
   );
   const correctionsPanel = (
     <ContainerGraphShiftCorrectionsCard
+      graphRequests={corrections}
       containerId={graphContainerId}
       graphId={persistedGraphId}
-      hasUnsavedChanges={Boolean(hasUnsavedChanges)}
+      hasUnsavedChanges={hasUnsavedCorrectionChanges}
       disabled={isSaving || isGenerating}
       onApproved={onVersionCheckoutComplete}
     >
@@ -1056,7 +1085,8 @@ export function ContainerGraphEditor({
                     shift2Time: form.shift2Time,
                   }}
                   showShiftStaffingCounts
-                  columns={scheduleColumns}
+                  columns={displayedScheduleColumns}
+                  readOnlyCellKeys={correctionOnlyCellKeys}
                   cellMap={cellMap}
                   visualHintMap={visualHintMap}
                   visualHintDetailMap={visualHintDetailMap}
@@ -1066,6 +1096,7 @@ export function ContainerGraphEditor({
                   dayConflictMap={dayConflictMap}
                   onColumnMove={onColumnMove}
                   onColumnHeaderAction={(column, anchor) => {
+                    if (correctionOnlyColumns.has(column.employeeId)) return;
                     if (column.kind === "manual" && column.manualColumnId !== null && !pinnedColumnIds.has(column.employeeId)) {
                       setColumnMenu(null);
                       setManualDeleteTarget({ id: column.manualColumnId, graphKey: columnMenuGraphKey });
@@ -1078,6 +1109,7 @@ export function ContainerGraphEditor({
                   onAddManualColumn={onAddManualColumn}
                   columnActionsDisabled={isSaving || isGenerating}
                   pinnedColumnIds={pinnedColumnIds}
+                  correctionOnlyColumnIds={new Set(correctionOnlyColumns.keys())}
                   onColumnLabelChange={onManualColumnLabelChange}
                   selectedCellKeys={selectedCellKeys}
                   bindValueByKey={bindValueByKey}
@@ -1089,6 +1121,9 @@ export function ContainerGraphEditor({
                       : value
                   )}
                   onSelectedCellKeysChange={onSelectedCellKeysChange}
+                  protectedCorrectionValues={protectedCorrectionValues}
+                  pendingCorrectionIds={pendingCorrectionIds}
+                  onPendingCorrectionClick={onPendingCorrectionClick}
                   onCellChange={onCellChange}
                   onFillColorShortcut={onApplyFillColorShortcut}
                   onTextColorShortcut={onApplyTextColorShortcut}

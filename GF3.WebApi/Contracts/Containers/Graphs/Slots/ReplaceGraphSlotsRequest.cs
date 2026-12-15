@@ -7,6 +7,9 @@ namespace WebApi.Contracts.Containers.Graphs.Slots;
 /// </summary>
 public sealed class ReplaceGraphSlotsRequest
 {
+    // Optional compare-and-swap precondition for a matrix editor saving a persisted draft.
+    public string? ExpectedAssignments { get; set; }
+
     [Required]
     public List<CreateGraphSlotRequest> Slots { get; set; } = [];
 }

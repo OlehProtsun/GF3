@@ -1043,3 +1043,39 @@
 .urlopInfoCell .urlopBadge { position: absolute; left: 50%; transform: translateX(-50%); pointer-events: none; z-index: 1; }
 .urlopInfoCell input:not(:focus) { color: transparent; }
 .urlopInfoCell:focus-within .urlopBadge { display: none; }
+
+.cellButton.pendingCorrection {
+  display: flex;
+  max-inline-size: 12rem;
+  margin-inline: auto;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(2px, 0.4vw, 6px);
+  padding-inline: 3px;
+  min-width: 0;
+  border-radius: 8px;
+  background: #ffe3c2;
+  color: #8c2900;
+  box-shadow: inset 0 0 0 1px #ff9400;
+  cursor: pointer;
+}
+
+.pendingCorrection svg {
+  flex: 0 0 auto;
+  color: #ff8900;
+}
+
+.pendingCorrection span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cellButton.pendingCorrection:hover {
+  background: #ffd6a7;
+}
+
+.cellButton.pendingCorrection:focus-visible {
+  outline: 2px solid #8c2900;
+  outline-offset: -2px;
+}

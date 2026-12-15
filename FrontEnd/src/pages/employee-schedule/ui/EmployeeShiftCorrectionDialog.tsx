@@ -251,21 +251,27 @@ function ShiftCorrectionWizard({
       employeeId !== null && slot.employeeId === employeeId && slot.dayOfMonth === day);
     const slots = schedule ? ownSlotsOnDay(schedule).sort((a, b) =>
       a.fromTime.localeCompare(b.fromTime) || a.toTime.localeCompare(b.toTime) || a.id - b.id) : [];
-    const otherSlots: EmployeeScheduleSlot[] = [];
-    const conflictsBySchedule = new Map<number, string>();
-    for (const other of monthSchedules) {
-      if (other.id !== scheduleId) {
-        const assigned = ownSlotsOnDay(other);
-        if (assigned.length) conflictsBySchedule.set(other.id, other.name);
-        otherSlots.push(...assigned);
-      }
-    }
-    const conflictNames = [...new Set([...conflictsBySchedule].map(([id, name]) => name.trim() || t("Schedule #{0}", id)))]
-      .sort((a, b) => a.localeCompare(b));
-    return { slots, otherSlots, conflictNames, pending: pendingForMonth.filter(request => request.dayOfMonth === day) };
+    const otherShifts = monthSchedules.filter(item => item.id !== scheduleId).flatMap(item =>
+      ownSlotsOnDay(item).map(slot => ({
+        slot,
+        scheduleName: item.name.trim() || t("Schedule #{0}", item.id),
+        shopName: item.shopName?.trim(),
+      })));
+    return {
+      slots,
+      otherShifts,
+      pending: pendingForMonth.filter(request => request.dayOfMonth === day),
+    };
   }
 
-  const { slots: selectedSlots, otherSlots, conflictNames, pending: pendingOnDay } = getDayDetails(selectedDay);
+  function formatOtherShift({ slot, shopName, scheduleName }: ReturnType<typeof getDayDetails>["otherShifts"][number]) {
+    const from = parseFlexibleTimeSegment(slot.fromTime)?.label ?? slot.fromTime;
+    const to = parseFlexibleTimeSegment(slot.toTime)?.label ?? slot.toTime;
+    return (shopName || scheduleName) + " · " + from + "–" + to;
+  }
+
+  const { slots: selectedSlots, otherShifts, pending: pendingOnDay } = getDayDetails(selectedDay);
+  const conflictNames = [...new Set(otherShifts.map(shift => shift.scheduleName))].sort((a, b) => a.localeCompare(b));
   const selectedSlot = selectedSlots.find(slot => slot.id === slotId);
   const isReservedSlot = (slot: EmployeeScheduleSlot) =>
     schedule?.blockedSlotReasons?.[slot.id] === "pending_swap";
@@ -278,19 +284,19 @@ function ShiftCorrectionWizard({
     const date = dateFormatter.format(new Date(Date.UTC(schedule.year, schedule.month - 1, day)));
     const details = getDayDetails(day);
     return (details.slots.length > 0 ? details.slots : [null]).map(slot => {
-      const conflicts = slot === null ? details.conflictNames : [];
+      const occupied = slot === null ? details.otherShifts.map(formatOtherShift) : [];
       const pending = slot ? isPendingSlot(slot) : details.pending.length > 0;
       const reserved = slot !== null && isReservedSlot(slot);
       return {
         day, date, slot,
         selected: selectedDay === day && slotId === (slot?.id ?? null),
         pending,
-        disabled: pending || reserved || conflicts.length > 0,
-        label: slot ? formatShift(slot.fromTime, slot.toTime) : conflicts.length > 0
-          ? t(conflicts.length === 1 ? "Already working on another schedule ({0})" : "Already working on other schedules ({0})", conflicts.join(", "))
-          : t("Day off"),
-        detail: conflicts.length > 0 ? t("Choose another day or go back to select the schedule with the assigned shift.")
-          : reserved ? t("Resolve the pending swap first.") : pending ? t("Pending approval") : slot ? null : t("Request a shift on this day"),
+        disabled: pending || reserved,
+        label: slot ? formatShift(slot.fromTime, slot.toTime) : occupied.length > 0
+          ? t("You have shifts in other schedules") : t("Day off"),
+        detail: reserved ? t("Resolve the pending swap first.") : pending ? t("Pending approval")
+          : slot || occupied.length > 0 ? null : t("Request a shift on this day"),
+        occupied,
       };
     });
   }).flat() : [];
@@ -299,12 +305,12 @@ function ShiftCorrectionWizard({
   const hasDay = Boolean(schedule && selectedDay !== null && selectedDay >= 1 && selectedDay <= daysInMonth);
   const isDayOff = hasDay && selectedSlots.length === 0;
   const canChooseDay = hasDay && employeeId !== null && (isDayOff
-    ? slotId === null && conflictNames.length === 0 && pendingOnDay.length === 0
+    ? slotId === null && pendingOnDay.length === 0
     : Boolean(selectedSlot && !isPendingSlot(selectedSlot) && !isReservedSlot(selectedSlot)));
   const validPeriod = timePattern.test(requestedFrom) && timePattern.test(requestedTo) && requestedFrom < requestedTo;
   const unchanged = Boolean(selectedSlot && requestedFrom === (parseFlexibleTimeSegment(selectedSlot.fromTime)?.label ?? selectedSlot.fromTime)
     && requestedTo === (parseFlexibleTimeSegment(selectedSlot.toTime)?.label ?? selectedSlot.toTime));
-  const overlaps = validPeriod && [...selectedSlots.filter(slot => slot.id !== selectedSlot?.id), ...otherSlots]
+  const overlaps = validPeriod && [...selectedSlots.filter(slot => slot.id !== selectedSlot?.id), ...otherShifts.map(shift => shift.slot)]
     .some(slot => {
       const from = parseFlexibleTimeSegment(slot.fromTime)?.label ?? slot.fromTime;
       const to = parseFlexibleTimeSegment(slot.toTime)?.label ?? slot.toTime;
@@ -323,7 +329,7 @@ function ShiftCorrectionWizard({
   const dateLabel = schedule && selectedDay !== null
     ? dateFormatter.format(new Date(Date.UTC(schedule.year, schedule.month - 1, selectedDay))) : "";
   const originalShift = requestDayOff ? selectedSlots.map(slot => formatShift(slot.fromTime, slot.toTime)).join(", ")
-    : selectedSlot ? formatShift(selectedSlot.fromTime, selectedSlot.toTime) : t("Day off");
+    : selectedSlot ? formatShift(selectedSlot.fromTime, selectedSlot.toTime) : otherShifts.length > 0 ? "—" : t("Day off");
   const requestedShift = requestDayOff ? "–" : formatShift(requestedFrom, requestedTo);
 
   function resetShift() {
@@ -472,6 +478,7 @@ function ShiftCorrectionWizard({
                     <span>{option.date}</span>
                     <strong>{option.label}</strong>
                     {option.detail && <small>{option.detail}</small>}
+                    {option.occupied.length > 0 && <small>{option.occupied.join(", ")}</small>}
                     {option.pending && option.detail !== t("Pending approval") && <small>{t("Pending approval")}</small>}
                   </span>
                   <span className={styles.shiftIndicator} aria-hidden="true" />
@@ -486,6 +493,10 @@ function ShiftCorrectionWizard({
               <span aria-hidden="true">→</span>
               <div><span>{t("Requested shift")}</span><strong>{requestedShift}</strong></div>
             </div>
+            {isDayOff && otherShifts.length > 0 && <div>
+              <p className={styles.hint}>{otherShifts.map(formatOtherShift).join(", ")}</p>
+              <p className={styles.hint}>{t("You can add a shift during hours you are not working.")}</p>
+            </div>}
             {!requestDayOff && <div className={styles.timeEditor}>
               {([
                 { label: "Start time", value: requestedFrom, setValue: setRequestedFrom },
@@ -527,7 +538,7 @@ function ShiftCorrectionWizard({
           {step === 4 && schedule && <div className={styles.reviewCard}>
             <span className={styles.reviewBadge} data-kind={requestDayOff ? "remove" : isDayOff ? "add" : "adjust"}>
               {requestDayOff ? <ScheduleDetailsIcon size={15} /> : isDayOff ? <ScheduleIcon size={15} /> : <ClockIcon size={15} />}
-              {t(requestDayOff ? "Request day off" : isDayOff ? "Request shift on a day off" : "Shift correction")}
+              {t(requestDayOff ? "Request day off" : isDayOff ? (otherShifts.length ? "Add shift" : "Request shift on a day off") : "Shift correction")}
             </span>
             <div className={styles.reviewRow}><ScheduleIcon size={17} /><div><small>{t("Schedule")}</small><strong>{schedule.name}</strong><span>{monthLabel}</span></div></div>
             <div className={styles.reviewRow}><ScheduleDetailsIcon size={17} /><div><small>{t("Date")}</small><strong>{dateLabel}</strong></div></div>

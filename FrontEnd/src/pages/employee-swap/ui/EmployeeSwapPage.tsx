@@ -12,6 +12,7 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -28,6 +29,7 @@ import {
   filterShiftSwaps,
   useAcceptEmployeeShiftSwapMutation,
   useCancelEmployeeShiftSwapMutation,
+  useRejectEmployeeShiftSwapMutation,
   useCreateEmployeeShiftSwapMutation,
   useEmployeeShiftSwapEmployeesQuery,
   useEmployeeShiftSwapsQuery,
@@ -44,7 +46,8 @@ import workspaceStyles from "@pages/shared/EmployeeWorkspacePage.module.css";
 import styles from "./EmployeeSwapPage.module.css";
 import { CopyLinkIcon } from "@shared/ui/icons";
 import { createSwapLink, parseSwapLinkId } from "../model/swapLink";
-import { useLocation } from "react-router-dom";
+import { deadlinePassedMessage, getSwapCountdown, getSwapLifecycleTime } from "../model/swapLifecycle";
+import { useLocation, useNavigate } from "react-router-dom";
 
 const swapOfferDateFormatter = dateTimeFormat("en-GB", {
   day: "2-digit",
@@ -80,11 +83,25 @@ function isPastOffer({ year, month, dayOfMonth }: ShiftSwap, today: number): boo
   return dayOfMonth <= monthLengths[month - 1] && year * 10000 + month * 100 + dayOfMonth < today;
 }
 
+const emptySwaps: ShiftSwap[] = [];
+
 type SwapFilter = "all" | "mine" | "available" | "pinned";
 
 function formatSwapDate(value: Pick<ShiftSwap, "year" | "month" | "dayOfMonth">) {
   const date = new Date(Date.UTC(value.year, value.month - 1, value.dayOfMonth));
   return Number.isNaN(date.getTime()) ? t("Not available") : swapOfferDateFormatter.format(date).replaceAll("/", ".");
+}
+
+function isSwapAcceptanceAvailable(swap: ShiftSwap | undefined, now: number): boolean {
+  return swap?.status === "open" && swap.canAccept &&
+    !(getSwapLifecycleTime(swap, "autoCancelAtUtc") <= now) &&
+    !swap.isAwaitingManagerApproval && !swap.approvalPendingForCurrentEmployee &&
+    (!swap.requiresManagerApproval || swap.canRequestManagerApproval === true);
+}
+
+function canRejectSwap(swap: ShiftSwap | undefined): swap is ShiftSwap {
+  return swap?.status === "open" && swap.visibility === "private" && swap.canReject === true &&
+    !swap.isManagerCreated && !swap.isCreatedByCurrentEmployee;
 }
 
 function getSwapCode(swap: ShiftSwap) {
@@ -139,12 +156,14 @@ function PinToggleButton({
   );
 }
 
-function SwapOfferCard({ swap, isPinned, highlighted, onTogglePin, onViewDetails }: {
+function SwapOfferCard({ swap, isPinned, highlighted, countdown, onTogglePin, onViewDetails }: {
   swap: ShiftSwap; isPinned: boolean; onTogglePin: (swapId: number) => void;
   highlighted?: boolean;
+  countdown?: ReturnType<typeof getSwapCountdown>;
   onViewDetails: (swapId: number, trigger: HTMLElement) => void;
 }) {
   const isOpen = swap.status === "open";
+  const countdownId = useId();
   const awaitingApproval = isOpen && (swap.isAwaitingManagerApproval || swap.approvalPendingForCurrentEmployee);
   const [shareStatus, setShareStatus] = useState<string | null>(null);
   useEffect(() => {
@@ -163,13 +182,14 @@ function SwapOfferCard({ swap, isPinned, highlighted, onTogglePin, onViewDetails
     }
   };
   const isManagerManual = swap.isManagerCreated === true && typeof swap.manualColumnId === "number" && swap.manualColumnId > 0;
-  const availabilityLabel = !isOpen ? swap.status === "accepted" ? t("Accepted") : t("Cancelled")
+  const availabilityLabel = !isOpen ? t(swap.status === "accepted" ? "Accepted" : swap.status === "rejected" ? "Rejected swap" : "Cancelled")
     : swap.isFinished ? t("Finished")
     : swap.isCreatedByCurrentEmployee ? t("My offer") : swap.canAccept ? t("Can") : t("Can’t");
   const unavailableReason = isOpen && !swap.canAccept ? swap.isFinished ? t("This manual shift offer has finished.") : swap.acceptanceUnavailableReason ||
     (swap.isScheduleLocked ? "Schedule is locked while a manager is editing it." : null) : null;
   return <article className={[styles.offerCard, isPinned ? styles.offerCardPinned : "", highlighted ? styles.deepLinkedOffer : ""].join(" ")} data-swap-id={swap.id} data-pinned={String(isPinned)} data-own={swap.isCreatedByCurrentEmployee}>
     <button type="button" className={styles.offerOpenButton} aria-label={t("View offer details for {0}", swap.scheduleName)}
+      aria-describedby={countdown ? countdownId : undefined}
       onClick={event => onViewDetails(swap.id, event.currentTarget)}>
       <span className={styles.offerAvatar} aria-hidden="true">{getSwapCode(swap)}</span>
       <span className={styles.offerSummary}>
@@ -201,6 +221,10 @@ function SwapOfferCard({ swap, isPinned, highlighted, onTogglePin, onViewDetails
           </span>}
           {isOpen && swap.isScheduleLocked && <span className={`${styles.badge} ${styles.badgeLocked}`}><WarnIcon size={13} /><span>{t("Locked")}</span></span>}
         </span>
+        {countdown && <span id={countdownId} className={styles.offerCountdown}>
+          <span className={`${styles.badge} ${styles.badgeMuted} ${styles.countdownBadge}`}><WarnIcon size={13} /><span>{countdown.label}</span></span>
+          <small>{t("Automatic cancellation at {0}.", countdown.deadline)}</small>
+        </span>}
         {unavailableReason && <span className={styles.offerUnavailableReason}><WarnIcon size={13} /><span className={styles.unavailableText}>{translateServerMessage(unavailableReason)}</span></span>}
       </span>
     </button>
@@ -211,28 +235,11 @@ function SwapOfferCard({ swap, isPinned, highlighted, onTogglePin, onViewDetails
 }
 
 export function EmployeeSwapPage() {
-  const { search } = useLocation();
+  const { pathname, search, hash } = useLocation();
+  const navigate = useNavigate();
   const linkedId = parseSwapLinkId(search);
-  const [today, setToday] = useState(() => warsawDayKey(new Date()));
-
-  useEffect(() => {
-    const hourMs = 3600000;
-    let timer: ReturnType<typeof setTimeout>;
-    const syncDay = () => {
-      clearTimeout(timer);
-      if (document.hidden) return;
-      const now = new Date();
-      setToday(warsawDayKey(now));
-      timer = setTimeout(syncDay, hourMs - now.getTime() % hourMs);
-    };
-
-    syncDay();
-    document.addEventListener("visibilitychange", syncDay);
-    return () => {
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", syncDay);
-    };
-  }, []);
+  const [localNow, setLocalNow] = useState(Date.now);
+  const queryClient = useQueryClient();
   const offerListRef = useRef<HTMLDivElement>(null);
   const historyListRef = useRef<HTMLDivElement>(null);
   const [highlightedId, setHighlightedId] = useState<number | null>(null);
@@ -280,11 +287,29 @@ export function EmployeeSwapPage() {
   const createSwapMutation = useCreateEmployeeShiftSwapMutation();
   const acceptSwapMutation = useAcceptEmployeeShiftSwapMutation();
   const cancelSwapMutation = useCancelEmployeeShiftSwapMutation();
+  const rejectSwapMutation = useRejectEmployeeShiftSwapMutation();
+  const [pendingRejection, setPendingRejection] = useState<ShiftSwap | null>(null);
+  const rejectInFlightRef = useRef(false);
   const setSwapPinMutation = useSetEmployeeSwapPinMutation();
   const schedules = schedulesQuery.data ?? [];
-  const swaps = swapsQuery.data ?? [];
-  const selectedDetailsSwap = swaps.find(swap => swap.id === selectedDetailsSwapId) ?? null;
-  if (selectedDetailsSwapId !== null && !selectedDetailsSwap) setSelectedDetailsSwapId(null);
+  const swaps = swapsQuery.data ?? emptySwaps;
+  const clockOffset = useMemo(() => {
+    const observed = swapsQuery.data?.find(swap => swap.lifecycleObservedAtUtc)?.lifecycleObservedAtUtc;
+    const updatedAt = queryClient.getQueryState(queryKeys.shiftSwaps.employee()).updatedAt;
+    const serverTime = Date.parse(observed ?? "");
+    return updatedAt && Number.isFinite(serverTime) ? serverTime - updatedAt : 0;
+  }, [queryClient, swapsQuery.data]);
+  const now = localNow + clockOffset;
+  const today = warsawDayKey(new Date(now));
+  const offerInDetails = swaps.find(swap => swap.id === selectedDetailsSwapId);
+  const selectedDetailsSwap = offerInDetails?.status === "open" && getSwapLifecycleTime(offerInDetails, "autoCancelAtUtc") <= now
+    ? {
+      ...offerInDetails, canAccept: false, canAcceptFull: false, canRequestManagerApproval: false,
+      acceptanceUnavailableReason: deadlinePassedMessage,
+    }
+    : offerInDetails ?? null;
+  if (selectedDetailsSwapId !== null && !selectedDetailsSwap && !pendingRejection) setSelectedDetailsSwapId(null);
+  const displayedDetailsSwap = selectedDetailsSwap ?? pendingRejection;
   const targetEmployees = targetEmployeesQuery.data ?? [];
   const [actionError, setActionError] = useState<string | null>(null);
   const [isGiveAwayExpanded, setIsGiveAwayExpanded] = useState(false);
@@ -302,7 +327,9 @@ export function EmployeeSwapPage() {
   const [pendingUnpinSwapId, setPendingUnpinSwapId] = useState<number | null>(null);
   const [pendingAcceptance, setPendingAcceptSwap] = useState<{ swap: ShiftSwap; claimedPeriod?: SwapPeriod } | null>(null);
   const pendingAcceptSwap = pendingAcceptance?.swap ?? null;
-  const [acceptanceOutcome, setAcceptanceOutcome] = useState<"completed" | "manager" | null>(null);
+  const currentPendingSwap = pendingAcceptSwap ? swaps.find(swap => swap.id === pendingAcceptSwap.id) : undefined;
+  const canConfirmAcceptance = isSwapAcceptanceAvailable(currentPendingSwap, now);
+  const [acceptanceOutcome, setAcceptanceOutcome] = useState<"completed" | "manager" | "rejected" | null>(null);
   const resultFocusRef = useRef<HTMLElement | null>(null);
   const [isAcceptSubmitting, setIsAcceptSubmitting] = useState(false);
   const acceptInFlightRef = useRef(false);
@@ -312,7 +339,6 @@ export function EmployeeSwapPage() {
       (!detailsLauncherRef.current.isConnected || detailsLauncherRef.current === createOfferTriggerRef.current))
       createOfferTriggerRef.current?.focus({ preventScroll: true });
   }, [selectedDetailsSwapId]);
-  const queryClient = useQueryClient();
   const deferredSwapSearchQuery = useDeferredValue(swapSearchQuery);
   const pinnedSwapIdSet = useMemo(
     () => new Set((uiStateQuery.data?.pinnedSwapIds ?? []).map(String)),
@@ -327,6 +353,33 @@ export function EmployeeSwapPage() {
     return [...pinnedSwaps, ...regularSwaps];
   }, [pinnedSwapIdSet, swaps]);
   const openSwaps = useMemo(() => sortedSwaps.filter(swap => swap.status === "open"), [sortedSwaps]);
+  useEffect(() => {
+    const transitions = openSwaps.flatMap(swap => [
+      getSwapLifecycleTime(swap, "overdueAtUtc"), getSwapLifecycleTime(swap, "autoCancelAtUtc"),
+    ]).filter(Number.isFinite);
+    let timer: ReturnType<typeof setTimeout>;
+    const syncClock = () => {
+      clearTimeout(timer);
+      if (document.hidden) return;
+      const localTime = Date.now();
+      const serverTime = localTime + clockOffset;
+      setLocalNow(localTime);
+      const interval = transitions.length ? 60_000 : 3_600_000;
+      let delay = interval - serverTime % interval;
+      for (const boundary of transitions) {
+        if (boundary > serverTime) delay = Math.min(delay, boundary - serverTime);
+      }
+      timer = setTimeout(syncClock, delay);
+    };
+
+    syncClock();
+    document.addEventListener("visibilitychange", syncClock);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", syncClock);
+    };
+  }, [clockOffset, openSwaps]);
+
   const filteredOpenSwaps = useMemo(() => {
     const swapsForFilter = openSwaps.filter(swap => {
       if (swapFilter === "mine") {
@@ -347,10 +400,12 @@ export function EmployeeSwapPage() {
     const current: ShiftSwap[] = [];
     const past: ShiftSwap[] = [];
     for (const swap of filteredOpenSwaps) {
-      (isPastOffer(swap, today) ? past : current).push(swap);
+      const overdue = getSwapLifecycleTime(swap, "overdueAtUtc");
+      const isPast = Number.isFinite(overdue) ? now >= overdue : isPastOffer(swap, today);
+      (isPast ? past : current).push(swap);
     }
     return { orderedOffers: [...current, ...past], pastStart: past.length ? current.length : -1 };
-  }, [filteredOpenSwaps, today]);
+  }, [filteredOpenSwaps, now, today]);
   const swapHistory = useMemo(() => sortedSwaps.filter(swap => swap.status !== "open"), [sortedSwaps]);
   const linkedSwap = linkedId === null ? undefined : swaps.find(swap => swap.id === linkedId);
   const linkedStatus = linkedSwap?.status;
@@ -392,7 +447,7 @@ export function EmployeeSwapPage() {
   const pendingUnpinSwap = pendingUnpinSwapId === null
     ? null
     : swaps.find(swap => swap.id === pendingUnpinSwapId) ?? null;
-  const isActionBusy = claimApprovalMutation.isPending || exceptionMutation.isPending || cancelApprovalMutation.isPending || createSwapMutation.isPending || acceptSwapMutation.isPending || cancelSwapMutation.isPending || isAcceptSubmitting;
+  const isActionBusy = claimApprovalMutation.isPending || exceptionMutation.isPending || cancelApprovalMutation.isPending || createSwapMutation.isPending || acceptSwapMutation.isPending || cancelSwapMutation.isPending || isAcceptSubmitting || rejectSwapMutation.isPending;
   const loadError = schedulesQuery.error ?? swapsQuery.error ?? targetEmployeesQuery.error ?? uiStateQuery.error;
   const hasSwapSearch = swapSearchQuery.trim().length > 0;
   const handleToggleSwapPin = (swapId: number) => {
@@ -430,7 +485,7 @@ export function EmployeeSwapPage() {
   };
 
   const handleAccept = (swap: ShiftSwap, claimedPeriod?: SwapPeriod) => {
-    if (swap.status !== "open" || !swap.canAccept || swap.isAwaitingManagerApproval || (swap.requiresManagerApproval && !swap.canRequestManagerApproval) || swap.approvalPendingForCurrentEmployee || isActionBusy || acceptInFlightRef.current) return;
+    if (!isSwapAcceptanceAvailable(swap, Date.now() + clockOffset) || isActionBusy || acceptInFlightRef.current) return;
     setActionError(null);
     flushSync(() => { closeDetails(); setIsHistoryExpanded(false); });
     setPendingAcceptSwap({ swap, claimedPeriod });
@@ -438,8 +493,8 @@ export function EmployeeSwapPage() {
 
   const handleConfirmAccept = () => {
     if (!pendingAcceptSwap || isActionBusy || acceptInFlightRef.current) return;
-    const currentSwap = swaps.find(swap => swap.id === pendingAcceptSwap.id);
-    if (!currentSwap || currentSwap.status !== "open" || !currentSwap.canAccept || currentSwap.isAwaitingManagerApproval || currentSwap.approvalPendingForCurrentEmployee || (currentSwap.requiresManagerApproval && !currentSwap.canRequestManagerApproval)) {
+    const currentSwap = currentPendingSwap;
+    if (!currentSwap || !isSwapAcceptanceAvailable(currentSwap, Date.now() + clockOffset)) {
       setPendingAcceptSwap(null);
       setActionError(t("This offer is no longer available. The swap list has been refreshed."));
       void queryClient.invalidateQueries({ queryKey: queryKeys.shiftSwaps.all });
@@ -467,6 +522,44 @@ export function EmployeeSwapPage() {
         void queryClient.invalidateQueries({ queryKey: queryKeys.shiftSwaps.all });
         void queryClient.invalidateQueries({ queryKey: queryKeys.employeeSchedules.all });
         void queryClient.invalidateQueries({ queryKey: queryKeys.containers.all });
+      },
+    });
+  };
+
+  const handleReject = (swap: ShiftSwap) => {
+    if (!canRejectSwap(swap) || isActionBusy || pendingRejection) return;
+    setDetailsError(null);
+    setActionError(null);
+    setPendingRejection(swap);
+  };
+
+  const handleConfirmReject = () => {
+    if (!pendingRejection || isActionBusy || rejectInFlightRef.current) return;
+    const currentSwap = swaps.find(swap => swap.id === pendingRejection.id);
+    if (!canRejectSwap(currentSwap)) return;
+    rejectInFlightRef.current = true;
+    const finish = () => {
+      rejectInFlightRef.current = false;
+      setPendingRejection(null);
+    };
+    rejectSwapMutation.mutate(currentSwap.id, {
+      onSuccess: () => {
+        resultFocusRef.current = createOfferTriggerRef.current;
+        setAcceptanceOutcome("rejected");
+        if (linkedId === currentSwap.id) {
+          const params = new URLSearchParams(search);
+          params.delete("swapId");
+          navigate(`${pathname}${params.size ? `?${params}` : ""}${hash}`, { replace: true });
+        }
+        setSelectedDetailsSwapId(null);
+        setHistorySuspended(false);
+        finish();
+      },
+      onError: error => {
+        const message = getErrorMessage(error, t("Could not reject this swap offer."));
+        setActionError(message);
+        setDetailsError(message);
+        finish();
       },
     });
   };
@@ -591,6 +684,7 @@ export function EmployeeSwapPage() {
                   {index === pastStart && <h3 className={styles.pastOffersHeading}>{t("Past shift offers")}</h3>}
                   <SwapOfferCard
                     swap={swap}
+                    countdown={getSwapCountdown(swap, now)}
                     highlighted={highlightedId === swap.id}
                     isPinned={pinnedSwapIdSet.has(String(swap.id))}
                     onTogglePin={handleToggleSwapPin}
@@ -652,7 +746,7 @@ export function EmployeeSwapPage() {
               </section>
             ) : null}
             {swapHistory.length === 0 ? (
-              <p className={styles.emptyText}>{t("Accepted and cancelled swaps will appear here.")}</p>
+              <p className={styles.emptyText}>{t("Accepted, cancelled and rejected swaps will appear here.")}</p>
             ) : swapHistory.map(swap => (
               <SwapOfferCard
                 key={swap.id}
@@ -668,10 +762,26 @@ export function EmployeeSwapPage() {
       ) : null}
 
       </dialog>, document.body)}
-      {selectedDetailsSwap && <SwapOfferDetailsDialog key={selectedDetailsSwap.id} swap={selectedDetailsSwap} currentEmployeeId={employeeId}
+      {displayedDetailsSwap && <SwapOfferDetailsDialog
+        key={selectedDetailsSwapId} swap={displayedDetailsSwap} currentEmployeeId={employeeId}
         currentEmployeeName={session?.displayName ?? ""} schedules={schedules}
         busy={isActionBusy} error={detailsError} onClose={closeDetails} onAccept={handleAccept} onCancel={handleCancel}
-        returnFocusRef={detailsLauncherRef} />}
+        onReject={handleReject} returnFocusRef={detailsLauncherRef}
+        confirmation={pendingRejection && <ConfirmDialog
+          open
+          title={t("Reject this offer?")}
+          message={canRejectSwap(offerInDetails)
+            ? t("Are you sure you want to reject this private swap offer? The sender will be notified. Schedules will stay the same.")
+            : t("This offer is no longer available. The swap list has been refreshed.")}
+          footerSlot={<span>{[pendingRejection.fromEmployeeName, pendingRejection.scheduleName, pendingRejection.shopName,
+            formatSwapDate(pendingRejection), `${pendingRejection.fromTime}–${pendingRejection.toTime}`].filter(Boolean).join(" · ")}</span>}
+          confirmText={t("Reject")}
+          cancelText={t("Back from swap rejection")}
+          confirmDisabled={isActionBusy || !canRejectSwap(offerInDetails)}
+          cancelDisabled={isActionBusy}
+          onCancel={() => { if (!rejectInFlightRef.current) setPendingRejection(null); }}
+          onConfirm={handleConfirmReject}
+        />} />}
       {isGiveAwayExpanded && employeeId && <SwapCreateWizard
         returnFocusRef={createOfferTriggerRef}
         schedules={schedules} employees={targetEmployees} employeeId={employeeId} employeeName={session?.displayName ?? ""} swaps={swaps}
@@ -704,7 +814,10 @@ export function EmployeeSwapPage() {
         open={pendingAcceptSwap !== null}
         variant="confirm"
         title={t(pendingAcceptSwap?.requiresManagerApproval ? "Request manager approval?" : "Accept this shift?")}
-        message={pendingAcceptSwap?.requiresManagerApproval ? t("Send request to manager? The offer will be reserved until a decision.") : pendingAcceptSwap?.requestKind === "exchange" ? t(
+        message={!canConfirmAcceptance ? (currentPendingSwap?.status === "open" &&
+          getSwapLifecycleTime(currentPendingSwap, "autoCancelAtUtc") <= now ? translateServerMessage(deadlinePassedMessage)
+          : t("This offer is no longer available. The swap list has been refreshed."))
+          : pendingAcceptSwap?.requiresManagerApproval ? t("Send request to manager? The offer will be reserved until a decision.") : pendingAcceptSwap?.requestKind === "exchange" ? t(
           "Accept exchange: you receive {0} on {1}, {2}–{3}, and give {4} on {5}, {6}–{7}, to {8}? Both schedules update together.",
           pendingAcceptSwap.scheduleName, formatSwapDate(pendingAcceptSwap), pendingAcceptSwap.fromTime, pendingAcceptSwap.toTime,
           pendingAcceptSwap.returnScheduleName ?? "", `${String(pendingAcceptSwap.returnDayOfMonth).padStart(2, "0")}.${String(pendingAcceptSwap.returnMonth).padStart(2, "0")}.${pendingAcceptSwap.returnYear}`,
@@ -719,7 +832,7 @@ export function EmployeeSwapPage() {
         ) : ""}
         confirmText={t(pendingAcceptSwap?.requiresManagerApproval ? "Request manager approval" : "Accept shift")}
         cancelText={t("Back")}
-        confirmDisabled={acceptSwapMutation.isPending || isAcceptSubmitting}
+        confirmDisabled={acceptSwapMutation.isPending || isAcceptSubmitting || !canConfirmAcceptance}
         cancelDisabled={acceptSwapMutation.isPending || isAcceptSubmitting}
         onCancel={() => { if (!acceptInFlightRef.current && !acceptSwapMutation.isPending) setPendingAcceptSwap(null); }}
         onConfirm={handleConfirmAccept}

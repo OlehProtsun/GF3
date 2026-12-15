@@ -9,7 +9,9 @@ import {
   getEmployeeOpenShiftScheduleNotificationId,
   getEmployeeScheduleNotificationId,
   getEmployeeSwapAcceptedNotificationId,
+  getEmployeeSwapRejectedNotificationId,
   getEmployeeSwapNotificationId,
+  getEmployeeSwapOverdueNotificationId,
 } from "@shared/lib/employeeNotificationReadState";
 
 export type NotificationTone = "schedule" | "availability" | "swap";
@@ -355,6 +357,56 @@ function buildAcceptedOwnSwapNotification(
   };
 }
 
+function buildRejectedOwnSwapNotification(swap: ShiftSwap): EmployeeNotificationItem {
+  const id = getEmployeeSwapRejectedNotificationId(swap.id);
+  return {
+    id,
+    readIds: [id],
+    title: t("Offer rejected"),
+    body: t("Your private swap offer was rejected by {0}.", swap.targetEmployeeName || t("Unknown employee")),
+    meta: [swapContext(swap), swap.shopName].filter(Boolean).join(" · "),
+    tone: "swap",
+    occurredAtUtc: swap.rejectedAtUtc,
+    actionPath: `/swap?swapId=${swap.id}`,
+    actionLabel: t("View swap offer"),
+  };
+}
+
+const swapOverdueDeadlineFormatter = new Intl.DateTimeFormat("pl-PL", {
+  timeZone: "Europe/Warsaw", day: "2-digit", month: "2-digit", year: "numeric",
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+
+function buildOverdueOwnSwapNotification(swap: ShiftSwap, now: number): EmployeeNotificationItem | null {
+  if (swap.isManagerCreated || swap.visibility !== "public" || !swap.isCreatedByCurrentEmployee ||
+      !isWithinEmployeeNotificationRetention(swap.overdueNotifiedAtUtc, now)) return null;
+  const deadline = Date.parse(swap.autoCancelAtUtc ?? "");
+  if (swap.status === "open" && (!Number.isFinite(deadline) || Date.parse(swap.overdueAtUtc ?? "") > now)) return null;
+
+  const id = getEmployeeSwapOverdueNotificationId(swap.id);
+  const date = `${String(swap.dayOfMonth).padStart(2, "0")}.${String(swap.month).padStart(2, "0")}.${swap.year}`;
+  let body: string;
+  if (swap.status !== "open") {
+    body = t("Your offer for {0} went overdue. You can view the closed offer in swap history.", date);
+  } else if (deadline <= now) {
+    body = t("Your offer for {0} is overdue. Its automatic cancellation deadline has passed.", date);
+  } else {
+    body = t("Your offer for {0} is overdue. It will be automatically cancelled on {1}. You can cancel it yourself before then.", date, swapOverdueDeadlineFormatter.format(deadline));
+  }
+
+  return {
+    id,
+    readIds: [id],
+    title: t("Your offer is overdue"),
+    body,
+    meta: "",
+    tone: "swap",
+    occurredAtUtc: swap.overdueNotifiedAtUtc,
+    actionPath: `/swap?swapId=${swap.id}`,
+    actionLabel: t("View swap"),
+  };
+}
+
 export function buildEmployeeNotificationItems(
   realtimeNotifications: EmployeeRealtimeNotificationLike[],
   swaps: ShiftSwap[],
@@ -407,6 +459,12 @@ export function buildEmployeeNotificationItems(
   });
 
   swaps.forEach(swap => {
+    if (swap.status === "rejected" && swap.isCreatedByCurrentEmployee && swap.visibility === "private" &&
+        !swap.isManagerCreated && isWithinEmployeeNotificationRetention(swap.rejectedAtUtc, nowMs)) {
+      items.push(buildRejectedOwnSwapNotification(swap));
+    }
+    const overdue = buildOverdueOwnSwapNotification(swap, nowMs);
+    if (overdue) items.push(overdue);
     if (
       swap.status === "open" &&
       !swap.isCreatedByCurrentEmployee &&

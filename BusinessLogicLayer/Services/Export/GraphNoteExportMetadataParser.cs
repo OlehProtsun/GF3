@@ -10,7 +10,8 @@ namespace BusinessLogicLayer.Services.Export;
 internal sealed record GraphNoteExportManualColumn(
     int Id,
     string Label,
-    IReadOnlyDictionary<int, string> Cells);
+    IReadOnlyDictionary<int, string> Cells,
+    bool IsGenerated = false);
 
 /// <summary>
 /// Describes one explicit text override for an employee/day cell in the export matrix.
@@ -72,6 +73,13 @@ internal static class GraphNoteExportMetadataParser
         var manualColumns = ParseLegacyManualColumns(root);
         if (manualColumns.Count == 0)
             manualColumns = ParseCompactManualColumns(root);
+        var generatedIds = ParseColumnOrder(root, "g").ToHashSet();
+        for (var index = 0; index < manualColumns.Count; index++)
+        {
+            var column = manualColumns[index];
+            if (generatedIds.Contains(column.Id))
+                manualColumns[index] = column with { IsGenerated = true };
+        }
 
         var columnOrder = ParseColumnOrder(root, "columnOrder");
         if (columnOrder.Count == 0)

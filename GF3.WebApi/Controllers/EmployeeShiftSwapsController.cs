@@ -61,6 +61,10 @@ public sealed class EmployeeShiftSwapsController(
     public async Task<ActionResult<ShiftSwapDto>> Cancel(int id, CancellationToken cancellationToken)
         => Ok(await execution.Cancel(GetRequiredEmployeeId(), HttpContext, id, cancellationToken));
 
+    [HttpPost("{id:int}/reject")]
+    public async Task<ActionResult<ShiftSwapDto>> Reject(int id, CancellationToken cancellationToken)
+        => Ok(await execution.Reject(GetRequiredEmployeeId(), HttpContext, id, cancellationToken));
+
     [HttpGet("return-candidates")]
     public async Task<ActionResult<ShiftSwapReturnCandidatePageDto>> GetReturnCandidates(
         [FromQuery] int sourceScheduleId, [FromQuery] int sourceSlotId,

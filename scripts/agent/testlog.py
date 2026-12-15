@@ -49,6 +49,7 @@ class Results:
     failures: dict = field(default_factory=dict)
     warnings: list = field(default_factory=list)
     flaky: int = 0
+    source: dict | None = None
 
     def add_failure(self, name, message="", details="", expected=None, actual=None):
         body = ANSI.sub("", str(details or "")).strip()
@@ -207,9 +208,18 @@ def json_report(path, format_name):
     return result
 
 
-def text_report(path, exit_code, fallback_failure=True):
+def text_report(path, exit_code, fallback_failure=True, track_source=False):
     result = Results()
-    log = ANSI.sub("", path.read_text(encoding="utf-8-sig", errors="replace"))
+    raw = path.read_bytes()
+    try:
+        log = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        log = raw.decode("utf-8-sig", errors="replace")
+        if track_source:
+            result.warnings.append("Log decoding replaced invalid UTF-8.")
+    log = ANSI.sub("", log)
+    if track_source:
+        result.source = {"sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw), "unclassified_groups": 0}
     blocks = []
     current = None
     scope = None
@@ -270,6 +280,8 @@ def text_report(path, exit_code, fallback_failure=True):
     for name, message, lines in blocks:
         result.add_failure(name, message, "\n".join(lines))
     if fallback_failure and exit_code != 0 and not result.failures:
+        if result.source is not None:
+            result.source["unclassified_groups"] = 1
         context = [line.strip() for line in log.splitlines() if line.strip()][-20:]
         result.add_failure(None, "Command exited unsuccessfully", "\n".join(context))
     return result
@@ -430,10 +442,11 @@ def checked_report(path, format_name, process_started=None):
 
 
 def summarize(log, exit_code, reports, duration=None, expect_tests=False, cwd=None, command=None,
-              process_started=None):
+              process_started=None, track_source=False):
     combined = Results()
     logged_duration = None
     usable_reports = []
+    source = None
     complete = bool(reports)
     for format_name, path in reports:
         try:
@@ -447,7 +460,8 @@ def summarize(log, exit_code, reports, duration=None, expect_tests=False, cwd=No
             complete = False
             combined.warnings.append(f"Could not parse {format_name} report {path}: {error}")
     try:
-        plaintext = text_report(log, exit_code, fallback_failure=not combined.failures)
+        plaintext = text_report(log, exit_code, fallback_failure=not combined.failures, track_source=track_source)
+        source = plaintext.source
         combined.warnings.extend(plaintext.warnings)
         if combined.counts is None:
             combined.counts = plaintext.counts
@@ -483,6 +497,7 @@ def summarize(log, exit_code, reports, duration=None, expect_tests=False, cwd=No
         "warnings": combined.warnings,
         "cwd": str(cwd) if cwd is not None else None,
         "command": command,
+        **({"source": source} if track_source else {}),
     }
 
 
@@ -590,6 +605,16 @@ def ci_outcome(step, log, exit_code, public):
     return ("incomplete" if missing else "success"), identity, missing
 
 
+def group_diagnostics(group, all_categories=False):
+    lines = []
+    for line in (group["message"], group["details"], *group["stack_trace"]):
+        codes = sorted(set(DIAGNOSTIC_CODE.findall(line)))
+        lines.extend(f"Diagnostic {code}" for code in codes)
+        categories = re.findall(r"\b(AssertionError|TypeError|SyntaxError|TimeoutError)\b", line)
+        lines.extend(categories if all_categories else categories[:1])
+    return list(dict.fromkeys(lines))
+
+
 def public_failure_group(group, index, allowed_test_names=()):
     def safe_value(value):
         if value is None:
@@ -599,16 +624,10 @@ def public_failure_group(group, index, allowed_test_names=()):
             return text
         return None
 
-    lines = []
-    for line in (group["message"], group["details"], *group["stack_trace"]):
-        codes = sorted(set(DIAGNOSTIC_CODE.findall(line)))
-        lines.extend(f"Diagnostic {code}" for code in codes)
-        if match := re.search(r"\b(AssertionError|TypeError|SyntaxError|TimeoutError)\b", line):
-            lines.append(match[1])
     packet_group = {"id": index, "count": len(group["tests"]) or group["count"],
                     "test_ids": [hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:12]
                                  for name in group["tests"][:3]],
-                    "lines": list(dict.fromkeys(lines))[:3]}
+                    "lines": group_diagnostics(group)[:3]}
     public_names = [name for name in group["tests"] if name in allowed_test_names][:3]
     if public_names:
         packet_group["tests"] = public_names
@@ -766,6 +785,139 @@ def compact_json(value):
     return json.dumps(value, ensure_ascii=True, separators=(",", ":"))
 
 
+class EvidenceError(ValueError):
+    """A safe, machine-readable error for a local evidence request."""
+
+
+def coverage(report):
+    source = report.get("source") or {}
+    unclassified = source.get("unclassified_groups", 0)
+    recognized = len(report["failures"]) - unclassified
+    warnings = len(report["warnings"])
+    status = "recognized"
+    if not source or unclassified or warnings or (not recognized and (report["exit_code"] != 0 or not report["counts"])):
+        status = "review_needed"
+    return {"status": status, "recognized_groups": recognized, "unclassified_groups": unclassified,
+            "parser_warnings": warnings}
+
+
+def fits_budget(value, budget):
+    return len(compact_json(value)) + len(os.linesep) <= budget
+
+
+def bounded_group_field(result, value, budget):
+    if not isinstance(value, str):
+        value = "\n".join(value) if isinstance(value, list) else compact_json(value)
+    if len(value) <= budget and fits_budget({**result, "value": value, "truncated": False}, budget):
+        return {**result, "value": value, "truncated": False}
+    result["truncated"] = True
+    low, high = 0, min(len(value), budget)
+    while low < high:
+        size = (low + high + 1) // 2
+        half = size // 2
+        sample = value[:size - half] + "\n[...]\n" + (value[-half:] if half else "")
+        if fits_budget({**result, "value": sample}, budget):
+            low = size
+        else:
+            high = size - 1
+    half = low // 2
+    result["value"] = value[:low - half] + "\n[...]\n" + (value[-half:] if half else "")
+    return result
+
+
+def verified_log(report, bounds, budget):
+    source = report.get("source") or {}
+    if not source.get("sha256"):
+        return "unverified", None
+    path = Path(report["log_path"])
+    if not path.is_file():
+        return "missing", None
+    with path.open("rb") as stream:
+        before = os.fstat(stream.fileno())
+        if before.st_size != source["bytes"]:
+            return "changed", None
+        digest = hashlib.sha256()
+        lines = None
+        if bounds:
+            start, end = bounds
+            lines = {"lines": [], "omitted_lines": end - start + 1}
+            available = 0
+            limit = 512
+            for number in range(1, end + 1):
+                prefix = stream.readline(limit + 1)
+                if not prefix:
+                    break
+                digest.update(prefix)
+                truncated = len(prefix) > limit
+                if truncated:
+                    chunk = prefix
+                    while chunk and not chunk.endswith(b"\n"):
+                        chunk = stream.readline(65536)
+                        digest.update(chunk)
+                if number < start:
+                    continue
+                available += 1
+                text = prefix[:limit].decode("utf-8-sig" if number == 1 else "utf-8", errors="replace")
+                lines["lines"].append({"line": number, "text": text.rstrip("\r\n"), "truncated": truncated})
+                if not fits_budget({**lines, "source_state": "matches", "exit_code": report["exit_code"]}, budget):
+                    lines["lines"].pop()
+            lines["omitted_lines"] = available - len(lines["lines"])
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+        after = os.fstat(stream.fileno())
+        if digest.hexdigest() != source["sha256"]:
+            return "changed", None
+        if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
+            return "changed", None
+    return "matches", lines
+
+
+def evidence_report(args):
+    report_path = args.report.resolve()
+    if not report_path.is_relative_to(LOG_ROOT.resolve()):
+        raise EvidenceError("report_outside_local_log_directory")
+    report = json.loads(report_path.read_bytes())
+    groups = report["failures"]
+    if args.group is not None:
+        if not 1 <= args.group <= len(groups):
+            raise EvidenceError("unknown_group")
+        group = groups[args.group - 1]
+        result = {"exit_code": report["exit_code"], "group_count": len(groups),
+                  "group": public_failure_group(group, args.group)}
+        if args.field:
+            result = bounded_group_field({**result, "field": args.field},
+                                         group[args.field], args.max_report_bytes)
+    elif args.code is not None:
+        code = args.code.upper()
+        if not DIAGNOSTIC_CODE.fullmatch(code) and code not in {"ASSERTIONERROR", "TYPEERROR", "SYNTAXERROR", "TIMEOUTERROR"}:
+            raise EvidenceError("unsupported_diagnostic_category")
+        matching = [i for i, group in enumerate(groups, 1)
+                    if any(line.upper() in {code, f"DIAGNOSTIC {code}"}
+                           for line in group_diagnostics(group, all_categories=True))]
+        result = {"exit_code": report["exit_code"], "category": code, "matched_groups": len(matching),
+                  "group_ids": [], "omitted_group_ids": len(matching)}
+        for number in matching:
+            result["group_ids"].append(number)
+            if not fits_budget(result, args.max_report_bytes):
+                result["group_ids"].pop()
+                break
+        result["omitted_group_ids"] -= len(result["group_ids"])
+    else:
+        if args.lines:
+            start, end = args.lines
+            if start < 1 or not start <= end < start + 40:
+                raise EvidenceError("line_range_requires_1_to_40_lines")
+        state, lines = verified_log(report, args.lines, args.max_report_bytes)
+        result = {"exit_code": report["exit_code"], "source_state": state}
+        if args.lines:
+            if lines is None:
+                raise EvidenceError(f"source_{state}")
+            result.update(lines)
+        else:
+            result["coverage"] = coverage(report)
+    print(compact_json(result))
+    return 2 if result.get("source_state") in {"changed", "missing", "unverified"} else 0
+
 def compact_summary(summary, budget):
     def fits(value):
         return len(compact_json(value)) + len(os.linesep) <= budget
@@ -773,10 +925,20 @@ def compact_summary(summary, budget):
     keys = ("exit_code", "counts", "duration_seconds", "tests_selected",
             "tests_executed", "test_check_passed", "full_report_path")
     preview = {key: summary[key] for key in keys}
-    preview.update(omitted_failure_groups=len(summary["failures"]), failures=[], warnings=[])
+    preview.update(omitted_failure_groups=len(summary["failures"]), failures=[], warnings=[], report_truncated=False)
+    if "source" in summary:
+        state = coverage(summary)
+        preview["coverage"] = state
+        preview["next"] = "answer_if_sufficient" if state["status"] == "recognized" else "inspect_targeted"
     if not fits(preview) and preview["full_report_path"]:
-        preview["full_report_path"] = os.path.relpath(preview["full_report_path"], ROOT)
-        preview["path_relative_to_repo"] = True
+        try:
+            preview["full_report_path"] = os.path.relpath(preview["full_report_path"], ROOT)
+            preview["path_relative_to_repo"] = True
+        except ValueError:
+            pass
+    if not fits(preview):
+        preview["full_report_path"] = None
+        preview.pop("path_relative_to_repo", None)
     for index, group in enumerate(summary["failures"], start=1):
         preview["failures"].append(public_failure_group(group, index))
         preview["omitted_failure_groups"] -= 1
@@ -795,12 +957,16 @@ def compact_summary(summary, budget):
         if not fits(preview):
             preview["warnings"].pop()
     preview["report_truncated"] = preview["omitted_failure_groups"] > 0
+    if "next" in preview and not preview["full_report_path"]:
+        preview["next"] = "inspect_targeted"
     while not fits(preview) and preview["warnings"]:
         preview["warnings"].pop()
     while not fits(preview) and preview["failures"]:
         preview["failures"].pop()
         preview["omitted_failure_groups"] += 1
         preview["report_truncated"] = True
+    if "next" in preview and preview["omitted_failure_groups"]:
+        preview["next"] = "inspect_targeted"
     return preview
 
 
@@ -820,6 +986,16 @@ def main(argv=None):
     reader = commands.add_parser("summarize", help="read an existing log including GitHub Actions logs")
     reader.add_argument("--exit-code", type=int, required=True, help="exit code reported by the original check")
     reader.add_argument("log", type=Path)
+    evidence = commands.add_parser("evidence", help="verify a saved report or retrieve one bounded piece of evidence")
+    evidence.add_argument("report", type=Path)
+    selector = evidence.add_mutually_exclusive_group()
+    selector.add_argument("--group", type=int, help="1-based ID shown in the compact report")
+    selector.add_argument("--code", help="summarize the groups containing a diagnostic or error category")
+    selector.add_argument("--lines", type=int, nargs=2, metavar=("START", "END"),
+                          help="read at most 40 verified source lines, inclusive")
+    evidence.add_argument("--field", choices=("message", "expected", "actual", "stack_trace", "details", "tests"),
+                          help="explicitly read a bounded excerpt of a local field in --group")
+    evidence.add_argument("--max-report-bytes", type=report_budget, default=DEFAULT_REPORT_BYTES)
     for command in (runner, reader):
         command.add_argument("--report", type=report_spec, action="append", default=[],
                              help="FORMAT=PATH for one result per distinct test run")
@@ -828,12 +1004,22 @@ def main(argv=None):
                              help="maximum size of compact stdout JSON, including the newline")
 
     args = parser.parse_args(argv)
+    if args.action == "evidence":
+        if args.field and args.group is None:
+            evidence.error("--field requires --group")
+        try:
+            return evidence_report(args)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(compact_json({"error": str(error) if isinstance(error, EvidenceError)
+                                else "could_not_read_evidence"}))
+            return 2
     if args.action == "run":
         exit_code, summary = run(args, runner)
         directory = Path(summary["log_path"]).parent
     else:
         exit_code = args.exit_code
-        summary = summarize(args.log.resolve(), exit_code, args.report, expect_tests=args.expect_tests)
+        summary = summarize(args.log.resolve(), exit_code, args.report, expect_tests=args.expect_tests,
+                            track_source=True)
     summary["full_report_path"] = None
     try:
         if args.action == "summarize":

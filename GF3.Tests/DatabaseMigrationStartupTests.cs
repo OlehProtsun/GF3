@@ -19,6 +19,8 @@ public sealed class DatabaseMigrationStartupTests
     private const string ExpandManagerNotepad = "20261126170000_ExpandManagerNotepad";
     private const string AddManagerNoteEditSessions = "20261126180000_AddManagerNoteEditSessions";
     private const string AddShiftCorrectionCancelledAtUtc = "20261208122529_AddShiftCorrectionCancelledAtUtc";
+    private const string AddPrivateSwapRejection = "20261210200321_AddPrivateSwapRejection";
+    private const string AddEmployeeSwapOverdueLifecycle = "20261210200320_AddEmployeeSwapOverdueLifecycle";
     private static readonly string[] NotepadTables =
         ["manager_note", "manager_note_folder", "manager_note_share", "manager_note_tag", "manager_note_tag_link", "manager_note_version"];
 
@@ -99,8 +101,7 @@ public sealed class DatabaseMigrationStartupTests
                 var seeded = await EmployeePushNotificationSourceTests.Seed(source);
                 owner = seeded.Owner;
                 slotId = seeded.Slot.Id;
-                source.ShiftSwapRequests.Add(EmployeePushNotificationSourceTests.Offer(owner, seeded.Schedule, seeded.Slot));
-                await source.SaveChangesAsync();
+                await SeedLegacySwapAsync(source, EmployeePushNotificationSourceTests.Offer(owner, seeded.Schedule, seeded.Slot));
                 var created = DateTimeOffset.Parse("2026-11-20T09:00:00Z");
                 await source.Database.ExecuteSqlInterpolatedAsync($"""
                     INSERT INTO employee_account (employee_id, username, password_hash, password_updated_at_utc, session_version)
@@ -159,7 +160,8 @@ public sealed class DatabaseMigrationStartupTests
             {
                 var result = await DatabaseMigrationStartup.ApplyAsync(clone, cloneWorkspace,
                     requireExistingDatabase: true, backupBeforeMigrate: true, NullLogger.Instance);
-                Assert.Equal(expectedMigrations.Append(ExpandManagerNotepad).Append(AddManagerNoteEditSessions).Append(AddShiftCorrectionCancelledAtUtc), result.AppliedMigrations);
+                Assert.Equal(expectedMigrations.Append(ExpandManagerNotepad).Append(AddManagerNoteEditSessions)
+                    .Append(AddShiftCorrectionCancelledAtUtc).Append(AddEmployeeSwapOverdueLifecycle).Append(AddPrivateSwapRejection), result.AppliedMigrations);
                 var correction = await clone.ShiftCorrectionRequests.SingleAsync();
                 Assert.Equal(ShiftCorrectionOperation.ChangeTimes, correction.Operation);
                 Assert.Null(correction.RemovalSnapshotJson);
@@ -167,7 +169,14 @@ public sealed class DatabaseMigrationStartupTests
                 Assert.Equal(("08:00", "16:00", "08:00", "16:30"),
                     (correction.OriginalFromTime, correction.OriginalToTime,
                      correction.RequestedFromTime, correction.RequestedToTime));
-                Assert.Equal(owner, (await clone.ShiftSwapRequests.SingleAsync()).FromEmployeeId);
+                var offer = await clone.ShiftSwapRequests.SingleAsync();
+                Assert.Equal(owner, offer.FromEmployeeId);
+                Assert.Equal(slotId, offer.ScheduleSlotId);
+                Assert.Equal(ShiftSwapStatus.Open, offer.Status);
+                Assert.Null(offer.AutoCancelAtUtc);
+                Assert.Null(offer.OverdueNotifiedAtUtc);
+                Assert.Null(offer.CancellationReason);
+                Assert.Null((await clone.EmploymentContractSettings.SingleAsync()).SwapLifecycleActivatedAtUtc);
                 var account = await clone.EmployeeAccounts.SingleAsync();
                 Assert.Null(account.LastBrowserLaunchAtUtc);
                 Assert.Null(account.LastPwaLaunchAtUtc);
@@ -305,7 +314,8 @@ public sealed class DatabaseMigrationStartupTests
                             SELECT id FROM manager_note WHERE edit_session_id IS NOT NULL OR edit_manager_id IS NOT NULL
                             OR edit_started_at_ms IS NOT NULL OR edit_expires_at_ms IS NOT NULL
                             """));
-                        Assert.Equal(new[] { AddShiftCorrectionCancelledAtUtc }, await copy.Database.GetPendingMigrationsAsync());
+                        Assert.Equal(new[] { AddShiftCorrectionCancelledAtUtc, AddEmployeeSwapOverdueLifecycle, AddPrivateSwapRejection },
+                            await copy.Database.GetPendingMigrationsAsync());
                         Assert.False(copy.Database.HasPendingModelChanges());
                     }
                     await copy.Database.CloseConnectionAsync();
@@ -345,6 +355,14 @@ public sealed class DatabaseMigrationStartupTests
         }
     }
 
+    private static Task SeedLegacySwapAsync(AppDbContext db, ShiftSwapRequestModel offer)
+        => db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO shift_swap_request
+                (schedule_id, schedule_slot_id, from_employee_id, is_manager_created, visibility, status, created_at_utc)
+            VALUES ({offer.ScheduleId}, {offer.ScheduleSlotId}, {offer.FromEmployeeId}, 0, {offer.Visibility.ToString()},
+                {offer.Status.ToString()}, {offer.CreatedAtUtc})
+            """);
+
     private static async Task SeedNotepadReleaseBaseline(AppDbContext db, Guid mediaKey, int mediaSize)
     {
         var now = new DateTimeOffset(2026, 11, 26, 9, 0, 0, TimeSpan.Zero);
@@ -355,7 +373,7 @@ public sealed class DatabaseMigrationStartupTests
         }).ToArray();
         db.ManagerAccounts.AddRange(managers);
         var (owner, _, schedule, slot) = await EmployeePushNotificationSourceTests.Seed(db);
-        db.ShiftSwapRequests.Add(EmployeePushNotificationSourceTests.Offer(owner, schedule, slot));
+        await SeedLegacySwapAsync(db, EmployeePushNotificationSourceTests.Offer(owner, schedule, slot));
         db.EmployeeAccounts.Add(new EmployeeAccountModel
         {
             EmployeeId = owner, Username = "legacy-employee", PasswordHash = "synthetic-hash", PasswordUpdatedAtUtc = now,
@@ -555,7 +573,8 @@ public sealed class DatabaseMigrationStartupTests
             {
                 var result = await DatabaseMigrationStartup.ApplyAsync(clone, cloneWorkspace, true, true,
                     NullLogger.Instance);
-                Assert.Equal(new[] { correction, refresh, disjointSwaps, launchModes, launchLog, removal, gif, photo, contentBlocks, ExpandManagerNotepad, AddManagerNoteEditSessions, AddShiftCorrectionCancelledAtUtc },
+                Assert.Equal(new[] { correction, refresh, disjointSwaps, launchModes, launchLog, removal, gif, photo,
+                    contentBlocks, ExpandManagerNotepad, AddManagerNoteEditSessions, AddShiftCorrectionCancelledAtUtc, AddEmployeeSwapOverdueLifecycle, AddPrivateSwapRejection },
                     result.AppliedMigrations);
                 Assert.Empty(await clone.Database.GetPendingMigrationsAsync());
                 Assert.Equal(new[] { "Owner", "Recipient" }, await clone.Employees.OrderBy(employee => employee.Id).Select(employee => employee.FirstName).ToArrayAsync());

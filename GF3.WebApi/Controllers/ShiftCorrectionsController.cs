@@ -124,7 +124,7 @@ public sealed class EmployeeShiftCorrectionsController(
             .ThenBy(schedule => schedule.Name).ThenBy(schedule => schedule.Id)
             .Select(schedule => new
             {
-                schedule.Id, schedule.Name, schedule.Year, schedule.Month, schedule.PublishedAtUtc,
+                schedule.Id, schedule.Name, ShopName = schedule.Shop.Name, schedule.Year, schedule.Month, schedule.PublishedAtUtc,
                 Slots = schedule.Slots.Where(slot => slot.EmployeeId == employeeId)
                     .OrderBy(slot => slot.DayOfMonth).ThenBy(slot => slot.SlotNo)
                     .Select(slot => new EmployeeScheduleSlotDto
@@ -146,6 +146,7 @@ public sealed class EmployeeShiftCorrectionsController(
         {
             Id = schedule.Id,
             Name = schedule.Name,
+            ShopName = schedule.ShopName,
             Year = schedule.Year,
             Month = schedule.Month,
             LastUpdatedAtUtc = updates.TryGetValue(schedule.Id, out var updated) ? updated : schedule.PublishedAtUtc,
@@ -872,9 +873,8 @@ internal static class ShiftCorrectionRules
         if (day < 1 || day > DateTime.DaysInMonth(schedule.Year, schedule.Month))
             throw ValidationException.ForField("DayOfMonth", "Choose a valid day of this month.");
 
-        if (await db.ScheduleSlots.AnyAsync(slot => slot.EmployeeId == employeeId && slot.DayOfMonth == day &&
-                slot.Schedule.Year == schedule.Year && slot.Schedule.Month == schedule.Month &&
-                slot.Schedule.PublicationStatus == SchedulePublicationStatus.Public, cancellationToken).ConfigureAwait(false))
+        if (await db.ScheduleSlots.AnyAsync(slot => slot.ScheduleId == schedule.Id &&
+                slot.EmployeeId == employeeId && slot.DayOfMonth == day, cancellationToken).ConfigureAwait(false))
             throw new ValidationException("This date is not a day off. You already have an assigned shift.");
 
         var pending = await db.ShiftCorrectionRequests.AsNoTracking().Where(item => item.EmployeeId == employeeId &&

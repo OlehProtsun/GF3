@@ -1025,9 +1025,18 @@ def run_full_rehearsal(scenarios, reviewed_scenarios, *, images_prepared=False):
         revision = git("rev-parse", "HEAD").strip()
         before = maintenance.migration_ids(git, CORRECTION_BASELINE)
         target = maintenance.migration_ids(git, revision)
-        assert target == before + ("20261208122529_AddShiftCorrectionCancelledAtUtc",)
+        assert target == before + (
+            "20261208122529_AddShiftCorrectionCancelledAtUtc",
+            "20261210200320_AddEmployeeSwapOverdueLifecycle",
+        )
         columns = maintenance.migration_plan(git, CORRECTION_BASELINE, revision, target[len(before):])
-        assert columns == (("shift_correction_request", "cancelled_at_utc", "TEXT"),)
+        assert columns == (
+            ("shift_correction_request", "cancelled_at_utc", "TEXT"),
+            ("shift_swap_request", "auto_cancel_at_utc", "TEXT"),
+            ("shift_swap_request", "cancellation_reason", "TEXT"),
+            ("shift_swap_request", "overdue_notified_at_utc", "TEXT"),
+            ("employment_contract_settings", "swap_lifecycle_activated_at_utc", "TEXT"),
+        )
         frozen = correction / "SQLite.db"
         shutil.copyfile(fixtures / "notepad" / "prefixes" / "prefix-2.db", frozen)
         shutil.copytree(fixtures / "notepad" / maintenance.MEDIA_DIRECTORY, correction / maintenance.MEDIA_DIRECTORY)

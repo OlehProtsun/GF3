@@ -80,9 +80,12 @@
   background: linear-gradient(180deg, #16803c, #0f6a31);
 }
 
-.codeButton {
-  border-color: #334155;
-  background: linear-gradient(180deg, #0f172a, #1e293b);
+.pdfButton {
+  gap: 1px;
+  font-size: 0.55rem;
+  font-weight: 800;
+  border-color: #87373c;
+  background: linear-gradient(180deg, #aa4b51, #87373c);
 }
 
 @media (max-width: 680px) {

@@ -11,10 +11,8 @@ function toQuery(options?: ExportOptions) {
 export const exportsApi = {
   exportGraphExcel: (containerId: number, graphId: number, options?: ExportOptions) =>
     requestFile(`containers/${containerId}/graphs/${graphId}/export/excel`, { query: toQuery(options) }),
-  exportGraphSql: (containerId: number, graphId: number, options?: ExportOptions) =>
-    requestFile(`containers/${containerId}/graphs/${graphId}/export/sql`, { query: toQuery(options) }),
+  exportGraphPdf: (containerId: number, graphId: number) =>
+    requestFile(`containers/${containerId}/graphs/${graphId}/export/pdf`),
   exportContainerExcel: (containerId: number, options?: ExportOptions) =>
     requestFile(`containers/${containerId}/export/excel`, { query: toQuery(options) }),
-  exportContainerSql: (containerId: number, options?: ExportOptions) =>
-    requestFile(`containers/${containerId}/export/sql`, { query: toQuery(options) }),
 };

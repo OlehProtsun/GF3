@@ -1,16 +1,16 @@
 import { t } from "@shared/i18n";
-import { CodeIcon, ExcelIcon } from "@shared/ui/icons";
+import { ExcelIcon, NewsIcon } from "@shared/ui/icons";
 import styles from "./ProfileExportActions.module.css";
 
 type ProfileExportActionsProps = {
   excelLabel?: string;
-  codeLabel?: string;
+  pdfLabel?: string;
   isExcelPending?: boolean;
-  isCodePending?: boolean;
+  isPdfPending?: boolean;
   disabled?: boolean;
   className?: string;
   onExportExcel: () => void;
-  onExportCode: () => void;
+  onExportPdf: () => void;
 };
 
 function joinClassNames(...values: Array<string | false | null | undefined>) {
@@ -18,16 +18,16 @@ function joinClassNames(...values: Array<string | false | null | undefined>) {
 }
 
 export function ProfileExportActions({
-  excelLabel = t("Export"),
-  codeLabel = t("Export"),
+  excelLabel = t("Export to Excel"),
+  pdfLabel = t("Export schedule to PDF"),
   isExcelPending = false,
-  isCodePending = false,
+  isPdfPending = false,
   disabled = false,
   className,
   onExportExcel,
-  onExportCode,
+  onExportPdf,
 }: ProfileExportActionsProps) {
-  const isBusy = isExcelPending || isCodePending;
+  const isBusy = isExcelPending || isPdfPending;
   const buttonsDisabled = disabled || isBusy;
 
   return (
@@ -52,17 +52,19 @@ export function ProfileExportActions({
 
         <button
           type="button"
-          aria-label={isCodePending ? t("Preparing code export") : codeLabel}
-          title={isCodePending ? t("Preparing code export") : codeLabel}
+          aria-label={isPdfPending ? t("Preparing PDF...") : pdfLabel}
+          title={isPdfPending ? t("Preparing PDF...") : pdfLabel}
+          aria-busy={isPdfPending}
           disabled={buttonsDisabled}
           className={joinClassNames(
             styles.actionButton,
-            styles.codeButton,
-            isCodePending && styles.actionButtonPending,
+            styles.pdfButton,
+            isPdfPending && styles.actionButtonPending,
           )}
-          onClick={onExportCode}
+          onClick={onExportPdf}
         >
-          <CodeIcon size={17} />
+          <NewsIcon size={12} />
+          <span aria-hidden="true">PDF</span>
         </button>
       </div>
     </div>

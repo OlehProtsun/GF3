@@ -51,6 +51,15 @@ public class ScheduleCellStyleRepository : GenericRepository<ScheduleCellStyleMo
         var employees = keys.Select(key => key.EmployeeId).Distinct().ToArray();
         var days = keys.Select(key => key.DayOfMonth).Distinct().ToArray();
         await using var transaction = await _db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+        var pendingCells = await _db.ShiftCorrectionRequests
+            .Where(request => request.ScheduleId == scheduleId &&
+                request.Status == DataAccessLayer.Models.Enums.ShiftCorrectionStatus.Pending &&
+                employees.Contains(request.EmployeeId) && days.Contains(request.DayOfMonth))
+            .Select(request => new { request.EmployeeId, request.DayOfMonth })
+            .ToListAsync(ct).ConfigureAwait(false);
+        if (pendingCells.Any(cell => keys.Contains((cell.EmployeeId, cell.DayOfMonth))))
+            throw new ValidationException("Resolve the pending correction first.");
+
         var assigned = await _db.ScheduleEmployees
             .Where(row => row.ScheduleId == scheduleId && employees.Contains(row.EmployeeId))
             .Select(row => row.EmployeeId).ToHashSetAsync(ct).ConfigureAwait(false);

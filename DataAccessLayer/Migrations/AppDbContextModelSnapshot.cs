@@ -945,6 +945,10 @@ namespace DataAccessLayer.Migrations
                         .HasDefaultValue(true)
                         .HasColumnName("restrict_swaps_to_eight_hours");
 
+                    b.Property<DateTime?>("SwapLifecycleActivatedAtUtc")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("swap_lifecycle_activated_at_utc");
+
                     b.HasKey("Id");
 
                     b.ToTable("employment_contract_settings", t =>
@@ -2466,6 +2470,15 @@ namespace DataAccessLayer.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("archived_views_json");
 
+                    b.Property<DateTime?>("AutoCancelAtUtc")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("auto_cancel_at_utc");
+
+                    b.Property<string>("CancellationReason")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("cancellation_reason");
+
                     b.Property<DateTimeOffset?>("CancelledAtUtc")
                         .HasColumnType("TEXT")
                         .HasColumnName("cancelled_at_utc");
@@ -2496,9 +2509,21 @@ namespace DataAccessLayer.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("offered_to_time");
 
+                    b.Property<DateTime?>("OverdueNotifiedAtUtc")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("overdue_notified_at_utc");
+
                     b.Property<long?>("RefreshedAtUtc")
                         .HasColumnType("INTEGER")
                         .HasColumnName("refreshed_at_utc");
+
+                    b.Property<DateTime?>("RejectedAtUtc")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("rejected_at_utc");
+
+                    b.Property<int?>("RejectedByEmployeeId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("rejected_by_employee_id");
 
                     b.Property<string>("RequestKind")
                         .IsRequired()

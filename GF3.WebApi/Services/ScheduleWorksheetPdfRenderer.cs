@@ -1,4 +1,5 @@
 using System.Globalization;
+using BusinessLogicLayer.Services.Export;
 using ClosedXML.Excel;
 using PdfSharp;
 using PdfSharp.Drawing;
@@ -13,7 +14,7 @@ public sealed class ScheduleWorksheetPdfRenderer : IScheduleWorksheetPdfRenderer
     private const double WidthUnit = 5.75;
     private static readonly string[] Weekdays = ["niedz.", "pon.", "wt.", "śr.", "czw.", "pt.", "sob."];
 
-    public byte[] Render(byte[] workbookBytes, CancellationToken ct = default)
+    public byte[] Render(byte[] workbookBytes, DateTimeOffset generatedAtUtc, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(workbookBytes);
         if (workbookBytes.Length == 0) throw new ArgumentException("Schedule workbook is empty.", nameof(workbookBytes));
@@ -40,6 +41,9 @@ public sealed class ScheduleWorksheetPdfRenderer : IScheduleWorksheetPdfRenderer
         using var document = new PdfDocument();
         document.Info.Title = "GF3 Schedule";
         var font = new XFont("GF3Schedule", 10, XFontStyleEx.Regular);
+        var footerFont = new XFont("GF3Schedule", 6, XFontStyleEx.Regular,
+            new XPdfFontOptions(PdfFontEncoding.WinAnsi));
+        var timestamp = ScheduleExportFooter.FormatTimestamp(generatedAtUtc);
         var firstDate = Enumerable.Range(2, 31).Select(row => ReadDate(sheet.Cell(row, 2)))
             .FirstOrDefault(date => date.HasValue);
         var column = 3;
@@ -93,12 +97,34 @@ public sealed class ScheduleWorksheetPdfRenderer : IScheduleWorksheetPdfRenderer
                 }
                 y += height;
             }
+            DrawFooter(graphics, page, y, footerFont, timestamp);
             column = endColumn;
         }
         ct.ThrowIfCancellationRequested();
         using var output = new MemoryStream();
         document.Save(output, closeStream: false);
         return output.ToArray();
+    }
+
+    private static void DrawFooter(XGraphics graphics, PdfPage page, double matrixBottom, XFont font, string timestamp)
+    {
+        const double bottomInset = 2;
+        var lineHeight = font.GetHeight();
+        var width = page.Width.Point - 2 * Margin;
+        var top = page.Height.Point - bottomInset - 2 * lineHeight;
+        var brush = new XSolidBrush(XColor.FromArgb(110, 110, 110));
+        if (top < matrixBottom || Math.Max(graphics.MeasureString(ScheduleExportFooter.Brand, font).Width,
+                graphics.MeasureString(timestamp, font).Width) > width)
+        {
+            var compact = $"{ScheduleExportFooter.Brand} · {timestamp}";
+            top += lineHeight;
+            if (top >= matrixBottom && graphics.MeasureString(compact, font).Width <= width)
+                graphics.DrawString(compact, font, brush, new XRect(Margin, top, width, lineHeight), XStringFormats.TopRight);
+            return;
+        }
+
+        graphics.DrawString(ScheduleExportFooter.Brand, font, brush, new XRect(Margin, top, width, lineHeight), XStringFormats.TopRight);
+        graphics.DrawString(timestamp, font, brush, new XRect(Margin, top + lineHeight, width, lineHeight), XStringFormats.TopRight);
     }
 
     private static DateTime? ReadDate(IXLCell cell)

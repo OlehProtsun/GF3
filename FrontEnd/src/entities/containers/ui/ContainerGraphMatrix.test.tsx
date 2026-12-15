@@ -53,6 +53,45 @@ describe("per-cell read-only availability", () => {
     fireEvent.change(input, { target: { value: "09:00 - 17:00" } }); fireEvent.blur(input);
     expect(changed).toHaveBeenCalledWith(7, 1, "09:00 - 17:00");
   });
+  test("pending corrections show persisted values and open the exact request by mouse and keyboard", async () => {
+    const user = userEvent.setup();
+    const open = vi.fn();
+    const changed = vi.fn();
+    const props = { graph: { year: 2026, month: 12 }, columns, compactSize: true,
+      cellMap: { "7:1": "07:00 - 14:00", "8:1": "-" }, onCellChange: changed };
+    const view = render(<ContainerGraphMatrix {...props}
+      protectedCorrectionValues={new Map([["7:1", "15:00 - 22:00"], ["8:1", "-"]])}
+      pendingCorrectionIds={new Map([["7:1", 12], ["8:1", 13]])}
+      onPendingCorrectionClick={open} />);
+    const shift = screen.getByRole("button", { name: /Review request Ada day 1 / });
+    const empty = screen.getByRole("button", { name: /Review request Grace day 1 / });
+    expect(shift).toHaveClass(styles.pendingCorrection);
+    expect(shift.querySelector("svg")).toBeInTheDocument();
+    expect(shift).toHaveTextContent("15:00 - 22:00");
+    expect(empty).toHaveTextContent("-");
+    fireEvent.click(shift, { shiftKey: true });
+    expect(open).not.toHaveBeenCalled();
+    await user.click(shift);
+    empty.focus();
+    await user.keyboard("{Enter} ");
+    expect(open.mock.calls).toEqual([[12, shift], [13, empty], [13, empty]]);
+    fireEvent.keyDown(shift, { key: "Delete" });
+    fireEvent.paste(shift, { clipboardData: { getData: () => "09:00 - 17:00" } });
+    expect(changed).not.toHaveBeenCalled();
+    view.rerender(<ContainerGraphMatrix {...props} />);
+    expect(screen.getByRole("button", { name: "Ada day 1", exact: true })).not.toHaveClass(styles.pendingCorrection);
+  });
+
+  test("an approved removal shows the saved fill on the now empty cell", () => {
+    render(<ContainerGraphMatrix graph={{ year: 2026, month: 12 }} columns={columns}
+      cellMap={{ "7:1": "-" }} emptyCellVariant="danger"
+      styleMap={{ "7:1": { id: 1, backgroundColor: "#dbeafe", textColor: null, backgroundColorArgb: -2364674, textColorArgb: null } }} />);
+    const cell = screen.getByRole("button", { name: "Ada day 1", exact: true }).closest("td");
+    expect(cell).toHaveStyle({ backgroundColor: "#dbeafe" });
+    expect(cell).not.toHaveClass(styles.emptyCellDanger);
+    expect(screen.getByRole("button", { name: "Grace day 1", exact: true }).closest("td")).toHaveClass(styles.emptyCellDanger);
+  });
+
   test("inline inputs remain editable only for ordinary keys and policy changes guard an already focused editor", () => {
     const changed = vi.fn();
     const props = { graph: { year: 2026, month: 12 }, columns, cellMap: { "7:1": "+", "8:1": "-" }, onCellChange: changed, editMode: "inline" as const };

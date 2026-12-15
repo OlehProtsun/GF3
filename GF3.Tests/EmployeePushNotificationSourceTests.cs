@@ -48,6 +48,32 @@ public sealed class EmployeePushNotificationSourceTests
     }
 
     [Fact]
+    public async Task ArchivedPrivateRejectionNotifiesOnlySenderWithinRetention()
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        await using var db = database.CreateContext(new FixedClock());
+        var (owner, recipient, schedule, slot) = await Seed(db);
+        var offer = Offer(owner, schedule, slot);
+        offer.Visibility = ShiftSwapVisibility.Private;
+        offer.TargetEmployeeId = recipient;
+        offer.Status = ShiftSwapStatus.Rejected;
+        offer.RejectedAtUtc = Now.UtcDateTime;
+        offer.RejectedByEmployeeId = recipient;
+        db.Add(offer);
+        await db.SaveChangesAsync();
+        await WebApi.ShiftSwaps.ShiftSwapArchive.PreserveCompletedAsync(db, schedule.Id, default, offer.Id);
+        Assert.Null(offer.ScheduleSlotId);
+        var id = $"swap-rejected:{offer.Id}";
+        var source = Source(db);
+        var message = Assert.Single(await source.GetCurrentAsync(owner, Now, default), x => x.NotificationId == id);
+        Assert.Equal(Now, message.OccurredAtUtc);
+        Assert.Equal($"/swap?swapId={offer.Id}", message.Url);
+        Assert.Contains($"{slot.FromTime}–{slot.ToTime}", message.Body);
+        Assert.DoesNotContain(await source.GetCurrentAsync(recipient, Now, default), x => x.Tone == "swap");
+        Assert.DoesNotContain(await source.GetCurrentAsync(owner, Now.AddDays(5), default), x => x.NotificationId == id);
+    }
+
+    [Fact]
     public async Task PublicRequiresSharedMembership_PrivateRequiresTarget_AndArchivedAcceptanceStaysOwned()
     {
         await using var database = await SqliteTestDatabase.CreateAsync(); await using var db = database.CreateContext(new FixedClock());
@@ -65,6 +91,100 @@ public sealed class EmployeePushNotificationSourceTests
         Assert.Contains(await Source(db).GetCurrentAsync(owner, Now, default), x => x.NotificationId == $"swap-accepted:{offer.Id}");
         Assert.DoesNotContain(await Source(db).GetCurrentAsync(outsider.Id, Now, default), x => x.Tone == "swap");
     }
+
+    [Theory]
+    [InlineData("pl", "Twoja oferta jest po terminie")]
+    [InlineData("uk", "Ваша пропозиція прострочена")]
+    [InlineData("en", "Your offer is overdue")]
+    public async Task OverdueWarnings_AreLocalizedOwnerOnlyAndExpireOnClosureOrDeadline(string language, string title)
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        await using var db = database.CreateContext(new FixedClock());
+        var (owner, recipient, schedule, slot) = await Seed(db);
+        schedule.Year = 2026;
+        schedule.Month = 10;
+        slot.DayOfMonth = 17;
+        var privateSlot = TestDataFactory.CreateDalSlot(schedule.Id, 17, 2, owner, "12:00", "16:00");
+        var manualSlot = TestDataFactory.CreateDalSlot(schedule.Id, 17, 3, null, "08:00", "16:00");
+        db.AddRange(privateSlot, manualSlot,
+            new EmployeeAccountModel { EmployeeId = owner, Username = "overdue-owner", PasswordHash = "hash", Language = language });
+        await db.SaveChangesAsync();
+
+        var occurred = Now.AddHours(-2);
+        var deadline = Now.AddDays(6);
+        var publicOffer = Overdue(slot);
+        var privateOffer = Overdue(privateSlot);
+        privateOffer.Visibility = ShiftSwapVisibility.Private;
+        privateOffer.TargetEmployeeId = recipient;
+        var manual = Overdue(manualSlot);
+        manual.IsManagerCreated = true;
+        db.AddRange(publicOffer, privateOffer, manual);
+        await db.SaveChangesAsync();
+
+        var candidates = await Warnings(db, owner, Now);
+        Assert.Equal(new[] { $"swap-overdue:{publicOffer.Id}" }, candidates.Select(x => x.NotificationId));
+        Assert.All(candidates, candidate =>
+        {
+            Assert.Equal(occurred, candidate.OccurredAtUtc);
+            Assert.Equal(deadline, candidate.ExpiresAtUtc);
+            Assert.Equal(title, candidate.Title);
+            Assert.Contains("17.10.2026", candidate.Body);
+            Assert.Contains("25.10.2026, 13:00", candidate.Body); // Warsaw DST ends on this day.
+            Assert.Equal($"/swap?swapId={candidate.NotificationId.Split(':')[1]}", candidate.Url);
+            Assert.Equal("swap", candidate.Tone);
+        });
+        Assert.Empty(await Warnings(db, recipient, Now));
+        Assert.Empty(await Warnings(db, owner, occurred.AddTicks(-1)));
+        Assert.Empty(await Warnings(db, owner, occurred.AddDays(5)));
+        Assert.Empty(await Warnings(db, owner, deadline));
+        await using var restarted = database.CreateContext(new FixedClock());
+        Assert.Equal(candidates, await Warnings(restarted, owner, Now.AddMinutes(1)));
+
+        slot.DayOfMonth = 10;
+        publicOffer.AutoCancelAtUtc = Now.AddMinutes(2).UtcDateTime;
+        await db.SaveChangesAsync();
+        Assert.Empty(await Warnings(db, owner, Now.AddMinutes(2)));
+
+        publicOffer.Status = ShiftSwapStatus.Cancelled;
+        privateOffer.Status = ShiftSwapStatus.Accepted;
+        await db.SaveChangesAsync();
+        Assert.Empty(await Warnings(db, owner, Now.AddMinutes(2)));
+
+        ShiftSwapRequestModel Overdue(ScheduleSlotModel source)
+        {
+            var offer = Offer(owner, schedule, source);
+            offer.CreatedAtUtc = Now.AddDays(-3);
+            offer.OverdueNotifiedAtUtc = occurred.UtcDateTime;
+            offer.AutoCancelAtUtc = deadline.UtcDateTime;
+            return offer;
+        }
+    }
+
+    [Fact]
+    public async Task ClosedWarnings_OccupyRetainedInboxCapacityWithoutBeingDelivered()
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        await using var db = database.CreateContext(new FixedClock());
+        var (owner, _, schedule, slot) = await Seed(db);
+        var offers = Enumerable.Range(0, 80).Select(_ =>
+        {
+            var offer = Offer(owner, schedule, slot);
+            offer.Status = ShiftSwapStatus.Cancelled;
+            offer.OverdueNotifiedAtUtc = Now.UtcDateTime;
+            offer.AutoCancelAtUtc = Now.AddDays(1).UtcDateTime;
+            return offer;
+        });
+        db.AddRange(offers);
+        await db.SaveChangesAsync();
+
+        // The schedule publication is still retained but falls below the 80 newer closed warnings.
+        Assert.Empty(await Source(db).GetCurrentAsync(owner, Now, default));
+    }
+
+    private static async Task<EmployeePushCandidate[]> Warnings(AppDbContext db, int recipient, DateTimeOffset now)
+        => (await Source(db).GetCurrentAsync(recipient, now, default))
+            .Where(item => item.NotificationId.StartsWith("swap-overdue:", StringComparison.Ordinal))
+            .OrderBy(item => item.NotificationId, StringComparer.Ordinal).ToArray();
 
     [Fact]
     public async Task RefreshedManagerOfferCreatesOneFreshPushEventForItsVisibleRecipients()

@@ -31,7 +31,7 @@ import {
   buildMatrixAutoColumnWidths,
   MATRIX_COLUMN_MIN_WIDTH_PX,
 } from "@entities/containers/model/matrixLayout";
-import { PlusIcon, ScheduleIcon, TrashIcon } from "@shared/ui/icons";
+import { ClockIcon, PlusIcon, ScheduleIcon, TrashIcon } from "@shared/ui/icons";
 import { CardSection } from "@shared/ui/sections/CardSection";
 import styles from "./ContainerGraphMatrix.module.css";
 
@@ -58,6 +58,9 @@ type ContainerGraphMatrixProps = {
   helperText?: string;
   readOnly?: boolean;
   readOnlyCellKeys?: ReadonlySet<string>;
+  protectedCorrectionValues?: ReadonlyMap<string, string>;
+  pendingCorrectionIds?: ReadonlyMap<string, number | null>;
+  onPendingCorrectionClick?: (requestId: number, trigger: HTMLButtonElement) => void;
   highlightReadOnlyEmpty?: boolean;
   emptyMessage?: string;
   className?: string;
@@ -98,6 +101,7 @@ type ContainerGraphMatrixProps = {
   columnActionsDisabled?: boolean;
   onColumnMove?: (employeeId: number, targetEmployeeId: number) => void;
   pinnedColumnIds?: ReadonlySet<number>;
+  correctionOnlyColumnIds?: ReadonlySet<number>;
   onColumnLabelChange?: (columnId: number, value: string) => void;
   onCellChange?: (employeeId: number, dayOfMonth: number, value: string) => void;
   onFillColorShortcut?: (fillColor: string, cellKeys: string[]) => void;
@@ -141,6 +145,8 @@ type MatrixColumnResizeSession = {
 type MatrixEditorSelectionBehavior = "select-all" | "caret-end";
 
 type MatrixValueCellProps = {
+  pendingCorrectionId?: number | null;
+  onPendingCorrectionClick?: (requestId: number, trigger: HTMLButtonElement) => void;
   activeManualPreviewCellKey: string | null;
   onManualPreviewActivate: (cellKey: string) => void;
   onManualPreviewDeactivate: (cellKey: string) => void;
@@ -432,6 +438,8 @@ function getManualPreviewPosition(rect: DOMRect, count: number, viewportWidth: n
 }
 
 const MatrixValueCell = memo(function MatrixValueCell({
+  pendingCorrectionId,
+  onPendingCorrectionClick,
   activeManualPreviewCellKey,
   onManualPreviewActivate,
   onManualPreviewDeactivate,
@@ -471,6 +479,7 @@ const MatrixValueCell = memo(function MatrixValueCell({
 }: MatrixValueCellProps) {
   useLanguageRevision();
   const visualHintClickTimeoutRef = useRef<number | null>(null);
+  const correctionPress = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const inlineStyle = {
     ...(backgroundColor ? { backgroundColor } : {}),
     ...(textColor ? { color: textColor } : {}),
@@ -568,8 +577,10 @@ const MatrixValueCell = memo(function MatrixValueCell({
     cancelPendingHoverOpen();
     cancelClose();
   }, [cancelPendingHoverOpen, cancelClose]);
+  const pendingLabel = pendingCorrectionId === null ? t("The schedule or request changed. Refresh and try again.")
+    : t("Review request");
   const isSelectionOnlyReadOnlyCell = readOnly && selectionEnabled;
-  const isDangerEmpty = (isEmpty || Boolean(urlopLabel)) && emptyCellVariant === "danger";
+  const isDangerEmpty = !backgroundColor && (isEmpty || Boolean(urlopLabel)) && emptyCellVariant === "danger";
   const isInteractiveVisualHint = hasVisualHint && Boolean(onVisualHintClick);
   const clearVisualHintClickTimeout = () => {
     if (visualHintClickTimeoutRef.current !== null) {
@@ -652,7 +663,7 @@ const MatrixValueCell = memo(function MatrixValueCell({
         isEmpty && styles.emptyCell,
         isDangerEmpty && styles.emptyCellDanger,
         isDangerEmpty && isWeekend && styles.emptyCellDangerWeekend,
-        readOnly && isEmpty && highlightReadOnlyEmpty && styles.readonlyEmptyCell,
+        readOnly && isEmpty && !backgroundColor && highlightReadOnlyEmpty && styles.readonlyEmptyCell,
         readOnly && isDangerEmpty && styles.readonlyEmptyCellDanger,
         readOnly && isDangerEmpty && isWeekend && styles.readonlyEmptyCellDangerWeekend,
         error && styles.errorCell,
@@ -670,7 +681,31 @@ const MatrixValueCell = memo(function MatrixValueCell({
     >
       <div className={styles.cellSurface}>
         {urlopLabel && isInlineEditing ? <span className={styles.urlopBadge} title={urlopLabel}>UR</span> : null}
-        {preview && !readOnlyAdornment ? (
+        {pendingCorrectionId !== undefined ? (
+          <button type="button" ref={onFocusTargetRef} className={joinClassNames(styles.cellButton, styles.pendingCorrection)}
+            aria-label={joinClassNames(pendingLabel, t("{0} day {1}", columnLabel, dayOfMonth), value)}
+            title={pendingLabel} aria-disabled={pendingCorrectionId === null}
+            onKeyDown={event => {
+              if (event.key === "Enter" || event.key === " ") {
+                if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) event.preventDefault();
+                event.stopPropagation();
+              }
+            }}
+            onPointerDown={event => { correctionPress.current = { x: event.clientX, y: event.clientY, moved: false }; }}
+            onPointerMove={event => {
+              const press = correctionPress.current;
+              if (press && (Math.abs(event.clientX - press.x) > 5 || Math.abs(event.clientY - press.y) > 5)) press.moved = true;
+            }}
+            onClick={event => {
+              if (pendingCorrectionId !== null && !(event.detail > 0 && correctionPress.current?.moved) &&
+                  !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+                onPendingCorrectionClick?.(pendingCorrectionId, event.currentTarget);
+              }
+            }}>
+            <ClockIcon size={14} aria-hidden="true" />
+            <span>{formatGraphCellValueForDisplay(value)}</span>
+          </button>
+        ) : preview && !readOnlyAdornment ? (
           <div className={styles.manualShiftValue}>
             {readOnly && !isSelectionOnlyReadOnlyCell ? (
               <span className={joinClassNames(styles.manualShiftPrimary, styles.manualShiftPrimaryTarget)} title={value}>{preview.first}</span>
@@ -837,6 +872,9 @@ export function ContainerGraphMatrix({
   helperText,
   readOnly = false,
   readOnlyCellKeys,
+  protectedCorrectionValues,
+  pendingCorrectionIds,
+  onPendingCorrectionClick,
   urlopCellKeys,
   urlopInfoLabels,
   highlightReadOnlyEmpty = false,
@@ -879,6 +917,7 @@ export function ContainerGraphMatrix({
   columnActionsDisabled = false,
   onColumnMove,
   pinnedColumnIds,
+  correctionOnlyColumnIds,
   onColumnLabelChange,
   onCellChange,
   onFillColorShortcut,
@@ -1310,7 +1349,7 @@ export function ContainerGraphMatrix({
     });
   };
 
-  const isEffectiveCellReadOnly = (cellKey: string) => readOnly || Boolean(readOnlyCellKeys?.has(cellKey)) || Boolean(urlopCellKeys?.has(cellKey));
+  const isEffectiveCellReadOnly = (cellKey: string) => readOnly || (Boolean(readOnlyCellKeys?.has(cellKey)) || Boolean(protectedCorrectionValues?.has(cellKey))) || Boolean(urlopCellKeys?.has(cellKey));
 
   const commitCellValue = (employeeId: number, dayOfMonth: number, value: string) => {
     const cellKey = getGraphCellKey(employeeId, dayOfMonth);
@@ -1576,7 +1615,7 @@ export function ContainerGraphMatrix({
     }
 
     const target = getSelectionTarget(event.target);
-    if (!target || target.type !== "cell") {
+    if (!target || target.type !== "cell" || isEffectiveCellReadOnly(target.cellKey)) {
       return;
     }
 
@@ -1816,7 +1855,7 @@ export function ContainerGraphMatrix({
   };
 
   const canAddManualColumns = !readOnly && Boolean(onAddManualColumn);
-  const firstUnpinnedColumn = canAddManualColumns ? columns.findIndex(column => !pinnedColumnIds?.has(column.employeeId)) : 0;
+  const firstUnpinnedColumn = canAddManualColumns ? columns.findIndex(column => !pinnedColumnIds?.has(column.employeeId) || correctionOnlyColumnIds?.has(column.employeeId)) : 0;
   const leftAddHeaderIndex = (firstUnpinnedColumn === -1 ? columns.length : firstUnpinnedColumn) - 1;
   const addColumnButton = (position: "start" | "end") => {
     const label = t(position === "start" ? "Add manual column on the left" : "Add manual column on the right");
@@ -1886,7 +1925,7 @@ export function ContainerGraphMatrix({
                       {canAddManualColumns && leftAddHeaderIndex === -1 && addColumnButton("start")}
                     </th>
                     {columns.map((column, columnIndex) => {
-                      const hasManagerAction = !readOnly && Boolean(onColumnHeaderAction);
+                      const hasManagerAction = !readOnly && !correctionOnlyColumnIds?.has(column.employeeId) && Boolean(onColumnHeaderAction);
                       const hasLeftAdd = canAddManualColumns && columnIndex === leftAddHeaderIndex;
                       const hasRightAdd = canAddManualColumns && columnIndex === columns.length - 1;
                       const isEditableManualColumn =
@@ -2023,7 +2062,8 @@ export function ContainerGraphMatrix({
 
                       {columns.map(column => {
                         const cellKey = getGraphCellKey(column.employeeId, day.dayOfMonth);
-                        const cellValue = cellMap[cellKey] ?? GRAPH_EMPTY_MARK;
+                        const correctionId = pendingCorrectionIds?.get(cellKey);
+                        const cellValue = protectedCorrectionValues?.get(cellKey) ?? cellMap[cellKey] ?? GRAPH_EMPTY_MARK;
                         const visualHint = visualHintMap[cellKey];
                         const visualHintDetail = visualHintDetailMap[cellKey];
                         const vacation = column.kind !== "manual" && Boolean(urlopCellKeys?.has(cellKey));
@@ -2054,7 +2094,9 @@ export function ContainerGraphMatrix({
                             isEmpty={isEmpty}
                             isSelected={isSelected}
                             hasRowGuide={partiallySelectedDaySet.has(day.dayOfMonth)}
-                            isEditing={isEditing}
+                            isEditing={isEditing && !protectedCorrectionValues?.has(cellKey)}
+                            pendingCorrectionId={correctionId}
+                            onPendingCorrectionClick={onPendingCorrectionClick}
                             readOnly={isEffectiveCellReadOnly(cellKey)}
                             isWeekend={day.isWeekend}
                             editMode={effectiveEditMode}

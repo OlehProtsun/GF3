@@ -85,7 +85,11 @@ export function formatWorkflowLogTime(value: string) {
 }
 
 export function getRoleLabel(role: string) {
-  return role.toLowerCase() === "employee" ? t("Employee") : t("Manager");
+  switch (role.toLowerCase()) {
+    case "employee": return t("Employee");
+    case "system": return t("System");
+    default: return t("Manager");
+  }
 }
 
 export function groupWorkflowLogsByDay(logs: WorkflowLog[]) {

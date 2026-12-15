@@ -747,13 +747,13 @@ describe("schedule selector", () => {
     renderPage();
     expect(mocks.matrix.mock.lastCall?.[0].readOnlyCellAdornments.get("12:19")).toMatchObject({ tone: "corrected", count: 1 });
   });
-  test("blocks day-off requests for own assignments across all public schedules", async () => {
+  test("shows assignments from all public schedules and allows opening the time editor", async () => {
     const first = { ...schedules[0], relatedScheduleAssignments: [
       { employeeId: 12, dayOfMonth: 14, scheduleId: 3, scheduleName: "Related" },
     ] };
-    const second = { ...schedules[1], slots: [{ ...schedules[1].slots[0], dayOfMonth: 15 }] };
+    const second = { ...schedules[1], shopName: "F27", slots: [{ ...schedules[1].slots[0], dayOfMonth: 15 }] };
     mocks.candidatesQuery.mockReturnValue({ data: [first, second, {
-      ...second, id: 3, name: "Related", slots: [{ ...second.slots[0], id: 50, dayOfMonth: 14 }],
+      ...second, id: 3, name: "Related", shopName: "F36", slots: [{ ...second.slots[0], id: 50, dayOfMonth: 14 }],
     }] });
     mocks.scheduleQuery.mockReturnValue({ data: [first, second], isLoading: false, error: null });
     renderPage();
@@ -762,12 +762,11 @@ describe("schedule selector", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: /^May Schedule/ }));
     await userEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
     for (const day of [14, 15]) {
-      const row = within(dialog).getByRole("radio", { name: new RegExp(`\\b${day}\\b.*Already working on another schedule`) });
-      expect(row).toBeDisabled();
-      expect(row).toHaveTextContent(day === 14 ? "Related" : "Second May Schedule");
-      expect(within(dialog).getByRole("button", { name: "Continue" })).toBeDisabled();
+      const row = within(dialog).getByRole("radio", { name: new RegExp(`\\b${day}\\b.*You have shifts in other schedules`) });
+      expect(row).toBeEnabled();
+      expect(row).toHaveTextContent(day === 14 ? "F36 · 13:00–17:00" : "F27 · 13:00–17:00");
     }
-    await userEvent.click(within(dialog).getByRole("radio", { name: /\b16\b.*Day off/ }));
+    await userEvent.click(within(dialog).getByRole("radio", { name: /\b14\b.*You have shifts in other schedules/ }));
     await userEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
     expect(within(dialog).getByLabelText("Start time")).toBeEnabled();
   });

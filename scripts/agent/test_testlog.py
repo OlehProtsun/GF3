@@ -107,6 +107,160 @@ class TestLogTests(unittest.TestCase):
         self.assertEqual(Path(full["log_path"]).read_text(encoding="utf-8"), log_text)
         self.assertEqual(Path(full["report_paths"][0]).read_text(encoding="utf-8"), f"<testsuite>{cases}</testsuite>")
 
+    def test_ci_preview_preserves_diagnostic_groups_and_local_details(self):
+        codes = [f"TS{2300 + index}" for index in range(12)]
+        marker = "SYNTHETIC_PRIVATE_DETAIL"
+        noise = "\n".join(f"   at frame{index}({'x' * 600})" for index in range(15))
+        log_text = "\n".join(
+            f"src/Example.ts(3,10): error {code}: {marker} {'помилка ' * 60}\n{noise}"
+            for code in codes
+        )
+        log = self.write("compiler.log", log_text)
+        stdout = io.StringIO()
+        with patch.object(testlog, "LOG_ROOT", self.directory / "logs"), contextlib.redirect_stdout(stdout):
+            status = testlog.main(["summarize", "--exit-code", "1", str(log)])
+
+        self.assertEqual(status, 1)
+        compact = stdout.getvalue()
+        self.assertLessEqual(len(compact.encode("ascii")) + len(testlog.os.linesep) - 1,
+                             testlog.DEFAULT_REPORT_BYTES)
+        self.assertNotIn(marker, compact)
+        preview = json.loads(compact)
+        self.assertEqual(preview["omitted_failure_groups"], 0)
+        self.assertEqual(len(preview["failures"]), len(codes))
+        full = json.loads(Path(preview["full_report_path"]).read_text(encoding="utf-8"))
+        for index, (code, group) in enumerate(zip(codes, preview["failures"]), start=1):
+            self.assertEqual(group["id"], index)
+            self.assertEqual(group["lines"], [f"Diagnostic {code}"])
+            self.assertIn(marker, full["failures"][index - 1]["message"])
+            self.assertEqual(len(full["failures"][index - 1]["stack_trace"]), 15)
+        self.assertEqual(log.read_text(encoding="utf-8"), log_text)
+
+    def evidence_call(self, *args):
+        stdout = io.StringIO()
+        with patch.object(testlog, "LOG_ROOT", self.directory / "logs"), contextlib.redirect_stdout(stdout):
+            exit_code = testlog.main(args)
+        serialized = stdout.getvalue()
+        return exit_code, json.loads(serialized), serialized
+
+    def test_evidence_selects_group_and_category_without_dumping_other_details(self):
+        log = self.write("compiler.log", "src/a.ts: error TS2300: α private-first\n"
+                                        "src/b.ts: error TS2301: β private-second\n")
+        code, compact, output = self.evidence_call("summarize", "--exit-code", "1", str(log))
+        self.assertEqual(code, 1)
+        self.assertEqual(compact["next"], "answer_if_sufficient")
+        self.assertEqual(compact["coverage"], {"status": "recognized", "recognized_groups": 2,
+                                               "unclassified_groups": 0, "parser_warnings": 0})
+        self.assertNotIn("private-", output)
+        report = compact["full_report_path"]
+        status, verified, _ = self.evidence_call("evidence", report)
+        self.assertEqual(status, 0)
+        self.assertEqual(verified["source_state"], "matches")
+        self.assertEqual(verified["exit_code"], 1)
+        status, matched, _ = self.evidence_call("evidence", report, "--code", "ts2301")
+        self.assertEqual(status, 0)
+        self.assertEqual(matched["group_ids"], [2])
+        status, group, output = self.evidence_call("evidence", report, "--group", "2")
+        self.assertEqual(status, 0)
+        self.assertEqual(group["group"]["lines"], ["Diagnostic TS2301"])
+        self.assertNotIn("private-", output)
+        status, detail, output = self.evidence_call("evidence", report, "--group", "2", "--field", "message")
+        self.assertEqual(status, 0)
+        self.assertIn("β private-second", detail["value"])
+        self.assertNotIn("private-first", output)
+        self.assertEqual(self.evidence_call("evidence", report, "--group", "3")[:2],
+                         (2, {"error": "unknown_group"}))
+
+    def test_evidence_category_search_includes_secondary_error_types(self):
+        log = self.write("compiler.log", "Failed Demo.Test [1 ms]\nAssertionError: a\nTypeError: b\n")
+        _, compact, _ = self.evidence_call("summarize", "--exit-code", "1", str(log))
+        status, match, _ = self.evidence_call("evidence", compact["full_report_path"], "--code", "TypeError")
+        self.assertEqual(status, 0)
+        self.assertEqual(match["group_ids"], [1])
+
+    def test_evidence_bounded_lines_preserve_unicode_and_numbering_after_long_line(self):
+        log = self.write("compiler.log", "α first\n" + "Ж" * 80000 + "\nβ third\n")
+        _, compact, _ = self.evidence_call("summarize", "--exit-code", "1", str(log))
+        report = compact["full_report_path"]
+        status, selected, output = self.evidence_call("evidence", report, "--lines", "2", "3",
+                                                      "--max-report-bytes", "4096")
+        self.assertEqual(status, 0)
+        self.assertLessEqual(len(output.encode("ascii")) + len(testlog.os.linesep) - 1, 4096)
+        self.assertEqual([line["line"] for line in selected["lines"]], [2, 3])
+        self.assertTrue(selected["lines"][0]["truncated"])
+        self.assertEqual(selected["lines"][1], {"line": 3, "text": "β third", "truncated": False})
+        self.assertEqual(self.evidence_call("evidence", report, "--lines", "2", "42")[:2],
+                         (2, {"error": "line_range_requires_1_to_40_lines"}))
+
+    def test_evidence_stale_source_fails_after_same_length_edit(self):
+        log = self.write("compiler.log", "error TS2300: a\n")
+        _, compact, _ = self.evidence_call("summarize", "--exit-code", "1", str(log))
+        report = compact["full_report_path"]
+        self.write("compiler.log", "error TS2300: b\n")
+        status, verified, _ = self.evidence_call("evidence", report)
+        self.assertEqual(status, 2)
+        self.assertEqual(verified["source_state"], "changed")
+        self.assertEqual(self.evidence_call("evidence", report, "--lines", "1", "1")[:2],
+                         (2, {"error": "source_changed"}))
+        status, detail, _ = self.evidence_call("evidence", report, "--group", "1", "--field", "message")
+        self.assertEqual(status, 0)
+        self.assertTrue(detail["value"].endswith(": a"))
+
+    def test_unknown_format_and_invalid_encoding_are_marked_for_review(self):
+        log = self.directory / "unclassified.log"
+        log.write_bytes(b"synthetic unknown failure \xff")
+        status, compact, output = self.evidence_call("summarize", "--exit-code", "1", str(log))
+        self.assertEqual(status, 1)
+        self.assertEqual(compact["next"], "inspect_targeted")
+        self.assertEqual(compact["coverage"], {"status": "review_needed", "recognized_groups": 0,
+                                               "unclassified_groups": 1, "parser_warnings": 1})
+        self.assertNotIn("synthetic unknown", output)
+        status, compact, _ = self.evidence_call("summarize", "--exit-code", "0", "--expect-tests", str(log))
+        self.assertEqual(status, 2)
+        self.assertFalse(compact["test_check_passed"])
+
+    def test_opaque_zero_exit_is_not_marked_as_recognized(self):
+        log = self.write("opaque.log", "unclassified output\n")
+        status, compact, _ = self.evidence_call("summarize", "--exit-code", "0", str(log))
+        self.assertEqual(status, 0)
+        self.assertEqual(compact["coverage"]["status"], "review_needed")
+        self.assertIsNone(compact["test_check_passed"])
+
+    def test_long_report_paths_do_not_break_budget(self):
+        log = self.write("opaque.log", "unclassified output\n")
+        summary = testlog.summarize(log, 0, [], track_source=True)
+        for size in (668, 1600):
+            summary["full_report_path"] = "x" * size
+            preview = testlog.compact_summary(summary, 1024)
+            self.assertLessEqual(len(testlog.compact_json(preview)) + len(testlog.os.linesep), 1024)
+
+    def test_evidence_bounds_long_fields_and_restricts_report_directory(self):
+        log = self.write("compiler.log", "error TS2300: start " + "Ж" * 80000 + " tail\n")
+        _, compact, _ = self.evidence_call("summarize", "--exit-code", "1", str(log))
+        report = compact["full_report_path"]
+        status, detail, output = self.evidence_call("evidence", report, "--group", "1", "--field", "message",
+                                                    "--max-report-bytes", "1024")
+        self.assertEqual(status, 0)
+        self.assertTrue(detail["truncated"])
+        self.assertIn("start", detail["value"])
+        self.assertTrue(detail["value"].endswith("tail"))
+        self.assertLessEqual(len(output.encode("ascii")) + len(testlog.os.linesep) - 1, 1024)
+        forged = self.write("outside.json", "{}")
+        self.assertEqual(self.evidence_call("evidence", str(forged))[:2],
+                         (2, {"error": "report_outside_local_log_directory"}))
+
+    def test_omitted_group_preview_directs_agent_to_targeted_evidence(self):
+        log = self.write("compiler.log", "".join(f"error TS{2300 + i}: synthetic\n" for i in range(25)))
+        _, compact, output = self.evidence_call("summarize", "--exit-code", "1", str(log),
+                                                "--max-report-bytes", "1024")
+        self.assertLessEqual(len(output.encode("ascii")) + len(testlog.os.linesep) - 1, 1024)
+        self.assertEqual(compact["next"], "inspect_targeted")
+        self.assertEqual(compact["coverage"]["recognized_groups"], 25)
+        self.assertGreater(compact["omitted_failure_groups"], 0)
+        status, newest, _ = self.evidence_call("evidence", compact["full_report_path"], "--group", "25")
+        self.assertEqual(status, 0)
+        self.assertEqual(newest["group"]["lines"], ["Diagnostic TS2324"])
+
     def test_long_failures_keep_full_artifacts_and_bound_console_previews(self):
         diff = "Expected: first" + "e" * 8000 + "last\nActual: first" + "a" * 8000 + "last"
         detail = "Failure: " + "x" * 5000 + "\n" + diff

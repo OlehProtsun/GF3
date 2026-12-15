@@ -37,6 +37,7 @@ const m = vi.hoisted(() => ({
   empty: [], shops: [{ id: 1, name: "Shop" }],
   groups: [] as Array<{ id: number; name: string; year: number; month: number }>,
   members: [] as Array<{ id: number; employeeId: number; displayOrder: number }>,
+  availabilitySlots: [] as Array<{ availabilityGroupMemberId: number; dayOfMonth: number; kind: number; intervalStr: string }>,
   employees: [{ id: 1, firstName: "Test", lastName: "One" }, { id: 2, firstName: "Test", lastName: "Two" }],
   navigate: vi.fn(),
   publish: vi.fn(),
@@ -105,7 +106,7 @@ vi.mock("@entities/shops/api/queries", () => ({ useShopsListQuery: () => ({ data
 vi.mock("@entities/employment-contracts", () => ({ useEmploymentContractSettingsQuery: () => ({ data: { automaticWeekdayAvailability: false } }) }));
 vi.mock("@entities/availability-groups", async importOriginal => ({ ...await importOriginal<object>(),
   useAvailabilityGroupsListQuery: () => ({ data: m.groups }), useAvailabilityGroupMembersQuery: () => ({ data: m.members }),
-  useAvailabilityGroupSlotsQuery: () => ({ data: m.empty }),
+  useAvailabilityGroupSlotsQuery: () => ({ data: m.availabilitySlots }),
 }));
 vi.mock("@entities/availability-binds", async importOriginal => ({ ...await importOriginal<object>(),
   useAvailabilityBindsListQuery: () => ({ data: m.empty }),
@@ -194,7 +195,7 @@ beforeEach(() => {
   m.states.clear(); m.versions.clear(); m.offers.clear();
   m.publish.mockReset();
   m.employees = [{ id: 1, firstName: "Test", lastName: "One" }, { id: 2, firstName: "Test", lastName: "Two" }];
-  m.groups = []; m.members = [];
+  m.groups = []; m.members = []; m.availabilitySlots = [];
   m.slotsFailed = false; m.urlopFailed = false;
   m.retrySlots.mockReset(); m.retryUrlop.mockReset();
   m.openIds = [...ids];
@@ -718,6 +719,21 @@ test("opening a saved roster with different availability members does not turn a
   expectNoWorkspaceWrites();
   expect(defaults.updateGraph).not.toHaveBeenCalled();
   expect(getState().slots).toEqual([changedSlot(34)]);
+});
+
+test("availability defaults do not require a save before another correction, while explicit edits do", async () => {
+  getState().graph.availabilityGroupId = 1;
+  m.groups = [{ id: 1, name: "Availability", year: 2026, month: 11 }];
+  m.members = [{ id: 2, employeeId: 2, displayOrder: 1 }];
+  const view = open();
+  expect(m.editor!.hasUnsavedCorrectionChanges).toBe(false);
+
+  m.availabilitySlots = [{ availabilityGroupMemberId: 2, dayOfMonth: 8, kind: 2, intervalStr: "" }];
+  view.refresh();
+  await waitFor(() => expect(m.editor!.styleMap["2:8"]?.backgroundColorArgb).toBe(argb("#f8b4b4")));
+  expect(m.editor!.hasUnsavedCorrectionChanges).toBe(false);
+  paint("text", "#abcdef", ["2:8"]);
+  expect(m.editor!.hasUnsavedCorrectionChanges).toBe(true);
 });
 
 test("color conflict preflights all dirty schedules and writes none", async () => {

@@ -144,6 +144,27 @@ test("refreshes dock badges for Urlop, non-graph swaps and reconnects", async ()
   }
 });
 
+test.each(["employee-swap-overdue", "employee-swap-cancelled"])("refreshes persisted swap and schedule data after %s", async reason => {
+  session.role = "employee";
+  session.employeeId = 12;
+  const client = new QueryClient();
+  const invalidate = vi.spyOn(client, "invalidateQueries");
+  function Notifications() {
+    const { notifications } = useRealtime();
+    return <output aria-label="Transient notifications">{notifications.length}</output>;
+  }
+
+  render(<QueryClientProvider client={client}><PresenceProvider><Notifications /></PresenceProvider></QueryClientProvider>);
+  await waitFor(() => expect(realtime.handlers.has("ShiftSwapsChanged")).toBe(true));
+  invalidate.mockClear();
+  act(() => realtime.handlers.get("ShiftSwapsChanged")!({
+    reason, containerId: 7, graphId: 34, scheduleId: 34, shiftSwapId: 10, changedAtUtc: "2026-11-09T10:00:00Z",
+  }));
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.shiftSwaps.all });
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.employeeSchedules.all });
+  expect(screen.getByLabelText("Transient notifications")).toHaveTextContent("0");
+});
+
 test("delivers note invalidation only in PC workspace and detaches handlers on mode exchange", async () => {
   const client = new QueryClient();
   const invalidate = vi.spyOn(client, "invalidateQueries");

@@ -1,4 +1,4 @@
-export type ShiftSwapStatus = "open" | "accepted" | "cancelled";
+export type ShiftSwapStatus = "open" | "accepted" | "cancelled" | "rejected";
 export type ShiftSwapVisibility = "public" | "private";
 
 export type ShiftSwapScheduleSnapshotRow = {
@@ -56,9 +56,15 @@ export type ShiftSwap = {
   status: ShiftSwapStatus;
   createdAtUtc: string;
   refreshedAtUtc?: string | null;
+  overdueAtUtc?: string | null;
+  autoCancelAtUtc?: string | null;
+  overdueNotifiedAtUtc?: string | null;
+  lifecycleObservedAtUtc?: string | null;
   manualOfferRefreshStatus?: "available" | "finished" | "unavailable" | null;
   isFinished?: boolean;
   acceptedAtUtc?: string | null;
+  rejectedAtUtc?: string | null;
+  rejectedByEmployeeId?: number | null;
   shiftHours: number;
   currentEmployeeHoursBefore: number;
   currentEmployeeHoursAfter: number;
@@ -76,6 +82,7 @@ export type ShiftSwap = {
   canAccept: boolean;
   acceptanceUnavailableReason?: string | null;
   canCancel: boolean;
+  canReject?: boolean;
   beforeSnapshot?: ShiftSwapScheduleSnapshot | null;
   afterSnapshot?: ShiftSwapScheduleSnapshot | null;
 };

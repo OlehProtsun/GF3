@@ -11,6 +11,12 @@ using BusinessLogicLayer.Services.Abstractions;
 using BusinessLogicLayer.Services.Export;
 using ClosedXML.Excel;
 using GF3.Tests.Infrastructure;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging.Abstractions;
+using PdfSharp.Pdf.IO;
+using WebApi.Controllers;
+using WebApi.Services;
 
 namespace GF3.Tests;
 
@@ -299,6 +305,145 @@ public sealed partial class ExportLayerDeepTests
         Assert.Equal("Main Shop", statisticSheet.Cell("B5").GetString());
         Assert.Equal("8h 0m", statisticSheet.Cell("B7").GetString());
         Assert.Contains("John Smith", statisticSheet.Cell("A12").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task WorkbookExportsApplyPersistedManualColumnOrder()
+    {
+        using var templates = new TempExcelTemplates();
+        var fixture = TemplateExportFixture.CreateRich(useLegacyPrimarySlotEmployeeId: false);
+        const string metadata = """{"g":[9],"m":[[7,"Custom",{"1":"alpha"}],[8,"Custom",{"1":"beta"}],[9,"Vacancy",{"1":"09:00 - 17:00"}]],"o":[-7,3,-7,-99,-8]}""";
+        var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(metadata))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        fixture.PrimaryGraph.Note = $"Visible note\n\n[[GF3_GRAPH_META:b64:{encoded}]]";
+        fixture.ContainerService.Graphs.Single(graph => graph.Id == 6).Note =
+            """<!--GF3_GRAPH_META:{"manualColumns":[{"id":7,"label":"Legacy","cells":{"1":"Gamma"}}],"columnOrder":[3,-7]}-->""";
+        var clock = new ExportClock(new DateTimeOffset(2026, 12, 11, 14, 32, 0, TimeSpan.Zero));
+        var service = fixture.CreateService(templates, clock);
+
+        var (single, _) = await service.ExportGraphToXlsxAsync(1, 5, true, true);
+        var (container, _) = await service.ExportContainerToXlsxAsync(1, true, true);
+
+        foreach (var content in new[] { single, container })
+        {
+            using var workbook = OpenWorkbook(content);
+            var sheet = workbook.Worksheet("April Graph");
+            Assert.Equal(new[] { "Vacancy", "Custom", "John Smith", "Custom", "0" },
+                Enumerable.Range(3, 5).Select(column => sheet.Cell(1, column).GetString()));
+            Assert.Equal(new[] { "09:00 - 17:00", "alpha", "08:00 - 16:00", "beta", "-" },
+                Enumerable.Range(3, 5).Select(column => sheet.Cell(2, column).GetString()));
+            Assert.Equal("April Graph 2", sheet.Cell("E3").GetString());
+            Assert.Equal("-", sheet.Cell("C3").GetString());
+            Assert.Equal("8h 0m", workbook.Worksheet("April Graph - Statistic").Cell("B7").GetString());
+            Assert.All(workbook.Worksheets, worksheet => Assert.Contains(
+                "powered by app-gf.com\nschedule from: 11.12.2026 - 15:32",
+                worksheet.PageSetup.Footer.Right.GetText(XLHFOccurrence.OddPages), StringComparison.Ordinal));
+            Assert.Equal(0.19642857142857101, sheet.PageSetup.Margins.Bottom, 10);
+            Assert.True((sheet.PageSetup.Margins.Bottom - sheet.PageSetup.Margins.Footer) * 72 >= 13.5 - 1e-8);
+            Assert.Equal("B1:AA32", sheet.PageSetup.PrintAreas.Single().RangeAddress.ToStringRelative());
+        }
+
+        using var containerWorkbook = OpenWorkbook(container);
+        Assert.Equal("John Smith", containerWorkbook.Worksheet("April Graph 2").Cell("C1").GetString());
+        Assert.Equal("Legacy", containerWorkbook.Worksheet("April Graph 2").Cell("D1").GetString());
+        Assert.Equal("Gamma", containerWorkbook.Worksheet("April Graph 2").Cell("D2").GetString());
+        Assert.Equal("Main Container", containerWorkbook.Worksheet("Container").Cell("A1").GetString());
+    }
+
+    [Theory]
+    [InlineData(null, "John Smith|Zed Adams", "08:00 - 16:00|-")]
+    [InlineData("[]", "John Smith|Zed Adams|Custom A|Custom B|Custom C", "08:00 - 16:00|-|Alpha|Beta|Gamma")]
+    [InlineData("[-7,4,3,-8,-9]", "Custom A|Zed Adams|John Smith|Custom B|Custom C", "Alpha|-|08:00 - 16:00|Beta|Gamma")]
+    [InlineData("[4,-8,3,-9,-7]", "Zed Adams|Custom B|John Smith|Custom C|Custom A", "-|Beta|08:00 - 16:00|Gamma|Alpha")]
+    [InlineData("[-9,-8,3,-99,-9]", "Custom C|Custom B|John Smith|Zed Adams|Custom A", "Gamma|Beta|08:00 - 16:00|-|Alpha")]
+    public async Task ManagerSchedulePdfMatchesWorkbookColumnOrder(string? order, string expectedHeaders, string expectedCells)
+    {
+        using var templates = new TempExcelTemplates();
+        var fixture = TemplateExportFixture.CreateRich(useLegacyPrimarySlotEmployeeId: false);
+        fixture.ContainerService.GraphEmployees[5].Add(new ScheduleEmployeeModel
+        {
+            EmployeeId = 4,
+            Employee = new EmployeeModel { Id = 4, FirstName = "Zed", LastName = "Adams" },
+            ScheduleId = 5,
+            DisplayOrder = 1,
+        });
+        fixture.PrimaryGraph.Note = order is null ? null : $$"""
+            [[GF3_GRAPH_META:{"m":[[7,"Custom A",{"1":"Alpha"}],[8,"Custom B",{"1":"Beta"}],[9,"Custom C",{"1":"Gamma"}]],"o":{{order}}}]]
+            """;
+        var clock = new ExportClock(new DateTimeOffset(2026, 7, 11, 14, 32, 0, TimeSpan.Zero));
+        var service = fixture.CreateService(templates, clock);
+        var (workbook, _) = await service.ExportGraphToXlsxAsync(1, 5, true, true);
+        var (containerWorkbook, _) = await service.ExportContainerToXlsxAsync(1, true, true);
+        var headers = expectedHeaders.Split('|');
+        var cells = expectedCells.Split('|');
+        foreach (var bytes in new[] { workbook, containerWorkbook })
+        {
+            using var xlsx = OpenWorkbook(bytes);
+            var sheet = xlsx.Worksheet("April Graph");
+            Assert.Equal(headers, Enumerable.Range(3, headers.Length).Select(i => sheet.Cell(1, i).GetString()));
+            Assert.Equal(cells, Enumerable.Range(3, cells.Length).Select(i => sheet.Cell(2, i).GetString()));
+            Assert.Contains("schedule from: 11.07.2026 - 16:32",
+                sheet.PageSetup.Footer.Right.GetText(XLHFOccurrence.OddPages));
+        }
+
+        SchedulePdfFontResolver.ConfigureOnce();
+        var controller = new ExportsController(null!, service)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() },
+        };
+        var renderer = new ScheduleWorksheetPdfRenderer();
+        var logger = NullLogger<ExportsController>.Instance;
+        var file = Assert.IsType<FileContentResult>(await controller.ExportPdf(1, 5, renderer, clock, logger, default));
+        Assert.Equal("application/pdf", file.ContentType);
+        Assert.Equal("GF3_Graph_5_20260711_1432.pdf", file.FileDownloadName);
+        Assert.Equal("private, no-store", controller.Response.Headers.CacheControl.ToString());
+        using var pdf = PdfReader.Open(new MemoryStream(file.FileContents), PdfDocumentOpenMode.Import);
+        var pageText = ScheduleWorksheetPdfRendererTests.ReadPageText(pdf.Pages[0]);
+        Assert.Equal(headers, pageText.Skip(1).Take(headers.Length));
+        var firstDate = Array.LastIndexOf(pageText, "0") + 1;
+        Assert.True(firstDate > headers.Length);
+        Assert.Equal(cells, pageText.Skip(firstDate + 1).Take(cells.Length));
+        Assert.Equal("schedule from: 11.07.2026 - 16:32", pageText[^1]);
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => controller.ExportPdf(7, 5, renderer, clock, logger, default));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => controller.ExportPdf(1, 99, renderer, clock, logger, default));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => controller.ExportPdf(1, 5, renderer, clock, logger, new CancellationToken(true)));
+        var error = Assert.IsType<ObjectResult>(await controller.ExportPdf(1, 5, new FailingRenderer(), clock, logger, default));
+        Assert.Equal(500, error.StatusCode);
+        Assert.Equal("pdf_generation_error", Assert.IsType<ProblemDetails>(error.Value).Type);
+    }
+
+    private sealed class ExportClock(DateTimeOffset utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => utcNow;
+    }
+
+    private sealed class FailingRenderer : IScheduleWorksheetPdfRenderer
+    {
+        public byte[] Render(byte[] workbookBytes, DateTimeOffset generatedAtUtc, CancellationToken ct = default)
+            => throw new InvalidOperationException("Private renderer failure.");
+    }
+
+    [Theory]
+    [InlineData(24)]
+    [InlineData(25)]
+    public async Task TemplateCapacityCountsBothEmployeeAndManualColumns(int manualCount)
+    {
+        using var templates = new TempExcelTemplates();
+        var fixture = TemplateExportFixture.CreateRich(useLegacyPrimarySlotEmployeeId: false);
+        var columns = Enumerable.Range(1, manualCount).Select(id => new object[] { id, $"Manual {id}" });
+        fixture.PrimaryGraph.Note = $"[[GF3_GRAPH_META:{JsonSerializer.Serialize(new { m = columns })}]]";
+        var service = fixture.CreateService(templates);
+        if (manualCount == 25)
+        {
+            await Assert.ThrowsAsync<ValidationException>(() => service.ExportGraphToXlsxAsync(1, 5, true, true));
+            await Assert.ThrowsAsync<ValidationException>(() => service.ExportContainerToXlsxAsync(1, true, true));
+            return;
+        }
+
+        var (bytes, _) = await service.ExportGraphToXlsxAsync(1, 5, true, true);
+        using var workbook = OpenWorkbook(bytes);
+        Assert.Equal("John Smith", workbook.Worksheet("April Graph").Cell("C1").GetString());
+        Assert.Equal("Manual 24", workbook.Worksheet("April Graph").Cell("AA1").GetString());
     }
 
     [Fact]
@@ -774,6 +919,8 @@ public sealed partial class ExportLayerDeepTests
             using var workbook = new XLWorkbook();
 
             var matrix = workbook.AddWorksheet("MatrixTemplate");
+            matrix.PageSetup.Margins.Bottom = 0.19642857142857101;
+            matrix.PageSetup.Margins.Footer = 0.31496062992126;
             matrix.Cell("B1").Style.Fill.PatternType = XLFillPatternValues.Gray125;
             matrix.Cell("AA32").Value = "tail";
 
@@ -817,12 +964,13 @@ public sealed partial class ExportLayerDeepTests
         public required TemplateContainerServiceStub ContainerService { get; init; }
         public required TemplateShopServiceStub ShopService { get; init; }
 
-        public GraphTemplateExportService CreateService(TempExcelTemplates templates)
+        public GraphTemplateExportService CreateService(TempExcelTemplates templates, TimeProvider? timeProvider = null)
             => new(
                 ContainerService,
                 ShopService,
                 new ExcelTemplateLocatorStub(templates.ScheduleTemplatePath, templates.ContainerTemplatePath),
-                new ScheduleExcelContextBuilder());
+                new ScheduleExcelContextBuilder(),
+                timeProvider: timeProvider);
 
         public static TemplateExportFixture CreateRich(bool useLegacyPrimarySlotEmployeeId)
         {

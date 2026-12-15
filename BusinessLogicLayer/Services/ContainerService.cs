@@ -161,7 +161,10 @@ public class ContainerService : IContainerService
         var existing = await EnsureGraphOwnershipAsync(containerId, graphId, ct).ConfigureAwait(false);
 
         if (existing.ShopId != model.ShopId || existing.Year != model.Year || existing.Month != model.Month)
+        {
+            await EnsureNoPendingCorrectionsAsync(graphId, ct);
             await EnsureUrlopAssignmentsAsync(model.ShopId, model.Year, model.Month, await LoadGraphSlotsAsync(graphId, ct), ct);
+        }
 
         model.Id = graphId;
         model.ContainerId = containerId;
@@ -344,6 +347,7 @@ public class ContainerService : IContainerService
     {
         await using var transaction = await BeginAssignmentTransactionAsync(ct);
         var graph = await EnsureGraphOwnershipAsync(containerId, graphId, ct).ConfigureAwait(false);
+        if (model.EmployeeId is > 0) await EnsureNoPendingCorrectionsAsync(graphId, ct, model.EmployeeId, model.DayOfMonth);
         await EnsureUrlopAssignmentsAsync(graph.ShopId, graph.Year, graph.Month, [model], ct);
 
         model.ScheduleId = graphId;
@@ -358,6 +362,8 @@ public class ContainerService : IContainerService
         var graph = await EnsureGraphOwnershipAsync(containerId, graphId, ct).ConfigureAwait(false);
         await EnsureUrlopAssignmentsAsync(graph.ShopId, graph.Year, graph.Month, [model], ct);
         await EnsureSlotBelongsToGraphAsync(graphId, slotId, ct).ConfigureAwait(false);
+        await EnsureSlotCorrectionIsNotPendingAsync(graphId, slotId, ct);
+        if (model.EmployeeId is > 0) await EnsureNoPendingCorrectionsAsync(graphId, ct, model.EmployeeId, model.DayOfMonth);
 
         model.Id = slotId;
         model.ScheduleId = graphId;
@@ -368,8 +374,11 @@ public class ContainerService : IContainerService
     public async Task DeleteGraphSlotAsync(int containerId, int graphId, int slotId, CancellationToken ct = default)
     {
         await EnsureGraphOwnershipAsync(containerId, graphId, ct).ConfigureAwait(false);
+        await using var transaction = await BeginAssignmentTransactionAsync(ct);
         await EnsureSlotBelongsToGraphAsync(graphId, slotId, ct).ConfigureAwait(false);
+        await EnsureSlotCorrectionIsNotPendingAsync(graphId, slotId, ct);
         await _slotRepo.DeleteAsync(slotId, ct).ConfigureAwait(false);
+        if (transaction is not null) await transaction.CommitAsync(ct);
     }
 
     public async Task<List<ScheduleEmployeeModel>?> GetGraphEmployeesAsync(int containerId, int graphId, CancellationToken ct = default)
@@ -407,8 +416,12 @@ public class ContainerService : IContainerService
     public async Task RemoveGraphEmployeeAsync(int containerId, int graphId, int graphEmployeeId, CancellationToken ct = default)
     {
         await EnsureGraphOwnershipAsync(containerId, graphId, ct).ConfigureAwait(false);
+        await using var transaction = await BeginAssignmentTransactionAsync(ct);
         await EnsureGraphEmployeeBelongsToGraphAsync(graphId, graphEmployeeId, ct).ConfigureAwait(false);
+        var employee = await _employeeRepo.GetByIdAsync(graphEmployeeId, ct).ConfigureAwait(false);
+        if (employee is not null) await EnsureNoPendingCorrectionsAsync(graphId, ct, employee.EmployeeId);
         await _employeeRepo.DeleteAsync(graphEmployeeId, ct).ConfigureAwait(false);
+        if (transaction is not null) await transaction.CommitAsync(ct);
     }
 
     public async Task<List<ScheduleCellStyleModel>?> GetGraphCellStylesAsync(int containerId, int graphId, CancellationToken ct = default)
@@ -640,6 +653,23 @@ public class ContainerService : IContainerService
         return slots;
     }
 
+    private async Task EnsureSlotCorrectionIsNotPendingAsync(int graphId, int slotId, CancellationToken ct)
+    {
+        if (_db is null) return;
+        var slot = await _slotRepo.GetByIdAsync(slotId, ct).ConfigureAwait(false);
+        if (slot?.EmployeeId is > 0)
+            await EnsureNoPendingCorrectionsAsync(graphId, ct, slot.EmployeeId, slot.DayOfMonth);
+    }
+
+    private async Task EnsureNoPendingCorrectionsAsync(int graphId, CancellationToken ct, int? employeeId = null, int? dayOfMonth = null)
+    {
+        if (_db is not null && await _db.ShiftCorrectionRequests.AnyAsync(request => request.ScheduleId == graphId &&
+            request.Status == DataAccessLayer.Models.Enums.ShiftCorrectionStatus.Pending &&
+            (employeeId == null || request.EmployeeId == employeeId) &&
+            (dayOfMonth == null || request.DayOfMonth == dayOfMonth), ct))
+            throw new ValidationException("Resolve the pending correction first.");
+    }
+
     private Task EnsureUrlopAssignmentsAsync(int shopId, int year, int month, IEnumerable<ScheduleSlotModel> slots, CancellationToken ct)
         => _urlop?.EnsureAssignmentsAllowedAsync(shopId, year, month,
             slots.Where(x => x.EmployeeId is > 0).Select(x => (x.EmployeeId!.Value, x.DayOfMonth)), ct) ?? Task.CompletedTask;
@@ -656,6 +686,7 @@ public class ContainerService : IContainerService
         await using var transaction = await BeginAssignmentTransactionAsync(ct);
         var graph = await _scheduleRepo.GetByIdAsync(graphId, ct) ?? throw new KeyNotFoundException("Schedule not found.");
         var slots = generatedSlots.ToList();
+        await EnsureNoPendingCorrectionsAsync(graphId, ct);
         await EnsureUrlopAssignmentsAsync(graph.ShopId, graph.Year, graph.Month, slots, ct);
         try
         {

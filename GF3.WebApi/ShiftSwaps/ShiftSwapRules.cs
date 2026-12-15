@@ -163,6 +163,7 @@ internal static class ShiftSwapRules
             {
                 ShiftSwapStatus.Accepted => "accepted",
                 ShiftSwapStatus.Cancelled => "cancelled",
+                ShiftSwapStatus.Rejected => "rejected",
                 _ => "open",
             },
             CreatedAtUtc = model.CreatedAtUtc,
@@ -171,6 +172,10 @@ internal static class ShiftSwapRules
                 model.ScheduleSlot is { } currentSlot && !IsBeforeManualOfferEnd(model.Schedule.Year, model.Schedule.Month,
                     currentSlot.DayOfMonth, model.OfferedToTime ?? currentSlot.ToTime, DateTimeOffset.UtcNow),
             AcceptedAtUtc = model.AcceptedAtUtc,
+            CancelledAtUtc = model.CancelledAtUtc,
+            RejectedAtUtc = model.RejectedAtUtc is { } rejectedAt ? new DateTimeOffset(rejectedAt, TimeSpan.Zero) : null,
+            RejectedByEmployeeId = model.RejectedByEmployeeId,
+            CancellationReason = model.CancellationReason,
             ShiftHours = Math.Round(shiftHours, 2),
             CurrentEmployeeHoursBefore = Math.Round(currentEmployeeStats.HoursBefore, 2),
             CurrentEmployeeHoursAfter = Math.Round(currentEmployeeStats.HoursAfter, 2),
@@ -188,6 +193,9 @@ internal static class ShiftSwapRules
             CanAccept = canAccept,
             AcceptanceUnavailableReason = isOpen ? acceptanceUnavailableReason : null,
             CanCancel = isOwner && isOpen,
+            CanReject = isOpen && model.Visibility == ShiftSwapVisibility.Private &&
+                model.TargetEmployeeId == currentEmployeeId && model.FromEmployeeId.HasValue && !isOwner &&
+                !model.IsManagerCreated && model.RequestKind is ShiftSwapRequestKind.Give or ShiftSwapRequestKind.Exchange,
         };
     }
 

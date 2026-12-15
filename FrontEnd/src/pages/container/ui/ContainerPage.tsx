@@ -1,7 +1,7 @@
 import { useLanguageRevision } from "@shared/i18n/useLanguageRevision";
 import { t } from "@shared/i18n";
 import { graphDateRange, useApprovedUrlopQuery } from "@entities/urlop";
-import { startTransition, useDeferredValue, useEffect, useMemo, useState, type FormEvent } from "react";
+import { startTransition, useDeferredValue, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -35,10 +35,10 @@ import {
   ProfileExportActions,
   buildContainerExportFallbackFilename,
   downloadExportFile,
+  downloadGraphPdfs,
   getExportErrorMessage,
   runMutation,
   useExportContainerExcelMutation,
-  useExportContainerSqlMutation,
 } from "@entities/exports";
 import { useShopsListQuery } from "@entities/shops/api/queries";
 import { ApiError } from "@shared/api/httpClient";
@@ -135,6 +135,9 @@ export function ContainerPage() {
   const [selectedGraphIds, setSelectedGraphIds] = useState<number[]>([]);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [profileExportError, setProfileExportError] = useState<string | null>(null);
+  const [isPdfPending, setIsPdfPending] = useState(false);
+  const pdfInProgress = useRef(false);
+  const [pdfDownloadList, setPdfDownloadList] = useState<{ containerId: number; graphs: Graph[] } | null>(null);
 
   usePageScrollbarHidden(mode === "list" || mode === "profile");
 
@@ -147,7 +150,6 @@ export function ContainerPage() {
   const updateMutation = useUpdateContainerMutation();
   const deleteMutation = useDeleteContainerMutation();
   const exportContainerExcelMutation = useExportContainerExcelMutation();
-  const exportContainerSqlMutation = useExportContainerSqlMutation();
 
   const profileContainerId = mode === "profile" ? selectedContainerId : null;
   const editContainerId = mode === "edit" && editingContainerId !== null ? editingContainerId : null;
@@ -510,24 +512,36 @@ export function ContainerPage() {
 
     try {
       const file = await runMutation(exportContainerExcelMutation.mutate, { containerId: profileContainer.id });
-      downloadExportFile(file, buildContainerExportFallbackFilename("excel", profileContainer.name));
+      downloadExportFile(file, buildContainerExportFallbackFilename(profileContainer.name));
     } catch (error) {
       setProfileExportError(getExportErrorMessage(error, t("Could not export this container to Excel.")));
     }
   };
 
-  const handleExportContainerCode = async () => {
-    if (!profileContainer) {
+  const handleExportContainerPdf = async (schedules: Graph[] = graphs) => {
+    if (!profileContainer || schedules.length === 0 || pdfInProgress.current) {
       return;
     }
 
+    pdfInProgress.current = true;
+    setIsPdfPending(true);
     setProfileExportError(null);
+    const containerId = profileContainer.id;
 
     try {
-      const file = await runMutation(exportContainerSqlMutation.mutate, { containerId: profileContainer.id });
-      downloadExportFile(file, buildContainerExportFallbackFilename("sql", profileContainer.name));
-    } catch (error) {
-      setProfileExportError(getExportErrorMessage(error, t("Could not export this container to code.")));
+      const failures = await downloadGraphPdfs(containerId, schedules);
+      if (schedules === graphs) {
+        setPdfDownloadList({ containerId, graphs: schedules });
+      }
+      if (failures.length > 0) {
+        const [first] = failures;
+        const message = getExportErrorMessage(first.error, t("Could not export this schedule to PDF."));
+        setProfileExportError(schedules.length === 1 ? message :
+          `${t("Could not export {0} of {1} schedules to PDF.", failures.length, schedules.length)} ${first.name} — ${message}`);
+      }
+    } finally {
+      pdfInProgress.current = false;
+      setIsPdfPending(false);
     }
   };
 
@@ -552,10 +566,11 @@ export function ContainerPage() {
             profileContainer ? (
               <ProfileExportActions
                 isExcelPending={exportContainerExcelMutation.isPending}
-                isCodePending={exportContainerSqlMutation.isPending}
+                isPdfPending={isPdfPending}
+                pdfLabel={t("Export container schedules to PDF")}
                 disabled={graphsQuery.isLoading || graphRecordsState.isLoading || graphs.length === 0}
                 onExportExcel={() => void handleExportContainerExcel()}
-                onExportCode={() => void handleExportContainerCode()}
+                onExportPdf={() => void handleExportContainerPdf()}
               />
             ) : null
           }
@@ -641,6 +656,21 @@ export function ContainerPage() {
         {mode === "profile" ? (
           <>
             {profileExportError ? <ErrorBanner className={styles.profileBanner}>{profileExportError}</ErrorBanner> : null}
+            {pdfDownloadList?.containerId === profileContainer?.id && pdfDownloadList ? (
+              <details className={styles.profileBanner}>
+                <summary>{t("Download PDF files individually")}</summary>
+                <ul>
+                  {pdfDownloadList.graphs.map(schedule => (
+                    <li key={schedule.id}>
+                      <button type="button" disabled={isPdfPending}
+                        onClick={() => void handleExportContainerPdf([schedule])}>
+                        {schedule.name} ({schedule.month}/{schedule.year})
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
 
             <ContainerProfileWorkspace
               container={profileContainer}

@@ -39,7 +39,8 @@ public static class WebApiServiceCollectionExtensions
         Func<string, string?>? readEnvironmentVariable = null,
         string? localApplicationDataRoot = null,
         Action<string>? ensureDirectory = null,
-        bool requireExplicitJwtSigningKey = false)
+        bool requireExplicitJwtSigningKey = false,
+        bool enableEmployeeSwapLifecycle = false)
     {
         var jwtOptions = JwtAuthOptions.FromConfiguration(configuration, requireExplicitJwtSigningKey);
 
@@ -130,6 +131,11 @@ public static class WebApiServiceCollectionExtensions
         services.AddBusinessLogicStack(connectionString);
         services.AddHostedService<DatabaseAutoBackupHostedService>();
         services.AddHostedService<EmployeeNotificationCleanupHostedService>();
+        if (enableEmployeeSwapLifecycle)
+        {
+            services.AddScoped<WebApi.ShiftSwaps.EmployeeSwapOverdueLifecycle>();
+            services.AddHostedService<EmployeeSwapOverdueHostedService>();
+        }
         return services;
     }
 

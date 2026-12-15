@@ -180,7 +180,7 @@ function OpenContainerSwapsDialog(props: Omit<Props, "open">) {
             const isPrivate = swap.visibility === "private";
             const recipient = swap.status === "accepted" ? swap.acceptedByEmployeeName ?? t("Employee") : swap.targetEmployeeName ?? t("Everyone");
             const statusTone = swap.status === "open" ? styles.statusOpen : swap.status === "accepted" ? styles.statusAccepted : styles.statusCancelled;
-            const status = t(swap.status === "open" ? "Open status" : swap.status === "accepted" ? "Accepted" : "Cancelled");
+            const status = t(swap.status === "open" ? "Open status" : swap.status === "accepted" ? "Accepted" : swap.status === "rejected" ? "Rejected swap" : "Cancelled");
             return <article key={swap.id} className={`${styles.swapCard} ${exchange ? styles.exchangeCard : styles.regularCard}`}>
               <span className={styles.cardIcon} aria-hidden="true">{exchange ? <SwapOffersIcon size={24} /> : <GiveawayIcon />}</span>
               {exchange ? <div className={styles.exchange}>
@@ -198,7 +198,7 @@ function OpenContainerSwapsDialog(props: Omit<Props, "open">) {
               </>}
               <div className={styles.cardFooter}>
                 <div className={styles.badges}>
-                  <SwapBadge kind={swap.status} label={status} tone={statusTone} />
+                  <SwapBadge kind={swap.status === "rejected" ? "cancelled" : swap.status} label={status} tone={statusTone} />
                   <SwapBadge
                     kind={exchange ? "exchange" : swap.visibility}
                     label={t(exchange ? "Exchange" : isPrivate ? "Private" : "Public")}

@@ -1,7 +1,8 @@
 import { ApiError } from "@shared/api/httpClient";
+import { exportsApi } from "../api/exportsApi";
 import type { ExportFile } from "../model/types";
 
-type ExportKind = "excel" | "sql";
+type ExportKind = "excel" | "pdf";
 
 function buildSafeName(value: string, fallback: string) {
   const safeName = value
@@ -15,14 +16,13 @@ function buildSafeName(value: string, fallback: string) {
 
 export function buildGraphExportFallbackFilename(kind: ExportKind, graphName: string, year: number, month: number) {
   const suffix = `${year}-${String(month).padStart(2, "0")}`;
-  const extension = kind === "excel" ? "xlsx" : "sql";
+  const extension = kind === "excel" ? "xlsx" : "pdf";
 
   return `${buildSafeName(graphName, "schedule")}-${suffix}.${extension}`;
 }
 
-export function buildContainerExportFallbackFilename(kind: ExportKind, containerName: string) {
-  const extension = kind === "excel" ? "xlsx" : "sql";
-  return `${buildSafeName(containerName, "container")}.${extension}`;
+export function buildContainerExportFallbackFilename(containerName: string) {
+  return `${buildSafeName(containerName, "container")}.xlsx`;
 }
 
 export function downloadExportFile(file: ExportFile, fallbackFileName: string) {
@@ -37,6 +37,19 @@ export function downloadExportFile(file: ExportFile, fallbackFileName: string) {
   anchor.remove();
 
   window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+}
+
+export async function downloadGraphPdfs(containerId: number, graphs: readonly { id: number; name: string; year: number; month: number }[]) {
+  const failures: { name: string; error: unknown }[] = [];
+  for (const graph of graphs) {
+    try {
+      const file = await exportsApi.exportGraphPdf(containerId, graph.id);
+      downloadExportFile(file, buildGraphExportFallbackFilename("pdf", `${graph.name}-${graph.id}`, graph.year, graph.month));
+    } catch (error) {
+      failures.push({ name: graph.name, error });
+    }
+  }
+  return failures;
 }
 
 export function getExportErrorMessage(error: unknown, fallbackMessage: string) {

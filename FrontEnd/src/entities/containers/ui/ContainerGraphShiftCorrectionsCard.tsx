@@ -30,7 +30,10 @@ type ContainerGraphShiftCorrectionsCardProps = {
   graphId: number | null;
   hasUnsavedChanges: boolean;
   disabled: boolean;
-  onApproved: () => void;
+  onApproved: () => void | Promise<void>;
+  onReviewStart?: (decision: "approve" | "reject") => boolean;
+  onReviewFinish?: () => void;
+  graphRequests?: readonly ShiftCorrectionRequest[];
   children?: ReactNode;
   onPendingCountChange?: (count: number) => void;
   reviewRequestId?: number;
@@ -73,6 +76,9 @@ export function ContainerGraphShiftCorrectionsCard({
   hasUnsavedChanges,
   disabled,
   onApproved,
+  onReviewStart,
+  onReviewFinish,
+  graphRequests,
   onPendingCountChange,
   reviewRequestId,
   onReviewBusyChange,
@@ -83,7 +89,7 @@ export function ContainerGraphShiftCorrectionsCard({
   const hasPersistedGraph = Number.isInteger(containerId) && containerId !== null && containerId > 0
     && Number.isInteger(graphId) && graphId !== null && graphId > 0;
   const focused = reviewRequestId !== undefined;
-  const requestsQuery = useGraphShiftCorrectionsQuery(containerId, graphId, reviewRequestId);
+  const requestsQuery = useGraphShiftCorrectionsQuery(graphRequests ? null : containerId, graphId, reviewRequestId);
   const settingQuery = useShiftCorrectionSettingQuery(hasPersistedGraph && !focused);
   const client = useQueryClient();
   const saveSettingMutation = useSaveShiftCorrectionSettingMutation();
@@ -95,11 +101,11 @@ export function ContainerGraphShiftCorrectionsCard({
   const [actionError, setActionError] = useState<string | null>(null);
   const reviewInFlight = useRef(false);
 
-  const requests = useMemo(() => [...(requestsQuery.data ?? [])].sort((left, right) => {
+  const requests = useMemo(() => [...(graphRequests ?? requestsQuery.data ?? [])].sort((left, right) => {
     if (left.status === "pending" && right.status !== "pending") return -1;
     if (left.status !== "pending" && right.status === "pending") return 1;
     return Date.parse(right.createdAtUtc) - Date.parse(left.createdAtUtc);
-  }), [requestsQuery.data]);
+  }), [graphRequests, requestsQuery.data]);
   const notFound = requestsQuery.error instanceof ApiError && requestsQuery.error.status === 404;
   const selected = focused && notFound ? null : requests.find(request => request.id === (reviewRequestId ?? selectedId)) ?? null;
   const reviewType = selected?.requestType === "removeShift" ? t("Day off requested")
@@ -139,6 +145,7 @@ export function ContainerGraphShiftCorrectionsCard({
 
   function finishReview() {
     reviewInFlight.current = false;
+    onReviewFinish?.();
     onReviewBusyChange?.(false);
   }
 
@@ -149,7 +156,7 @@ export function ContainerGraphShiftCorrectionsCard({
       client.invalidateQueries({ queryKey: queryKeys.home.activity() });
       client.invalidateQueries({ queryKey: queryKeys.home.navBadges() });
     }
-    if (error instanceof ApiError && error.status === 409 && containerId !== null && graphId !== null) {
+    if ((onReviewStart || error instanceof ApiError && error.status === 409) && containerId !== null && graphId !== null) {
       client.invalidateQueries({ queryKey: queryKeys.shiftSwaps.graphCorrections(containerId, graphId) });
       client.invalidateQueries({ queryKey: queryKeys.containers.graphById(containerId, graphId) });
       client.invalidateQueries({ queryKey: queryKeys.containers.graphSlots(containerId, graphId) });
@@ -159,14 +166,20 @@ export function ContainerGraphShiftCorrectionsCard({
 
   const handleApprove = () => {
     if (selected?.status !== "pending" || isBusy || hasUnsavedChanges || reviewInFlight.current || containerId === null || graphId === null) return;
+    if (onReviewStart && !onReviewStart("approve")) return;
     setActionError(null);
     reviewInFlight.current = true;
     onReviewBusyChange?.(true);
     approveMutation.mutate({ containerId, graphId, id: selected.id, ...(focused ? {} : { highlightColor }) }, {
       onSuccess: () => {
         setSelectedId(current => current === selected.id ? null : current);
-        onApproved();
-        finishReview();
+        const refresh = onApproved();
+        if (refresh) {
+          void refresh.then(finishReview, error =>
+            handleReviewError(error, t("The current schedule could not be read. Your edits are still here.")));
+        } else {
+          finishReview();
+        }
       },
       onError: error => handleReviewError(error, t("Could not approve this correction.")),
     });
@@ -174,6 +187,7 @@ export function ContainerGraphShiftCorrectionsCard({
 
   const handleReject = () => {
     if (selected?.status !== "pending" || isBusy || reviewInFlight.current || containerId === null || graphId === null) return;
+    if (onReviewStart && !onReviewStart("reject")) return;
     setActionError(null);
     reviewInFlight.current = true;
     onReviewBusyChange?.(true);

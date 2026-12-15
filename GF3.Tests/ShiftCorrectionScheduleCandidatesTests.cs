@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using DataAccessLayer.Models.Enums;
 using GF3.Tests.Infrastructure;
@@ -66,18 +67,29 @@ public sealed class ShiftCorrectionScheduleCandidatesTests
         Assert.All(rows, row =>
         {
             Assert.Equal("public", row.GetProperty("publicationStatus").GetString());
-            Assert.Equal(new[] { "blockedSlotReasons", "id", "lastUpdatedAtUtc", "month", "name", "publicationStatus", "slots", "year" },
+            Assert.Equal(new[] { "blockedSlotReasons", "id", "lastUpdatedAtUtc", "month", "name", "publicationStatus", "shopName", "slots", "year" },
                 row.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
         });
         var slot = Assert.Single(rows.SelectMany(row => row.GetProperty("slots").EnumerateArray()));
+        Assert.Equal("Catalog Shop", rows.Single(row => row.GetProperty("slots").GetArrayLength() > 0)
+            .GetProperty("shopName").GetString());
         Assert.Equal(ownSlotId, slot.GetProperty("id").GetInt32());
         Assert.Equal(employeeId, slot.GetProperty("employeeId").GetInt32());
 
         await using (var db = host.Database.CreateContext())
         {
             Assert.False(await db.ScheduleEmployees.AnyAsync(member => member.EmployeeId == employeeId));
-            Assert.Empty(await db.ShiftCorrectionRequests.ToListAsync());
             Assert.Null(await db.EmployeeAccounts.Select(account => account.LastSeenAtUtc).SingleAsync());
+
+            var target = rows.Single(row => row.GetProperty("name").GetString() == "Zulu");
+            using var rejected = await host.Client.PostAsJsonAsync("/api/employee-shift-corrections", new
+            {
+                scheduleId = target.GetProperty("id").GetInt32(), dayOfMonth = 8,
+                requestedFromTime = "10:00", requestedToTime = "14:00",
+            });
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+            Assert.Contains("overlap another period", await rejected.Content.ReadAsStringAsync());
+            Assert.Empty(await db.ShiftCorrectionRequests.ToListAsync());
             await db.Schedules.ExecuteUpdateAsync(setters => setters.SetProperty(schedule => schedule.PublicationStatus, SchedulePublicationStatus.Private));
         }
         using var empty = await host.Client.GetAsync(route);

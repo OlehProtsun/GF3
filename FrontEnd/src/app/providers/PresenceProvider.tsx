@@ -594,7 +594,7 @@ export function PresenceProvider({ children }: PropsWithChildren) {
       queueScheduleRefresh(update.containerId, update.graphId);
     } else {
       invalidateRealtimeQuery(queryClient, queryKeys.shiftSwaps.all);
-      invalidateRealtimeQuery(queryClient, queryKeys.employeeSchedules.all);
+      if (update.reason !== "employee-swap-rejected") invalidateRealtimeQuery(queryClient, queryKeys.employeeSchedules.all);
     }
 
     if (update.reason === "manager-manual-shift-offer-created" || update.reason === "employee-swap-created") {

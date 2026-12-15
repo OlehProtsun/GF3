@@ -213,9 +213,12 @@ public sealed class WorkflowLogService(
     }
 
     private static string NormalizeActorRole(string actorRole)
-        => string.Equals(actorRole, AuthRoles.Employee, StringComparison.OrdinalIgnoreCase)
-            ? AuthRoles.Employee
-            : AuthRoles.Manager;
+        => actorRole.Trim().ToLowerInvariant() switch
+        {
+            AuthRoles.Employee => AuthRoles.Employee,
+            "system" => "system",
+            _ => AuthRoles.Manager,
+        };
 
     private static string GetFallbackActorName(string? actorRole)
         => string.Equals(actorRole, AuthRoles.Employee, StringComparison.OrdinalIgnoreCase)

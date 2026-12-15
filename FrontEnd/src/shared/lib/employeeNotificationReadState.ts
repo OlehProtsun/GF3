@@ -51,6 +51,14 @@ export function getEmployeeSwapAcceptedNotificationId(shiftSwapId: number | stri
   return `swap-accepted:${shiftSwapId ?? "current"}`;
 }
 
+export function getEmployeeSwapRejectedNotificationId(shiftSwapId: number) {
+  return `swap-rejected:${shiftSwapId}`;
+}
+
+export function getEmployeeSwapOverdueNotificationId(shiftSwapId: number) {
+  return `swap-overdue:${shiftSwapId}`;
+}
+
 function isFreshReadRecord(readAtUtc: unknown, nowMs: number) {
   if (typeof readAtUtc !== "string") {
     return true;

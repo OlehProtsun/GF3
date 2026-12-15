@@ -87,6 +87,7 @@ export type SaveGraphSlotDto = {
 };
 
 export type ReplaceGraphSlotsDto = {
+  expectedAssignments?: string;
   slots: SaveGraphSlotDto[];
 };
 

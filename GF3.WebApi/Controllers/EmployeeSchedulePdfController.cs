@@ -16,6 +16,7 @@ namespace WebApi.Controllers;
 public sealed class EmployeeSchedulePdfController(
     IGraphTemplateExportService exporter,
     IScheduleWorksheetPdfRenderer renderer,
+    TimeProvider timeProvider,
     ILogger<EmployeeSchedulePdfController> logger) : ControllerBase
 {
     [HttpGet("{scheduleId:int}/export/pdf")]
@@ -72,7 +73,7 @@ public sealed class EmployeeSchedulePdfController(
         try
         {
             var workbook = await loadWorkbook().ConfigureAwait(false);
-            var pdf = renderer.Render(workbook, cancellationToken);
+            var pdf = renderer.Render(workbook, timeProvider.GetUtcNow(), cancellationToken);
             return File(pdf, "application/pdf", $"GF3_Graph_{scheduleId}_{DateTime.UtcNow:yyyyMMdd_HHmm}.pdf");
         }
         catch (Exception exception) when (exception is not KeyNotFoundException

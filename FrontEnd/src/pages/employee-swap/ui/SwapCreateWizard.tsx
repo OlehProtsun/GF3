@@ -16,6 +16,7 @@ import { SwapResultPanel } from "./SwapResultPanel";
 import { SwapScrollRegion } from "./SwapScrollRegion";
 import { useSwapModalEnvironment } from "./useSwapModalEnvironment";
 import { getSwapSlotWindows } from "../model/swapReservedWindows";
+import { reviewShiftDate, type ReviewShift } from "../model/swapReview";
 import styles from "./SwapCreateWizard.module.css";
 type Recipient = { mode: "everyone" } | { mode: "specific"; employee: ShiftSwapEmployee; kind: "give" }
   | { mode: "specific"; employee: ShiftSwapEmployee; kind: "exchange"; selection: SwapShiftSelection };
@@ -301,13 +302,15 @@ function ExchangeIcon() {
   return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 8h16m-5-5 5 5-5 5M20 16H4m5-5-5 5 5 5" /></svg>;
 }
 
-export type ReviewShift = Pick<ShiftSwapOfferPreview["source"],
-  "scheduleId" | "scheduleName" | "shopName" | "year" | "month" | "dayOfMonth" | "fromTime" | "toTime" | "durationMinutes">;
 export type SwapReviewParty = {
   id: number | null; name: string; give?: ReviewShift | null; receive?: ReviewShift | null;
-  custom?: boolean; receivedCustom?: boolean; label?: string;
+  custom?: boolean; receivedCustom?: boolean; label?: string; isCurrent?: boolean;
 };
-export type SwapReviewDay = Omit<ShiftSwapPreviewDay, "after"> & { after: ShiftSwapPreviewDay["after"] | null };
+export type SwapReviewDay = Omit<ShiftSwapPreviewDay, "after"> & {
+  after: ShiftSwapPreviewDay["after"] | null;
+  beforeIncomplete?: boolean;
+  afterIncomplete?: boolean;
+};
 type DayInterval = ShiftSwapPreviewDay["after"][number];
 
 function SwapReview({ preview, employeeId, employeeName, requirePickupApproval, source, returned }: {
@@ -325,7 +328,8 @@ function SwapReview({ preview, employeeId, employeeName, requirePickupApproval, 
   ];
 
   return <div className={styles.reviewLayout}>
-    <SwapReviewSections parties={parties} initials={initials} dailyChanges={dailyChanges} />
+    <SwapReviewSections parties={parties} initials={initials}
+      dailyChanges={parties.map(party => dailyChanges.filter(day => day.employeeId === party.id))} />
 
     <div className={styles.reviewInfo}>
       <InfoIcon size={20} />
@@ -346,9 +350,12 @@ function SwapReview({ preview, employeeId, employeeName, requirePickupApproval, 
   </div>;
 }
 
-export function SwapReviewSections({ parties, initials, dailyChanges }: {
-  parties: SwapReviewParty[]; initials: string; dailyChanges: SwapReviewDay[];
+export function SwapReviewSections({ parties, initials, dailyChanges, historical = false }: {
+  parties: SwapReviewParty[]; initials: string; dailyChanges: SwapReviewDay[][]; historical?: boolean;
 }) {
+  const beforeLabel = t(historical ? "Before" : "Before (current)");
+  const afterLabel = t(historical ? "After" : "After acceptance");
+  const hasComparisons = dailyChanges.some(days => days.length > 0);
   return <>
     <section className={styles.reviewSection}>
       <h3>{t("Swap summary")}</h3>
@@ -357,7 +364,7 @@ export function SwapReviewSections({ parties, initials, dailyChanges }: {
           role="region" aria-label={party.label ?? t(index === 0 ? "Your shift (you give)" : party.give ? "Employee shift (they give)" : "Recipient")}>
           <div className={styles.reviewPerson}>
             <span className={styles.reviewAvatar} aria-hidden="true">{index === 1 && initials ? initials : <PeopleIcon />}</span>
-            <div>{index === 0 && <strong>{t("You")}</strong>}<span>{party.name}</span></div>
+            <div>{(party.isCurrent ?? index === 0) && <strong>{t("You")}</strong>}<span>{party.name}</span></div>
           </div>
           {party.give && <ReviewTransfer shift={party.give} custom={party.custom} />}
           {party.receive && <ReviewTransfer shift={party.receive} custom={party.receivedCustom} receive />}
@@ -366,22 +373,22 @@ export function SwapReviewSections({ parties, initials, dailyChanges }: {
       </div>
     </section>
 
-    {dailyChanges.length > 0 && <section className={styles.reviewSection}>
+    {(hasComparisons || historical) && <section className={styles.reviewSection}>
       <h3>{t("Schedule changes")}</h3>
-      <small>{t("Published schedules")}</small>
-      <div className={styles.reviewComparison}>
+      {!historical && <small>{t("Published schedules")}</small>}
+      {hasComparisons ? <div className={styles.reviewComparison}>
         {parties.map((party, index) => <div data-recipient={index === 1 || undefined} key={index}>
           <div className={styles.reviewPerson}>
             <span className={styles.reviewAvatar} aria-hidden="true">{index === 1 && initials ? initials : <PeopleIcon />}</span>
-            <div>{index === 0 && <strong>{t("You")}</strong>}<span>{party.name}</span></div>
+            <div>{(party.isCurrent ?? index === 0) && <strong>{t("You")}</strong>}<span>{party.name}</span></div>
           </div>
           <div className={styles.reviewDayColumns}>
-            <strong>{t("Before (current)")}</strong>
-            <strong>{t("After acceptance")}</strong>
+            <strong>{beforeLabel}</strong>
+            <strong>{afterLabel}</strong>
           </div>
-          {dailyChanges.filter(day => day.employeeId === party.id).map(day => <ReviewDay key={day.date} day={day} />)}
+          {dailyChanges[index]?.map(day => <ReviewDay key={day.date} day={day} beforeLabel={beforeLabel} afterLabel={afterLabel} />)}
         </div>)}
-      </div>
+      </div> : <p>{t("Schedule unavailable")}</p>}
     </section>}
   </>;
 }
@@ -391,22 +398,24 @@ function isCustomPeriod(selection: SwapShiftSelection | null) {
 }
 
 function ReviewTransfer({ shift, custom, receive = false }: { shift: ReviewShift; custom?: boolean; receive?: boolean }) {
-  const date = transferDate.format(new Date(Date.UTC(shift.year, shift.month - 1, shift.dayOfMonth)));
+  const date = reviewShiftDate(shift);
   return <div className={styles.reviewTransfer}>
     <span className={styles.reviewDirection} data-receive={receive || undefined}>{t(receive ? "Receive" : "Give")}</span>
     <div>
-      <ReviewShiftDetails date={date} scheduleName={shift.scheduleName} shopName={shift.shopName} periods={[shift]} />
-      <small>{t("{0}h", new Intl.NumberFormat(getLocale(), { maximumFractionDigits: 2 }).format(shift.durationMinutes / 60))}{custom !== undefined && ` · ${t(custom ? "Custom period" : "Full shift")}`}</small>
+      <ReviewShiftDetails date={date ? transferDate.format(new Date(`${date}T00:00:00Z`)) : t("Not available")}
+        scheduleName={shift.scheduleName || t("Not available")} shopName={shift.shopName}
+        periods={[{ fromTime: shift.fromTime || t("Not available"), toTime: shift.toTime || t("Not available") }]} />
+      {shift.durationMinutes !== null && <small>{t("{0}h", new Intl.NumberFormat(getLocale(), { maximumFractionDigits: 2 }).format(shift.durationMinutes / 60))}{custom !== undefined && ` · ${t(custom ? "Custom period" : "Full shift")}`}</small>}
     </div>
   </div>;
 }
 
-function ReviewDay({ day }: { day: SwapReviewDay }) {
+function ReviewDay({ day, beforeLabel, afterLabel }: { day: SwapReviewDay; beforeLabel: string; afterLabel: string }) {
   const intervals = [...(day.before ?? []), ...(day.after ?? [])];
   const first = intervals[0];
   const sharedSchedule = first && intervals.every(interval => interval.scheduleId === first.scheduleId) ? first : null;
   const afterSchedules = new Set(day.after?.map(interval => interval.scheduleId));
-  const removedSchedules = new Map((day.before ?? [])
+  const removedSchedules = new Map((day.afterIncomplete ? [] : day.before ?? [])
     .filter(interval => !afterSchedules.has(interval.scheduleId)).map(interval => [interval.scheduleId, interval]));
   return <div className={styles.reviewDay}>
     <div className={styles.reviewDayDate}>
@@ -414,12 +423,12 @@ function ReviewDay({ day }: { day: SwapReviewDay }) {
       {sharedSchedule && <ReviewShop scheduleName={sharedSchedule.scheduleName} shopName={sharedSchedule.shopName} />}
     </div>
     <div className={styles.reviewDayColumns}>
-      <div className={styles.reviewBefore} aria-label={t("Before (current)")}>
-        <ReviewDayIntervals intervals={day.before} sharedSchedule={Boolean(sharedSchedule)} />
+      <div className={styles.reviewBefore} aria-label={beforeLabel}>
+        <ReviewDayIntervals intervals={day.before} sharedSchedule={Boolean(sharedSchedule)} incomplete={day.beforeIncomplete} />
       </div>
       <span className={styles.reviewTransition} aria-hidden="true"><ArrowRightIcon size={16} /></span>
-      <div className={styles.reviewAfter} aria-label={t("After acceptance")}>
-        <ReviewDayIntervals intervals={day.after} sharedSchedule={Boolean(sharedSchedule)} />
+      <div className={styles.reviewAfter} aria-label={afterLabel}>
+        <ReviewDayIntervals intervals={day.after} sharedSchedule={Boolean(sharedSchedule)} incomplete={day.afterIncomplete} />
         {day.after && day.after.length > 0 && [...removedSchedules.values()].map(schedule =>
           <div className={styles.reviewDayEmpty} key={schedule.scheduleId}>
             <ReviewShop scheduleName={schedule.scheduleName} shopName={schedule.shopName} /><span>{t("No shift")}</span>
@@ -429,13 +438,13 @@ function ReviewDay({ day }: { day: SwapReviewDay }) {
   </div>;
 }
 
-function ReviewDayIntervals({ intervals, sharedSchedule }: { intervals: DayInterval[] | null; sharedSchedule: boolean }) {
-  if (!intervals?.length) return <span className={styles.reviewDayEmpty}>{t(intervals ? "Day off" : "Schedule unavailable")}</span>;
-  return intervals.map((interval, index) => <div className={styles.reviewDayInterval} data-kind={interval.kind}
+function ReviewDayIntervals({ intervals, sharedSchedule, incomplete }: { intervals: DayInterval[] | null; sharedSchedule: boolean; incomplete?: boolean }) {
+  if (!intervals?.length) return <span className={styles.reviewDayEmpty}>{t(intervals && !incomplete ? "Day off" : "Schedule unavailable")}</span>;
+  return <>{intervals.map((interval, index) => <div className={styles.reviewDayInterval} data-kind={interval.kind}
     key={`${interval.scheduleId}:${interval.fromTime}:${interval.toTime}:${index}`}>
     <strong>{interval.fromTime} – {interval.toTime}</strong>
     {!sharedSchedule && <ReviewShop scheduleName={interval.scheduleName} shopName={interval.shopName} />}
-  </div>);
+  </div>)}{incomplete && <span className={styles.reviewDayEmpty}>{t("Schedule unavailable")}</span>}</>;
 }
 
 function ReviewShop({ scheduleName, shopName }: { scheduleName: string; shopName: string }) {

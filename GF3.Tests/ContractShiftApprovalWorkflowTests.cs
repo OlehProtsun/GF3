@@ -233,6 +233,71 @@ public sealed class ContractShiftApprovalWorkflowTests
         Assert.Empty(await db.ScheduleVersions.ToListAsync()); Assert.Empty(await db.ShiftSwapHistories.ToListAsync());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PrivateRejectionExpiresClaimAndCompetesWithManagerApproval(bool raceApproval)
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        SwapFixture f;
+        int offerId, approvalId;
+        await using (var db = database.CreateContext())
+        {
+            f = await ContractTestFactory.SeedAsync(db);
+            var engine = ContractTestFactory.Engine(db);
+            var command = ShiftSwapScenarioFactory.Request(f, new());
+            command.TargetEmployeeId = f.Target;
+            offerId = (await engine.Create(f.Owner, ContractTestFactory.Employee(f.Owner), command, default)).Id;
+            approvalId = (await ContractTestFactory.Approvals(db, engine).CreateClaimRequestAsync(f.Target,
+                new() { ShiftSwapRequestId = offerId }, ContractTestFactory.Employee(f.Target))).Id;
+            var pending = Assert.Single(await engine.GetVisible(f.Target, ContractTestFactory.Employee(f.Target), default));
+            Assert.True(pending.CanReject);
+            Assert.True(pending.ApprovalPendingForCurrentEmployee);
+        }
+
+        using var gate = new Barrier(2);
+        async Task<bool> Execute(bool approve)
+        {
+            await using var db = database.CreateContext();
+            if (raceApproval) Assert.True(gate.SignalAndWait(TimeSpan.FromSeconds(10)));
+            try
+            {
+                if (approve)
+                    await ContractTestFactory.Approvals(db).ApproveAsync(99, f.Container, f.SourceSchedule, approvalId, ContractTestFactory.Manager());
+                else
+                    await ContractTestFactory.Engine(db).Reject(f.Target, ContractTestFactory.Employee(f.Target), offerId, default);
+                return true;
+            }
+            catch (ContractShiftConflictException error)
+            {
+                Assert.Contains(error.Code, new[] { "CONTRACT_ALREADY_REVIEWED", "CONTRACT_OFFER_STALE", "CONTRACT_CONCURRENT_CHANGE" });
+                return false;
+            }
+        }
+
+        if (raceApproval)
+            Assert.Single(await Task.WhenAll(Task.Run(() => Execute(true)), Task.Run(() => Execute(false))), won => won);
+        else
+        {
+            Assert.True(await Execute(false));
+            Assert.False(await Execute(true));
+        }
+        await using var check = database.CreateContext();
+        var approval = await check.ContractShiftApprovalRequests.SingleAsync();
+        var swap = await check.ShiftSwapRequests.SingleAsync();
+        Assert.Contains(swap.Status, new[] { ShiftSwapStatus.Accepted, ShiftSwapStatus.Rejected });
+        var rejected = swap.Status == ShiftSwapStatus.Rejected;
+        Assert.Equal(rejected ? "expired" : "approved", approval.Status);
+        Assert.Equal(rejected ? 0 : 1, await check.ShiftSwapHistories.CountAsync());
+        Assert.Equal(rejected ? 0 : 2, await check.ScheduleVersions.CountAsync());
+        Assert.Equal(rejected ? f.Owner : f.Target, (await check.ScheduleSlots.SingleAsync(x => x.Id == f.SourceSlot)).EmployeeId);
+        if (rejected)
+        {
+            Assert.Equal("The offer was rejected by its recipient.", approval.FailureReason);
+            Assert.Empty(await ContractTestFactory.Approvals(check).GetMyRequestsAsync(f.Target));
+        }
+    }
+
     [Fact]
     public async Task RequestCancellationRacingApprovalHasExactlyOneOutcome()
     {

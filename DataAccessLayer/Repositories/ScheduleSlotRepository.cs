@@ -40,13 +40,30 @@ public class ScheduleSlotRepository : GenericRepository<ScheduleSlotModel>, ISch
         if (overwrite)
         {
             var protectedSlots = await GetProtectedManagerManualOfferSlotsAsync(scheduleId, ct).ConfigureAwait(false);
+            var correctionCells = (await _db.ShiftCorrectionRequests.AsNoTracking()
+                .Where(request => request.ScheduleId == scheduleId && request.Status == ShiftCorrectionStatus.Pending)
+                .Select(request => new { request.EmployeeId, request.DayOfMonth })
+                .ToListAsync(ct).ConfigureAwait(false))
+                .Select(request => ((int?)request.EmployeeId, request.DayOfMonth))
+                .ToHashSet();
+            var existing = await _set.AsNoTracking()
+                .Where(slot => slot.ScheduleId == scheduleId)
+                .ToListAsync(ct).ConfigureAwait(false);
+            if (correctionCells.Count != 0)
+            {
+                bool IsProtected(ScheduleSlotModel slot) => correctionCells.Contains((slot.EmployeeId, slot.DayOfMonth));
+                var correctionSlots = existing.Where(IsProtected).ToList();
+                var requested = incomingSlots.Where(IsProtected).Select(CorrectionSlotContent).Order();
+                if (!requested.SequenceEqual(correctionSlots.Select(CorrectionSlotContent).Order()))
+                    throw new System.ComponentModel.DataAnnotations.ValidationException("Resolve the pending correction first.");
+
+                incomingSlots.RemoveAll(slot => IsProtected(slot));
+                protectedSlots.AddRange(correctionSlots);
+            }
             incomingSlots = ExcludeProtectedOpenOfferSlots(incomingSlots, protectedSlots);
             var slotList = PrepareSlotBatch(scheduleId, incomingSlots);
             ReserveProtectedSlotNumbers(slotList, protectedSlots);
             var protectedIds = protectedSlots.Select(slot => slot.Id).ToHashSet();
-            var existing = await _set.AsNoTracking()
-                .Where(slot => slot.ScheduleId == scheduleId)
-                .ToListAsync(ct).ConfigureAwait(false);
             var available = existing.Where(slot => !protectedIds.Contains(slot.Id))
                 .GroupBy(slot => (slot.ScheduleId, slot.DayOfMonth, slot.SlotNo, slot.EmployeeId,
                     slot.Status, slot.FromTime, slot.ToTime))
@@ -95,6 +112,10 @@ public class ScheduleSlotRepository : GenericRepository<ScheduleSlotModel>, ISch
         _db.ChangeTracker.Clear();
         return written;
     }
+
+    private static (int? EmployeeId, int DayOfMonth, string FromTime, string ToTime, SlotStatus Status)
+        CorrectionSlotContent(ScheduleSlotModel slot) =>
+        (slot.EmployeeId, slot.DayOfMonth, slot.FromTime, slot.ToTime, slot.Status);
 
     private async Task<List<ScheduleSlotModel>> GetProtectedManagerManualOfferSlotsAsync(int scheduleId, CancellationToken ct)
     {

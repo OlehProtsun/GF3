@@ -191,7 +191,8 @@ test("employee requests removal of a workday and manager approves the same reque
   await expect(popup).toBeVisible();
 });
 
-isolatedTest("an unenrolled employee joins a public schedule only when Home approves the addition", async ({ page, browser, isolatedBackend, isMobile }) => {
+for (const source of ["Home", "the schedule editor"] as const) {
+isolatedTest("an unenrolled employee joins a public schedule only when " + source + " approves the addition", async ({ page, browser, isolatedBackend, isMobile }, testInfo) => {
   isolatedTest.skip(isMobile, "Manager PC review");
   isolatedTest.setTimeout(90_000);
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -236,13 +237,94 @@ isolatedTest("an unenrolled employee joins a public schedule only when Home appr
     await wizard.getByRole("button", { name: "Send request" }).click();
     await expect(wizard.getByText("Pending approval")).toBeVisible();
     expect(await roster()).toEqual([]);
+    if (source === "the schedule editor") {
+      const employeeToken = await employee.evaluate(() => localStorage.getItem("gf3.auth.access-token"));
+      const second = await employee.request.post("/api/employee-shift-corrections", {
+        headers: { Authorization: "Bearer " + employeeToken },
+        data: { scheduleId: graphId, dayOfMonth: 14, requestedFromTime: "08:00", requestedToTime: "12:00", comment: "Second correction" },
+      });
+      expect(second.ok(), await second.text()).toBe(true);
+    }
     await employee.reload();
     await expect(employee.getByText("No published schedules assigned to you")).toBeVisible();
 
     await loginAsManager(page);
+    const review = page.getByRole("dialog", { name: "Review request" });
+    if (source === "the schedule editor") {
+      const editorUrl = root.replace("/api/containers/", "/container/") + "/" + graphId + "/edit";
+      await page.goto(editorUrl);
+      const pending = page.getByRole("button", { name: /^Review request .* day 12 / });
+      await expect(pending).toBeVisible();
+      await expect(pending.locator("svg")).toBeVisible();
+      const screenshot = testInfo.outputPath("pending-correction-cell.png");
+      await pending.screenshot({ path: screenshot });
+      await testInfo.attach("pending-correction-cell", { path: screenshot, contentType: "image/png" });
+      await pending.press("Enter");
+      await expect(review.getByText("Catalog approval fixture")).toBeVisible();
+      await expect(review.getByRole("button", { name: "Go to schedule" })).toHaveCount(0);
+      await review.getByRole("button", { name: "Close", exact: true }).click();
+      await expect(pending).toBeFocused();
+      const other = await browser.newContext({ baseURL: isolatedBackend.url });
+      try {
+        const foreign = await other.newPage();
+        await loginWithCredentials(foreign, otherManager.userName, otherManager.password);
+        await foreign.goto(editorUrl);
+        await expect(foreign.getByText(/currently being edited by/i)).toBeVisible();
+      } finally {
+        await other.close();
+      }
+      const { activity } = await showScheduleActivity(page);
+      await activity.getByRole("tab", { name: /^Shift Corrections/ }).click();
+      await activity.getByRole("button", { name: "Approved correction highlight color" }).click();
+      const colors = page.getByRole("dialog", { name: "Choose approval color" });
+      await colors.getByRole("button", { name: "Soft blue" }).click();
+      const settingSaved = page.waitForResponse(response => response.url().endsWith("/api/manager-shift-correction-settings") &&
+        response.request().method() === "PUT" && response.ok());
+      await colors.getByRole("button", { name: "Use color" }).click();
+      await settingSaved;
+      await page.keyboard.press("Escape");
+      await expect(activity).toHaveCount(0);
+
+      await pending.click();
+      await expect(review.getByRole("button", { name: "Approve", exact: true })).toBeEnabled();
+      await review.getByRole("button", { name: "Approve", exact: true }).click();
+      await expect(review.getByText("Approved", { exact: true })).toBeVisible();
+      await review.getByRole("button", { name: "Close", exact: true }).click();
+      await expect(pending).toHaveCount(0);
+      const approvedCell = (day: number) => page.getByRole("button", { name: new RegExp(" day " + day + "$") })
+        .filter({ hasText: "08:00 - 12:00" }).locator("xpath=ancestor::td");
+      await expect(approvedCell(12)).toHaveCSS("background-color", "rgb(219, 234, 254)");
+
+      const second = page.getByRole("button", { name: /^Review request .* day 14 / });
+      await second.click();
+      await expect(review.getByText("Second correction")).toBeVisible();
+      const approveAgain = review.getByRole("button", { name: "Approve", exact: true });
+      await expect(approveAgain).toBeEnabled();
+      await approveAgain.click();
+      await expect(review.getByText("Approved", { exact: true })).toBeVisible();
+      await review.getByRole("button", { name: "Close", exact: true }).click();
+      await expect(approvedCell(14)).toHaveCSS("background-color", "rgb(219, 234, 254)");
+      expect(await roster()).toEqual([expect.objectContaining({ employeeId: worker.id })]);
+
+      await page.getByRole("button", { name: / day 13$/ }).dblclick();
+      const neighbor = page.getByRole("textbox", { name: / day 13$/ });
+      await neighbor.fill("08:00 - 12:00");
+      await neighbor.press("Enter");
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await page.getByRole("dialog", { name: "Save schedule" }).getByRole("button", { name: "Save", exact: true }).click();
+      await expect(page).not.toHaveURL(editorUrl);
+      const slotsResponse = await page.request.get(root + "/" + graphId + "/slots", { headers });
+      expect(slotsResponse.ok()).toBe(true);
+      const slots = await slotsResponse.json();
+      expect(slots.filter((slot: { employeeId: number }) => slot.employeeId === worker.id)).toEqual([
+        expect.objectContaining({ dayOfMonth: 12, fromTime: "08:00", toTime: "12:00" }),
+        expect.objectContaining({ dayOfMonth: 13, fromTime: "08:00", toTime: "12:00" }),
+        expect.objectContaining({ dayOfMonth: 14, fromTime: "08:00", toTime: "12:00" }),
+      ]);
+      return;
+    }
     await page.goto("/");
     await page.getByRole("tab", { name: /Requires Approval/ }).click();
-    const review = page.getByRole("dialog", { name: "Review request" });
     const lockingContext = await browser.newContext({ baseURL: isolatedBackend.url, viewport: { width: 1440, height: 900 } });
     try {
       const lockingPage = await lockingContext.newPage();
@@ -270,6 +352,7 @@ isolatedTest("an unenrolled employee joins a public schedule only when Home appr
     await workerContext.close();
   }
 });
+}
 
 test("Schedule Activity preserves graph panels, live counts and overlay layering", async ({ page }) => {
   test.setTimeout(60_000);
