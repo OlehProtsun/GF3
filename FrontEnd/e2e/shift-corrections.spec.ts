@@ -93,8 +93,7 @@ async function showScheduleActivity(page: Page) {
   return { trigger, activity: page.getByRole("dialog", { name: "Schedule Activity", exact: true }) };
 }
 
-test("manager cannot edit or decide a locked pending correction in the cell or Activity", async ({ page, isMobile }) => {
-  test.skip(isMobile, "PC schedule editor");
+test("manager cannot edit or decide a locked pending correction in the cell or Activity", { tag: "@manager-pc-only" }, async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await correctionFixture(page, "en", false, true);
@@ -113,8 +112,7 @@ test("manager cannot edit or decide a locked pending correction in the cell or A
   await expect(detail.getByRole("button", { name: "Reject" })).toBeDisabled();
 });
 
-test("manager opens an approved correction from its cell and hides it on edit", async ({ page, isMobile }) => {
-  test.skip(isMobile, "PC schedule editor");
+test("manager opens an approved correction from its cell and hides it on edit", { tag: "@manager-pc-only" }, async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await correctionFixture(page, "en");
@@ -279,8 +277,8 @@ test("employee requests removal of a workday and sees it when the schedule edito
 });
 
 for (const source of ["Home", "the schedule editor"] as const) {
-isolatedTest("an unenrolled employee joins a public schedule only when " + source + " approves the addition", async ({ page, browser, isolatedBackend, isMobile }, testInfo) => {
-  isolatedTest.skip(isMobile, "Manager PC review");
+isolatedTest("an unenrolled employee joins a public schedule only when " + source + " approves the addition", { tag: source === "the schedule editor" ? "@manager-pc-only" : [] }, async ({ page, browser, isolatedBackend, isMobile }, testInfo) => {
+  isolatedTest.skip(source === "Home" && isMobile, "Manager PC review");
   isolatedTest.setTimeout(90_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   const worker = await createEmployeeAccount(page.request, "correction-catalog");
@@ -459,8 +457,7 @@ isolatedTest("an unenrolled employee joins a public schedule only when " + sourc
 }
 
 for (const language of ["en", "pl"] as const) {
-  test(`Schedule Activity shows the date-group timeline and correction detail from Publication in ${language}`, async ({ page, isMobile }, testInfo) => {
-    test.skip(isMobile, "PC schedule editor");
+  test(`Schedule Activity shows the date-group timeline and correction detail from Publication in ${language}`, { tag: "@manager-pc-only" }, async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 1914, height: 973 });
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.clock.setFixedTime(new Date("2026-12-17T14:00:00Z"));

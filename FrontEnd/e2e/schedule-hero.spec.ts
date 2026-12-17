@@ -237,8 +237,7 @@ type FallbackCase = "unsupported" | "denied" | "granted-silent" | "invalid-only"
 const fallbackCases: FallbackCase[] = ["unsupported", "denied", "granted-silent", "invalid-only", "reduced-motion"];
 
 for (const mode of fallbackCases) {
-  test("static Hero retains polished mobile fallback: " + mode, async ({ page }) => {
-    test.skip(!test.info().project.use.isMobile, "Mobile fallback layout contract");
+  test("static Hero retains polished mobile fallback: " + mode, { tag: "@mobile-only" }, async ({ page }) => {
     await page.emulateMedia({ reducedMotion: mode === "reduced-motion" ? "reduce" : "no-preference" });
     await page.clock.install({ time: new Date("2026-09-19T10:00:00Z") });
     await page.addInitScript(mode => {
