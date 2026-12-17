@@ -342,9 +342,16 @@ isolatedTest("an unenrolled employee joins a public schedule only when " + sourc
       await page.goto(editorUrl);
       const pending = page.getByRole("button", { name: /^Review request .* day 12 / });
       await expect(pending).toBeVisible();
-      await expect(pending.locator("svg")).toBeVisible();
+      const cell = pending.locator("xpath=ancestor::td[1]");
+      const marker = cell.getByRole("button", { name: "Review request", exact: true });
+      await expect(marker).toBeVisible();
+      // The clock moved to a sibling badge rendered through a CSS mask.
+      expect(await marker.evaluate(element => {
+        const icon = getComputedStyle(element, "::before");
+        return ["mask-image", "-webkit-mask-image"].some(property => icon.getPropertyValue(property).includes("url("));
+      })).toBe(true);
       const screenshot = testInfo.outputPath("pending-correction-cell.png");
-      await pending.screenshot({ path: screenshot });
+      await cell.screenshot({ path: screenshot });
       await testInfo.attach("pending-correction-cell", { path: screenshot, contentType: "image/png" });
       await pending.press("Enter");
       await expect(review.getByText("Catalog approval fixture")).toBeVisible();
@@ -362,13 +369,18 @@ isolatedTest("an unenrolled employee joins a public schedule only when " + sourc
       }
       const { activity } = await showScheduleActivity(page);
       await activity.getByRole("tab", { name: /^Shift Corrections/ }).click();
-      await activity.getByRole("button", { name: "Approved correction highlight color" }).click();
+      await activity.getByRole("button", { name: "Highlight colors", exact: true }).click();
+      const palette = activity.getByRole("region", { name: "Highlight colors" });
+      await palette.getByRole("button", { name: "Approved corrections" }).click();
+      await palette.getByRole("button", { name: "Custom HEX" }).click();
       const colors = page.getByRole("dialog", { name: "Choose approval color" });
       await colors.getByRole("button", { name: "Soft blue" }).click();
+      await colors.getByRole("button", { name: "Use color" }).click();
       const settingSaved = page.waitForResponse(response => response.url().endsWith("/api/manager-shift-correction-settings") &&
         response.request().method() === "PUT" && response.ok());
-      await colors.getByRole("button", { name: "Use color" }).click();
+      await palette.getByRole("button", { name: "Done", exact: true }).click();
       await settingSaved;
+      await expect(palette).toBeHidden();
       await page.keyboard.press("Escape");
       await expect(activity).toHaveCount(0);
 
@@ -398,11 +410,16 @@ isolatedTest("an unenrolled employee joins a public schedule only when " + sourc
       await neighbor.fill("08:00 - 12:00");
       await neighbor.press("Enter");
       await page.getByRole("button", { name: "Save", exact: true }).click();
+      // Verify the exact authenticated read-back used by the save, without a redundant test GET.
+      // The isolated app uses the stock rate limiter and can reject a second read at this point.
+      const slotsPath = root + "/" + graphId + "/slots";
+      const stored = page.waitForResponse(async response => response.ok() && response.request().method() === "GET" &&
+        new URL(response.url()).pathname === slotsPath &&
+        (await response.json()).some((slot: { employeeId: number; dayOfMonth: number }) =>
+          slot.employeeId === worker.id && slot.dayOfMonth === 13));
       await page.getByRole("dialog", { name: "Save schedule" }).getByRole("button", { name: "Save", exact: true }).click();
       await expect(page).not.toHaveURL(editorUrl);
-      const slotsResponse = await page.request.get(root + "/" + graphId + "/slots", { headers });
-      expect(slotsResponse.ok()).toBe(true);
-      const slots = await slotsResponse.json();
+      const slots = await (await stored).json();
       expect(slots.filter((slot: { employeeId: number }) => slot.employeeId === worker.id)).toEqual([
         expect.objectContaining({ dayOfMonth: 12, fromTime: "08:00", toTime: "12:00" }),
         expect.objectContaining({ dayOfMonth: 13, fromTime: "08:00", toTime: "12:00" }),
@@ -806,7 +823,7 @@ for (const [width, language] of [[320, "en"], [375, "pl"], [390, "uk"]] as const
         ], relatedScheduleAssignments: [{ employeeId: 12, dayOfMonth: 14, scheduleId: 11, scheduleName: "Other shop" }],
         };
         body = path === "/api/employee-schedules" ? [august] : [august, {
-          ...august, id: 11, name: "Other shop", employees: [], relatedScheduleAssignments: [],
+          ...august, id: 11, shopId: 5, shopName: "Other shop", name: "Other shop", employees: [], relatedScheduleAssignments: [],
           slots: [{ ...august.slots[0], id: 102, dayOfMonth: 14 }],
         }];
       }
@@ -848,8 +865,19 @@ for (const [width, language] of [[320, "en"], [375, "pl"], [390, "uk"]] as const
       if (isMobile) await dates.nth(index).tap();
       else { await dates.nth(index).focus(); await page.keyboard.press("Enter"); }
     };
-    await expect(dates.nth(14)).toBeDisabled();
+    await expect(dates.nth(14)).toBeEnabled();
     await expect(dates.nth(14)).toContainText("Other shop");
+    await selectDay(14);
+    await next.click();
+    const crossShopInputs = dialog.locator('input[type="time"]');
+    await crossShopInputs.first().fill("09:00");
+    await crossShopInputs.last().fill("11:00");
+    await expect(next).toBeDisabled();
+    await expect(dialog.getByText(copy?.["This time overlaps another shift on the same day."] ?? "This time overlaps another shift on the same day.", { exact: true })).toBeVisible();
+    await crossShopInputs.first().fill("12:00");
+    await crossShopInputs.last().fill("13:00");
+    await expect(next).toBeEnabled();
+    await dialog.getByRole("contentinfo").getByRole("button", { name: copy?.Back ?? "Back", exact: true }).click();
     await selectDay(13);
     await expect(dates.nth(13)).toBeChecked();
     await next.click();

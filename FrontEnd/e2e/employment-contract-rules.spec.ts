@@ -85,6 +85,7 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
       if (method === "POST") {
         const id = Number(path.split("/").at(-2)), row = approvals.find(request => request.id === id)!;
         row.status = path.endsWith("/approve") ? "approved" : "rejected";
+        row.reviewedAtUtc = "2026-12-01T08:30:00Z";
         if (row.status === "approved" && row.kind === "claim") { slots[0].employeeId = 1; offers[0].status = "accepted"; versionWrites++; }
         if (row.status === "approved" && row.kind === "below_minimum_give") { offers.push(offer(11,slots[1],1)); row.resultingShiftSwapRequestId = 11; }
         body = row;
@@ -239,12 +240,21 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
   await page.getByRole("button",{name:"Expand Publication",exact:true}).click();
   await page.getByRole("button",{name:"Open details",exact:true}).click();
   const reviews=page.getByRole("region",{name:"Activity details",exact:true});
+  const expectApprovedRequest = async (id: number) => {
+    const row = page.getByRole("region", { name: "Activity list" })
+      .getByRole("button", { name: /^Ada Synthetic Contract approval\b.* Approved$/ })
+      .and(page.locator(`[data-activity-key="contract:${id}"]`));
+    await expect(row).toHaveAttribute("aria-pressed", "true");
+    const detail = reviews.getByRole("article");
+    await expect(detail.getByRole("heading", { name: "Contract approval", exact: true })).toBeVisible();
+    await expect(detail.getByText("Approved", { exact: true })).toBeVisible();
+  };
   await page.getByRole("region", { name: "Activity list" }).getByRole("button", { name: /Ada Synthetic.*Pending/ }).click();
   const versionsBeforeApproval=versionWrites;
   await reviews.getByRole("button",{name:"Approve",exact:true}).click();
   await page.getByRole("dialog",{name:"Approve shift transfer?"}).getByRole("button",{name:"Approve",exact:true}).click();
   await expect.poll(()=>slots[0].employeeId).toBe(1); expect(versionWrites-versionsBeforeApproval).toBe(1);
-  await expect(reviews.getByRole("article", { name: "Request from Ada Synthetic" }).getByText("Approved", { exact: true })).toBeVisible();
+  await expectApprovedRequest(1);
   await navigate("/swap", "employee"); await page.getByRole("button",{name:"Create offer",exact:true}).click();
   await page.getByRole("button",{name:/Contract graph/}).click();
   await page.getByRole("radio",{name:/02\.12\.2026.*09:00.*17:00/}).click();
@@ -261,7 +271,7 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
   await page.getByRole("region", { name: "Activity list" }).getByRole("button", { name: /Ada Synthetic.*Pending/ }).click();
   await page.getByRole("region",{name:"Activity details",exact:true}).getByRole("button",{name:"Approve",exact:true}).click();
   await expect.poll(()=>offers.length).toBe(2); expect(slots[1].employeeId).toBe(1); expect(versionWrites).toBe(versionsBeforeExceptionApproval);
-  await expect(reviews.getByRole("article", { name: "Request from Ada Synthetic" }).getByText("Approved", { exact: true })).toBeVisible();
+  await expectApprovedRequest(2);
   await page.setViewportSize({width:390,height:844}); await navigate("/availability", "employee"); await page.getByRole("button",{name:/Contract availability/}).click();
   await expect(page.getByText("Availability set automatically by contract: + Mon–Fri, − Sat–Sun",{exact:true})).toBeVisible();
   expect(await page.getByRole("button",{name:"Save",exact:true}).count()).toBe(0);
