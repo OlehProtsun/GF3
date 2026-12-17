@@ -244,8 +244,7 @@ async function assertHistoryCardsDoNotOverlap(records: Locator) {
   }
 }
 
-test("PC Information combines analytics with interactive chart, live users and aligned History", async ({ page, isMobile }, testInfo) => {
-  test.skip(isMobile, "PC manager workflow");
+test("PC Information combines analytics with interactive chart, live users and aligned History", { tag: "@manager-pc-only" }, async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1536, height: 1024 });
   const { app, periods, longName } = await mockInformationActivity(page);
   const analytics = page.getByRole("region", { name: "Aktywność w aplikacji" });
@@ -328,8 +327,7 @@ test("PC Information combines analytics with interactive chart, live users and a
 test.describe("Information at a narrow touch viewport", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
-  test("PC Information supports touch chart exploration and keeps wrapped History records readable", async ({ page, isMobile }) => {
-    test.skip(isMobile, "PC manager workflow at a narrow viewport");
+  test("PC Information supports touch chart exploration and keeps wrapped History records readable", { tag: "@manager-pc-only" }, async ({ page }) => {
     const { app, longName } = await mockInformationActivity(page);
     const analytics = page.getByRole("region", { name: "Aktywność w aplikacji" });
     const chart = analytics.getByRole("group", { name: /Wizyty według dnia:/ });
@@ -356,8 +354,7 @@ test.describe("Information at a narrow touch viewport", () => {
   });
 });
 
-test("PC Container Swaps uses the compact history style and opens the exact comparison", async ({ page, isMobile }, testInfo) => {
-  test.skip(isMobile, "PC manager workflow");
+test("PC Container Swaps uses the compact history style and opens the exact comparison", { tag: "@manager-pc-only" }, async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1914, height: 973 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.clock.setFixedTime(new Date("2026-12-17T14:00:00Z"));
@@ -411,7 +408,7 @@ test("PC Container Swaps uses the compact history style and opens the exact comp
   await page.screenshot({ path: testInfo.outputPath("GF3-Container-Swaps-compact.png"), animations: "disabled" });
 
   const compareButton = detail.getByRole("button", { name: "View Comparison", exact: true });
-  await compareButton.click();
+  await compareButton.press("Enter");
   const comparison = page.getByRole("dialog", { name: "Alex Morgan to Riley Carter" });
   await expect(comparison.getByRole("table")).toHaveCount(2);
   await comparison.getByRole("button", { name: /Return schedule/ }).click();
