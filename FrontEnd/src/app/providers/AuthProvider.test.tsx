@@ -88,6 +88,8 @@ describe("authentication lifecycle", () => {
     await screen.findByText("unauthenticated");
     fireEvent.click(screen.getByText("login"));
     await screen.findByText("authenticated");
+    // The test expires a session after its passive subscription effect has started.
+    await waitFor(() => expect(push.syncPushSubscription).toHaveBeenCalledOnce());
     updateBadge.mockClear();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ detail: "Expired" }, { status: 401 }));
     await act(async () => { await expect(request("employee-profile/me")).rejects.toBeInstanceOf(ApiError); });

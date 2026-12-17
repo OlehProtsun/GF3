@@ -14,14 +14,14 @@ export type ActivityColors = Record<ColorKind, {
 }>;
 
 const labels = {
-  correction: ["Approved corrections", "Choose approval color", "Approval highlight hex color", "Could not save the correction highlight color."],
-  manual: ["Manual shifts", "Choose accepted shift color", "Accepted manual shift highlight hex color", "Could not save the accepted manual shift highlight color."],
-  swap: ["Accepted swaps", "Choose accepted swap color", "Accepted swap highlight hex color", "Could not save the accepted swap highlight color."],
+  correction: [() => t("Approved corrections"), () => t("Choose approval color"), () => t("Approval highlight hex color"), () => t("Could not save the correction highlight color.")],
+  manual: [() => t("Manual shifts"), () => t("Choose accepted shift color"), () => t("Accepted manual shift highlight hex color"), () => t("Could not save the accepted manual shift highlight color.")],
+  swap: [() => t("Accepted swaps"), () => t("Choose accepted swap color"), () => t("Accepted swap highlight hex color"), () => t("Could not save the accepted swap highlight color.")],
 } as const;
 const icons = { correction: CheckIcon, manual: ScheduleIcon, swap: SwapOffersIcon };
 const palette = [
-  ["Rose", "#FECDD3"], ["Peach", "#FED7AA"], ["Amber", "#FDE68A"],
-  ["Mint", "#BBF7D0"], ["Sky", "#BAE6FD"], ["Lavender", "#DDD6FE"],
+  [() => t("Rose"), "#FECDD3"], [() => t("Peach"), "#FED7AA"], [() => t("Amber"), "#FDE68A"],
+  [() => t("Mint"), "#BBF7D0"], [() => t("Sky"), "#BAE6FD"], [() => t("Lavender"), "#DDD6FE"],
 ] as const;
 
 export function ScheduleActivityColors({ id, colors, onClose, onSaving }: {
@@ -68,7 +68,7 @@ export function ScheduleActivityColors({ id, colors, onClose, onSaving }: {
           setDraft(current => ({ ...current, [kind]: undefined }));
           resolve([kind, undefined]);
         },
-        onError: error => resolve([kind, getErrorMessage(error, t(labels[kind][3]))]),
+        onError: error => resolve([kind, getErrorMessage(error, labels[kind][3]())]),
       });
     }));
     void Promise.all(results).then(outcomes => {
@@ -92,12 +92,12 @@ export function ScheduleActivityColors({ id, colors, onClose, onSaving }: {
         <button type="button" className={styles.colorRow} aria-expanded={active === kind}
           disabled={saving || colors[kind].loading} onClick={() => setActive(current => current === kind ? null : kind)}>
           <span className={styles.colorIcon} data-color={kind}><Icon size={20} /></span>
-          <span>{t(labels[kind][0])}</span>
+          <span>{labels[kind][0]()}</span>
           <span className={styles.swatch} style={{ backgroundColor: value(kind) }} />
           <ChevronRightIcon size={17} className={styles.chevron} />
         </button>
         {active === kind && <div className={styles.palette}>
-          {palette.map(([label, color]) => <button key={color} type="button" aria-label={t(label)}
+          {palette.map(([label, color]) => <button key={color} type="button" aria-label={label()}
             aria-pressed={value(kind).toUpperCase() === color} style={{ backgroundColor: color }}
             disabled={saving} onClick={() => setValue(kind, color)}>{value(kind).toUpperCase() === color && <CheckIcon size={20} />}</button>)}
           <button ref={customButton} className={styles.hex} type="button" disabled={saving} onClick={() => setCustom(kind)}>{t("Custom HEX")}</button>
@@ -111,7 +111,7 @@ export function ScheduleActivityColors({ id, colors, onClose, onSaving }: {
       <button type="button" disabled={saving} onClick={save}>{t(saving ? "Saving..." : "Done")}</button>
     </footer>
     {custom && <ContainerGraphHighlightColorDialog open value={value(custom)} eyebrow={t("Highlight colors")}
-      title={t(labels[custom][1])} inputLabel={t(labels[custom][2])} isSaving={false} focusOnOpen
+      title={labels[custom][1]()} inputLabel={labels[custom][2]()} isSaving={false} focusOnOpen
       onCancel={closeCustom} onSave={color => { setValue(custom, color); closeCustom(); }} />}
   </section>;
 }

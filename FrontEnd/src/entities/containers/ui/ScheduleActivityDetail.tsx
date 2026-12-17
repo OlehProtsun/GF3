@@ -4,7 +4,7 @@ import type { ShiftSwap } from "@entities/shift-swaps";
 import { dateTimeFormat, t } from "@shared/i18n";
 import { ArrowRightIcon, ClockIcon, EyeIcon, ScheduleIcon, ShopIcon, SwapOffersIcon } from "@shared/ui/icons";
 import { createIcon } from "@shared/ui/icons/createIcon";
-import { activityCalendarDate, activityClock, statusIcons, statusLabels, swapType, type ActivityRow } from "./scheduleActivityRows";
+import { activityCalendarDate, activityClock, statusIcons, statusLabels, swapTypeLabel, type ActivityRow } from "./scheduleActivityRows";
 import { formatHistoryDate, getSwapHistoryShifts, type SwapHistoryShift } from "./shiftSwapHistoryPresentation";
 import styles from "./ContainerGraphScheduleActivityDialog.module.css";
 
@@ -16,7 +16,7 @@ export function ActivityCalendarIcon({ size }: { size: number }) {
 
 export function ActivityStatus({ status, label }: { status: ActivityRow["status"]; label?: string }) {
   const Icon = statusIcons[status];
-  return <span className={styles.status} data-status={status}><Icon size={19} />{label ?? t(statusLabels[status])}</span>;
+  return <span className={styles.status} data-status={status}><Icon size={19} />{label ?? statusLabels[status]()}</span>;
 }
 
 export function ActivityDetailHeading({ title, status, statusLabel, timestamp }: { title: string; status?: ActivityRow["status"]; statusLabel?: string; timestamp?: number | string | null }) {
@@ -106,7 +106,7 @@ export function ScheduleActivitySwapDetail({ swap, timestamp, onCompare }: {
 }) {
   const from = swap.fromEmployeeName || t("Unknown employee");
   return <article className={styles.detailContent}>
-    <ActivityDetailHeading title={t(swapType(swap))} status="accepted" timestamp={timestamp} />
+    <ActivityDetailHeading title={swapTypeLabel(swap)} status="accepted" timestamp={timestamp} />
     <ActivitySwapShifts swap={swap} />
     <button className={styles.detailLink} type="button" aria-label={t("View swap comparison for {0}", from)} onClick={() => onCompare(swap)}>
       <EyeIcon size={23} />{t("View swap details")}

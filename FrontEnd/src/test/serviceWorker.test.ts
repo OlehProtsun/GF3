@@ -27,6 +27,22 @@ describe("push service worker", () => {
     expect(sw.showNotification).toHaveBeenCalledWith("Shift", expect.objectContaining({ tag: "swap-public:12", renotify: false, data: { url: "/swap?swapId=12" } }));
     expect(Object.keys(sw.handlers).sort()).toEqual(["notificationclick", "push"]);
   });
+  test.each([
+    [24, "Availability reminder · 24h", "Complete your availability before the deadline."],
+    [6, "Przypomnienie o dostępności · 6 godz.", "Uzupełnij dostępność przed terminem."],
+    [1, "Нагадування про доступність · 1 год", "Заповни доступність до терміну."],
+  ])("preserves the localized availability payload and routes the %dh reminder click", async (hours, title, body) => {
+    const sw = worker();
+    const tag = `availability-reminder:8:${hours}`;
+    const payload = { notificationId: tag, title, body, url: "/availability", tone: "availability" };
+    await sw.send("push", { data: { text: () => JSON.stringify(payload), json: () => payload } });
+    expect(sw.showNotification).toHaveBeenCalledWith(title, expect.objectContaining({ tag, body, renotify: false, data: { url: "/availability" } }));
+    const [, options] = sw.showNotification.mock.calls[0];
+    const close = vi.fn();
+    await sw.send("notificationclick", { notification: { close, data: options.data } });
+    expect(close).toHaveBeenCalledOnce();
+    expect(sw.clients.openWindow).toHaveBeenCalledWith("https://gf.example/availability");
+  });
   test.each(["invalid json", JSON.stringify({ notificationId: "x", title: "Evil", body: "x", url: "https://evil.example" }), JSON.stringify({ notificationId: "x", title: "Evil", body: "x", url: "/swap?swapId=9007199254740992" })])("falls back safely for %s", async data => {
     const sw = worker(); await sw.send("push", { data: { text: () => data, json: () => JSON.parse(data) } });
     expect(sw.showNotification).toHaveBeenCalledWith("GF", expect.objectContaining({ data: { url: "/notifications" } }));

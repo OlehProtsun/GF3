@@ -56,7 +56,7 @@ test("browser install opens the employee guide and records only document launche
   await expect.poll(() => launches).toEqual(["browser", "browser"]);
 });
 
-test("Android consumes an early install offer on the click and never prompts on history navigation", async ({ page }, testInfo) => {
+test("Android consumes an early install offer on the click and never prompts on history navigation", { tag: "@android-install" }, async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "mobile-chrome", "Android browser flow");
   await mockEmployee(page);
   await page.route(/\/api\/auth\/session$/, async route => {

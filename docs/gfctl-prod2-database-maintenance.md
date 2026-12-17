@@ -293,3 +293,75 @@ The next two migrations must be `20261126170000_ExpandManagerNotepad` (Git blob 
 2. Follow the protected staging, installation locks, checksums and rollback blocks above with `before=2eedc3618f502c444bd762263e0bb389fdee3526` in both historical baseline assertions. In the final tool installation loop verify `cmp -s "$stage/gf3_release.py" "$lib/gf3_release.py"` before replacing only `gf3_prepare_release.py` and `gf3_maintenance.py`. Retain the existing engine, menu, Guard and service units. Verify the target blobs, installed modes and approval checksum, then require `/usr/bin/python3 -I /usr/local/libexec/gf3/gf3_prepare_release.py --check-only` to report the exact target and both pending migrations. On an installation failure use the tool-only rollback while the prior release is active.
 3. In an authorized maintenance window, run clone-only [13] in the interactive operator session and enter the full reviewed SHA. Require the private rehearsal audit to pass with the same target, image, CI attempt and protected review. It checks both migrations, existing rows and sequences, default values, empty new tables, media and read-only health. The private copy is removed after rehearsal.
 4. With explicit operator authorization, run [11] and enter the full reviewed SHA after confirming the maintenance warning. Require the fenced backup and migration outcome before inspecting the active manifest, image and SQLite history. Confirm history ends with `20261126180000_AddManagerNoteEditSessions` on a safe consistent copy. Verify HTTPS/API/app/Guard health, backup evidence and approved read-only manager and employee smoke checks. Apply the existing fence and write-resume recovery boundary on any failure.
+
+## Required sequence for the workflow analytics and schedule-lock transition
+
+This is a new, exact transition from PROD2 commit
+`e50dabaee242798f8f38a731df5da35d62405d00`. Confirm that **the live server**
+has that full SHA in both its checkout and protected active manifest, a matching
+running image, and an EF history ending in
+`20261208122529_AddShiftCorrectionCancelledAtUtc`. A local Git ref is not
+evidence of the live release. A different live SHA or history requires a
+separate reviewed transition. The four expected migrations, in order, are:
+
+1. `20261210200320_AddEmployeeSwapOverdueLifecycle`
+2. `20261210200321_AddPrivateSwapRejection`
+3. `20261215120000_AddScheduleCellLocks`
+4. `20261217120000_AddWorkflowActivityAnalytics`
+
+The first two add nullable columns; the third creates the empty
+`schedule_cell_lock` table with foreign keys and an employee index; the fourth
+adds a nullable actor manager ID and workflow action/time index, plus the empty
+foreground activity session table and index. These are additions. Earlier
+workflow records, swaps, shifts and corrections remain in place. The tool pins
+every migration source and expected Designer blob and checks all five SQLite
+schema prefixes, legacy data, sequences, foreign keys and the safety of any
+pre-write restore. It does not accept a generic create-table or SQL recipe.
+
+1. After an independently reviewed merge to PROD2, require successful **Build
+   and test**, **Playwright smoke**, and **Docker image** jobs from the latest
+   PROD2 **push** CI attempt for the exact full target SHA. Verify the Docker
+   job actually rehearsed the new chain from the sanitized EF fixture. A PR
+   run, a manual or diagnostic run, a registry image tag, and a green test on
+   another SHA are not approval. CI qualifies the source; it does not deploy.
+2. Before any tooling install, verify the live SHA, history, image, Guard, TLS
+   and available disk capacity, confirm no unfinished maintenance journal, and
+   retain and verify an independent SQLite and communication-media backup.
+   In the protected installation runbook above, replace both historical
+   baseline assertions with the full `e50daba` SHA shown here. Use the existing
+   six-entry checksum bundle tied to the exact full target SHA. Review actual
+   changed Git paths against this transition's `BOOTSTRAP_PATHS` and
+   `WORKFLOW_RELEASE_BUILD_INPUTS`. Cover exactly the changed entries in the
+   root-owned mode-0600 `maintenance-tooling-review.json`: `blobs` binds target
+   tooling bytes; `reviewed_build_inputs` binds the old/new blobs and status
+   for each changed approved build or startup input. This includes the new
+   overdue hosted service and changed infrastructure registration if present.
+   Stop on an unexpected path, file mode or checksum.
+3. In a separate authorized tooling window, stage and atomically install the
+   candidate `gf3_prepare_release.py` and `gf3_maintenance.py` through the
+   existing protected workflow. Verify the existing release engine, Guard,
+   service/timer definitions and menu against the reviewed versions. No menu
+   or engine file is changed by this migration recipe. Preserve the approval
+   file and retain the prior tool versions. Require the candidate and installed
+   `--check-only` to print the same exact target and four pending migrations.
+4. Run clone-only **[13]** (or the protected helper's
+   `--maintenance-rehearse <full target SHA>` in an interactive root session).
+   Verify the private EF migrate and read-only health results and the unchanged
+   live SHA and health. Only in a separately authorized downtime window, start
+   `sudo /usr/local/bin/gfctl` and choose **[11] Deploy PROD2**; `11` is the menu
+   choice. The helper builds a local image for the exact reviewed SHA; it
+   neither pulls a candidate from GHCR nor accepts an ordinary CI result as
+   consent. Inspect the printed evidence, confirm and type the complete SHA.
+5. The release engine fences traffic and writers, verifies a fresh SQLite and
+   media backup, and starts the candidate as isolated migration and health
+   processes before reopening. Verify active Git/image/manifest, four EF
+   migrations ending in `20261217120000_AddWorkflowActivityAnalytics`, HTTPS,
+   Guard and the retained backup. The ordinary app's overdue worker can
+   initialize its lifecycle once writable startup is allowed; that is not part
+   of the isolated schema migration. [12] does not cross the migration
+   boundary. Additive schema alone does not make the old image safe after
+   business writes: it cannot interpret the new `Rejected` swap status and
+   does not enforce the new cell locks. After writers may resume, do not
+   reopen the old image, run an EF downgrade, or automatically restore an
+   earlier snapshot. Keep the evidence and prefer forward repair; any
+   controlled restore must explicitly account for writes since the backup.

@@ -44,17 +44,31 @@ isolatedTest("system manager sees employee and phone presence until the last man
     return context;
   };
 
+  const settings = await page.request.put("/api/workflow-logs/settings", {
+    headers, data: { isEnabled: true, audience: "all" },
+  });
+  expect(settings.ok()).toBe(true);
   await loginAsManager(page);
   await page.goto("/information");
   const online = page.getByRole("region", { name: "Online users" });
   await expect(online.getByRole("row", { name: "Manager Manager Online", exact: true })).toBeVisible();
   const phoneToken = await tokenFor(managerUser.userName, managerUser.password, "phone");
   const phone = await open(phoneToken, { width: 390, height: 844 });
-  const worker = await open(await tokenFor(employee.username, employee.password));
+  const workerToken = await tokenFor(employee.username, employee.password);
+  const worker = await open(workerToken);
   const remote = online.getByRole("row").filter({ hasText: managerUser.displayName });
   try {
     await expect(remote).toContainText("Online", { timeout: 15_000 });
     await expect(online.getByRole("row").filter({ hasText: employeeName })).toContainText("Online", { timeout: 15_000 });
+    // No API insert or frontend mock: both rows must come from the browsers' real SignalR launches.
+    const activity = page.getByRole("region", { name: "App activity" });
+    const visitors = activity.getByRole("region", { name: "Most visits" });
+    await expect(visitors.getByText(employeeName, { exact: true })).toBeVisible({ timeout: 15_000 });
+    await expect(visitors.getByText(managerUser.displayName, { exact: true })).toBeVisible({ timeout: 15_000 });
+    const denied = await page.request.get("/api/workflow-logs/analytics?period=week", {
+      headers: { Authorization: "Bearer " + workerToken },
+    });
+    expect(denied.status()).toBe(403);
     const write = await page.request.post("/api/containers", { headers: { Authorization: "Bearer " + phoneToken }, data: { name: "Forbidden phone write" } });
     expect(write.status()).toBe(403);
     const pc = await open(await tokenFor(managerUser.userName, managerUser.password, "pc"));

@@ -6,7 +6,7 @@ import { useLanguageRevision } from "@shared/i18n/useLanguageRevision";
 import { ArrowRightIcon, BackIcon, CloseIcon, EyeIcon, SearchIcon, SwapOffersIcon, TrashIcon } from "@shared/ui/icons";
 import { ErrorBanner } from "@shared/ui/components/ErrorBanner";
 import { ActivityDetailHeading, ActivityStatus, ActivitySwapShifts } from "./ScheduleActivityDetail";
-import { activityCalendarDate, activityClock, activityDate, activityDayKey, getSwapActivityTimestamp, groupActivityTimeline, swapType } from "./scheduleActivityRows";
+import { activityCalendarDate, activityClock, activityDate, activityDayKey, getSwapActivityTimestamp, groupActivityTimeline, swapType, swapTypeLabel } from "./scheduleActivityRows";
 import styles from "./ContainerGraphScheduleActivityDialog.module.css";
 import swapsStyles from "./ContainerSwapsDialog.module.css";
 
@@ -25,7 +25,7 @@ type Props = {
   onDelete: (swap: ShiftSwap) => void;
 };
 
-const tabLabels = { all: "All", open: "Open status", accepted: "Accepted", cancelled: "Cancelled", exchange: "Exchange" } as const;
+const tabLabels = { all: () => t("All"), open: () => t("Open status"), accepted: () => t("Accepted"), cancelled: () => t("Cancelled"), exchange: () => t("Exchange") } as const;
 type TabKey = keyof typeof tabLabels;
 const tabKeys = Object.keys(tabLabels) as TabKey[];
 const smallScreen = "(max-width: 899px)";
@@ -35,7 +35,7 @@ function matchesTab(swap: ShiftSwap, tab: TabKey) {
 }
 
 function statusLabel(status: ShiftSwap["status"]) {
-  return t(status === "rejected" ? "Rejected" : tabLabels[status]);
+  return status === "rejected" ? t("Rejected") : tabLabels[status]();
 }
 
 function recipientName(swap: ShiftSwap) {
@@ -210,7 +210,7 @@ function OpenContainerSwapsDialog(props: Omit<Props, "open">) {
           {exchange ? <SwapOffersIcon size={24} /> : <ArrowRightIcon size={24} />}
         </span>
         <span className={styles.rowText}><strong title={swapTitle(swap)}>{swapTitle(swap)}</strong>
-          <small>{t(swapType(swap))}
+          <small>{swapTypeLabel(swap)}
             {timestamp !== null && <> · <time dateTime={new Date(timestamp).toISOString()}>{activityClock(timestamp)}</time></>}
           </small>
           <small>{dates} · {t(swap.visibility === "private" ? "Private" : "Public")}</small>
@@ -237,7 +237,7 @@ function OpenContainerSwapsDialog(props: Omit<Props, "open">) {
       </header>
       <div className={`${styles.tabs} ${swapsStyles.tabs}`} role="tablist" aria-label={t("Swap filters")}>
         {tabKeys.map((key, index) => {
-          const label = t(tabLabels[key]);
+          const label = tabLabels[key]();
           const count = swaps.filter(swap => matchesTab(swap, key)).length;
           return <button key={key} ref={element => { tabRefs.current[index] = element; }} id={`${id}-tab-${key}`} type="button" role="tab" data-activity-tab={key}
             aria-label={`${label} ${count}`} aria-controls={`${id}-panel`} aria-selected={tab === key} tabIndex={tab === key ? 0 : -1}
@@ -283,7 +283,7 @@ function OpenContainerSwapsDialog(props: Omit<Props, "open">) {
           <button type="button" ref={backRef} className={styles.back} hidden={!showingMobileDetail} onClick={back}><BackIcon size={18} />{t("Back")}</button>
           {actionError && <ErrorBanner className={swapsStyles.error}>{actionError}</ErrorBanner>}
           {selected && <article className={styles.detailContent}>
-            <ActivityDetailHeading title={t(swapType(selected))} status={selectedStatus}
+            <ActivityDetailHeading title={swapTypeLabel(selected)} status={selectedStatus}
               statusLabel={statusLabel(selected.status)} timestamp={timestamps.get(selected.id) ?? null} />
             <ActivitySwapShifts swap={selected} recipient={recipientName(selected)} paired />
             <div className={swapsStyles.actions}>

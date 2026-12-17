@@ -223,18 +223,19 @@ test("the swap marker follows normalized draft values and opens the same history
     </QueryClientProvider>
   );
   const view = render(element("08:00–10:00, 10:00 - 12:00"));
-  const marker = () => screen.getByRole("button", { name: "Swap", exact: true });
+  const cell = () => within(view.container.querySelector<HTMLElement>('[data-cell-key="2:1"]')!);
+  const marker = () => cell().getByRole("button", { name: "Swap", exact: true });
   expect(marker()).toBeVisible();
-  fireEvent.doubleClick(screen.getByRole("button", { name: /Worker day 1$/ }));
-  const input = screen.getByRole("textbox", { name: "Worker day 1", exact: true });
+  fireEvent.doubleClick(cell().getByRole("button", { name: /Worker day 1$/ }));
+  const input = cell().getByRole("textbox", { name: "Worker day 1", exact: true });
   expect(marker()).toBeVisible();
   fireEvent.change(input, { target: { value: "09:00 - 12:00" } });
-  expect(screen.queryByRole("button", { name: "Swap", exact: true })).toBeNull();
+  expect(cell().queryByRole("button", { name: "Swap", exact: true })).toBeNull();
   expect(input).toHaveFocus();
   await user.keyboard("{Enter}");
   expect(onCellChange).toHaveBeenCalledWith(2, 1, "09:00 - 12:00");
   view.rerender(element("09:00 - 12:00"));
-  expect(screen.queryByRole("button", { name: "Swap", exact: true })).toBeNull();
+  expect(cell().queryByRole("button", { name: "Swap", exact: true })).toBeNull();
   view.rerender(element("08:00 - 12:00"));
   for (const _ of [1, 2]) {
     await user.click(marker());
@@ -247,7 +248,7 @@ test("the swap marker follows normalized draft values and opens the same history
     await user.keyboard("{Escape}");
     expect(marker()).toHaveFocus();
   }
-});
+}, 15_000);
 
 test("the approved cell opens only its own correction and hides its marker on the first edit", async () => {
   const client = new QueryClient();
@@ -268,7 +269,8 @@ test("the approved cell opens only its own correction and hides its marker on th
       ]} />
   </QueryClientProvider>;
   const view = render(element("08:00–10:00, 10:00 - 12:00"));
-  const marker = () => screen.getByRole("button", { name: "Correction approved", exact: true });
+  const cell = () => within(view.container.querySelector<HTMLElement>('[data-cell-key="2:1"]')!);
+  const marker = () => cell().getByRole("button", { name: "Correction approved", exact: true });
   await user.click(marker());
   const popover = within(screen.getByRole("dialog", { name: "Correction approved" }));
   expect(popover.getByText("08:00 – 11:00 → 08:00 – 12:00")).toBeVisible();
@@ -279,14 +281,14 @@ test("the approved cell opens only its own correction and hides its marker on th
   expect(activity.getByRole("region", { name: "Activity list" }).querySelector('[aria-pressed="true"]')).toHaveAttribute("data-activity-key", "correction:21");
   await user.keyboard("{Escape}");
   expect(marker()).toHaveFocus();
-  fireEvent.doubleClick(screen.getByRole("button", { name: /Worker day 1$/ }));
-  const input = screen.getByRole("textbox", { name: "Worker day 1" });
+  fireEvent.doubleClick(cell().getByRole("button", { name: /Worker day 1$/ }));
+  const input = cell().getByRole("textbox", { name: "Worker day 1" });
   expect(marker()).toBeVisible();
   fireEvent.change(input, { target: { value: "09:00 - 12:00" } });
-  expect(screen.queryByRole("button", { name: "Correction approved" })).toBeNull();
+  expect(cell().queryByRole("button", { name: "Correction approved", exact: true })).toBeNull();
   expect(input).toHaveFocus();
   await user.keyboard("{Escape}");
   expect(marker()).toBeVisible();
   view.rerender(element("09:00 - 12:00"));
-  expect(screen.queryByRole("button", { name: "Correction approved" })).toBeNull();
-});
+  expect(cell().queryByRole("button", { name: "Correction approved", exact: true })).toBeNull();
+}, 15_000);

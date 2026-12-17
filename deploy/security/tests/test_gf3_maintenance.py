@@ -265,6 +265,74 @@ class MaintenanceTests(unittest.TestCase):
             with self.assertRaisesRegex(maintenance.MaintenanceError, "complete ordered chain"):
                 maintenance.migration_plan(git, baseline, target, invalid)
 
+    def test_workflow_plan_refuses_incomplete_altered_or_unexpected_migrations(self):
+        baseline = maintenance.WORKFLOW_RELEASE_BASELINE
+        target = "a" * 40
+        pending = maintenance.WORKFLOW_RELEASE_MIGRATIONS
+        originals = (maintenance.WORKFLOW_RELEASE_BASELINE_MIGRATION,)
+        blobs = {}
+        for name, (source, designer) in zip(pending, maintenance.WORKFLOW_RELEASE_BLOBS, strict=True):
+            blobs[f"{maintenance.MIGRATIONS}/{name}.cs"] = source
+            if designer:
+                blobs[f"{maintenance.MIGRATIONS}/{name}.Designer.cs"] = designer
+
+        def records(files, mode="100644"):
+            return "".join(f":000000 {mode} {'0' * 40} {blob} A\0{path}\0" for path, blob in files.items())
+
+        valid = records(blobs)
+        changes, listed, altered = valid, originals + pending, {}
+        def git(command, *args):
+            if command == "merge-base":
+                return ""
+            if command == "diff":
+                return changes
+            if command == "grep":
+                return "".join(f'[Migration("{name}")]\n' for name in (listed if args[-3] == target else originals))
+            path = args[0].split(":", 1)[1]
+            return altered.get(path, blobs[path])
+
+        self.assertEqual(maintenance.classify(git, baseline, target)[1:], (originals, originals + pending))
+        plan = maintenance.migration_plan(git, baseline, target, pending)
+        self.assertEqual(plan.empty_new_tables, ((3, "schedule_cell_lock"), (4, "foreground_activity_session")))
+        self.assertEqual(len(plan.schema_prefix_contracts), 5)
+        self.assertEqual(len(plan.expected_new_values), 7)
+        self.assertIsNone(plan.correction_rebuild_prefix)
+        first, designer = tuple(blobs)[:2]
+        extra = "20261217120001_UnknownNewMigration"
+        for changes, listed, altered, before in (
+            (valid, originals + pending, {first: "0" * 40}, baseline),
+            (valid, originals + pending, {designer: "0" * 40}, baseline),
+            (valid, originals + pending, {}, maintenance.RELEASE_BASELINE),
+            (records({p: b for p, b in blobs.items() if p != designer}), originals + pending, {}, baseline),
+            (valid + records({f"{maintenance.MIGRATIONS}/{pending[-1]}.Designer.cs": "c" * 40}),
+                originals + pending, {}, baseline),
+            (records({p: b for p, b in blobs.items() if p != first}) + records({first: blobs[first]}, mode="100755"),
+                originals + pending, {}, baseline),
+            (valid + records({f"{maintenance.MIGRATIONS}/{extra}.cs": "c" * 40}),
+                originals + pending + (extra,), {}, baseline),
+        ):
+            with self.subTest(diff=changes, altered=altered, before=before):
+                with self.assertRaises(maintenance.MaintenanceError):
+                    maintenance.classify(git, before, target)
+        for invalid in (pending[::-1], pending[:3], (*pending, extra)):
+            with self.assertRaisesRegex(maintenance.MaintenanceError, "complete ordered chain"):
+                maintenance.migration_plan(git, baseline, target, invalid)
+
+    def test_schema_prefix_fingerprint_rejects_changed_index_and_default(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript("CREATE TABLE a (id INTEGER PRIMARY KEY, actor_id INTEGER); CREATE INDEX ix_a_actor ON a(actor_id);")
+            fingerprint = maintenance.schema_contract_hash(maintenance.reviewed_schema_prefix(db, "base", ("a",)))
+            plan = Mock(schema_tables=("a",), schema_prefix_contracts=({"migrationId": "base", "sha256": fingerprint},))
+            maintenance.require_reviewed_schema(db, plan, 0)
+            db.execute("DROP INDEX ix_a_actor")
+            db.execute("CREATE UNIQUE INDEX ix_a_actor ON a(actor_id)")
+            with self.assertRaisesRegex(maintenance.MaintenanceError, "reviewed schema prefix 0"):
+                maintenance.require_reviewed_schema(db, plan, 0)
+            db.executescript("DROP TABLE a; CREATE TABLE a (id INTEGER PRIMARY KEY, actor_id INTEGER DEFAULT 0); "
+                             "CREATE INDEX ix_a_actor ON a(actor_id);")
+            with self.assertRaisesRegex(maintenance.MaintenanceError, "reviewed schema prefix 0"):
+                maintenance.require_reviewed_schema(db, plan, 0)
+
     def test_notepad_tooling_review_must_cover_every_changed_reviewed_path(self):
         baseline, target = maintenance.NOTEPAD_RELEASE_BASELINE, "a" * 40
         old, new = "b" * 40, "c" * 40

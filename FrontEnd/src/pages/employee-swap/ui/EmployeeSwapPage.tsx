@@ -491,10 +491,10 @@ export function EmployeeSwapPage() {
     setPendingAcceptSwap({ swap, claimedPeriod });
   };
 
-  const handleConfirmAccept = () => {
+  const handleConfirmAccept = (clickedAt: number) => {
     if (!pendingAcceptSwap || isActionBusy || acceptInFlightRef.current) return;
     const currentSwap = currentPendingSwap;
-    if (!currentSwap || !isSwapAcceptanceAvailable(currentSwap, Date.now() + clockOffset)) {
+    if (!currentSwap || !isSwapAcceptanceAvailable(currentSwap, clickedAt)) {
       setPendingAcceptSwap(null);
       setActionError(t("This offer is no longer available. The swap list has been refreshed."));
       void queryClient.invalidateQueries({ queryKey: queryKeys.shiftSwaps.all });
@@ -835,7 +835,7 @@ export function EmployeeSwapPage() {
         confirmDisabled={acceptSwapMutation.isPending || isAcceptSubmitting || !canConfirmAcceptance}
         cancelDisabled={acceptSwapMutation.isPending || isAcceptSubmitting}
         onCancel={() => { if (!acceptInFlightRef.current && !acceptSwapMutation.isPending) setPendingAcceptSwap(null); }}
-        onConfirm={handleConfirmAccept}
+        onConfirm={() => handleConfirmAccept(Date.now() + clockOffset)}
       />, document.body)}
       {acceptanceOutcome && <SwapAcceptanceResult outcome={acceptanceOutcome} returnFocusRef={resultFocusRef}
         onDone={() => setAcceptanceOutcome(null)} />}

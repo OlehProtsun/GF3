@@ -32,6 +32,8 @@ public sealed class AddWorkflowActivityAnalytics : Migration
     {
         migrationBuilder.DropTable("foreground_activity_session");
         migrationBuilder.DropIndex("ix_workflow_log_action_time", "workflow_log_entry");
-        migrationBuilder.DropColumn("actor_manager_id", "workflow_log_entry");
+        // This migration has no generated target model for EF's table-rebuild path.
+        // After removing the dependent index, SQLite can drop this standalone column directly.
+        migrationBuilder.Sql("""ALTER TABLE "workflow_log_entry" DROP COLUMN "actor_manager_id";""");
     }
 }

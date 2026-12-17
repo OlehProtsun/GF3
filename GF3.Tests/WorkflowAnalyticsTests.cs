@@ -1,4 +1,6 @@
 using System.ComponentModel.DataAnnotations;
+using System.Net;
+using System.Net.Http.Json;
 using System.Security.Claims;
 using DataAccessLayer.Models;
 using GF3.Tests.Infrastructure;
@@ -7,6 +9,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using WebApi.Auth;
 using WebApi.Controllers;
+using WebApi.Contracts.WorkflowLogs;
 using WebApi.Realtime;
 using WebApi.Services;
 
@@ -219,6 +222,43 @@ public sealed class WorkflowAnalyticsTests
         Assert.Empty(deleted.People);
         Assert.Null(deleted.RecordedDataFromUtc);
         Assert.Null(deleted.Sessions.CoverageFromUtc);
+    }
+
+    [Fact]
+    public async Task HttpAnalyticsUsesRealWorkspaceAuthorizationAndDoesNotCacheNamedHistory()
+    {
+        await using var host = await ManagerWorkspaceTestHost.CreateAsync();
+        const string endpoint = "/api/workflow-logs/analytics?period=all";
+        using (var anonymous = await host.Client.GetAsync(endpoint))
+            Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+
+        await host.Login("employee");
+        using (var employee = await host.Client.GetAsync(endpoint))
+            Assert.Equal(HttpStatusCode.Forbidden, employee.StatusCode);
+        await host.Login("manager");
+        await host.Exchange(ManagerWorkspaceModes.Pc);
+        using (var manager = await host.Client.GetAsync(endpoint))
+            Assert.Equal(HttpStatusCode.Forbidden, manager.StatusCode);
+
+        await using var db = host.Database.CreateContext();
+        db.WorkflowLogEntries.Add(Log(DateTimeOffset.UtcNow.AddMinutes(-1), "Opened platform via PWA", 1, "Synthetic employee"));
+        await db.SaveChangesAsync();
+
+        await host.Login("system");
+        using (var workspaceUnselected = await host.Client.GetAsync(endpoint))
+            Assert.Equal(HttpStatusCode.Forbidden, workspaceUnselected.StatusCode);
+        await host.Exchange(ManagerWorkspaceModes.Pc);
+        using (var allowed = await host.Client.GetAsync(endpoint))
+        {
+            allowed.EnsureSuccessStatusCode();
+            Assert.True(allowed.Headers.CacheControl?.NoStore == true);
+            var data = (await allowed.Content.ReadFromJsonAsync<WorkflowAnalyticsDto>())!;
+            Assert.Equal(1, data.TotalVisits);
+            Assert.Equal("Synthetic employee", Assert.Single(data.People).ActorName);
+            Assert.Null(data.Sessions.MedianSeconds);
+        }
+        using var invalid = await host.Client.GetAsync("/api/workflow-logs/analytics?period=year");
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
     }
 
     [Fact]

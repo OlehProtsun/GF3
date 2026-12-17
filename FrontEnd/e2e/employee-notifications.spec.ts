@@ -121,3 +121,72 @@ for (const language of ['en', 'pl', 'uk'] as const) {
     expect(errors).toEqual([]);
   });
 }
+
+test("availability reminder stages, unread identity and navigation on Employee Notifications", async ({ page }) => {
+  const hour = 3_600_000;
+  const deadline = now + 24 * hour;
+  const iso = (value: number) => new Date(value).toISOString();
+  const group = {
+    id: 8, name: "Central team dispo", year: 2026, month: 9, slots: [],
+    canSubmit: true, isEditLocked: false,
+    visibleFromUtc: iso(now - 48 * hour), visibleToUtc: iso(deadline),
+    notificationId: "availability-public:8:fixture", notificationOccurredAtUtc: iso(now - 2 * hour),
+    reminders: ([24, 6, 1] as const).map((hours, index) => ({
+      hours, notificationId: `availability-reminder:8:${hours}`, occurredAtUtc: iso(deadline - hours * hour),
+      expiresAtUtc: iso(deadline - ([6, 1, 0][index] * hour)),
+    })),
+  };
+  let saved = false;
+  const readIds = new Set<string>();
+  await page.clock.install({ time: new Date(now - 5 * 60_000) });
+  await page.addInitScript(() => {
+    localStorage.setItem("gf3.auth.access-token", "availability-reminder-fixture");
+    sessionStorage.setItem("gf3.pwa.install.dismissed", "1");
+  });
+  await page.route("**/api/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    let body: unknown = [];
+    if (path === "/api/auth/session") body = { role: "employee", employeeId: 12, userName: "worker", displayName: "Worker Bee" };
+    else if (path === "/api/account-language") body = { language: "en" };
+    else if (path === "/api/employee-urlop") body = { shops: [], months: [] };
+    else if (path === "/api/employee-availability") body = [
+      { ...group, employeeLastModifiedAtUtc: saved ? iso(deadline - 2 * hour) : null },
+      { ...group, id: 9, name: "Already submitted", notificationId: "availability-public:9:fixture", employeeLastModifiedAtUtc: iso(now - hour) },
+      { ...group, id: 10, name: "Automatic team", notificationId: "availability-public:10:fixture", isAutomatic: true },
+    ];
+    else if (path === "/api/employee-ui-state") body = { scheduleColumnOrders: {}, pinnedSwapIds: [], readNotificationIds: [...readIds] };
+    else if (path === "/api/employee-ui-state/notifications/read") {
+      route.request().postDataJSON().notificationIds.forEach((id: string) => readIds.add(id));
+      return route.fulfill({ status: 204 });
+    } else if (path === "/api/employee-shift-corrections/history") body = { items: [], nextBeforeId: null };
+    else if (path.includes("negotiate")) return route.fulfill({ status: 503 });
+    return route.fulfill({ json: body });
+  });
+
+  await page.goto("/notifications");
+  await expect(page.getByRole("article").filter({ hasText: group.name })).toHaveCount(1);
+  const reminder = (hours: number) => page.getByRole("article").filter({ hasText: `Availability reminder · ${hours}h` });
+  await expect(reminder(24)).toHaveCount(0);
+  await page.clock.setSystemTime(new Date(now - 1000));
+  await page.clock.runFor(31_000);
+  await expect(reminder(24)).toHaveCount(1);
+  await expect(reminder(24)).toContainText(group.name);
+  await reminder(24).getByRole("button", { name: "Mark as read" }).click();
+  await expect.poll(() => [...readIds]).toEqual(["availability-reminder:8:24"]);
+
+  for (const [hours, previous] of [[6, 24], [1, 6]]) {
+    await page.clock.setSystemTime(new Date(deadline - hours * hour - 1000));
+    await page.clock.runFor(31_000);
+    await expect(reminder(previous)).toHaveCount(0);
+    await expect(reminder(hours)).toHaveCount(1);
+    await expect(reminder(hours).getByRole("button", { name: "Mark as read" })).toBeEnabled();
+  }
+  await reminder(1).getByRole("link", { name: "Open availability" }).click();
+  await expect(page).toHaveURL(/\/availability$/);
+  await expect(page.getByRole("button", { name: new RegExp("^" + group.name) })).toBeVisible();
+
+  saved = true;
+  await page.goto("/notifications");
+  await expect(page.getByRole("article").filter({ hasText: group.name })).toHaveCount(1);
+  await expect(reminder(1)).toHaveCount(0);
+});

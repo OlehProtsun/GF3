@@ -538,7 +538,7 @@ function ShiftCorrectionWizard({
           {step === 4 && schedule && <div className={styles.reviewCard}>
             <span className={styles.reviewBadge} data-kind={requestDayOff ? "remove" : isDayOff ? "add" : "adjust"}>
               {requestDayOff ? <ScheduleDetailsIcon size={15} /> : isDayOff ? <ScheduleIcon size={15} /> : <ClockIcon size={15} />}
-              {t(requestDayOff ? "Request day off" : isDayOff ? (otherShifts.length ? "Add shift" : "Request shift on a day off") : "Shift correction")}
+              {t(requestDayOff ? "Request day off" : !isDayOff ? "Shift correction" : otherShifts.length ? "Add shift" : "Request shift on a day off")}
             </span>
             <div className={styles.reviewRow}><ScheduleIcon size={17} /><div><small>{t("Schedule")}</small><strong>{schedule.name}</strong><span>{monthLabel}</span></div></div>
             <div className={styles.reviewRow}><ScheduleDetailsIcon size={17} /><div><small>{t("Date")}</small><strong>{dateLabel}</strong></div></div>

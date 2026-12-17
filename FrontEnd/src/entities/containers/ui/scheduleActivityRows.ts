@@ -9,8 +9,8 @@ import { DEFAULT_MANUAL_SWAP_HIGHLIGHT_COLOR, DEFAULT_SWAP_HIGHLIGHT_COLOR } fro
 import { enumerateManualShiftOptions } from "../model/manualShiftIntervals";
 
 export const statusLabels = {
-  pending: "Pending", approved: "Approved", accepted: "Accepted", rejected: "Rejected",
-  cancelled: "Cancelled", expired: "Expired", offered: "Offered", available: "Available",
+  pending: () => t("Pending"), approved: () => t("Approved"), accepted: () => t("Accepted"), rejected: () => t("Rejected"),
+  cancelled: () => t("Cancelled"), expired: () => t("Expired"), offered: () => t("Offered"), available: () => t("Available"),
 } as const;
 
 export const statusIcons = {
@@ -175,6 +175,7 @@ function dateTerms(year: number, month: number, day: number) {
 }
 
 export const swapType = (swap: ShiftSwap) => swap.requestKind === "exchange" ? "Shift exchange" : "Shift transfer";
+export const swapTypeLabel = (swap: ShiftSwap) => t(swapType(swap) === "Shift exchange" ? "Shift exchange" : "Shift transfer");
 
 export function buildActivityRows({
   corrections, contracts, swaps, offers, publishes, options, year, month, employeeNames, schedule, shop,
@@ -218,7 +219,7 @@ export function buildActivityRows({
         kind: "swap" as const, item,
         ...metadata(`swap:${item.id}`, "accepted",
           `${item.fromEmployeeName || t("Unknown employee")} ${exchange ? "⇄" : "→"} ${item.acceptedByEmployeeName || item.targetEmployeeName || t("Unknown employee")}`,
-          t(swapType(item)), [...days, item.fromTime, item.toTime], { kind: "swap", item }),
+          swapTypeLabel(item), [...days, item.fromTime, item.toTime], { kind: "swap", item }),
       };
     }),
     ...offers.map(item => ({

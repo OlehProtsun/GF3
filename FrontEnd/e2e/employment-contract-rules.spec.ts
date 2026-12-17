@@ -8,6 +8,7 @@ import { loginWithCredentials } from "./helpers";
 test("isolated contract workflow: manager settings, pending pickup, publication review, exception and availability", async ({ page }) => {
   test.setTimeout(240_000);
   await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.clock.setFixedTime(new Date("2026-12-01T08:00:00Z"));
   let actor: "manager" | "employee" = "manager";
   let managerMode: "pc" | "phone" = "pc";
   let contractType = "zlecenie";
@@ -78,6 +79,7 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
         ...(claim ? {shiftSwapRequestId:command.shiftSwapRequestId} : {minimumMinutes:1440,projectedMinutes:480}) };
       approvals.push(row); return route.fulfill({status:201,json:row});
     }
+    else if (path === "/api/employee-shift-corrections/history") body = { items: [], nextBeforeId: null };
     else if (path === "/api/employee-schedules") body = [{...graph,containerName:"Synthetic container",shopName:"Synthetic shop",employees:[1,2].map(id=>({...employee(id),employeeId:id,displayOrder:id,displayName:`${employee(id).firstName} Synthetic`})),slots}];
     else if (path.includes("/shift-swap-approvals")) {
       if (method === "POST") {
@@ -212,7 +214,8 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
   await expect(page.getByText("Awaiting approval", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "View offer details for Contract graph" }).click();
   const offerDetails = page.getByRole("dialog", { name: "Offer details" });
-  await expect(offerDetails.getByRole("button", { name: "Awaiting manager approval", exact: true })).toBeDisabled();
+  await expect(offerDetails.getByRole("status")).toHaveText("Awaiting manager approval");
+  await expect(offerDetails.getByRole("button", { name: /^(Accept shift|Request manager approval)$/ })).toHaveCount(0);
   await offerDetails.getByRole("button", { name: "Close", exact: true }).click();
   await navigate("/container/1/graphs/1/edit", "pc");
   await page.getByRole("button", { name: "Expand Publication", exact: true }).waitFor({ state: "visible", timeout: 30_000 });

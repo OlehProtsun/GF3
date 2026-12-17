@@ -29,11 +29,11 @@ type DialogProps = {
   disabled: boolean; hasUnsavedChanges: boolean; hasUnsavedCorrectionChanges?: boolean; onApproved: () => void; onCompare: (item: ShiftSwap) => void; colors: ActivityColors;
 };
 
-const tabs = { all: "All", corrections: "Shift Corrections", manual: "Manual shifts", swaps: "Swap log" } as const;
+const tabs = { all: () => t("All"), corrections: () => t("Shift Corrections"), manual: () => t("Manual shifts"), swaps: () => t("Swap log") } as const;
 const tabKeys = Object.keys(tabs) as ActivityTab[];
-const searchLabels = { all: "Search activity", corrections: "Search requests", manual: "Search shifts", swaps: "Search swaps" } as const;
-const allFilter = { all: "All statuses", corrections: "All statuses", manual: "All shifts", swaps: "All types" } as const;
-const swapFilters = { transfer: "Shift transfer", exchange: "Shift exchange" } as const;
+const searchLabels = { all: () => t("Search activity"), corrections: () => t("Search requests"), manual: () => t("Search shifts"), swaps: () => t("Search swaps") } as const;
+const allFilter = { all: () => t("All statuses"), corrections: () => t("All statuses"), manual: () => t("All shifts"), swaps: () => t("All types") } as const;
+const swapFilters = { transfer: () => t("Shift transfer"), exchange: () => t("Shift exchange") } as const;
 const statuses = ["pending", "approved", "accepted", "rejected", "offered", "cancelled", "expired"] as const;
 type Filter = "all" | ActivityRow["status"] | keyof typeof swapFilters;
 type Layer = "filter" | "colors" | null;
@@ -73,9 +73,9 @@ function filterMatches(row: ActivityRow, filter: Filter, tab: ActivityTab) {
 }
 
 function filterLabel(filter: Filter, tab: ActivityTab) {
-  if (filter === "all") return t(allFilter[tab]);
-  if (filter === "transfer" || filter === "exchange") return t(swapFilters[filter]);
-  return t(statusLabels[filter]);
+  if (filter === "all") return allFilter[tab]();
+  if (filter === "transfer" || filter === "exchange") return swapFilters[filter]();
+  return statusLabels[filter]();
 }
 
 function rowIcon(row: ActivityRow) {
@@ -417,13 +417,13 @@ function OpenScheduleActivityDialog({
         </header>
         <div role="tablist" aria-labelledby={`${id}-title`} className={styles.tabs}>
           {tabKeys.map((key, index) => <button key={key} type="button" role="tab" data-activity-tab={key} id={`${id}-tab-${key}`}
-            aria-label={`${t(tabs[key])} ${tabCounts[index]}`}
+            aria-label={`${tabs[key]()} ${tabCounts[index]}`}
             aria-controls={`${id}-panel`} aria-selected={tab === key} tabIndex={tab === key ? 0 : -1}
             onClick={() => selectTab(key)} onKeyDown={event => {
               const next = moveFocus(event, Array.from(event.currentTarget.parentElement!.querySelectorAll("button")), ["ArrowLeft", "ArrowRight"]);
               if (next !== undefined) selectTab(tabKeys[next]);
             }}>
-            {t(key === "corrections" ? "Activity corrections tab" : key === "swaps" ? "Activity swaps tab" : tabs[key])}<span>{tabCounts[index]}</span>
+            {key === "corrections" ? t("Activity corrections tab") : key === "swaps" ? t("Activity swaps tab") : tabs[key]()}<span>{tabCounts[index]}</span>
           </button>)}
         </div>
         <div className={styles.split} id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-tab-${tab}`}>
@@ -431,8 +431,8 @@ function OpenScheduleActivityDialog({
             <div className={styles.toolbar}>
               <label className={styles.search}>
                 <SearchIcon size={21} />
-                <input type="search" value={search} aria-label={t(searchLabels[tab])}
-                  placeholder={t(searchLabels[tab])} onChange={event => changeSearch(event.target.value)} />
+                <input type="search" value={search} aria-label={searchLabels[tab]()}
+                  placeholder={searchLabels[tab]()} onChange={event => changeSearch(event.target.value)} />
               </label>
               <div className={styles.filterAnchor} ref={filterRef}>
                 <button type="button" ref={filterButton} className={styles.filterButton} aria-haspopup="menu"
@@ -443,7 +443,7 @@ function OpenScheduleActivityDialog({
                   }}><SlidersIcon className={styles.statusFilterIcon} size={28} fill="none" stroke="currentColor" strokeWidth="1.6" />
                   <span>{filter === "all" && (tab === "all" || tab === "corrections") ? t("Status") : filterLabel(filter, tab)}</span>
                   <ChevronRightIcon className={styles.chevron} size={19} /></button>
-                {layer === "filter" && <div className={`${styles.popover} ${styles.filterMenu}`} id={`${id}-filter`} role="menu" aria-label={t(allFilter[tab])}>
+                {layer === "filter" && <div className={`${styles.popover} ${styles.filterMenu}`} id={`${id}-filter`} role="menu" aria-label={allFilter[tab]()}>
                   {filterKeys.map(key => {
                     const Icon = key === "all" ? CheckIcon : key === "transfer" ? ArrowRightIcon : key === "exchange" ? SwapOffersIcon : statusIcons[key];
                     const count = searchable.filter(row => filterMatches(row, key, tab)).length;
