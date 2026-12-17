@@ -1,16 +1,37 @@
 import { mockManagerPresence } from "./fixtures/managerPresence";
-import { expect, test, type APIRequestContext, type APIResponse, type Route } from "@playwright/test";
+import { expect, test, type APIRequestContext, type APIResponse, type Page, type Route } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { test as liveTest } from "./fixtures/isolatedBackend";
 import { loginWithCredentials } from "./helpers";
 
-test("isolated contract workflow: manager settings, pending pickup, publication review, exception and availability", async ({ page }) => {
+type ContractClient = "pc" | "phone" | "employee" | "employeePhone";
+
+// Each workspace is a separate client. Resizing and reloading the manager's live
+// document to impersonate another client can abort its in-flight queries in WebKit.
+const contractTest = test.extend<{ openContractPage: (client: ContractClient) => Promise<Page> }>({
+  openContractPage: async ({ browser, baseURL }, runTest) => {
+    let current: Page | undefined;
+    try {
+      await runTest(async client => {
+        // Only one user is interacting at a time; don't keep background apps
+        // (presence, query polling and animation) running between their turns.
+        await current?.close();
+        const mobile = client === "phone" || client === "employeePhone";
+        const viewport = mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 };
+        current = await browser.newPage({ baseURL, viewport });
+        return current;
+      });
+    } finally {
+      await current?.close();
+    }
+  },
+});
+
+contractTest("isolated contract workflow: manager settings, pending pickup, publication review, exception and availability", async ({ openContractPage }) => {
   test.setTimeout(240_000);
-  await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.clock.setFixedTime(new Date("2026-12-01T08:00:00Z"));
-  let actor: "manager" | "employee" = "manager";
-  let managerMode: "pc" | "phone" = "pc";
+  let activeClient: ContractClient = "pc";
+  let page = await openContractPage(activeClient);
   let contractType = "zlecenie";
   let settings = { restrictSwapsToEightHours: true, requirePickupApproval: true, requireBelowMinimumGiveApproval: true, automaticWeekdayAvailability: true };
   let versionWrites = 0, directAcceptWrites = 0, directGiveWrites = 0;
@@ -34,16 +55,12 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
   const availabilityMembers = [{ id: 2, employeeId: 2, displayOrder: 0, employeeLastModifiedAtUtc: null }];
   const availabilitySlots: Array<{ id: number; availabilityGroupMemberId: number; dayOfMonth: number; kind: number; intervalStr: string | null }> = [];
   const graphCellStyles: Array<{ id: number; scheduleId: number; employeeId: number; dayOfMonth: number; backgroundColorArgb: number | null; textColorArgb: number | null }> = [];
-  const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+  const errors: string[] = [];
   const activeRoutes = new Map<Route, string>();
   let lastApiActivity = 0;
-  await page.addInitScript(() => {
-    localStorage.setItem("gf3.auth.access-token", "isolated-contract-browser-test");
-    sessionStorage.setItem("gf3.pwa.install.dismissed", "1");
-  });
-  const fulfillApiRoute = async (route: Route, path: string) => {
+  const fulfillApiRoute = async (route: Route, path: string, client: ContractClient) => {
     const method = route.request().method(); let body: unknown = [];
-    if (path === "/api/auth/session") body = actor === "manager" ? { role: "manager", workspaceMode: managerMode, managerId: 1, userName: "manager", displayName: "Synthetic" }
+    if (path === "/api/auth/session") body = (client === "pc" || client === "phone") ? { role: "manager", workspaceMode: client, managerId: 1, userName: "manager", displayName: "Synthetic" }
       : { role: "employee", employeeId: 1, userName: "ada", displayName: "Ada Synthetic" };
     else if (path === "/api/account-language") body = { language: "en" };
     else if (path === "/api/public-holiday-settings") body = { showPublicHolidays: true };
@@ -147,28 +164,38 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
     else if (path === "/api/manager-profile/me") body = {id:1,userName:"manager",displayName:"Synthetic",createdAtUtc:"2026-01-01T00:00:00Z"};
     await route.fulfill({json:body});
   };
-  await page.route("**/api/**", async route => {
-    const path = new URL(route.request().url()).pathname;
-    if (!path.startsWith("/api/")) return route.continue();
-    activeRoutes.set(route, path);
-    lastApiActivity = Date.now();
-    try {
-      await fulfillApiRoute(route, path);
-    } finally {
-      activeRoutes.delete(route);
+  const installMocks = async (clientPage: Page, client: ContractClient) => {
+    clientPage.on("pageerror", error => errors.push(`${client}: ${error.message}`));
+    await clientPage.clock.setFixedTime(new Date("2026-12-01T08:00:00Z"));
+    await clientPage.addInitScript(() => {
+      localStorage.setItem("gf3.auth.access-token", "isolated-contract-browser-test");
+      sessionStorage.setItem("gf3.pwa.install.dismissed", "1");
+    });
+    await clientPage.route("**/api/**", async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (!path.startsWith("/api/")) return route.continue();
+      activeRoutes.set(route, path);
       lastApiActivity = Date.now();
-    }
-  });
-  await mockManagerPresence(page, 1);
-  const navigate = async (path: string, workspace?: "pc" | "phone" | "employee") => {
+      try {
+        await fulfillApiRoute(route, path, client);
+      } finally {
+        activeRoutes.delete(route);
+        lastApiActivity = Date.now();
+      }
+    });
+    await mockManagerPresence(clientPage, 1);
+  };
+  await installMocks(page, activeClient);
+  const navigate = async (path: string, client: ContractClient = activeClient) => {
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await expect.poll(() => ({
       requests: [...activeRoutes.values()],
       quiet: Date.now() - lastApiActivity >= 300,
     }), { timeout: 15_000 }).toEqual({ requests: [], quiet: true });
-    if (workspace) {
-      actor = workspace === "employee" ? "employee" : "manager";
-      if (workspace !== "employee") managerMode = workspace;
+    if (client !== activeClient) {
+      page = await openContractPage(client);
+      activeClient = client;
+      await installMocks(page, client);
     }
     await page.goto(path);
     await page.getByRole("main").first().waitFor({state:"visible"});
@@ -201,9 +228,8 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
   expect(availabilitySlots.every(slot => slot.kind === 1)).toBe(true);
   const managerCell = (day: number) => page.locator("tbody tr").nth(day - 1).locator("td").nth(1);
   await expect(managerCell(1)).toHaveText("+"); await expect(managerCell(5)).toHaveText("-");
-  await page.setViewportSize({ width: 390, height: 844 }); await navigate("/availability/1", "phone");
+  await navigate("/availability/1", "phone");
   await expect(managerCell(1)).toHaveText("+"); await expect(managerCell(5)).toHaveText("-");
-  await page.setViewportSize({ width: 1440, height: 1000 });
   await navigate("/swap", "employee");
   await page.getByRole("button",{name:"View offer details for Contract graph"}).click();
   await page.getByRole("button",{name:"Request manager approval",exact:true}).click();
@@ -245,7 +271,7 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
       .getByRole("button", { name: /^Ada Synthetic Contract approval\b.* Approved$/ })
       .and(page.locator(`[data-activity-key="contract:${id}"]`));
     await expect(row).toHaveAttribute("aria-pressed", "true");
-    const detail = reviews.getByRole("article");
+    const detail = page.getByRole("region", { name: "Activity details", exact: true }).getByRole("article");
     await expect(detail.getByRole("heading", { name: "Contract approval", exact: true })).toBeVisible();
     await expect(detail.getByText("Approved", { exact: true })).toBeVisible();
   };
@@ -272,15 +298,15 @@ test("isolated contract workflow: manager settings, pending pickup, publication 
   await page.getByRole("region",{name:"Activity details",exact:true}).getByRole("button",{name:"Approve",exact:true}).click();
   await expect.poll(()=>offers.length).toBe(2); expect(slots[1].employeeId).toBe(1); expect(versionWrites).toBe(versionsBeforeExceptionApproval);
   await expectApprovedRequest(2);
-  await page.setViewportSize({width:390,height:844}); await navigate("/availability", "employee"); await page.getByRole("button",{name:/Contract availability/}).click();
+  await navigate("/availability", "employeePhone"); await page.getByRole("button",{name:/Contract availability/}).click();
   await expect(page.getByText("Availability set automatically by contract: + Mon–Fri, − Sat–Sun",{exact:true})).toBeVisible();
   expect(await page.getByRole("button",{name:"Save",exact:true}).count()).toBe(0);
-  await page.setViewportSize({width:1440,height:1000}); await navigate("/settings", "pc"); await page.getByRole("switch",{name:"Automatic weekday availability",exact:true}).click();
+  await navigate("/settings", "pc"); await page.getByRole("switch",{name:"Automatic weekday availability",exact:true}).click();
   await expect.poll(()=>settings.automaticWeekdayAvailability).toBe(false);
   await navigate("/availability/1"); await expect(managerCell(1)).toHaveText("-");
   expect(availabilitySlots.every(slot => slot.kind === 1)).toBe(true);
   expect(availabilityMembers.every(member => member.employeeLastModifiedAtUtc === null)).toBe(true);
-  await page.setViewportSize({width:390,height:844}); await navigate("/availability", "employee"); await page.getByRole("button",{name:/Contract availability/}).click();
+  await navigate("/availability", "employeePhone"); await page.getByRole("button",{name:/Contract availability/}).click();
   await expect(page.getByText("Availability set automatically by contract: + Mon–Fri, − Sat–Sun",{exact:true})).toHaveCount(0);
   expect(errors).toEqual([]);
 });
