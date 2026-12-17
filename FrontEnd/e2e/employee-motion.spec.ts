@@ -76,6 +76,37 @@ async function expectMotionSettled(page: Page, timeout?: number) {
   ), { timeout }).toEqual([]);
 }
 
+test("schedule reveals converge even when JavaScript animation frames stop", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.addInitScript(() => {
+    const requestFrame = window.requestAnimationFrame.bind(window);
+    let freeze = false;
+    window.requestAnimationFrame = callback => requestFrame(time => {
+      if (!freeze) callback(time);
+    });
+    const detectReveal = new MutationObserver(records => {
+      for (const { target } of records) {
+        if (target instanceof HTMLElement && target.matches('[data-employee-motion="schedule-content"]') &&
+            target.style.opacity !== "" && Number(target.style.opacity) < 1) {
+          freeze = true;
+          document.documentElement.dataset.testScheduleFramesStalled = "true";
+          detectReveal.disconnect();
+          break;
+        }
+      }
+    });
+    detectReveal.observe(document, { attributes: true, attributeFilter: ["style"], subtree: true });
+  });
+  await employeeFixture(page);
+  await openEmployeePage(page, "/schedule");
+  await expect(page.locator("html")).toHaveAttribute("data-test-schedule-frames-stalled", "true");
+  const matrix = page.locator('[data-motion-key$=":matrix"]');
+  await expect(matrix).toBeVisible();
+  await expectMotionSettled(page);
+  await expect(matrix).toHaveCSS("opacity", "1");
+  await expect(matrix).toHaveCSS("transform", "none");
+});
+
 for (const reducedMotion of ["no-preference", "reduce"] as const) {
   test(`schedule view toggle marks the active view and preserves focus: ${reducedMotion}`, async ({ page }) => {
     const errors: string[] = [];

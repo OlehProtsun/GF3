@@ -1,5 +1,6 @@
 import { expect, test as base, type Page } from '@playwright/test';
 import { expectRouteReady } from './fixtures/routeReadiness';
+import pl from '../src/shared/i18n/pl.json' with { type: 'json' };
 const test = base.extend({
   channel: async ({ browserName }, provideChannel) => {
     await provideChannel(browserName === "chromium" ? "chromium" : undefined);
@@ -22,8 +23,14 @@ async function mockScheduleHero(page: Page, language: string) {
 }
 
 for (const language of ['en','pl']) {
- test('schedule greeting and shifts in ' + language, async ({ page, context, browserName }) => {
+ test('schedule greeting and shifts in ' + language, async ({ page, context, browserName, baseURL }) => {
   const native = browserName === "chromium" && language === "en";
+  // Keep the native CDP sensor path even on Chromium versions that now require user activation.
+  // Browser-test permissions are scoped to this loopback origin, never set in the app.
+  if (native) {
+    const origin = new URL(baseURL!).origin;
+    await context.grantPermissions(["accelerometer", "gyroscope"], { origin });
+  }
   await page.clock.install({time: new Date('2026-09-19T10:00:00Z')});
   await page.addInitScript(({ permissionRequired, native }) => {
     localStorage.setItem('gf3.auth.access-token', 'hero-test');
@@ -82,8 +89,16 @@ for (const language of ['en','pl']) {
   expect(Number(material.intensity)).toBe(0.40);
   expect(material.hitTest).toBe('none');
   expect(material.safeArea).toBe(material.rootBackground);
-  const activation = hero.getByRole('button', { name: 'Włącz refleksy reagujące na przechylenie' });
-  if (language === 'pl') {
+  const activation = hero.getByRole('button', {
+    name: language === 'pl' ? pl["Enable tilt reflections"] : "Enable tilt reflections", exact: true,
+  });
+  const permissionRequired = await page.evaluate(() =>
+    typeof (window.DeviceOrientationEvent as (typeof DeviceOrientationEvent & { requestPermission?: unknown }) | undefined)
+      ?.requestPermission === "function",
+  );
+  expect(permissionRequired || language !== "pl").toBe(true);
+  if (permissionRequired) {
+    await expect(activation).toBeVisible();
     await activation.click();
     await expect(activation).toHaveCount(0);
   }

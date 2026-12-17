@@ -498,14 +498,25 @@ for (const language of ["en", "pl"] as const) {
     await expect(first).toHaveAttribute("aria-pressed", "true");
     await expect(detail.locator("time")).toHaveText(polish ? "17 gru 2026 · 14:32" : "17 Dec 2026 · 14:32");
     await expect(detail.getByText(polish ? /Piątek.*18 grudnia/ : /Friday.*18 December/)).toBeVisible();
-    await expect(detail.getByText("09:00 – 15:00")).toBeVisible();
-    const requestedShift = detail.getByText("10:00 – 16:00");
-    await expect(requestedShift).toBeVisible();
-    expect(await requestedShift.evaluate(element => {
-      const text = document.createRange();
-      text.selectNodeContents(element);
-      return text.getClientRects().length;
-    })).toBe(1);
+    for (const period of ["09:00 – 15:00", "10:00 – 16:00"]) {
+      const shift = detail.getByText(period, { exact: true });
+      await expect(shift).toBeVisible();
+      const geometry = await shift.evaluate(element => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const rects = Array.from(range.getClientRects()).filter(rect => rect.width > 0 && rect.height > 0);
+        const bounds = element.getBoundingClientRect();
+        return {
+          centers: rects.map(rect => rect.top + rect.height / 2),
+          lineHeight: Number.parseFloat(getComputedStyle(element).lineHeight),
+          overflow: Math.max(0, ...rects.map(rect => Math.max(bounds.left - rect.left, rect.right - bounds.right))),
+        };
+      });
+      // A fallback font may produce multiple inline fragments on the same line.
+      expect(geometry.centers, `${period} must contain visible text`).not.toHaveLength(0);
+      expect(Math.max(...geometry.centers) - Math.min(...geometry.centers), `${period} must not wrap`).toBeLessThan(geometry.lineHeight / 2);
+      expect(geometry.overflow, `${period} must fit in the comparison card`).toBeLessThanOrEqual(1);
+    }
     await expect(detail.getByText(polish ? "6 godz." : "6h", { exact: true })).toHaveCount(2);
     const comment = await detail.getByText(commentText, { exact: true }).boundingBox();
     const controls = await detail.getByRole("button", { name: label("Approve") }).boundingBox();

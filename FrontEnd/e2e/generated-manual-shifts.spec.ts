@@ -517,8 +517,14 @@ for (const language of ["en", "pl", "uk"]) {
       if (testInfo.project.use.hasTouch) await row.tap();
       else await row.click();
       await expect(row).toHaveAttribute("aria-pressed", "true");
-      const overflow = await card.evaluate(element => element.scrollWidth > element.clientWidth + 1);
-      expect(overflow, `card overflow at ${width}`).toBe(false);
+      const overflow = await card.evaluate(element => element.scrollWidth - element.clientWidth);
+      expect(overflow, `card overflow at ${width}`).toBeLessThanOrEqual(1);
+      if (width <= 480) {
+        const overflowingTabs = await card.getByRole("tab").evaluateAll(tabs => tabs
+          .filter(tab => tab.scrollWidth > tab.clientWidth + 1)
+          .map(tab => tab.getAttribute("aria-label")));
+        expect(overflowingTabs, `tab labels or count pills overflow at ${width}`).toEqual([]);
+      }
       if (captureDemoScreenshots && (width === 375 || width === 1280)) await card.screenshot({ path: testInfo.outputPath(`manual-shifts-${width}.png`) });
       if (width < 900) await card.getByRole("button", { name: backLabels[language as keyof typeof backLabels], exact: true }).click();
     }
@@ -592,9 +598,12 @@ for (const flexible of [true, false]) {
     state.useEmployee(2); await page.goto("/swap"); await dismissEmployeeInstallPrompt(page);
     await page.getByRole("button",{name:"View offer details for Generated shifts"}).click();
     const details=page.getByRole("dialog",{name:"Offer details"});
-    if(!flexible) {
-      await expect(details).toContainText("You already work during this time.");
-      await expect(details.getByRole("button",{name:"Accept shift",exact:true})).toBeDisabled();return;
+    if (!flexible) {
+      await expect(details.getByText("You already work during this time.", { exact: true })).toBeVisible();
+      await expect(details.getByRole("button", { name: "Accept shift", exact: true, includeHidden: true })).toHaveCount(0);
+      await expect(page.getByRole("dialog", { name: "Accept this shift?" })).toHaveCount(0);
+      expect(state.claims).toEqual([]);
+      return;
     }
     await expect(details).toContainText("you can claim 09:00–15:00");
     if (captureDemoScreenshots) await details.screenshot({ path: testInfo.outputPath("claim-period.png") });

@@ -800,7 +800,7 @@
   .correctionIdentity .avatar { width: calc(84 * var(--sa)); font-size: calc(34 * var(--sa)); }
   .correctionIdentity .person strong { font-size: calc(34 * var(--sa)); line-height: 1.1; }
   .correctionIdentity .dateLocation { font-size: calc(24 * var(--sa)); }
-  .compactActivity .correctionComparison strong { font-size: calc(42 * var(--sa)); line-height: 1.12; }
+  .compactActivity .correctionComparison strong { font-size: calc(35 * var(--sa)); line-height: 1.12; }
   .compactActivity .correctionComparison > div:last-child { padding-inline: calc(44 * var(--sa)) calc(22 * var(--sa)); }
   .compactActivity .comment { margin-block: calc(9 * var(--sa)) calc(4 * var(--sa)); }
   .compactActivity .actions { gap: calc(20 * var(--sa)); }
@@ -843,6 +843,8 @@
   .colors { inset-inline-end: -33px; }
 }
 @media (max-width: 480px) {
+  .dialog { grid-template-columns: minmax(0, 1fr); }
   .tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 4px; overflow: visible; }
-  .tabs button { white-space: normal; text-align: start; padding-inline: 5px; gap: 5px; font-size: 13px; }
+  .tabs button { min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: start; padding-inline: 5px; gap: 5px; font-size: 13px; }
+  .tabs button span { flex: none; }
 }
