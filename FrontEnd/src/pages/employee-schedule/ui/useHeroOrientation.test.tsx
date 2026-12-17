@@ -131,10 +131,13 @@ describe("Employee Schedule Hero orientation", () => {
   });
 
   it.each(["granted", "denied", "rejected"] as const)("handles a permission request that is %s", async outcome => {
-    const request = vi.fn(async () => {
-      if (outcome === "rejected") throw new Error("Permission unavailable");
-      return outcome;
+    let resolvePermission!: (permission: PermissionState) => void;
+    let rejectPermission!: (error: Error) => void;
+    const pendingPermission = new Promise<PermissionState>((resolve, reject) => {
+      resolvePermission = resolve;
+      rejectPermission = reject;
     });
+    const request = vi.fn(() => pendingPermission);
     vi.stubGlobal("DeviceOrientationEvent", class extends Event { static requestPermission = request; });
     const { hero, unmount } = mountHero();
     emitOrientation(0, 0);
@@ -144,13 +147,21 @@ describe("Employee Schedule Hero orientation", () => {
     const button = screen.getByRole("button", { name: "Enable tilt reflections" });
     fireEvent.click(button);
     fireEvent.click(button);
-    await waitFor(() => expect(button).not.toBeInTheDocument());
+    expect(request).toHaveBeenCalledTimes(1);
+    // Flush the passive effect that attaches the sensor, not just the DOM
+    // update that removes the permission button after the request settles.
+    await act(async () => {
+      if (outcome === "rejected") rejectPermission(new Error("Permission unavailable"));
+      else resolvePermission(outcome);
+    });
+    expect(button).not.toBeInTheDocument();
     expect(request).toHaveBeenCalledTimes(1);
 
     emitOrientation(0, 0);
     emitOrientation(45, 45);
-    settle();
     const expected = outcome === "granted" ? 1 : 0;
+    expect(frames.size).toBe(expected);
+    settle();
     expect(tilt(hero)).toEqual([expected, expected]);
     if (outcome !== "granted") {
       unmount();
