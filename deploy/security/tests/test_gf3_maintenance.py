@@ -266,12 +266,19 @@ class MaintenanceTests(unittest.TestCase):
                 maintenance.migration_plan(git, baseline, target, invalid)
 
     def test_workflow_plan_refuses_incomplete_altered_or_unexpected_migrations(self):
-        baseline = maintenance.WORKFLOW_RELEASE_BASELINE
+        self.check_workflow_plan(direct=False)
+
+    def test_direct_workflow_plan_refuses_incomplete_altered_or_unexpected_migrations(self):
+        self.check_workflow_plan(direct=True)
+
+    def check_workflow_plan(self, direct):
+        baseline = maintenance.WORKFLOW_DIRECT_BASELINE if direct else maintenance.WORKFLOW_RELEASE_BASELINE
         target = "a" * 40
-        pending = maintenance.WORKFLOW_RELEASE_MIGRATIONS
-        originals = (maintenance.WORKFLOW_RELEASE_BASELINE_MIGRATION,)
+        pending = ((maintenance.WORKFLOW_RELEASE_BASELINE_MIGRATION,) if direct else ()) + maintenance.WORKFLOW_RELEASE_MIGRATIONS
+        pins = ((maintenance.WORKFLOW_CORRECTION_BLOBS,) if direct else ()) + maintenance.WORKFLOW_RELEASE_BLOBS
+        originals = (maintenance.WORKFLOW_DIRECT_PREDECESSOR if direct else maintenance.WORKFLOW_RELEASE_BASELINE_MIGRATION,)
         blobs = {}
-        for name, (source, designer) in zip(pending, maintenance.WORKFLOW_RELEASE_BLOBS, strict=True):
+        for name, (source, designer) in zip(pending, pins, strict=True):
             blobs[f"{maintenance.MIGRATIONS}/{name}.cs"] = source
             if designer:
                 blobs[f"{maintenance.MIGRATIONS}/{name}.Designer.cs"] = designer
@@ -293,9 +300,18 @@ class MaintenanceTests(unittest.TestCase):
 
         self.assertEqual(maintenance.classify(git, baseline, target)[1:], (originals, originals + pending))
         plan = maintenance.migration_plan(git, baseline, target, pending)
-        self.assertEqual(plan.empty_new_tables, ((3, "schedule_cell_lock"), (4, "foreground_activity_session")))
-        self.assertEqual(len(plan.schema_prefix_contracts), 5)
-        self.assertEqual(len(plan.expected_new_values), 7)
+        self.assertEqual(plan.empty_new_tables, ((3 + direct, "schedule_cell_lock"), (4 + direct, "foreground_activity_session")))
+        self.assertEqual(tuple(item["migrationId"] for item in plan.schema_prefix_contracts), originals + pending)
+        self.assertEqual(len(plan.expected_new_values), 7 + direct)
+        if direct:
+            self.assertIn("shift_correction_request", plan.schema_tables)
+            self.assertIn((1, "shift_correction_request", "cancelled_at_utc", None), plan.expected_new_values)
+            self.assertIn((2, "shift_swap_request", "auto_cancel_at_utc", None), plan.expected_new_values)
+            self.assertIn((5, "workflow_log_entry", "actor_manager_id", None), plan.expected_new_values)
+            with self.assertRaisesRegex(maintenance.MaintenanceError, "complete ordered chain"):
+                maintenance.migration_plan(git, baseline, target, pending[:1])
+            with self.assertRaisesRegex(maintenance.MaintenanceError, "complete ordered chain"):
+                maintenance.migration_plan(git, baseline, target, pending[1:])
         self.assertIsNone(plan.correction_rebuild_prefix)
         first, designer = tuple(blobs)[:2]
         extra = "20261217120001_UnknownNewMigration"
@@ -351,7 +367,8 @@ class MaintenanceTests(unittest.TestCase):
         for workflow in workflows:
             missing = {path: entry for path, entry in inputs.items() if path != workflow}
             wrong_blob = {**inputs, workflow: {**inputs[workflow], "after": old}}
-            for invalid_inputs in (missing, wrong_blob):
+            wrong_status = {**inputs, workflow: {**inputs[workflow], "status": "M"}}
+            for invalid_inputs in (missing, wrong_blob, wrong_status):
                 with self.subTest(workflow=workflow, inputs=invalid_inputs), self.assertRaises(maintenance.MaintenanceError):
                     maintenance.bootstrap_paths(git, baseline, target, json.dumps({**review, "reviewed_build_inputs": invalid_inputs}))
         for invalid in (
@@ -365,6 +382,28 @@ class MaintenanceTests(unittest.TestCase):
         diff += f":000000 100644 {'0' * 40} {new} A\0.github/workflows/unreviewed.yml\0"
         with self.assertRaisesRegex(maintenance.MaintenanceError, "Unreviewed critical build input"):
             maintenance.bootstrap_paths(git, baseline, target, json.dumps(review))
+
+    def test_direct_tooling_prior_input_requires_reviewed_historical_blob_and_exact_scope(self):
+        before, target = maintenance.WORKFLOW_DIRECT_BASELINE, "b" * 40
+        path, blob = "scripts/agent/check.py", "1" * 40
+        diff = f":000000 100644 {'0' * 40} {blob} A\0{path}\0"
+        review = {"before": before, "target": target, "blobs": {},
+                  "reviewed_build_inputs": {path: {"status": "A", "before": None, "after": blob}}}
+        historical = {f"{maintenance.WORKFLOW_RELEASE_BASELINE}:{path}": blob}
+        def git(command, *args):
+            return diff if command == "diff" else historical[args[0]]
+
+        self.assertEqual(maintenance.bootstrap_paths(git, before, target, json.dumps(review)), {path})
+        with self.assertRaises(maintenance.MaintenanceError):
+            maintenance.bootstrap_paths(git, before, target, b"")
+        with self.assertRaises(maintenance.MaintenanceError):
+            maintenance.bootstrap_paths(git, before, target, json.dumps({**review, "reviewed_build_inputs": {}}))
+        with self.assertRaises(maintenance.MaintenanceError):
+            maintenance.bootstrap_paths(git, maintenance.WORKFLOW_RELEASE_BASELINE, target,
+                                        json.dumps({**review, "before": maintenance.WORKFLOW_RELEASE_BASELINE}))
+        historical[f"{maintenance.WORKFLOW_RELEASE_BASELINE}:{path}"] = "2" * 40
+        with self.assertRaisesRegex(maintenance.MaintenanceError, "reviewed intermediate revision"):
+            maintenance.bootstrap_paths(git, before, target, json.dumps(review))
 
     def test_notepad_reviewed_recovery_and_qualification_reject_row_schema_and_sequence_drift(self):
         contracts = maintenance.NOTEPAD_SCHEMA_PREFIX_CONTRACTS

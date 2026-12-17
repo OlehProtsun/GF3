@@ -646,10 +646,14 @@ public sealed class DatabaseMigrationStartupTests
 
     }
 
-    [Fact]
-    public async Task ProductionBaselineThroughDevMigrations_PreservesWorkflowsAndExportsRehearsalPrefixes()
+    [Theory]
+    [InlineData(AddShiftCorrectionCancelledAtUtc, "workflow-activity")]
+    [InlineData(AddManagerNoteEditSessions, "workflow-direct")]
+    public async Task ProductionBaselineThroughDevMigrations_PreservesWorkflowsAndExportsRehearsalPrefixes(string baseline, string fixture)
     {
         string[] migrations = [AddEmployeeSwapOverdueLifecycle, AddPrivateSwapRejection, AddScheduleCellLocks, AddWorkflowActivityAnalytics];
+        if (baseline == AddManagerNoteEditSessions)
+            migrations = [AddShiftCorrectionCancelledAtUtc, .. migrations];
         var root = CreateTempRoot();
         var sourcePath = Path.Combine(root, "SQLite.db");
         var targetPath = Path.Combine(root, "candidate.db");
@@ -661,7 +665,8 @@ public sealed class DatabaseMigrationStartupTests
             int employeeId, slotId;
             await using (var source = CreateContext(sourceWorkspace.ConnectionString))
             {
-                await source.GetService<IMigrator>().MigrateAsync(AddShiftCorrectionCancelledAtUtc);
+                await source.GetService<IMigrator>().MigrateAsync(baseline);
+                Assert.Equal(migrations, await source.Database.GetPendingMigrationsAsync());
                 var (owner, _, schedule, slot) = await EmployeePushNotificationSourceTests.Seed(source);
                 employeeId = owner;
                 slotId = slot.Id;
@@ -689,7 +694,7 @@ public sealed class DatabaseMigrationStartupTests
             string? prefixes = null;
             if (!string.IsNullOrWhiteSpace(artifact))
             {
-                var artifactDirectory = Path.Combine(Path.GetFullPath(artifact), "workflow-activity");
+                var artifactDirectory = Path.Combine(Path.GetFullPath(artifact), fixture);
                 prefixes = Path.Combine(artifactDirectory, "prefixes");
                 Directory.CreateDirectory(prefixes);
                 var mediaDirectory = Path.Combine(artifactDirectory, "communication-gifs");
@@ -724,6 +729,7 @@ public sealed class DatabaseMigrationStartupTests
                 Assert.Null(swap.OverdueNotifiedAtUtc);
                 Assert.Null(swap.AutoCancelAtUtc);
                 var correction = await candidate.ShiftCorrectionRequests.AsNoTracking().SingleAsync();
+                Assert.Null(correction.CancelledAtUtc);
                 Assert.Equal((slotId, "16:30", ShiftCorrectionStatus.Pending), (correction.ScheduleSlotId, correction.RequestedToTime, correction.Status));
                 Assert.Equal("16:00", (await candidate.ScheduleSlots.AsNoTracking().SingleAsync()).ToTime);
                 Assert.Equal("Unchanged legacy notice", (await candidate.Set<CommunicationMessageModel>().AsNoTracking().SingleAsync()).Body);

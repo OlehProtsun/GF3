@@ -12,7 +12,7 @@ The helper builds the exact image and runs both the EF startup process and a rea
 
 Rehearsal copies SQLite and referenced media into a private temporary subdirectory of the transaction bundle. The helper removes the snapshot before authorization and retains `rehearsal.json` as evidence. The bundle root is reserved for the fresh fenced `final.db`, full `communication-gifs/` and `backup-manifest.json`. Use a fresh [11] transaction for each attempt. Keep the failed `4f2e861` bundle as incident evidence and regenerate the protected tooling review and checksums for the new PROD2 merge SHA.
 
-The two reviewed transitions require `/etc/gfctl/maintenance-tooling-review.json` owned by root with mode 0600. It binds the full `before` and `target` SHAs to `blobs` for the changed `BOOTSTRAP_PATHS` and `reviewed_build_inputs` for approved build files. The protected helper validates the same reviewed transition for [11] and clone-only [13]. Older nullable-only rehearsals retain the separate `maintenance-review.json` format.
+The pinned release transitions require `/etc/gfctl/maintenance-tooling-review.json` owned by root with mode 0600. It binds the full `before` and `target` SHAs to `blobs` for the changed `BOOTSTRAP_PATHS` and `reviewed_build_inputs` for approved build files. The protected helper validates the same reviewed transition for [11] and clone-only [13]. Older nullable-only rehearsals retain the separate `maintenance-review.json` format.
 
 ## Fence and recovery boundary
 
@@ -296,13 +296,22 @@ The next two migrations must be `20261126170000_ExpandManagerNotepad` (Git blob 
 
 ## Required sequence for the workflow analytics and schedule-lock transition
 
-This is a new, exact transition from PROD2 commit
-`e50dabaee242798f8f38a731df5da35d62405d00`. Confirm that **the live server**
-has that full SHA in both its checkout and protected active manifest, a matching
-running image, and an EF history ending in
-`20261208122529_AddShiftCorrectionCancelledAtUtc`. A local Git ref is not
-evidence of the live release. A different live SHA or history requires a
-separate reviewed transition. The four expected migrations, in order, are:
+Only the following two starting releases are supported. On the **live server**,
+verify the full checkout and protected active-manifest SHAs, matching running
+image, and complete EF history on a consistent private copy. A matching last
+migration alone, a local Git ref, or a previous green run is not sufficient.
+
+| Active checkout and protected manifest | Last applied migration | Pending |
+| --- | --- | --- |
+| `b392451c32fa990cc86391cee53f57577b17ea28` | `20261126180000_AddManagerNoteEditSessions` | Five; correction first, then all four below |
+| `e50dabaee242798f8f38a731df5da35d62405d00` | `20261208122529_AddShiftCorrectionCancelledAtUtc` | These four only |
+
+From **b392451**, the first migration must be
+`20261208122529_AddShiftCorrectionCancelledAtUtc`; it adds nullable
+`shift_correction_request.cancelled_at_utc`, initially NULL on existing rows.
+This is one direct migration of the private database and then of the fenced
+production database, not two deployments or an intermediate checkout. From
+either starting release, the remaining migrations must be exactly:
 
 1. `20261210200320_AddEmployeeSwapOverdueLifecycle`
 2. `20261210200321_AddPrivateSwapRejection`
@@ -314,8 +323,10 @@ The first two add nullable columns; the third creates the empty
 adds a nullable actor manager ID and workflow action/time index, plus the empty
 foreground activity session table and index. These are additions. Earlier
 workflow records, swaps, shifts and corrections remain in place. The tool pins
-every migration source and expected Designer blob and checks all five SQLite
-schema prefixes, legacy data, sequences, foreign keys and the safety of any
+every migration source and expected Designer blob. The direct b392 route checks
+six schema fingerprints, each covering the correction table as well as the
+workflow tables; the e50 route retains its original five fingerprints. Both
+check legacy data, sequences, foreign keys and the safety of any
 pre-write restore. It does not accept a generic create-table or SQL recipe.
 
 1. After an independently reviewed merge to PROD2, require successful **Build
@@ -328,11 +339,15 @@ pre-write restore. It does not accept a generic create-table or SQL recipe.
    and available disk capacity, confirm no unfinished maintenance journal, and
    retain and verify an independent SQLite and communication-media backup.
    In the protected installation runbook above, replace both historical
-   baseline assertions with the full `e50daba` SHA shown here. Use the existing
-   six-entry checksum bundle tied to the exact full target SHA. Review actual
+   baseline assertions with the verified full **starting** SHA from the table.
+   Use the existing six-entry checksum bundle tied to the exact full target SHA. Review actual
    changed Git paths against this transition's `BOOTSTRAP_PATHS` and
-   `WORKFLOW_RELEASE_BUILD_INPUTS`. Cover exactly the changed entries in the
-   root-owned mode-0600 `maintenance-tooling-review.json`: `blobs` binds target
+   `WORKFLOW_RELEASE_BUILD_INPUTS`. For the direct b392 route, include the
+   individual paths in `WORKFLOW_DIRECT_PRIOR_INPUTS` that changed (the
+   historical `.gitignore` and named agent scripts). Their target blobs must
+   also equal those in the pinned e50 Git tree. Never allow a directory or
+   infer operator review from the candidate itself. Cover exactly the changed
+   entries in the root-owned mode-0600 `maintenance-tooling-review.json`: `blobs` binds target
    tooling bytes; `reviewed_build_inputs` binds the old/new blobs and status
    for each changed approved build or startup input. This includes the new
    overdue hosted service and changed infrastructure registration if present.
@@ -343,7 +358,10 @@ pre-write restore. It does not accept a generic create-table or SQL recipe.
    service/timer definitions and menu against the reviewed versions. No menu
    or engine file is changed by this migration recipe. Preserve the approval
    file and retain the prior tool versions. Require the candidate and installed
-   `--check-only` to print the same exact target and four pending migrations.
+   `--check-only` to print the same exact target and the expected five or four
+   pending migrations in order. With the old installed helpers or a protected
+   review for a different target, stop; do not bypass the guard by running the
+   candidate directly or modifying the active release manifest.
 4. Run clone-only **[13]** (or the protected helper's
    `--maintenance-rehearse <full target SHA>` in an interactive root session).
    Verify the private EF migrate and read-only health results and the unchanged
@@ -354,9 +372,10 @@ pre-write restore. It does not accept a generic create-table or SQL recipe.
    consent. Inspect the printed evidence, confirm and type the complete SHA.
 5. The release engine fences traffic and writers, verifies a fresh SQLite and
    media backup, and starts the candidate as isolated migration and health
-   processes before reopening. Verify active Git/image/manifest, four EF
-   migrations ending in `20261217120000_AddWorkflowActivityAnalytics`, HTTPS,
-   Guard and the retained backup. The ordinary app's overdue worker can
+   processes before reopening. Verify active Git/image/manifest, the expected
+   five or four new EF migrations ending in
+   `20261217120000_AddWorkflowActivityAnalytics`, HTTPS, Guard and the retained
+   backup. The ordinary app's overdue worker can
    initialize its lifecycle once writable startup is allowed; that is not part
    of the isolated schema migration. [12] does not cross the migration
    boundary. Additive schema alone does not make the old image safe after
