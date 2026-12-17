@@ -1,7 +1,7 @@
 import { t } from "@shared/i18n";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { Graph, GraphEmployee, GraphSlot } from "@entities/containers/model/types";
-import { buildGraphWorkspaceSaveSlots, graphSaveFields, normalizeGraphSlots } from "@entities/containers/model/graphSaveIntegrity";
+import type { Graph, GraphCellLock, GraphEmployee, GraphSlot } from "@entities/containers/model/types";
+import { buildGraphWorkspaceSaveSlots, graphSaveFields, normalizeGraphCellLocks, normalizeGraphSlots } from "@entities/containers/model/graphSaveIntegrity";
 import { stableSerialize } from "@shared/lib/stableSerialize";
 import type { GraphMatrixCellMap } from "@entities/containers/model/graphWorkspace";
 import { queryKeys } from "@shared/api/queryKeys";
@@ -82,6 +82,7 @@ export type SaveGraphWorkspaceInput = {
   payload: SaveGraphDto;
   employeeAssignments: SaveGraphWorkspaceEmployeeAssignment[];
   cellMap: GraphMatrixCellMap;
+  lockedCells?: GraphCellLock[];
   existingGraph?: Graph;
   existingEmployees?: GraphEmployee[];
   existingSlots?: GraphSlot[];
@@ -115,6 +116,7 @@ async function syncGraphWorkspace({
   payload,
   employeeAssignments,
   cellMap,
+  lockedCells,
   existingGraph,
   existingEmployees = [],
   existingSlots = [],
@@ -124,15 +126,23 @@ async function syncGraphWorkspace({
 }: SaveGraphWorkspaceInput): Promise<SaveGraphWorkspaceResult & { changed: boolean }> {
   signal?.throwIfAborted();
   let resolvedGraphId = graphId;
+  const previousLocks = normalizeGraphCellLocks(existingGraph?.lockedCells);
+  const locksChanged = lockedCells !== undefined &&
+    stableSerialize(normalizeGraphCellLocks(lockedCells)) !== stableSerialize(previousLocks);
+  const expectedNote = existingGraph?.note ?? null;
+  const nextNote = payload.note ?? null;
+  const notePatch = existingGraph && locksChanged && nextNote !== expectedNote
+    ? { expected: expectedNote, value: nextNote } : undefined;
+  const graphPayload = notePatch ? { ...payload, note: expectedNote ?? undefined } : payload;
   const graphChanged = !existingGraph ||
-    stableSerialize(graphSaveFields({ ...existingGraph, ...payload, note: payload.note })) !==
+    stableSerialize(graphSaveFields({ ...existingGraph, ...graphPayload, note: graphPayload.note })) !==
     stableSerialize(graphSaveFields(existingGraph));
 
   if (resolvedGraphId === null) {
     const createdGraph = await runSaveRequest(() => containersApi.createGraph(containerId, payload));
     resolvedGraphId = createdGraph.id;
   } else if (graphChanged) {
-    await runSaveRequest(() => containersApi.updateGraph(containerId, resolvedGraphId as number, payload));
+    await runSaveRequest(() => containersApi.updateGraph(containerId, resolvedGraphId as number, graphPayload));
   }
 
   const uniqueAssignments = [...employeeAssignments]
@@ -207,7 +217,7 @@ async function syncGraphWorkspace({
     year: payload.year,
     month: payload.month,
     cellMap,
-  }, Boolean(existingGraph));
+  }, Boolean(existingGraph), lockedCells);
 
   if (Object.keys(draft.errors).length > 0) {
     throw new Error(Object.values(draft.errors)[0] ?? t("The schedule matrix contains invalid time ranges."));
@@ -216,19 +226,21 @@ async function syncGraphWorkspace({
   const slotsChanged = graphId === null || !existingGraph ||
     stableSerialize(normalizeGraphSlots(draft.slots)) !== stableSerialize(normalizeGraphSlots(existingSlots));
   signal?.throwIfAborted();
-  if (slotsChanged) {
-    const expectedAssignments = verifySourceAssignments ? existingSlots.filter(slot => slot.employeeId != null)
+  if (slotsChanged || locksChanged) {
+    const expectedAssignments = verifySourceAssignments || locksChanged ? existingSlots.filter(slot => slot.employeeId != null)
       .map(slot => [slot.dayOfMonth, slot.employeeId, slot.fromTime, slot.toTime].join(",")).sort().join(";") : undefined;
     await runSaveRequest(() => containersApi.replaceGraphSlots(containerId, resolvedGraphId as number, {
       ...(expectedAssignments === undefined ? {} : { expectedAssignments }),
-      slots: draft.slots.map(slot => ({
+      ...(locksChanged ? { expectedLockedCells: previousLocks, lockedCells, ...(notePatch ? { notePatch } : {}) } : {}),
+      ...(slotsChanged ? { slots: draft.slots.map(slot => ({
+        ...((locksChanged || previousLocks.length > 0) && !slot.employeeId && slot.id > 0 ? { existingSlotId: slot.id } : {}),
         dayOfMonth: slot.dayOfMonth,
         slotNo: slot.slotNo,
         fromTime: slot.fromTime,
         toTime: slot.toTime,
         employeeId: slot.employeeId ?? null,
         status: slot.status,
-      })),
+      })) } : {}),
     }));
   }
 
@@ -241,7 +253,7 @@ async function syncGraphWorkspace({
   signal?.throwIfAborted();
   return {
     graphId: resolvedGraphId as number,
-    changed: graphId === null || graphChanged || slotsChanged ||
+    changed: graphId === null || graphChanged || slotsChanged || locksChanged ||
       employeesToCreate.length > 0 || employeesToUpdate.length > 0 || employeesToRemove.length > 0,
   };
 }

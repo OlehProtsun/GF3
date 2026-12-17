@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import type { Graph, GraphEmployee, GraphSlot } from "../model/types";
 import { buildGraphNoteContent } from "../model/graphNote";
 import type { Employee } from "@entities/employees/model/types";
+import type { ShiftSwap } from "@entities/shift-swaps";
 import { ContainerGraphProfileWorkspace } from "./ContainerGraphProfileWorkspace";
 
 vi.mock("@app/providers/PublicHolidayVisibilityProvider", () => ({ usePublicHolidayVisibility: vi.fn(() => true) }));
@@ -26,6 +27,31 @@ const slots: GraphSlot[] = [
 ];
 const props = { graph, graphEmployees, slots, cellStyles: [], employeesById: new Map(employees.map(employee => [employee.id, employee])), compactSize: true, showManagementActions: false, isLoading: false, hasLoadError: false, isDeleting: false, onEdit: vi.fn(), onDelete: vi.fn() };
 function cards(container: HTMLElement) { return Array.from(container.querySelectorAll<HTMLDetailsElement>("[data-phone-schedule-summary] > details")); }
+
+test("the schedule profile shows only current swap cells and opens their comparison", async () => {
+  const swap = {
+    id: 21, status: "accepted", requestKind: "give", scheduleId: 3, scheduleName: graph.name,
+    year: 2026, month: 7, dayOfMonth: 1, fromTime: "08:00", toTime: "12:00",
+    fromEmployeeName: "Sender", acceptedByEmployeeName: "Anna Kowalska",
+    activeGraphCells: [
+      { scheduleId: 3, year: 2026, month: 7, employeeId: 2, dayOfMonth: 1, value: "08:00 - 12:00, 14:00 - 18:00" },
+      { scheduleId: 3, year: 2026, month: 7, employeeId: 2, dayOfMonth: 3, value: "" },
+      { scheduleId: 3, year: 2026, month: 7, employeeId: 5, dayOfMonth: 2, value: "09:00 - 16:00" },
+      { scheduleId: 4, year: 2026, month: 7, employeeId: 5, dayOfMonth: 3, value: "" },
+    ],
+  } as ShiftSwap;
+  const user = userEvent.setup();
+  const { rerender } = render(<ContainerGraphProfileWorkspace {...props} shiftSwapLog={[swap]} />);
+  const markers = screen.getAllByRole("button", { name: "Swap", exact: true });
+  expect(markers.map(marker => marker.closest("td")?.dataset.cellKey)).toEqual(["2:1", "2:3"]);
+  await user.click(markers[0]);
+  await user.click(within(screen.getByRole("dialog", { name: "Swap" })).getByRole("button", { name: "Details" }));
+  const comparison = screen.getByRole("button", { name: "Close swap comparison" });
+  expect(comparison).toBeVisible();
+  await user.click(comparison);
+  rerender(<ContainerGraphProfileWorkspace {...props} slots={slots.slice(1)} shiftSwapLog={[swap]} />);
+  expect(screen.getByRole("button", { name: "Swap", exact: true }).closest("td")?.dataset.cellKey).toBe("2:3");
+});
 
 test("legacy order pins a tagged empty generated column and displays accepted manual color", () => {
   const note = buildGraphNoteContent("", [{ id: 7, label: "Generated", source: "generated-unfilled", cells: {} },

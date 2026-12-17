@@ -1,4 +1,5 @@
 import { request } from "@shared/api/httpClient";
+import type { GraphCellLock } from "../model/types";
 import type {
   BatchUpdateGraphCellStylesDto,
   ContainerDto,
@@ -62,7 +63,7 @@ export const containersApi = {
   listGraphSlots: (containerId: number, graphId: number, signal?: AbortSignal) =>
     request<GraphSlotDto[]>(`${endpoint}/${containerId}/graphs/${graphId}/slots`, { signal }),
   replaceGraphSlots: (containerId: number, graphId: number, payload: ReplaceGraphSlotsDto) =>
-    request<void>(`${endpoint}/${containerId}/graphs/${graphId}/slots`, { method: "PUT", body: payload }),
+    request<GraphCellLock[] | void>(`${endpoint}/${containerId}/graphs/${graphId}/slots`, { method: "PUT", body: payload }),
   createGraphSlot: (containerId: number, graphId: number, payload: SaveGraphSlotDto) =>
     request<GraphSlotDto>(`${endpoint}/${containerId}/graphs/${graphId}/slots`, { method: "POST", body: payload }),
   updateGraphSlot: (containerId: number, graphId: number, slotId: number, payload: SaveGraphSlotDto) =>

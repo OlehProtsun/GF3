@@ -3,6 +3,11 @@ namespace WebApi.Contracts.ShiftCorrections;
 public sealed class ShiftCorrectionRequestDto
 {
     public int Id { get; init; }
+    // Manager projections only. Empty string is a valid active approved day off.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsCellLocked { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ActiveGraphCellValue { get; set; }
     public int ContainerId { get; init; }
     public int ScheduleId { get; init; }
     public int? ScheduleSlotId { get; init; }

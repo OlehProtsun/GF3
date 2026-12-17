@@ -88,6 +88,63 @@ public sealed class EmployeeWebPushDispatchTests
     private static EmployeeWebPushHostedService Worker(ServiceProvider provider, Clock clock, bool enabled = true) =>
         new(provider.GetRequiredService<IServiceScopeFactory>(), clock, Options.Create(new PushOptions { Enabled = enabled }), NullLogger<EmployeeWebPushHostedService>.Instance);
 
+    [Fact]
+    public async Task RealAvailabilityReminders_RestartReadAndPartialResponsePreventDuplicateOrStaleDelivery()
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        var employee = await Seed(database, 2);
+        var clock = new Clock();
+        await using var db = database.CreateContext(clock);
+        var deadline = clock.Now.AddHours(26);
+        var member = new AvailabilityGroupMemberModel { EmployeeId = employee };
+        var group = new AvailabilityGroupModel
+        {
+            Name = "November", Year = 2026, Month = 11, PublicationStatus = AvailabilityPublicationStatus.Public,
+            VisibleFromUtc = clock.Now, VisibleToUtc = deadline, Members = [member],
+        };
+        db.Add(group);
+        await db.SaveChangesAsync();
+        var sender = new Sender();
+        await using var provider = database.BuildServiceProvider(services =>
+        {
+            services.AddSingleton<IEmployeeWebPushSender>(sender);
+            services.AddSingleton<IOptions<Microsoft.AspNetCore.Mvc.JsonOptions>>(Options.Create(new Microsoft.AspNetCore.Mvc.JsonOptions()));
+            services.AddScoped<IEmployeePushNotificationSource, EmployeePushNotificationSource>();
+        });
+        using (var worker = Worker(provider, clock))
+        {
+            await worker.ScanAsync(default); // opening notification, not a reminder
+            Assert.Equal(2, sender.Calls);
+            sender.Messages.Clear();
+            clock.Now = deadline.AddHours(-24).AddSeconds(29);
+            await worker.ScanAsync(default);
+            Assert.Equal(2, sender.Messages.Count);
+            Assert.All(sender.Messages, msg => Assert.Equal("Availability reminder · 24h", msg.Candidate.Title));
+        }
+        using var restarted = Worker(provider, clock);
+        await restarted.ScanAsync(default);
+        Assert.Equal(2, sender.Messages.Count);
+        clock.Now = deadline.AddHours(-6);
+        var six = Assert.Single(await EmployeePushNotificationSourceTests.Source(db).GetCurrentAsync(employee, clock.Now, default),
+            c => c.NotificationId.StartsWith("availability-reminder:", StringComparison.Ordinal));
+        db.EmployeeNotificationReads.Add(new() { EmployeeId = employee, NotificationId = six.NotificationId, ReadAtUtc = clock.Now });
+        await db.SaveChangesAsync();
+        await restarted.ScanAsync(default);
+        Assert.Equal(2, sender.Messages.Count);
+        clock.Now = deadline.AddHours(-1);
+        sender.Send = _ => throw new HttpRequestException("temporary");
+        await restarted.ScanAsync(default);
+        Assert.Equal(4, sender.Messages.Count);
+        Assert.All(sender.Messages.Skip(2), msg => Assert.Equal(deadline, msg.Candidate.ExpiresAtUtc));
+        db.AvailabilityGroupDays.Add(new() { AvailabilityGroupMemberId = member.Id, DayOfMonth = 5, Kind = AvailabilityKind.ANY });
+        await db.SaveChangesAsync();
+        sender.Send = null;
+        clock.Now = clock.Now.AddMinutes(2);
+        await restarted.ScanAsync(default);
+        Assert.Equal(4, sender.Messages.Count);
+        Assert.Equal(2, await db.EmployeePushDeliveries.CountAsync(x => x.Outcome == "expired"));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

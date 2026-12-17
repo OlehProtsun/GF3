@@ -1,5 +1,5 @@
 import { getLocale, t, translateServerMessage } from "@shared/i18n";
-import { useId, useMemo, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEmployeesListQuery } from "@entities/employees/api/queries";
 import { useManagerListQuery } from "@features/manager-profile/api/queries";
@@ -19,7 +19,7 @@ import { queryKeys } from "@shared/api/queryKeys";
 import { ConfirmDialog } from "@shared/ui/ConfirmDialog";
 import { PageHeader } from "@shared/ui/PageHeader";
 import { PresenceBadge } from "@shared/ui/components/PresenceBadge";
-import { CloseIcon, InformationIcon, MonitorIcon, SearchIcon, SmartphoneIcon } from "@shared/ui/icons";
+import { CloseIcon, GroupIcon, InformationIcon, MonitorIcon, SearchIcon, SmartphoneIcon } from "@shared/ui/icons";
 import {
   formatWorkflowLogTime,
   getRoleLabel,
@@ -27,6 +27,7 @@ import {
   getWorkflowLogRangeBounds,
   groupWorkflowLogsByDay,
 } from "../model/workflowLogDays";
+import { InformationAnalytics } from "./InformationAnalytics";
 import styles from "./InformationPage.module.css";
 
 const emptyLogs: WorkflowLog[] = [];
@@ -42,6 +43,9 @@ type DeleteIntent =
 
 export function InformationPage() {
   const onlineTitleId = useId();
+  const historyTitleId = useId();
+  const selectedDayTitleId = useId();
+  const timelineListRef = useRef<HTMLDivElement>(null);
   const client = useQueryClient();
   const employees = useEmployeesListQuery();
   const managers = useManagerListQuery();
@@ -70,6 +74,9 @@ export function InformationPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const logDays = useMemo(() => groupWorkflowLogsByDay(logs), [logs]);
   const selectedDay = logDays.find(day => day.key === selectedDayKey) ?? logDays[0] ?? null;
+  useLayoutEffect(() => {
+    if (timelineListRef.current) timelineListRef.current.scrollTop = 0;
+  }, [selectedDay?.key]);
   const filteredSelectedDayLogs = useMemo(() => {
     const query = logSearch.trim().toLocaleLowerCase();
     if (!query) {
@@ -154,185 +161,60 @@ export function InformationPage() {
 
   return (
     <div className={styles.page}>
-      <PageHeader title={t("Information")} subtitle={t("Employee and manager workflow activity")} backTo={-1} />
-
-      <section className={`${styles.panel} ${styles.onlinePanel}`} aria-labelledby={onlineTitleId}>
-        <div className={styles.panelHeader}>
-          <h2 id={onlineTitleId}>{t("Online users")}</h2>
-          {presenceLoaded && <span className={styles.countPill} aria-label={t("{0} online users", onlineUsers.length)}>{onlineUsers.length}</span>}
-        </div>
-        {(employees.isLoading || managers.isLoading) && <p className={styles.stateText} role="status">{t("Loading online users...")}</p>}
-        {employees.error && <div className={styles.onlineError}>
-          <span role="alert">{t("Employees")} · {getErrorMessage(employees.error, t("Could not load employee presence."))}</span>
-          <button type="button" className={styles.audienceButton} onClick={() => client.invalidateQueries({ queryKey: queryKeys.employees.list() })}>{t("Retry")}</button>
-        </div>}
-        {managers.error && <div className={styles.onlineError}>
-          <span role="alert">{t("Managers")} · {getErrorMessage(managers.error, t("Could not load manager presence."))}</span>
-          <button type="button" className={styles.audienceButton} onClick={() => client.invalidateQueries({ queryKey: queryKeys.managerProfile.list() })}>{t("Retry")}</button>
-        </div>}
-        {onlineUsers.length > 0 && <div className={styles.onlineTableWrapper}>
-          <table className={styles.onlineTable} aria-labelledby={onlineTitleId}>
-            <thead><tr><th scope="col">{t("Name")}</th><th scope="col">{t("Role")}</th><th scope="col">{t("Status")}</th></tr></thead>
-            <tbody>{onlineUsers.map(user => <tr key={`${user.role}:${user.id}`}>
-              <td>{user.name}</td><td>{getRoleLabel(user.role)}</td><td><PresenceBadge tone="online" size="sm" label={t("Online")} /></td>
-            </tr>)}</tbody>
-          </table>
-        </div>}
-        {presenceLoaded && onlineUsers.length === 0 && <p className={styles.stateText}>{t("No users online.")}</p>}
-      </section>
-
-      <section className={styles.panel}>
-        <div className={styles.panelHeader}>
-          <div className={styles.panelTitle}>
-            <span className={styles.panelIcon} aria-hidden="true">
-              <InformationIcon size={18} />
-            </span>
-            <div>
-              <span className={styles.eyebrow}>{t("Workflow logs")}</span>
-              <strong>{t("Live activity")}</strong>
-            </div>
-          </div>
-
-          <div className={styles.headerPills}>
-            <span className={settings?.isEnabled === false ? styles.pausedPill : styles.livePill}>
-              {logsQuery.isFetching ? t("Syncing") : settings?.isEnabled === false ? t("Paused") : t("Live")}
-            </span>
-            <span className={styles.countPill}>{logs.length}</span>
-          </div>
-        </div>
-
-        <div className={styles.managementGrid}>
-          <div className={styles.managementCard}>
-            <div className={styles.managementHeading}>
-              <div>
-                <span className={styles.eyebrow}>{t("Recording")}</span>
-                <strong>{t("Logging control")}</strong>
-              </div>
-              <button
-                type="button"
-                className={[styles.toggleButton, settings?.isEnabled ? styles.toggleButtonActive : ""].filter(Boolean).join(" ")}
-                aria-pressed={settings?.isEnabled ?? false}
-                disabled={!settings || updateSettingsMutation.isPending}
-                onClick={() => settings && updateSettings(!settings.isEnabled, settings.audience)}
-              >
-                {settings?.isEnabled ? t("Logging on") : t("Logging off")}
-              </button>
-            </div>
-
-            <div className={styles.audienceGroup} role="group" aria-label={t("Choose who is logged")}>
-              {audienceOptions.map(option => (
-                <button
-                  key={option.value}
-                  type="button"
-                  className={settings?.audience === option.value ? styles.audienceButtonActive : styles.audienceButton}
-                  aria-pressed={settings?.audience === option.value}
-                  disabled={!settings || updateSettingsMutation.isPending}
-                  onClick={() => settings && updateSettings(settings.isEnabled, option.value)}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-            <p className={styles.managementHint}>
-              {t("Turning logging off keeps existing history. Audience changes apply only to new activity.")}</p>
-          </div>
-
-          <div className={styles.managementCard}>
-            <div className={styles.managementHeading}>
-              <div>
-                <span className={styles.eyebrow}>{t("History")}</span>
-                <strong>{t("Delete by date")}</strong>
-              </div>
-              <button
-                type="button"
-                className={styles.dangerButton}
-                disabled={logs.length === 0 || deletePending}
-                onClick={() => {
-                  setActionError(null);
-                  setDeleteIntent({
-                    kind: "bulk",
-                    payload: { deleteAll: true },
-                    title: t("Delete all history"),
-                    message: t("Delete every workflow log entry? This cannot be undone."),
-                    confirmText: t("Delete all"),
-                  });
-                }}
-              >
-                {t("Delete all")}</button>
-            </div>
-
-            <div className={styles.rangeControls}>
-              <AvailabilityDateTimeField
-                id="workflow-log-range-from"
-                label={t("From")}
-                value={rangeFrom}
-                defaultTime="00:00"
-                dateOnly
-                onChange={setRangeFrom}
-              />
-              <AvailabilityDateTimeField
-                id="workflow-log-range-through"
-                label={t("Through")}
-                value={rangeTo}
-                defaultTime="00:00"
-                dateOnly
-                onChange={setRangeTo}
-              />
-              <button type="button" className={styles.rangeDeleteButton} disabled={deletePending} onClick={requestDeleteRange}>
-                {t("Delete range")}</button>
-            </div>
-            <p className={styles.managementHint}>{t("Dates use your local timezone and include the entire Through day.")}</p>
-          </div>
-        </div>
-
-        {actionError ? <div className={styles.errorText}>{actionError}</div> : null}
-        {settingsQuery.error ? (
-          <div className={styles.errorText}>{getErrorMessage(settingsQuery.error, t("Could not load logging settings."))}</div>
-        ) : null}
-
-        {logsQuery.isLoading ? (
-          <div className={styles.stateText}>{t("Loading logs...")}</div>
-        ) : logsQuery.error ? (
-          <div className={styles.stateText}>{getErrorMessage(logsQuery.error, t("Could not load workflow logs."))}</div>
-        ) : logs.length === 0 ? (
-          <div className={styles.stateText}>{t("No workflow activity yet.")}</div>
-        ) : (
-          <div className={styles.activityLayout}>
-            <div className={styles.dayRailShell}>
-              <div className={styles.dayRail} aria-label={t("Workflow log days")}>
-                {logDays.map(day => {
-                  const isSelected = day.key === selectedDay?.key;
-
-                  return (
-                    <button
-                      key={day.key}
-                      type="button"
-                      className={[styles.dayButton, isSelected ? styles.dayButtonActive : ""].filter(Boolean).join(" ")}
-                      aria-pressed={isSelected}
-                      onClick={() => setSelectedDayKey(day.key)}
-                    >
-                      <span>{day.label}</span>
-                      <strong>{day.logs.length}</strong>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className={styles.timelinePanel}>
-              <div className={styles.timelineHeader}>
+      <PageHeader title={t("Information")} subtitle={t("Employee and manager workflow activity")} backTo={-1} maxWidth="1450px" />
+      <div className={styles.informationWorkspace}>
+        <InformationAnalytics />
+        <div className={styles.informationPanels}>
+          <section className={`${styles.panel} ${styles.onlinePanel}`} aria-labelledby={onlineTitleId}>
+            <div className={styles.panelHeader}>
+              <div className={styles.panelTitle}>
+                <span className={styles.panelIcon} aria-hidden="true"><GroupIcon size={22} /></span>
                 <div>
-                  <span className={styles.eyebrow}>{t("Selected day")}</span>
-                  <strong>{selectedDay?.fullLabel ?? t("No day selected")}</strong>
+                  <h2 id={onlineTitleId}>{t("Online users")}</h2>
+                  <span className={styles.panelDescription}>{t("People using the app right now")}</span>
                 </div>
-                <div className={styles.timelineHeaderActions}>
-                  <span className={styles.countPill}>{filteredSelectedDayLogs.length}</span>
-                  <button type="button" className={styles.dangerButton} disabled={!selectedDay || deletePending} onClick={requestDeleteDay}>
-                    {t("Delete day")}</button>
+              </div>
+              {presenceLoaded && <span className={styles.countPill} aria-label={t("{0} online users", onlineUsers.length)}>{onlineUsers.length}</span>}
+            </div>
+            {(employees.isLoading || managers.isLoading) && <p className={styles.stateText} role="status">{t("Loading online users...")}</p>}
+            {employees.error && <div className={styles.onlineError}>
+              <span role="alert">{t("Employees")} · {getErrorMessage(employees.error, t("Could not load employee presence."))}</span>
+              <button type="button" className={styles.audienceButton} onClick={() => client.invalidateQueries({ queryKey: queryKeys.employees.list() })}>{t("Retry")}</button>
+            </div>}
+            {managers.error && <div className={styles.onlineError}>
+              <span role="alert">{t("Managers")} · {getErrorMessage(managers.error, t("Could not load manager presence."))}</span>
+              <button type="button" className={styles.audienceButton} onClick={() => client.invalidateQueries({ queryKey: queryKeys.managerProfile.list() })}>{t("Retry")}</button>
+            </div>}
+            {onlineUsers.length > 0 && <div className={styles.onlineTableWrapper}>
+              <table className={styles.onlineTable} aria-labelledby={onlineTitleId}>
+                <thead><tr><th scope="col">{t("Name")}</th><th scope="col">{t("Role")}</th><th scope="col">{t("Status")}</th></tr></thead>
+                <tbody>{onlineUsers.map(user => <tr key={`${user.role}:${user.id}`}>
+                  <td>{user.name}</td><td>{getRoleLabel(user.role)}</td><td><PresenceBadge tone="online" size="sm" label={t("Online")} /></td>
+                </tr>)}</tbody>
+              </table>
+            </div>}
+            {presenceLoaded && onlineUsers.length === 0 && <p className={styles.stateText}>{t("No users online.")}</p>}
+          </section>
+
+          <section className={`${styles.panel} ${styles.historyPanel}`} aria-labelledby={historyTitleId}>
+            <div className={styles.panelHeader}>
+              <div className={styles.panelTitle}>
+                <span className={styles.panelIcon} aria-hidden="true">
+                  <InformationIcon size={18} />
+                </span>
+                <div>
+                  <h2 id={historyTitleId}>{t("History")}</h2>
+                  <span className={styles.panelDescription}>{t("Workflow logs")}</span>
                 </div>
               </div>
 
-              <label className={styles.logSearch}>
+              <div className={styles.headerPills}>
+                <span className={settings?.isEnabled === false ? styles.pausedPill : styles.livePill}>
+                  {logsQuery.isFetching ? t("Syncing") : settings?.isEnabled === false ? t("Paused") : t("Live")}
+                </span>
+                <span className={styles.countPill}>{logs.length}</span>
+              </div>
+              {selectedDay && !logsQuery.error && <label className={styles.logSearch}>
                 <SearchIcon size={17} />
                 <input
                   type="search"
@@ -341,70 +223,203 @@ export function InformationPage() {
                   aria-label={t("Search logs by actor name or time")}
                   onChange={event => setLogSearch(event.target.value)}
                 />
-              </label>
+              </label>}
+            </div>
 
-              <div className={styles.timelineList}>
-                {filteredSelectedDayLogs.map(log => {
-                  const legacyPwaLaunch = log.action === "Opened platform via PWA";
-                  const legacyBrowserLaunch = log.action === "Opened platform via browser";
-                  const launchMode = log.launchMode ?? (legacyPwaLaunch ? "pwa" : legacyBrowserLaunch ? "browser" : null);
-                  const LaunchIcon = launchMode === "pwa" ? SmartphoneIcon : MonitorIcon;
+            {actionError ? <div className={styles.errorText}>{actionError}</div> : null}
+            {settingsQuery.error ? (
+              <div className={styles.errorText}>{getErrorMessage(settingsQuery.error, t("Could not load logging settings."))}</div>
+            ) : null}
 
-                  return (
-                    <article key={log.id} className={styles.timelineItem}>
-                      <time className={styles.timelineTime} dateTime={log.occurredAtUtc}>
-                        {formatWorkflowLogTime(log.occurredAtUtc)}
-                      </time>
-                      <span className={styles.timelineDot} aria-hidden="true" />
-                      <div className={styles.timelineContent}>
-                        <div className={styles.actorLine}>
-                          <strong>{log.actorName}</strong>
-                          <span
-                            className={[
-                              styles.badge,
-                              log.actorRole.toLowerCase() === "employee" ? styles.roleBadgeEmployee : styles.roleBadgeManager,
-                            ].filter(Boolean).join(" ")}
+            {logsQuery.isLoading ? (
+              <div className={styles.stateText}>{t("Loading logs...")}</div>
+            ) : logsQuery.error ? (
+              <div className={styles.stateText}>{getErrorMessage(logsQuery.error, t("Could not load workflow logs."))}</div>
+            ) : logs.length === 0 ? (
+              <div className={styles.stateText}>{t("No workflow activity yet.")}</div>
+            ) : (
+              <div className={styles.activityLayout}>
+                <div className={styles.dayRailShell}>
+                  <div className={styles.dayRail} role="region" aria-label={t("Workflow log days")} tabIndex={0}>
+                    {logDays.map(day => {
+                      const isSelected = day.key === selectedDay?.key;
+
+                      return (
+                        <button
+                          key={day.key}
+                          type="button"
+                          className={[styles.dayButton, isSelected ? styles.dayButtonActive : ""].filter(Boolean).join(" ")}
+                          aria-pressed={isSelected}
+                          onClick={() => setSelectedDayKey(day.key)}
+                        >
+                          <span>{day.label}</span>
+                          <strong>{day.logs.length}</strong>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className={styles.timelinePanel}>
+                  <div className={styles.timelineHeader}>
+                    <div>
+                      <span className={styles.eyebrow}>{t("Selected day")}</span>
+                      <strong id={selectedDayTitleId}>{selectedDay?.fullLabel ?? t("No day selected")}</strong>
+                    </div>
+                    <div className={styles.timelineHeaderActions}>
+                      <span className={styles.countPill}>{filteredSelectedDayLogs.length}</span>
+                      <button type="button" className={styles.dangerButton} disabled={!selectedDay || deletePending} onClick={requestDeleteDay}>
+                        {t("Delete day")}</button>
+                    </div>
+                  </div>
+
+                  <div ref={timelineListRef} className={styles.timelineList} role="region" aria-labelledby={selectedDayTitleId} tabIndex={0}>
+                    {filteredSelectedDayLogs.map(log => {
+                      const legacyPwaLaunch = log.action === "Opened platform via PWA";
+                      const legacyBrowserLaunch = log.action === "Opened platform via browser";
+                      const launchMode = log.launchMode ?? (legacyPwaLaunch ? "pwa" : legacyBrowserLaunch ? "browser" : null);
+                      const LaunchIcon = launchMode === "pwa" ? SmartphoneIcon : MonitorIcon;
+
+                      return (
+                        <article key={log.id} className={styles.timelineItem}>
+                          <time className={styles.timelineTime} dateTime={log.occurredAtUtc}>
+                            {formatWorkflowLogTime(log.occurredAtUtc)}
+                          </time>
+                          <span className={styles.timelineDot} aria-hidden="true" />
+                          <div className={styles.timelineContent}>
+                            <div className={styles.actorLine}>
+                              <strong>{log.actorName}</strong>
+                              <span
+                                className={[
+                                  styles.badge,
+                                  log.actorRole.toLowerCase() === "employee" ? styles.roleBadgeEmployee : styles.roleBadgeManager,
+                                ].filter(Boolean).join(" ")}
+                              >
+                                {getRoleLabel(log.actorRole)}
+                              </span>
+                              {launchMode && (
+                                <span className={[styles.badge, launchMode === "pwa" ? styles.launchBadgePwa : styles.launchBadgeBrowser].join(" ")}>
+                                  <LaunchIcon size={13} />
+                                  {launchMode === "pwa" ? t("PWA") : t("Browser")}
+                                </span>
+                              )}
+                            </div>
+                            <p>{legacyPwaLaunch || legacyBrowserLaunch ? t("Opened platform") : translateServerMessage(log.action)}</p>
+                          </div>
+                          <button
+                            type="button"
+                            className={styles.logDeleteButton}
+                            disabled={deletePending}
+                            aria-label={t("Delete log from {0} at {1}", log.actorName, formatWorkflowLogTime(log.occurredAtUtc))}
+                            onClick={() => {
+                              setActionError(null);
+                              setDeleteIntent({
+                                kind: "entry",
+                                id: log.id,
+                                title: t("Delete log entry"),
+                                message: t("Delete this {0} log from {1}?", getRoleLabel(log.actorRole).toLowerCase(), log.actorName),
+                                confirmText: t("Delete entry"),
+                              });
+                            }}
                           >
-                            {getRoleLabel(log.actorRole)}
-                          </span>
-                          {launchMode && (
-                            <span className={[styles.badge, launchMode === "pwa" ? styles.launchBadgePwa : styles.launchBadgeBrowser].join(" ")}>
-                              <LaunchIcon size={13} />
-                              {launchMode === "pwa" ? t("PWA") : t("Browser")}
-                            </span>
-                          )}
-                        </div>
-                        <p>{legacyPwaLaunch || legacyBrowserLaunch ? t("Opened platform") : translateServerMessage(log.action)}</p>
-                      </div>
-                      <button
-                        type="button"
-                        className={styles.logDeleteButton}
-                        disabled={deletePending}
-                        aria-label={t("Delete log from {0} at {1}", log.actorName, formatWorkflowLogTime(log.occurredAtUtc))}
-                        onClick={() => {
-                          setActionError(null);
-                          setDeleteIntent({
-                            kind: "entry",
-                            id: log.id,
-                            title: t("Delete log entry"),
-                            message: t("Delete this {0} log from {1}?", getRoleLabel(log.actorRole).toLowerCase(), log.actorName),
-                            confirmText: t("Delete entry"),
-                          });
-                        }}
-                      >
-                        <CloseIcon size={15} />
-                      </button>
-                    </article>
-                  );
-                })}
-                {selectedDay && filteredSelectedDayLogs.length === 0 ? (
-                  <div className={styles.emptySearch}>{t("No logs match this search.")}</div>
-                ) : null}
+                            <CloseIcon size={15} />
+                          </button>
+                        </article>
+                      );
+                    })}
+                    {selectedDay && filteredSelectedDayLogs.length === 0 ? (
+                      <div className={styles.emptySearch}>{t("No logs match this search.")}</div>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+            )}
+            <div className={styles.managementGrid}>
+              <div className={styles.managementCard}>
+                <div className={styles.managementHeading}>
+                  <div>
+                    <span className={styles.eyebrow}>{t("Recording")}</span>
+                    <strong>{t("Logging control")}</strong>
+                  </div>
+                  <button
+                    type="button"
+                    className={[styles.toggleButton, settings?.isEnabled ? styles.toggleButtonActive : ""].filter(Boolean).join(" ")}
+                    aria-pressed={settings?.isEnabled ?? false}
+                    disabled={!settings || updateSettingsMutation.isPending}
+                    onClick={() => settings && updateSettings(!settings.isEnabled, settings.audience)}
+                  >
+                    {settings?.isEnabled ? t("Logging on") : t("Logging off")}
+                  </button>
+                </div>
+
+                <div className={styles.audienceGroup} role="group" aria-label={t("Choose who is logged")}>
+                  {audienceOptions.map(option => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      className={settings?.audience === option.value ? styles.audienceButtonActive : styles.audienceButton}
+                      aria-pressed={settings?.audience === option.value}
+                      disabled={!settings || updateSettingsMutation.isPending}
+                      onClick={() => settings && updateSettings(settings.isEnabled, option.value)}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+                <p className={styles.managementHint}>
+                  {t("Turning logging off keeps existing history. Audience changes apply only to new activity.")}</p>
+              </div>
+
+              <div className={styles.managementCard}>
+                <div className={styles.managementHeading}>
+                  <div>
+                    <span className={styles.eyebrow}>{t("History")}</span>
+                    <strong>{t("Delete by date")}</strong>
+                  </div>
+                  <button
+                    type="button"
+                    className={styles.dangerButton}
+                    disabled={logs.length === 0 || deletePending}
+                    onClick={() => {
+                      setActionError(null);
+                      setDeleteIntent({
+                        kind: "bulk",
+                        payload: { deleteAll: true },
+                        title: t("Delete all history"),
+                        message: t("Delete every workflow log entry? This cannot be undone."),
+                        confirmText: t("Delete all"),
+                      });
+                    }}
+                  >
+                    {t("Delete all")}</button>
+                </div>
+
+                <div className={styles.rangeControls}>
+                  <AvailabilityDateTimeField
+                    id="workflow-log-range-from"
+                    label={t("From")}
+                    value={rangeFrom}
+                    defaultTime="00:00"
+                    dateOnly
+                    onChange={setRangeFrom}
+                  />
+                  <AvailabilityDateTimeField
+                    id="workflow-log-range-through"
+                    label={t("Through")}
+                    value={rangeTo}
+                    defaultTime="00:00"
+                    dateOnly
+                    onChange={setRangeTo}
+                  />
+                  <button type="button" className={styles.rangeDeleteButton} disabled={deletePending} onClick={requestDeleteRange}>
+                    {t("Delete range")}</button>
+                </div>
+                <p className={styles.managementHint}>{t("Dates use your local timezone and include the entire Through day.")}</p>
               </div>
             </div>
-          </div>
-        )}
-      </section>
+          </section>
+        </div>
+      </div>
 
       <ConfirmDialog
         open={deleteIntent !== null}

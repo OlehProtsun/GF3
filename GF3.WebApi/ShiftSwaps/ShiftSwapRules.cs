@@ -698,6 +698,27 @@ internal static class ShiftSwapRules
         return string.IsNullOrEmpty(visibleNote) ? suffix : $"{visibleNote}\n\n{suffix}";
     }
 
+    internal static Dictionary<(int EmployeeId, int Day), string> ReadGraphTextCells(string? rawNote)
+    {
+        var match = GraphNoteMetaRegex.Match(rawNote ?? "");
+        var meta = match.Success
+            ? ParseGraphNoteMeta(match.Groups[2].Success ? match.Groups[2].Value : match.Groups[1].Value)
+            : null;
+        var cells = new Dictionary<(int, int), string>();
+        void Add(JsonNode? employeeId, JsonNode? day, JsonNode? value)
+        {
+            if (GetJsonInt(employeeId) is > 0 and int id && GetJsonInt(day) is >= 1 and <= 31 and int dayOfMonth &&
+                value is JsonValue scalar && scalar.TryGetValue<string>(out var text) &&
+                !string.IsNullOrWhiteSpace(text) && text.Trim() != "-")
+                cells.TryAdd((id, dayOfMonth), text.Trim());
+        }
+        if (meta?["textCells"] is JsonArray legacy)
+            foreach (var cell in legacy.OfType<JsonObject>()) Add(cell["employeeId"], cell["dayOfMonth"], cell["value"]);
+        if (cells.Count == 0 && meta?["t"] is JsonArray compact)
+            foreach (var cell in compact.OfType<JsonArray>()) Add(cell.ElementAtOrDefault(0), cell.ElementAtOrDefault(1), cell.ElementAtOrDefault(2));
+        return cells;
+    }
+
     internal static JsonObject? ParseGraphNoteMeta(string rawMeta)
     {
         var payload = rawMeta.Trim();

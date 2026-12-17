@@ -41,15 +41,36 @@ public sealed class PriorityScheduleGenerator(ScheduleGenerator legacy)
         var employeeById = roster.ToDictionary(e => e.EmployeeId);
         var constraints = BuildDayConstraints(schedule, availabilities, roster, weekendsOff, respectAvailability);
         var days = DateTime.DaysInMonth(schedule.Year, schedule.Month);
-        var assignments = new List<Assignment>();
-        var positionLimit = checked(days * shifts.Count * schedule.PeoplePerShift);
+        var lockedCells = (schedule.FixedCells ?? []).Select(cell => (cell.EmployeeId, cell.DayOfMonth)).ToHashSet();
+        var fixedAssignments = FixedScheduleAssignments.Seed(schedule, employeeIndex.Keys, shifts, days);
+        var assignments = new List<Assignment>(fixedAssignments);
+        var envelopes = Envelopes(shifts);
+        var fixedCoverageMinutes = 0;
+        if (fixedAssignments.Count > 0)
+        {
+            for (var day = 1; day <= days; day++)
+            {
+                var coverage = FixedScheduleAssignments.DailyCoverage(fixedAssignments, day).ToArray();
+                foreach (var envelope in envelopes)
+                {
+                    var points = GetCoverageBreakpoints([envelope], coverage)
+                        .Where(point => point >= envelope.Start && point <= envelope.End).ToArray();
+                    for (var index = 0; index + 1 < points.Length; index++)
+                        fixedCoverageMinutes += (points[index + 1] - points[index]) * Math.Min(schedule.PeoplePerShift,
+                            coverage.Count(a => a.Time.Start <= points[index] && a.Time.End >= points[index + 1]));
+                }
+            }
+        }
+        var positionLimit = checked(days * shifts.Count * schedule.PeoplePerShift +
+            fixedAssignments.Count * (1 + 2 * schedule.PeoplePerShift));
         var evaluations = new int[6];
         var reorientationTrials = 0;
         var acceptedAnchorChanges = 0;
         var coordinatedTrials = 0;
         var phase = GenerationPhase.Reservation;
         var priorityCandidates = roster.Where(e => e.IsPriority).ToDictionary(e => e.EmployeeId,
-            e => Enumerable.Range(1, days).SelectMany(day => BuildPriorityIntervals(constraints[(e.EmployeeId, day)], shiftHours, shifts)
+            e => Enumerable.Range(1, days).Where(day => !lockedCells.Contains((e.EmployeeId, day)))
+                .SelectMany(day => BuildPriorityIntervals(constraints[(e.EmployeeId, day)], shiftHours, shifts)
                 .Where(time => audit is null || !audit.FixedAnchors.TryGetValue((e.EmployeeId, day), out var anchor) || anchor == time)
                 .Select(time => (Day: day, Time: time))).ToArray());
         if (audit?.CollectDiagnostics == true)
@@ -76,10 +97,12 @@ public sealed class PriorityScheduleGenerator(ScheduleGenerator legacy)
         }
         var potential = roster.ToDictionary(e => e.EmployeeId, e => Math.Max(1, Math.Min(
             schedule.MaxHoursPerEmpMonth > 0 ? (long)schedule.MaxHoursPerEmpMonth * 60 : int.MaxValue, e.IsPriority
-            ? priorityCandidates[e.EmployeeId].Select(c => c.Day).Distinct().Count() * shiftHours * 60
-            : Enumerable.Range(1, days).Sum(day => Envelopes(shifts).Sum(s => Math.Max(0,
+            ? ComputeWorkedMinutes(fixedAssignments, e.EmployeeId) +
+                priorityCandidates[e.EmployeeId].Select(c => c.Day).Distinct().Count() * shiftHours * 60
+            : ComputeWorkedMinutes(fixedAssignments, e.EmployeeId) + Enumerable.Range(1, days)
+                .Where(day => !lockedCells.Contains((e.EmployeeId, day))).Sum(day => Envelopes(shifts).Sum(s => Math.Max(0,
                 s.Intersect(constraints[(e.EmployeeId, day)].Original).Intersect(constraints[(e.EmployeeId, day)].External).Minutes))))));
-        var priorityAvailableDays = priorityCandidates.ToDictionary(p => p.Key, p => p.Value.Select(c => c.Day).ToHashSet());
+        var priorityAvailableDays = priorityCandidates.ToDictionary(p => p.Key, p => p.Value.Select(c => c.Day).Concat(fixedAssignments.Where(a => a.EmployeeId == p.Key).Select(a => a.Day)).ToHashSet());
         var priorityCalendarFitsStreak = priorityAvailableDays.ToDictionary(p => p.Key,
             p => schedule.MaxConsecutiveDays <= 0 || LongestRun(p.Value) <= schedule.MaxConsecutiveDays);
         var priorityDayCapacity = new Dictionary<(int Employee, int Day), int>();
@@ -130,8 +153,25 @@ public sealed class PriorityScheduleGenerator(ScheduleGenerator legacy)
         // Guidance is optional: do not invoke its full legacy search when the roster/position
         // pair-work estimate already exceeds this phase's quota. Filling remains unconditional.
         var hintWorkEstimate = (long)positionLimit * regular.Length * Math.Max(1, regular.Length - 1);
+        var hintSchedule = schedule;
+        var hintRoster = regular;
+        if (cachedHints is null && lockedCells.Count > 0 && regular.Length > 0 && hintWorkEstimate <= EvaluationBudget)
+        {
+            var hintCells = (schedule.FixedCells ?? []).Where(cell => !employeeById[cell.EmployeeId].IsPriority).ToList();
+            var reserved = assignments.ToLookup(a => (a.EmployeeId, a.Day));
+            foreach (var employee in roster.Where(e => e.IsPriority))
+            for (var day = 1; day <= days; day++)
+                hintCells.Add(new FixedScheduleCell(employee.EmployeeId, day, reserved[(employee.EmployeeId, day)]
+                    .Select(a => a.FixedSlot ?? new ScheduleSlotModel
+                    {
+                        EmployeeId = a.EmployeeId, DayOfMonth = a.Day, SlotNo = a.Lane,
+                        Status = SlotStatus.ASSIGNED, FromTime = Format(a.Time.Start), ToTime = Format(a.Time.End)
+                    }).ToList()));
+            hintSchedule = schedule.WithFixedCells(hintCells);
+            hintRoster = roster;
+        }
         IList<ScheduleSlotModel> hints = cachedHints ?? (regular.Length == 0 || hintWorkEstimate > EvaluationBudget ? [] :
-            await legacy.GenerateAsync(schedule, availabilities, regular.Select((e, index) => new ScheduleEmployeeModel
+            await legacy.GenerateAsync(hintSchedule, availabilities, hintRoster.Select((e, index) => new ScheduleEmployeeModel
             {
                 EmployeeId = e.EmployeeId,
                 MinHoursMonth = e.MinHoursMonth,
@@ -279,6 +319,11 @@ public sealed class PriorityScheduleGenerator(ScheduleGenerator legacy)
         System.Diagnostics.Activity.Current?.SetTag("gf3.priority.reorientation.accepted", acceptedAnchorChanges);
         System.Diagnostics.Activity.Current?.SetTag("gf3.priority.improvement.evaluations", evaluations[(int)GenerationPhase.Improvement]);
         System.Diagnostics.Activity.Current?.SetTag("gf3.priority.improvement.passes", regularPasses);
+        if (lockedCells.Count > 0)
+        {
+            progress?.Report(100);
+            return FixedScheduleAssignments.BuildOutput(schedule, assignments, shifts, days);
+        }
         var output = new List<ScheduleSlotModel>(days * shifts.Count * schedule.PeoplePerShift);
         for (var day = 1; day <= days; day++)
         for (var shift = 0; shift < shifts.Count; shift++)
@@ -356,7 +401,7 @@ public sealed class PriorityScheduleGenerator(ScheduleGenerator legacy)
                 regularPasses++;
                 ct.ThrowIfCancellationRequested();
                 var improved = false;
-                foreach (var current in assignments.Where(a => !a.LockedPriority).ToArray())
+                foreach (var current in assignments.Where(a => a.IsMovable).ToArray())
                 {
                     if (evaluations[(int)phase] >= budget) break;
                     var originalIndex = assignments.IndexOf(current);
@@ -378,7 +423,7 @@ public sealed class PriorityScheduleGenerator(ScheduleGenerator legacy)
                     if (replacement is not null) { assignments = replacement; improved = true; bestQuality = candidateQuality; RefreshOptimizationState(); }
                 }
                 // A bounded pair exchange can unblock targets without displacing reserved priority work.
-                var movable = assignments.Where(a => !a.LockedPriority).ToArray();
+                var movable = assignments.Where(a => a.IsMovable).ToArray();
                 for (var i = 0; i < movable.Length && evaluations[(int)phase] < budget; i++)
                 for (var j = i + 1; j < movable.Length && evaluations[(int)phase] < budget; j++)
                 {
@@ -410,7 +455,7 @@ public sealed class PriorityScheduleGenerator(ScheduleGenerator legacy)
                     ct.ThrowIfCancellationRequested();
                     if (assignments.Any(a => a.Day == day && a.Shift == shift && a.Lane == lane)) continue;
                     var accepted = false;
-                    foreach (var current in assignments.Where(a => !a.LockedPriority).ToArray())
+                    foreach (var current in assignments.Where(a => a.IsMovable).ToArray())
                     {
                         if (accepted || evaluations[(int)phase] >= budget) break;
                         var index = assignments.IndexOf(current);
@@ -511,7 +556,7 @@ public sealed class PriorityScheduleGenerator(ScheduleGenerator legacy)
                 if (Exhausted()) return false;
                 var changedDays = changes.Select(c => c.Original.Day).ToHashSet();
                 var removed = changes.Select(c => c.Original).ToHashSet();
-                var trial = assignments.Where(a => !removed.Contains(a) && (a.LockedPriority || !changedDays.Contains(a.Day))).ToList();
+                var trial = assignments.Where(a => !removed.Contains(a) && (!a.IsMovable || !changedDays.Contains(a.Day))).ToList();
                 foreach (var change in changes)
                 {
                     var next = change.Alternative;
@@ -603,7 +648,7 @@ public sealed class PriorityScheduleGenerator(ScheduleGenerator legacy)
             {
                 for (var pass = 0; pass < ImprovementPasses && evaluations[(int)phase] < PhaseBudget(); pass++)
                 {
-                    var changed = false; var movable = assignments.Where(a => !a.LockedPriority).ToArray();
+                    var changed = false; var movable = assignments.Where(a => a.IsMovable).ToArray();
                     for (var i = 0; i < movable.Length && evaluations[(int)phase] < PhaseBudget(); i++)
                         for (var j = i + 1; j < movable.Length && evaluations[(int)phase] < PhaseBudget(); j++)
                         {
@@ -678,8 +723,9 @@ public sealed class PriorityScheduleGenerator(ScheduleGenerator legacy)
             ct.ThrowIfCancellationRequested();
             if (phase is GenerationPhase.Reorientation or GenerationPhase.Coordinated)
             {
-                var accepted = new List<Assignment>();
-                foreach (var assignment in state)
+                if (!state.Where(a => a.FixedSlot is not null).SequenceEqual(fixedAssignments)) return false;
+                var accepted = new List<Assignment>(fixedAssignments);
+                foreach (var assignment in state.Where(a => a.FixedSlot is null))
                 {
                     if (!Evaluate(employeeById[assignment.EmployeeId], assignment, accepted)) return false;
                     accepted.Add(assignment);
@@ -693,6 +739,7 @@ public sealed class PriorityScheduleGenerator(ScheduleGenerator legacy)
         bool Evaluate(ScheduleEmployeeModel employee, Assignment candidate, IReadOnlyList<Assignment>? state = null)
         {
             ct.ThrowIfCancellationRequested();
+            if (lockedCells.Contains((candidate.EmployeeId, candidate.Day))) return false;
             if (phase is GenerationPhase.Improvement or GenerationPhase.Reorientation or GenerationPhase.Coordinated &&
                 evaluations[(int)phase] >= PhaseBudget()) return false;
             evaluations[(int)phase]++;
@@ -734,7 +781,7 @@ public sealed class PriorityScheduleGenerator(ScheduleGenerator legacy)
                 a.Day == day && a.Lane == lane && (a.Time.End == time.Start || a.Time.Start == time.End)) ? 0 : 1).ThenBy(lane => lane);
             foreach (var lane in lanes)
             {
-                if (assignments.Any(a => a.Day == day && a.Shift == shift && a.Lane == lane)) continue;
+                if (lockedCells.Count == 0 && assignments.Any(a => a.Day == day && a.Shift == shift && a.Lane == lane)) continue;
                 var candidate = new Assignment(day, shift, lane, employee.EmployeeId, time, locked);
                 if (Evaluate(employee, candidate)) return candidate;
             }
@@ -743,10 +790,14 @@ public sealed class PriorityScheduleGenerator(ScheduleGenerator legacy)
 
         IEnumerable<Interval> FreeIntervals(ScheduleEmployeeModel employee, int day, int shift, Interval requested, IReadOnlyList<Assignment>? state = null)
         {
+            if (lockedCells.Contains((employee.EmployeeId, day))) yield break;
             var constraint = constraints[(employee.EmployeeId, day)];
             var window = shifts[shift].Intersect(requested).Intersect(constraint.Original).Intersect(constraint.External);
             if (window.Minutes <= 0) yield break;
-            var today = (state ?? assignments).Where(a => a.Day == day).ToArray();
+            var current = state ?? assignments;
+            var today = fixedAssignments.Count > 0
+                ? FixedScheduleAssignments.DailyCoverage(current, day).ToArray()
+                : current.Where(a => a.Day == day).ToArray();
             var points = GetCoverageBreakpoints(new[] { window }, today).Where(p => p >= window.Start && p <= window.End).ToArray();
             int? start = null;
             for (var i = 0; i + 1 < points.Length; i++)
@@ -779,7 +830,7 @@ public sealed class PriorityScheduleGenerator(ScheduleGenerator legacy)
                     {
                         ct.ThrowIfCancellationRequested();
                         if (priorityTrial && evaluations[(int)phase] >= PhaseBudget()) return;
-                        if (assignments.Any(a => a.Day == day && a.Shift == shift && a.Lane == lane)) continue;
+                        if (lockedCells.Count == 0 && assignments.Any(a => a.Day == day && a.Shift == shift && a.Lane == lane)) continue;
                         Assignment? chosen = null;
                         (int Coverage, double Deficit, double Fairness, int Streak, int Id, int Day, int Shift, int Lane, int Start) best = default;
                         foreach (var employee in regular)
@@ -816,13 +867,13 @@ public sealed class PriorityScheduleGenerator(ScheduleGenerator legacy)
         {
             var worked = new int[roster.Length];
             var workedDays = new bool[roster.Length * (days + 1)];
-            var coveredMinutes = 0;
+            var coveredMinutes = fixedCoverageMinutes;
             foreach (var assignment in state)
             {
                 var index = employeeIndex[assignment.EmployeeId];
                 worked[index] += assignment.Time.Minutes;
                 workedDays[index * (days + 1) + assignment.Day] = true;
-                coveredMinutes += assignment.Time.Minutes;
+                if (assignment.FixedSlot is null) coveredMinutes += assignment.Time.Minutes;
             }
             double priorityDeficit = 0, regularDeficit = 0, normalized = 0, fairness = 0, rest = 0;
             for (var index = 0; index < roster.Length; index++)
@@ -843,7 +894,7 @@ public sealed class PriorityScheduleGenerator(ScheduleGenerator legacy)
             }
             // Every scored assignment has already passed nonoverlap and staffing bounds, so its
             // duration is exactly its distinct-worker coverage contribution to the shift union.
-            var gap = days * Envelopes(shifts).Sum(s => s.Minutes) * schedule.PeoplePerShift - coveredMinutes;
+            var gap = days * envelopes.Sum(s => s.Minutes) * schedule.PeoplePerShift - coveredMinutes;
             return [priorityDeficit, gap, regularDeficit, normalized, fairness, rest,
                 days * shifts.Count * schedule.PeoplePerShift - state.Count];
         }

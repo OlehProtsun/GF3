@@ -40,6 +40,19 @@ public sealed class WorkflowLogRealtimeAuthorizationTests
     }
 
     [Fact]
+    public async Task WorkflowAnalyticsRefreshIsVisibleOnlyToSystemManagers()
+    {
+        var context = new RecordingHubContext();
+        await new RealtimeNotifier(context).NotifyManagerDataChangedAsync("workflow-logs", null, "workflow-visit-recorded");
+
+        var delivery = Assert.Single(context.Recorder.Deliveries);
+        Assert.Equal(EmployeePresenceHub.SystemManagersGroupName, delivery.Group);
+        var message = Assert.IsType<ManagerDataChangedMessage>(delivery.Message);
+        Assert.Equal("workflow-logs", message.ResourceType);
+        Assert.Null(message.ResourceId);
+    }
+
+    [Fact]
     public async Task ManagerDataAndEmployeePresenceKeepTheirExistingDestinations()
     {
         var context = new RecordingHubContext();

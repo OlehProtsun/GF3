@@ -30,6 +30,10 @@ public sealed class GraphVersionsControllerTests
         Assert.Single(await db.ScheduleVersions.AsNoTracking().ToListAsync());
 
         var schedule = await db.Schedules.SingleAsync(item => item.Id == fixture.ScheduleId);
+        db.ScheduleCellLocks.Add(new ScheduleCellLockModel
+        {
+            ScheduleId = fixture.ScheduleId, EmployeeId = fixture.EmployeeId, DayOfMonth = 2
+        });
         schedule.Name = "Second snapshot";
         await db.SaveChangesAsync();
         await controller.Commit(fixture.ContainerId, fixture.ScheduleId, CancellationToken.None);
@@ -41,6 +45,10 @@ public sealed class GraphVersionsControllerTests
         await controller.Checkout(fixture.ContainerId, fixture.ScheduleId, initial.Id, CancellationToken.None);
         db.ChangeTracker.Clear();
         Assert.Equal("Initial snapshot", (await db.Schedules.AsNoTracking().SingleAsync(item => item.Id == fixture.ScheduleId)).Name);
+        Assert.Empty(await db.ScheduleCellLocks.AsNoTracking().ToListAsync());
+        Assert.IsType<OkObjectResult>((await controller.Checkout(fixture.ContainerId, fixture.ScheduleId, mainTip.Id, default)).Result);
+        Assert.Equal(2, (await db.ScheduleCellLocks.AsNoTracking().SingleAsync()).DayOfMonth);
+        Assert.IsType<OkObjectResult>((await controller.Checkout(fixture.ContainerId, fixture.ScheduleId, initial.Id, default)).Result);
 
         schedule = await db.Schedules.SingleAsync(item => item.Id == fixture.ScheduleId);
         schedule.Name = "Branched snapshot";

@@ -425,6 +425,16 @@ public sealed class ShiftSwapExchangeTests
         db.ChangeTracker.Clear();
         Assert.Equal(f.Target, (await db.ScheduleSlots.SingleAsync(s => s.Id == f.Source.Id)).EmployeeId);
         Assert.Equal(f.Owner, (await db.ScheduleSlots.SingleAsync(s => s.Id == f.Back.Id)).EmployeeId);
+        var graphLog = new ShiftSwapLogsController(db, new NoopWorkflowLogService(), new NoopRealtimeNotifier());
+        foreach (var graphId in new[] { f.Source.ScheduleId, f.Back.ScheduleId }.Distinct())
+        {
+            var log = Assert.IsAssignableFrom<IEnumerable<ShiftSwapDto>>(
+                Assert.IsType<OkObjectResult>((await graphLog.GetGraphLog(f.Source.Schedule.ContainerId, graphId, default)).Result).Value);
+            var cells = Assert.Single(log).ActiveGraphCells!;
+            Assert.Equal(2, cells.Count);
+            Assert.All(cells, cell => Assert.Equal((graphId, 1), (cell.ScheduleId, cell.DayOfMonth)));
+            Assert.Equal(new[] { f.Owner, f.Target }.Order(), cells.Select(cell => cell.EmployeeId).Order());
+        }
     }
 
     [Fact]
@@ -569,6 +579,10 @@ public sealed class ShiftSwapExchangeTests
         await using var database = await SqliteTestDatabase.CreateAsync();
         await using var db = database.CreateContext();
         var f = await Seed(db, sameGraph, partialSource, partialReturn);
+        var lockKeys = new[] { (f.Source.ScheduleId, f.Owner, f.Source.DayOfMonth), (f.Back.ScheduleId, f.Target, f.Back.DayOfMonth) };
+        db.ScheduleCellLocks.AddRange(lockKeys.Select(key => new ScheduleCellLockModel
+        { ScheduleId = key.Item1, EmployeeId = key.Item2, DayOfMonth = key.Item3 }));
+        await db.SaveChangesAsync();
         var preview = Assert.IsType<ShiftSwapOfferPreviewDto>(Assert.IsType<OkObjectResult>((await Employee(db, f.Owner).Preview(f.Request, default)).Result).Value);
         Assert.True(preview.IsValid);
         Assert.Equal(partialSource ? 2 : 1, preview.ProjectedMonths.Single().WorkDaysAfter);
@@ -582,6 +596,8 @@ public sealed class ShiftSwapExchangeTests
         Assert.Equal(f.Target, (await persisted.ScheduleSlots.SingleAsync(s => s.Id == f.Source.Id)).EmployeeId);
         Assert.Equal(f.Owner, (await persisted.ScheduleSlots.SingleAsync(s => s.Id == f.Back.Id)).EmployeeId);
         Assert.Equal((partialSource ? 2 : 0) + (partialReturn ? 2 : 0) + 2, await persisted.ScheduleSlots.CountAsync());
+        Assert.Equal(lockKeys.Order(), (await persisted.ScheduleCellLocks.AsNoTracking().ToListAsync())
+            .Select(cell => (cell.ScheduleId, cell.EmployeeId, cell.DayOfMonth)).Order());
         Assert.Equal(sameGraph ? 2 : 4, await persisted.ScheduleVersions.CountAsync());
         var history = await persisted.ShiftSwapHistories.SingleAsync();
         Assert.Equal(ShiftSwapRequestKind.Exchange, history.RequestKind);

@@ -1625,6 +1625,21 @@ namespace DataAccessLayer.Migrations
                     b.ToTable("regulation_document");
                 });
 
+            modelBuilder.Entity("DataAccessLayer.Models.ScheduleCellLockModel", b =>
+                {
+                    b.Property<int>("ScheduleId").HasColumnType("INTEGER").HasColumnName("schedule_id");
+                    b.Property<int>("EmployeeId").HasColumnType("INTEGER").HasColumnName("employee_id");
+                    b.Property<int>("DayOfMonth").HasColumnType("INTEGER").HasColumnName("day_of_month");
+
+                    b.HasKey("ScheduleId", "EmployeeId", "DayOfMonth");
+                    b.HasIndex("EmployeeId");
+
+                    b.ToTable("schedule_cell_lock", t =>
+                        {
+                            t.HasCheckConstraint("ck_schedule_cell_lock_dom", "day_of_month BETWEEN 1 AND 31");
+                        });
+                });
+
             modelBuilder.Entity("DataAccessLayer.Models.ScheduleCellStyleModel", b =>
                 {
                     b.Property<int>("Id")
@@ -2831,6 +2846,36 @@ namespace DataAccessLayer.Migrations
                         });
                 });
 
+            modelBuilder.Entity("DataAccessLayer.Models.ForegroundActivitySessionModel", b =>
+                {
+                    b.Property<string>("ActorRole")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("actor_role");
+
+                    b.Property<int>("ActorId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("actor_id");
+
+                    b.Property<long>("StartedUnix")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("started_unix");
+
+                    b.Property<bool>("IsClosed")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("is_closed");
+
+                    b.Property<long>("LastUnix")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("last_unix");
+
+                    b.HasKey("ActorRole", "ActorId", "StartedUnix");
+
+                    b.HasIndex(new[] { "StartedUnix" }, "ix_foreground_activity_started");
+
+                    b.ToTable("foreground_activity_session");
+                });
+
             modelBuilder.Entity("DataAccessLayer.Models.WorkflowLogEntryModel", b =>
                 {
                     b.Property<int>("Id")
@@ -2847,6 +2892,10 @@ namespace DataAccessLayer.Migrations
                     b.Property<int?>("ActorEmployeeId")
                         .HasColumnType("INTEGER")
                         .HasColumnName("actor_employee_id");
+
+                    b.Property<int?>("ActorManagerId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("actor_manager_id");
 
                     b.Property<string>("ActorName")
                         .IsRequired()
@@ -2876,6 +2925,8 @@ namespace DataAccessLayer.Migrations
 
                     b.HasIndex("ActorRole", "OccurredAtUtc")
                         .HasDatabaseName("ix_workflow_log_role_time");
+
+                    b.HasIndex(new[] { "Action", "OccurredAtUtc" }, "ix_workflow_log_action_time");
 
                     b.HasIndex(new[] { "OccurredAtUtc" }, "ix_workflow_log_occurred_at");
 
@@ -3249,6 +3300,24 @@ namespace DataAccessLayer.Migrations
                         .IsRequired();
 
                     b.Navigation("RegulationDocument");
+                });
+
+            modelBuilder.Entity("DataAccessLayer.Models.ScheduleCellLockModel", b =>
+                {
+                    b.HasOne("DataAccessLayer.Models.EmployeeModel", "Employee")
+                        .WithMany()
+                        .HasForeignKey("EmployeeId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("DataAccessLayer.Models.ScheduleModel", "Schedule")
+                        .WithMany()
+                        .HasForeignKey("ScheduleId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Employee");
+                    b.Navigation("Schedule");
                 });
 
             modelBuilder.Entity("DataAccessLayer.Models.ScheduleCellStyleModel", b =>

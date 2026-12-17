@@ -106,6 +106,7 @@ public static class WebApiServiceCollectionExtensions
         services.AddScoped<IRealtimeNotifier, RealtimeNotifier>();
         services.AddHttpContextAccessor();
         services.AddScoped<IWorkflowLogService, WorkflowLogService>();
+        services.AddScoped<WorkflowAnalyticsService>();
         services.AddScoped<CommunicationGifStorage>();
         services.AddScoped<EmployeeLaunchService>();
         services.AddScoped<ScheduleVersionCommitService>();

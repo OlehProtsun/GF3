@@ -92,6 +92,7 @@ export function OverlaySidebarLayout({ children }: OverlaySidebarLayoutProps) {
   const isUrlopDetailContent = Boolean(matchPath(pathname, "/urlop/:shopId"));
   const isHomeWideContent = pathname === "/";
   const isDatabaseWideContent = pathname === "/database";
+  const isInformationWideContent = isManager && pathname === "/information";
   const isContainerGraphEditorContent =
     Boolean(matchPath(pathname, "/container/:containerId/graphs/new")) ||
     Boolean(matchPath(pathname, "/container/:containerId/graphs/:graphId/edit"));
@@ -105,6 +106,7 @@ export function OverlaySidebarLayout({ children }: OverlaySidebarLayoutProps) {
     isHomeWideContent ||
     isContainerWideContent ||
     isDatabaseWideContent ||
+    isInformationWideContent ||
     isContainerGraphWideContent ||
     pathname === "/availability/new" ||
     Boolean(matchPath(pathname, "/availability/:availabilityId/edit")) ||
@@ -115,6 +117,7 @@ export function OverlaySidebarLayout({ children }: OverlaySidebarLayoutProps) {
     isHomeWideContent ||
     isContainerWideContent ||
     isDatabaseWideContent ||
+    isInformationWideContent ||
     isContainerGraphProfileContent;
   const isContainerGraphHeaderAligned = isContainerGraphEditorContent;
   const contentClassName = [

@@ -141,6 +141,7 @@ public sealed class EmployeePresenceHub : Hub<IEmployeePresenceClient>
     private readonly IRealtimeNotifier _realtimeNotifier;
     private readonly IWorkflowLogService _workflowLogService;
     private readonly ILogger<EmployeePresenceHub> _logger;
+    private readonly WorkflowAnalyticsService? _analytics;
 
     public EmployeePresenceHub(
         IEmployeePresenceService employeePresenceService,
@@ -149,7 +150,8 @@ public sealed class EmployeePresenceHub : Hub<IEmployeePresenceClient>
         IManagerEditLockService managerEditLockService,
         IRealtimeNotifier realtimeNotifier,
         IWorkflowLogService workflowLogService,
-        ILogger<EmployeePresenceHub> logger)
+        ILogger<EmployeePresenceHub> logger,
+        WorkflowAnalyticsService? analytics = null)
     {
         _employeePresenceService = employeePresenceService;
         _managerPresenceService = managerPresenceService;
@@ -158,7 +160,16 @@ public sealed class EmployeePresenceHub : Hub<IEmployeePresenceClient>
         _realtimeNotifier = realtimeNotifier;
         _workflowLogService = workflowLogService;
         _logger = logger;
+        _analytics = analytics;
     }
+
+    public Task RecordAppVisit()
+        => _analytics?.RecordVisitAsync(Context.User,
+            Context.GetHttpContext()?.Request.Query["launchMode"].ToString(), Context.ConnectionAborted)
+           ?? Task.CompletedTask;
+
+    public Task RecordForegroundActivity()
+        => _analytics?.RecordForegroundAsync(Context.User, Context.ConnectionAborted) ?? Task.CompletedTask;
 
     public async Task<IReadOnlyList<ManagerEditLockState>> SetManagerEditLocks(IReadOnlyList<ManagerEditLockTarget> locks)
     {

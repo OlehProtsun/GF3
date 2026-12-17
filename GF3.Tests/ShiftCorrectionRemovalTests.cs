@@ -62,6 +62,9 @@ public sealed class ShiftCorrectionRemovalTests
         var reviewed = Assert.IsType<ShiftCorrectionRequestDto>(Assert.IsType<OkObjectResult>(response.Result).Value);
         Assert.Equal(reject ? "rejected" : "approved", reviewed.Status);
         Assert.Equal(created.OriginalShifts, reviewed.OriginalShifts);
+        var active = Assert.IsAssignableFrom<IReadOnlyList<ShiftCorrectionRequestDto>>(
+            Assert.IsType<OkObjectResult>((await manager.GetGraphRequests(fixture.ContainerId, fixture.ScheduleId, default)).Result).Value);
+        Assert.Equal(reject ? null : "", Assert.Single(active).ActiveGraphCellValue);
         Assert.NotNull(reviewed.ReviewedAtUtc);
         Assert.Equal(before.Select(slot => !reject && (slot.Id == fixture.MorningSlotId || slot.Id == fixture.AfternoonSlotId)
             ? (slot.Id, (int?)null, SlotStatus.UNFURNISHED, slot.From, slot.To) : slot), await Slots(db));

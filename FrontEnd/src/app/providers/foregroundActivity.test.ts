@@ -1,0 +1,33 @@
+import { expect, test, vi } from "vitest";
+import { createForegroundActivitySender } from "./foregroundActivity";
+
+test("sends no content and only recent trusted foreground activity at a bounded cadence", () => {
+  let clock = 0;
+  let visibleAndConnected = true;
+  const send = vi.fn();
+  const sender = createForegroundActivitySender({ canSend: () => visibleAndConnected, send, now: () => clock });
+  sender.check();
+  sender.interact({ isTrusted: false });
+  expect(send).not.toHaveBeenCalled();
+  sender.interact({ isTrusted: true });
+  expect(send).toHaveBeenCalledOnce();
+  expect(send).toHaveBeenLastCalledWith();
+  clock = 10_000;
+  sender.interact({ isTrusted: true });
+  expect(send).toHaveBeenCalledOnce();
+  clock = 30_000;
+  sender.check();
+  expect(send).toHaveBeenCalledTimes(2);
+  clock = 60_000;
+  sender.check();
+  expect(send).toHaveBeenCalledTimes(2);
+  visibleAndConnected = false;
+  sender.interact({ isTrusted: true });
+  expect(send).toHaveBeenCalledTimes(2);
+  sender.clearInteraction();
+  visibleAndConnected = true;
+  sender.check();
+  expect(send).toHaveBeenCalledTimes(2);
+  sender.interact({ isTrusted: true });
+  expect(send).toHaveBeenCalledTimes(3);
+});

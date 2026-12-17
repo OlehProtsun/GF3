@@ -1,7 +1,7 @@
 import { useLanguageRevision } from "@shared/i18n/useLanguageRevision";
 import { t } from "@shared/i18n";
 import { graphDateRange, useApprovedUrlopQuery } from "@entities/urlop";
-import { startTransition, useDeferredValue, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { startTransition, useDeferredValue, useEffect, useMemo, useState, type FormEvent, type MouseEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -32,10 +32,10 @@ import {
 } from "@entities/containers";
 import { useEmployeesListQuery } from "@entities/employees/api/queries";
 import {
+  ContainerPdfExportDialog,
   ProfileExportActions,
   buildContainerExportFallbackFilename,
   downloadExportFile,
-  downloadGraphPdfs,
   getExportErrorMessage,
   runMutation,
   useExportContainerExcelMutation,
@@ -135,9 +135,7 @@ export function ContainerPage() {
   const [selectedGraphIds, setSelectedGraphIds] = useState<number[]>([]);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [profileExportError, setProfileExportError] = useState<string | null>(null);
-  const [isPdfPending, setIsPdfPending] = useState(false);
-  const pdfInProgress = useRef(false);
-  const [pdfDownloadList, setPdfDownloadList] = useState<{ containerId: number; graphs: Graph[] } | null>(null);
+  const [pdfSession, setPdfSession] = useState<{ containerId: number; locationKey: string; trigger: HTMLButtonElement } | null>(null);
 
   usePageScrollbarHidden(mode === "list" || mode === "profile");
 
@@ -302,6 +300,7 @@ export function ContainerPage() {
     }
 
     startTransition(() => {
+      setPdfSession(null);
       setSelectedContainerId(nextContainerId);
       setEditingContainerId(null);
       setGraphSearchQuery("");
@@ -325,6 +324,7 @@ export function ContainerPage() {
     const stillExists = allContainers.some((container) => container.id === selectedContainerId);
     if (!stillExists && !profileContainerQuery.isLoading && !profileContainerQuery.data) {
       startTransition(() => {
+        setPdfSession(null);
         setMode("list");
         setSelectedContainerId(null);
         setEditingContainerId(null);
@@ -345,6 +345,7 @@ export function ContainerPage() {
   ]);
 
   const handleOpenProfile = (containerId: number) => {
+    setPdfSession(null);
     setSelectedContainerId(containerId);
     setEditingContainerId(null);
     setGraphSearchQuery("");
@@ -492,6 +493,7 @@ export function ContainerPage() {
     deleteMutation.mutate(selectedContainerId, {
       onSuccess: () => {
         setIsDeleteOpen(false);
+        setPdfSession(null);
         setMode("list");
         setSelectedContainerId(null);
         setEditingContainerId(null);
@@ -518,31 +520,10 @@ export function ContainerPage() {
     }
   };
 
-  const handleExportContainerPdf = async (schedules: Graph[] = graphs) => {
-    if (!profileContainer || schedules.length === 0 || pdfInProgress.current) {
-      return;
-    }
-
-    pdfInProgress.current = true;
-    setIsPdfPending(true);
+  const handleExportContainerPdf = (event: MouseEvent<HTMLButtonElement>) => {
+    if (!profileContainer || graphs.length === 0) return;
     setProfileExportError(null);
-    const containerId = profileContainer.id;
-
-    try {
-      const failures = await downloadGraphPdfs(containerId, schedules);
-      if (schedules === graphs) {
-        setPdfDownloadList({ containerId, graphs: schedules });
-      }
-      if (failures.length > 0) {
-        const [first] = failures;
-        const message = getExportErrorMessage(first.error, t("Could not export this schedule to PDF."));
-        setProfileExportError(schedules.length === 1 ? message :
-          `${t("Could not export {0} of {1} schedules to PDF.", failures.length, schedules.length)} ${first.name} — ${message}`);
-      }
-    } finally {
-      pdfInProgress.current = false;
-      setIsPdfPending(false);
-    }
+    setPdfSession({ containerId: profileContainer.id, locationKey: location.key, trigger: event.currentTarget });
   };
 
   const header = (() => {
@@ -566,11 +547,10 @@ export function ContainerPage() {
             profileContainer ? (
               <ProfileExportActions
                 isExcelPending={exportContainerExcelMutation.isPending}
-                isPdfPending={isPdfPending}
                 pdfLabel={t("Export container schedules to PDF")}
                 disabled={graphsQuery.isLoading || graphRecordsState.isLoading || graphs.length === 0}
                 onExportExcel={() => void handleExportContainerExcel()}
-                onExportPdf={() => void handleExportContainerPdf()}
+                onExportPdf={handleExportContainerPdf}
               />
             ) : null
           }
@@ -656,21 +636,25 @@ export function ContainerPage() {
         {mode === "profile" ? (
           <>
             {profileExportError ? <ErrorBanner className={styles.profileBanner}>{profileExportError}</ErrorBanner> : null}
-            {pdfDownloadList?.containerId === profileContainer?.id && pdfDownloadList ? (
-              <details className={styles.profileBanner}>
-                <summary>{t("Download PDF files individually")}</summary>
-                <ul>
-                  {pdfDownloadList.graphs.map(schedule => (
-                    <li key={schedule.id}>
-                      <button type="button" disabled={isPdfPending}
-                        onClick={() => void handleExportContainerPdf([schedule])}>
-                        {schedule.name} ({schedule.month}/{schedule.year})
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            ) : null}
+            {profileContainer && pdfSession?.containerId === profileContainer.id && pdfSession.locationKey === location.key && (
+              <ContainerPdfExportDialog
+                key={profileContainer.id}
+                containerId={profileContainer.id}
+                containerName={profileContainer.name}
+                trigger={pdfSession.trigger}
+                schedules={graphSummaries.map(({ graph, shopName, employeeCount, assignedHoursText }) => ({
+                  id: graph.id,
+                  name: graph.name,
+                  year: graph.year,
+                  month: graph.month,
+                  lastUpdatedAtUtc: graph.lastUpdatedAtUtc,
+                  shopName: graph.shopId > 0 ? shopName : undefined,
+                  employeeCount: graphRecordsState.recordsByGraphId[graph.id] ? employeeCount : undefined,
+                  assignedHoursText: graphRecordsState.recordsByGraphId[graph.id] ? assignedHoursText : undefined,
+                }))}
+                onClose={() => setPdfSession(null)}
+              />
+            )}
 
             <ContainerProfileWorkspace
               container={profileContainer}

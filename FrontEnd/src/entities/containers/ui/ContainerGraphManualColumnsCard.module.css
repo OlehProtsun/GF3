@@ -70,3 +70,40 @@
   .shift, .segments button, .offeredChevron, .cancelButton, .refreshButton { transition: none; }
   .spinner { animation: none; }
 }
+.activityDetail { gap: clamp(9px, 1.65vh, 18px); }
+.activityDetail .segments {
+  border: 0;
+  border-radius: 12px;
+  background: #e9edf4;
+  padding: 2px;
+}
+.activityDetail .segments button {
+  min-height: 46px;
+  border-radius: 10px;
+  font-size: max(14px, 1em);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.activityDetail .notice, .activityDetail .error { font-size: max(14px, .92em); }
+.activityDetail .offer { flex-wrap: wrap; }
+.activityDetail .offerActions { flex-wrap: wrap; }
+.activityDetail .offer :is(.quietButton, .cancelButton, .refreshButton) {
+  font-size: max(14px, .95em);
+  min-height: 40px;
+}
+.activityDetail .shiftText span:not(.offerStatuses) {
+  font-size: max(13px, .9em);
+  padding: .2em .5em;
+}
+.activityDetail .shiftText span svg { width: .9em; height: .9em; }
+.activityDetail .segments button[aria-pressed="true"] { background: white; color: #0058f6; box-shadow: 0 1px 3px #bec6d8; }
+.activityDetail .muted, .activityDetail .shiftText small { font-size: .9em; color: #565c71; }
+.activityDetail .publishButton {
+  min-height: 49px;
+  margin-top: auto;
+  border-radius: 13px;
+  background: #0058f6;
+  color: white;
+  font-weight: 720;
+}
+.activityDetail .publishButton:disabled { opacity: .5; }

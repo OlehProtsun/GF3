@@ -36,6 +36,7 @@ export type EmployeeNotificationItem = {
   meta: string;
   tone: NotificationTone;
   occurredAtUtc?: string | null;
+  expiresAtUtc?: string;
   actionPath: string;
   actionLabel: string;
 };
@@ -53,8 +54,8 @@ export function getEmployeeNotificationExpiryAtMs(value?: string | null) {
   return Number.isNaN(occurredAtMs) ? null : occurredAtMs + employeeNotificationRetentionMs;
 }
 
-export function formatEmployeeNotificationExpiry(value?: string | null, nowMs = Date.now()) {
-  const expiresAtMs = getEmployeeNotificationExpiryAtMs(value);
+export function formatEmployeeNotificationExpiry(value?: string | null, nowMs = Date.now(), expiresAtUtc?: string) {
+  const expiresAtMs = expiresAtUtc ? Date.parse(expiresAtUtc) : getEmployeeNotificationExpiryAtMs(value);
   if (expiresAtMs === null) {
     return t("This notification will be deleted automatically after 5 days.");
   }
@@ -174,6 +175,17 @@ function getOpenShiftEventReadIds(event: EmployeeRealtimeNotificationLike, swap:
 
 export function isEmployeeNotificationRead(item: Pick<EmployeeNotificationItem, "id" | "readIds">, readIds: Set<string>) {
   return item.readIds.some(id => readIds.has(id)) || readIds.has(item.id);
+}
+
+export function countUnreadEmployeeNotifications(
+  items: readonly EmployeeNotificationItem[],
+  readIds: Set<string>,
+) {
+  return items.filter(item => !isEmployeeNotificationRead(item, readIds)).length;
+}
+
+export function countUnreadNews(items: readonly { isRead: boolean }[]) {
+  return items.filter(item => item.isRead === false).length;
 }
 
 export function isWithinEmployeeNotificationRetention(value?: string | null, nowMs = Date.now()) {
@@ -451,11 +463,29 @@ export function buildEmployeeNotificationItems(
 
   availabilityGroups.forEach(availability => {
     if (availability.visibleFromUtc && new Date(availability.visibleFromUtc).getTime() > nowMs) return;
-    items.push(buildAvailabilityNotification(
+    const publication = buildAvailabilityNotification(
       availability,
       findAvailabilityPublicationEvent(realtimeNotifications, availability.id),
       nowMs,
-    ));
+    );
+    items.push(publication);
+
+    // The API and push worker use the same employee-specific schedule. The existing
+    // inbox clock advances stages even if this availability query is still cached.
+    if (availability.isAutomatic || availability.employeeLastModifiedAtUtc ||
+        !availability.visibleToUtc || !(nowMs < Date.parse(availability.visibleToUtc))) return;
+    const reminder = availability.reminders?.find(stage =>
+      Date.parse(stage.occurredAtUtc) <= nowMs && nowMs < Date.parse(stage.expiresAtUtc));
+    if (reminder) {
+      items.push({
+        ...publication,
+        id: reminder.notificationId,
+        readIds: [reminder.notificationId],
+        title: t("Availability reminder · {0}h", reminder.hours),
+        occurredAtUtc: reminder.occurredAtUtc,
+        expiresAtUtc: reminder.expiresAtUtc,
+      });
+    }
   });
 
   swaps.forEach(swap => {

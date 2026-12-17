@@ -632,6 +632,7 @@ export function ContainerProfileWorkspace({
       <ShiftSwapHistoryDialog open={selectedSwap !== null} swap={selectedSwap} onCancel={() => setSelectedSwap(null)} />
       <ContainerSwapsDialog
         open={isSwapsDialogOpen}
+        containerLabel={getContainerDisplayName(container)}
         swaps={swaps}
         isLoading={swapsQuery.isLoading}
         isError={swapsQuery.isError}

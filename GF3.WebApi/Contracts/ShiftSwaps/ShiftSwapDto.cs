@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace WebApi.Contracts.ShiftSwaps;
 
 public sealed class ShiftSwapDto
@@ -76,7 +78,11 @@ public sealed class ShiftSwapDto
     public bool CanCancel { get; set; }
     public ShiftSwapScheduleSnapshotDto? BeforeSnapshot { get; set; }
     public ShiftSwapScheduleSnapshotDto? AfterSnapshot { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ActiveGraphSwapCellDto>? ActiveGraphCells { get; set; }
 }
+
+public sealed record ActiveGraphSwapCellDto(int ScheduleId, int Year, int Month, int EmployeeId, int DayOfMonth, string Value);
 
 public sealed class ShiftSwapScheduleSnapshotDto
 {

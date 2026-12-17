@@ -403,14 +403,28 @@ public sealed class ManagerShiftCorrectionsController(
             throw new KeyNotFoundException($"Schedule with id {graphId} was not found.");
         }
 
-        var requests = await ShiftCorrectionRules.BuildRequestQuery(db)
-            .Where(item => item.ScheduleId == graphId && item.Schedule.ContainerId == containerId)
+        var active = await ActiveGraphCorrectionCells.ReadAsync(db, graphId, cancellationToken);
+        var activeIds = active.Keys.ToArray();
+        var recent = db.ShiftCorrectionRequests.Where(item => item.ScheduleId == graphId)
+            .OrderBy(item => item.Status == ShiftCorrectionStatus.Pending ? 0 : 1)
+            .ThenByDescending(item => item.Id).Take(100).Select(item => item.Id);
+        // Keep the usual bounded history, but never drop a protected or still marked cell.
+        var requests = await ShiftCorrectionRules.BuildRequestQuery(db).AsNoTracking()
+            .Where(item => item.ScheduleId == graphId && item.Schedule.ContainerId == containerId &&
+                (item.Status == ShiftCorrectionStatus.Pending || activeIds.Contains(item.Id) || recent.Contains(item.Id)))
             .OrderBy(item => item.Status == ShiftCorrectionStatus.Pending ? 0 : 1)
             .ThenByDescending(item => item.Id)
-            .Take(100)
-            .ToListAsync(cancellationToken)
-            .ConfigureAwait(false);
-        return Ok(requests.Select(ShiftCorrectionRules.ToDto).ToList());
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        var locks = (await db.ScheduleCellLocks.AsNoTracking().Where(cell => cell.ScheduleId == graphId)
+            .Select(cell => new { cell.EmployeeId, cell.DayOfMonth }).ToListAsync(cancellationToken))
+            .Select(cell => (cell.EmployeeId, cell.DayOfMonth)).ToHashSet();
+        return Ok(requests.Select(request =>
+        {
+            var dto = ShiftCorrectionRules.ToDto(request);
+            dto.IsCellLocked = locks.Contains((request.EmployeeId, request.DayOfMonth));
+            dto.ActiveGraphCellValue = active.GetValueOrDefault(request.Id);
+            return dto;
+        }).ToList());
     }
 
     [HttpGet("{id:int}")]
@@ -421,7 +435,10 @@ public sealed class ManagerShiftCorrectionsController(
         var correction = await ShiftCorrectionRules.BuildRequestQuery(db).AsNoTracking()
             .SingleOrDefaultAsync(item => item.Id == id && item.ScheduleId == graphId &&
                 item.Schedule.ContainerId == containerId, cancellationToken);
-        return correction is null ? NotFound() : Ok(ShiftCorrectionRules.ToDto(correction));
+        if (correction is null) return NotFound();
+        var dto = ShiftCorrectionRules.ToDto(correction);
+        dto.IsCellLocked = await IsCellLockedAsync(correction, cancellationToken);
+        return Ok(dto);
     }
 
     [HttpPost("{id:int}/approve")]
@@ -459,6 +476,8 @@ public sealed class ManagerShiftCorrectionsController(
             ?? throw new KeyNotFoundException($"Shift correction with id {id} was not found.");
         if (correction.Status == ShiftCorrectionStatus.Cancelled) return CancelledDuringReview();
         EnsurePending(correction);
+        if (await IsCellLockedAsync(correction, cancellationToken))
+            return Conflict(new ProblemDetails { Status = 409, Title = "Unlock the affected schedule cells first." });
 
         var removal = ShiftCorrectionRules.ReadRemoval(correction);
         var isDayOff = removal is null && correction.OriginalFromTime is null && correction.OriginalToTime is null;
@@ -612,7 +631,7 @@ public sealed class ManagerShiftCorrectionsController(
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         var managerName = User.FindFirstValue("display_name") ?? User.Identity?.Name ?? "Manager";
         await (versionCommitService ?? new ScheduleVersionCommitService(db))
-            .CommitAsync(graphId, managerId, managerName, cancellationToken).ConfigureAwait(false);
+            .CommitAsync(graphId, managerId, managerName, cancellationToken, approvedCorrectionId: correction.Id).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 
         var change = removal is null
@@ -665,6 +684,8 @@ public sealed class ManagerShiftCorrectionsController(
             ?? throw new KeyNotFoundException($"Shift correction with id {id} was not found.");
         if (correction.Status == ShiftCorrectionStatus.Cancelled) return CancelledDuringReview();
         EnsurePending(correction);
+        if (await IsCellLockedAsync(correction, cancellationToken))
+            return Conflict(new ProblemDetails { Status = 409, Title = "Unlock the affected schedule cells first." });
         correction.Status = ShiftCorrectionStatus.Rejected;
         correction.ReviewedAtUtc = DateTimeOffset.UtcNow;
         correction.ReviewedByManagerId = GetRequiredManagerId();
@@ -683,6 +704,10 @@ public sealed class ManagerShiftCorrectionsController(
             .ConfigureAwait(false);
         return Ok(ShiftCorrectionRules.ToDto(rejected));
     }
+
+    private Task<bool> IsCellLockedAsync(ShiftCorrectionRequestModel correction, CancellationToken ct)
+        => db.ScheduleCellLocks.AnyAsync(cell => cell.ScheduleId == correction.ScheduleId &&
+            cell.EmployeeId == correction.EmployeeId && cell.DayOfMonth == correction.DayOfMonth, ct);
 
     private static void EnsurePending(ShiftCorrectionRequestModel correction)
     {

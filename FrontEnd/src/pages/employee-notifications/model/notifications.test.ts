@@ -122,6 +122,56 @@ it("derives one persistent sender-only rejection and removes the incoming notifi
   expect(buildEmployeeNotificationItems([], [rejected], [], [], Date.parse(occurrence) + employeeNotificationRetentionMs)).toEqual([]);
 });
 
+describe("availability deadline reminders", () => {
+  const end = Date.parse("2026-10-25T10:00:00Z");
+  const hour = 3_600_000;
+  const before = (hours: number) => new Date(end - hours * hour).toISOString();
+  const group: EmployeeAvailabilityGroup = {
+    id: 8, name: "Central", year: 2026, month: 11,
+    visibleFromUtc: before(240), visibleToUtc: before(0),
+    notificationId: "availability-public:8:old", notificationOccurredAtUtc: before(240),
+    canSubmit: true, isEditLocked: false, slots: [],
+    reminders: ([24, 6, 1] as const).map((hours, index) => ({
+      notificationId: "availability-reminder:8:" + hours,
+      hours, occurredAtUtc: before(hours), expiresAtUtc: before([6, 1, 0][index]),
+    })),
+  };
+  const at = (hours: number, entry = group) =>
+    buildEmployeeNotificationItems([], [], [], [entry], end - hours * hour);
+
+  it("uses the API windows even after the publication expires and never replays older stages", () => {
+    expect(at(24.1)).toEqual([]);
+    for (const [hours, stage] of [[24, 24], [6.01, 24], [6, 6], [1.01, 6], [1, 1], [0.01, 1]]) {
+      const id = "availability-reminder:8:" + stage;
+      const result = at(hours);
+      expect(result).toHaveLength(1);
+      expect(result[0]).toMatchObject({
+        id, readIds: [id], tone: "availability", actionPath: "/availability",
+        title: "Availability reminder · " + stage + "h", occurredAtUtc: before(stage),
+        body: "„Central” · November 2026 · until 25.10 11:00",
+      });
+      expect(isEmployeeNotificationRead(result[0], new Set(["availability-public:8:old"]))).toBe(false);
+      expect(isEmployeeNotificationRead(result[0], new Set([id]))).toBe(true);
+    }
+    const [stage] = at(6);
+    expect(formatEmployeeNotificationExpiry(stage.occurredAtUtc, end - 6 * hour, stage.expiresAtUtc))
+      .toBe("This notification will be deleted in 5h.");
+    expect(at(0)).toEqual([]);
+    expect(at(-1)).toEqual([]);
+  });
+
+  it("removes a submitted or automatic form and treats the next stage as separately unread", () => {
+    expect(at(6, { ...group, employeeLastModifiedAtUtc: before(9) })).toEqual([]);
+    expect(at(6, { ...group, isAutomatic: true })).toEqual([]);
+    expect(at(6, { ...group, reminders: undefined })).toEqual([]);
+    const read = new Set([at(24)[0].id]);
+    expect(getUnreadEmployeeNotificationTargets([], [], [], [group], read, end - 23 * hour))
+      .toMatchObject({ alerts: false, availability: false });
+    expect(getUnreadEmployeeNotificationTargets([], [], [], [group], read, end - 6 * hour))
+      .toMatchObject({ alerts: true, availability: true });
+  });
+});
+
 describe("employee notification model", () => {
   it("uses publication identity and real eligibility time, retains closed forms, and preserves legacy reads", () => {
     const group: EmployeeAvailabilityGroup = { id: 31, name: "My name", year: 2026, month: 11,

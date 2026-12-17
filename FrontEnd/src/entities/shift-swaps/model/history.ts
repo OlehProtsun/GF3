@@ -34,7 +34,7 @@ function buildDateSearchValues(item: ShiftSwap) {
   ];
 }
 
-export function filterShiftSwaps(items: ShiftSwap[], query: string) {
+export function filterShiftSwaps(items: ShiftSwap[], query: string, extraTerms?: (item: ShiftSwap) => readonly string[]) {
   const terms = normalizeSearchValue(query).split(/\s+/).filter(Boolean);
   if (terms.length === 0) {
     return items;
@@ -56,6 +56,7 @@ export function filterShiftSwaps(items: ShiftSwap[], query: string) {
         ? formatDateSearchValues(new Date(Date.UTC(item.returnYear, item.returnMonth - 1, item.returnDayOfMonth))).join(" ") : "",
       item.acceptedAtUtc ?? "",
       ...buildDateSearchValues(item),
+      ...(extraTerms?.(item) ?? []),
     ].join(" "));
 
     return terms.every(term => searchableValue.includes(term));

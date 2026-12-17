@@ -535,6 +535,7 @@ public sealed class ShiftSwapLogsController(
             .Concat(history.OrderByDescending(entry => entry.AcceptedAtUtc).Select(ToLogDto))
             .ToList();
 
+        await ActiveGraphSwapCells.PopulateAsync(db, graphId, result, cancellationToken).ConfigureAwait(false);
         return Ok(result);
     }
 

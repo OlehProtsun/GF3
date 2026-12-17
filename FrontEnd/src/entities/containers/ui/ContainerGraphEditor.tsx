@@ -1,4 +1,3 @@
-import { ContainerGraphContractApprovalsCard } from "./ContainerGraphContractApprovalsCard";
 import { dateTimeFormat, t } from "@shared/i18n";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { Employee } from "@entities/employees/model/types";
@@ -19,7 +18,7 @@ import type {
   GraphMatrixStyleMap,
   GraphTotals,
 } from "@entities/containers/model/graphWorkspace";
-import { getGraphCellKey, normalizeGraphCellValue } from "@entities/containers/model/graphWorkspace";
+import { getGraphCellKey, normalizeGraphCellValue, normalizeGraphSwapCellValue } from "@entities/containers/model/graphWorkspace";
 import type {
   ManagerGraphFillColorBindDto,
   ManagerGraphTextColorBindDto,
@@ -36,7 +35,9 @@ import {
 } from "@entities/shift-swaps";
 import type { ShiftCorrectionRequest } from "@entities/shift-corrections/model/types";
 import { useGraphContractApprovalsQuery } from "@entities/shift-swap-approvals";
-import { getErrorMessage } from "@shared/api/httpClient";
+import { useQueryClient } from "@tanstack/react-query";
+import { queryKeys } from "@shared/api/queryKeys";
+import { useSaveShiftCorrectionSettingMutation, useShiftCorrectionSettingQuery } from "@entities/shift-corrections";
 import { ErrorBanner } from "@shared/ui/components/ErrorBanner";
 import { ActionMenu } from "@shared/ui/components/ActionMenu";
 import { ConfirmDialog } from "@shared/ui/ConfirmDialog";
@@ -55,26 +56,26 @@ import {
   SaveIcon,
   ScheduleDetailsIcon,
   SwapHistoryIcon,
+  LockIcon,
+  UnlockIcon,
   TrashIcon,
 } from "@shared/ui/icons";
 import { CardSection } from "@shared/ui/sections/CardSection";
+import { PublicationSection } from "@shared/ui/sections/PublicationSection";
 import { ContainerGraphColorDialog } from "./ContainerGraphColorDialog";
-import { ContainerGraphHighlightColorDialog } from "./ContainerGraphHighlightColorDialog";
 import { ContainerGraphDetailsFields } from "./ContainerGraphDetailsFields";
 import {
-  ContainerGraphManualColumnsCard,
   type ManualColumnShiftPublicationInput,
   type PendingManualColumnShiftPublication,
 } from "./ContainerGraphManualColumnsCard";
 import { ContainerGraphMatrix } from "./ContainerGraphMatrix";
 import { ContainerGraphPresetDialog } from "./ContainerGraphPresetDialog";
 import { ContainerGraphRelatedHintDialog } from "./ContainerGraphRelatedHintDialog";
-import { ContainerGraphScheduleActivityDialog, type ScheduleActivitySummary } from "./ContainerGraphScheduleActivityDialog";
-import { ContainerGraphSwapLogPanel } from "./ContainerGraphSwapLogPanel";
-import { ContainerGraphShiftCorrectionsCard } from "./ContainerGraphShiftCorrectionsCard";
+import { ContainerGraphScheduleActivityDialog } from "./ContainerGraphScheduleActivityDialog";
 import { ContainerGraphVersionsDialog } from "./ContainerGraphVersionsDialog";
 import { ContainerGraphPresetSelect } from "./ContainerGraphPresetSelect";
 import { ShiftSwapHistoryDialog } from "./ShiftSwapHistoryDialog";
+import { DEFAULT_MANUAL_SWAP_HIGHLIGHT_COLOR, DEFAULT_SWAP_HIGHLIGHT_COLOR, getActiveGraphSwapEventsByCell } from "./shiftSwapHistoryPresentation";
 import styles from "./ContainerGraphEditor.module.css";
 
 const DESKTOP_MEDIA_QUERY = "(min-width: 961px)";
@@ -105,6 +106,7 @@ type SidebarSectionKey = "details" | "employees" | "publication" | "bind";
 type ColorDialogMode = "fill" | "text";
 type PreviewLayoutMode = "side" | "stacked";
 type ToolbarActionButtonProps = {
+  title?: string;
   label: string;
   icon?: ReactNode;
   disabled?: boolean;
@@ -124,6 +126,9 @@ type ContainerGraphEditorProps = {
   schedulePresets: SchedulePreset[];
   shiftSwapLog?: ShiftSwap[];
   isShiftSwapLogLoading?: boolean;
+  shiftSwapLogError?: unknown;
+  isCorrectionsLoading?: boolean;
+  correctionsError?: unknown;
   selectedSchedulePresetId: number | null;
   graphEmployeeRows: EditableGraphEmployeeRow[];
   binds: EditableGraphBindRow[];
@@ -202,6 +207,8 @@ type ContainerGraphEditorProps = {
   onEmployeeMinHoursChange: (employeeId: number, value: string) => void;
   onColumnMove: (employeeId: number, targetEmployeeId: number) => void;
   corrections?: readonly ShiftCorrectionRequest[];
+  lockedCellKeys?: ReadonlySet<string>;
+  cellLockAction?: { count: number; unlock: boolean; disabled: boolean; onToggle: () => void };
   protectedCorrectionValues?: ReadonlyMap<string, string>;
   pendingCorrectionIds?: ReadonlyMap<string, number | null>;
   onPendingCorrectionClick?: (requestId: number, trigger: HTMLButtonElement) => void;
@@ -287,6 +294,7 @@ function SplitColorButton({
 
 function ToolbarActionButton({
   label,
+  title,
   icon,
   disabled = false,
   onClick,
@@ -295,6 +303,7 @@ function ToolbarActionButton({
     <button
       type="button"
       className={styles.toolbarActionButton}
+      title={title}
       disabled={disabled}
       onClick={onClick}
     >
@@ -346,6 +355,9 @@ export function ContainerGraphEditor({
   schedulePresets,
   shiftSwapLog = [],
   isShiftSwapLogLoading = false,
+  shiftSwapLogError,
+  isCorrectionsLoading = false,
+  correctionsError,
   selectedSchedulePresetId,
   graphEmployeeRows,
   binds,
@@ -424,6 +436,8 @@ export function ContainerGraphEditor({
   onEmployeePriorityChange,
   onColumnMove,
   corrections = [],
+  lockedCellKeys,
+  cellLockAction,
   protectedCorrectionValues,
   pendingCorrectionIds,
   onPendingCorrectionClick,
@@ -455,11 +469,15 @@ export function ContainerGraphEditor({
     bind: true,
   });
   const [isScheduleActivityOpen, setIsScheduleActivityOpen] = useState(false);
-  const [swapHighlightColor, setSwapHighlightColor] = useState("#BBF7D0");
-  const [isSwapColorDialogOpen, setIsSwapColorDialogOpen] = useState(false);
-  const [swapColorError, setSwapColorError] = useState<string | null>(null);
-  const [isManualColorDialogOpen, setIsManualColorDialogOpen] = useState(false);
-  const [manualColorError, setManualColorError] = useState<string | null>(null);
+  const [activityTarget, setActivityTarget] = useState<{ kind: "swap" | "correction"; id: number } | null>(null);
+  const openCorrectionDetails = (id: number) => {
+    setActivityTarget({ kind: "correction", id });
+    setIsScheduleActivityOpen(true);
+  };
+  const openSwapDetails = (id: number) => {
+    setActivityTarget({ kind: "swap", id });
+    setIsScheduleActivityOpen(true);
+  };
   const [colorDialogMode, setColorDialogMode] = useState<ColorDialogMode | null>(null);
   const [isPresetDialogOpen, setIsPresetDialogOpen] = useState(false);
   const [isVersionsDialogOpen, setIsVersionsDialogOpen] = useState(false);
@@ -527,33 +545,12 @@ export function ContainerGraphEditor({
   const saveSwapHighlightSettingMutation = useSaveGraphShiftSwapHighlightSettingMutation();
   const manualHighlightSettingQuery = useGraphManualShiftHighlightSettingQuery(graphContainerId, persistedGraphId);
   const saveManualHighlightSettingMutation = useSaveGraphManualShiftHighlightSettingMutation();
-  const manualHighlightColor = manualHighlightSettingQuery.data?.highlightColor ?? "#BAE6FD";
-  const handleManualHighlightColorChange = (highlightColor: string) => {
-    if (graphContainerId === null || persistedGraphId === null) return;
-    setManualColorError(null);
-    saveManualHighlightSettingMutation.mutate({ containerId: graphContainerId, graphId: persistedGraphId, highlightColor }, {
-      onSuccess: () => setIsManualColorDialogOpen(false),
-      onError: error => setManualColorError(getErrorMessage(error, t("Could not save the accepted manual shift highlight color."))),
-    });
-  };
-
+  const swapHighlightColor = swapHighlightSettingQuery.data?.highlightColor ?? DEFAULT_SWAP_HIGHLIGHT_COLOR;
+  const manualHighlightColor = manualHighlightSettingQuery.data?.highlightColor ?? DEFAULT_MANUAL_SWAP_HIGHLIGHT_COLOR;
+  const correctionHighlightSettingQuery = useShiftCorrectionSettingQuery(isScheduleActivityOpen && persistedGraphId !== null);
+  const saveCorrectionSetting = useSaveShiftCorrectionSettingMutation();
+  const client = useQueryClient();
   const allSectionsCollapsed = Object.values(collapsedSections).every(Boolean);
-
-  useEffect(() => {
-    if (swapHighlightSettingQuery.data?.highlightColor) {
-      setSwapHighlightColor(swapHighlightSettingQuery.data.highlightColor);
-    }
-  }, [swapHighlightSettingQuery.data?.highlightColor]);
-
-  const handleSwapHighlightColorChange = (highlightColor: string) => {
-    if (graphContainerId === null || persistedGraphId === null) return;
-    setSwapHighlightColor(highlightColor);
-    setIsSwapColorDialogOpen(false);
-    setSwapColorError(null);
-    saveSwapHighlightSettingMutation.mutate({ containerId: graphContainerId, graphId: persistedGraphId, highlightColor }, {
-      onError: error => setSwapColorError(getErrorMessage(error, t("Could not save the accepted swap highlight color."))),
-    });
-  };
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -650,6 +647,27 @@ export function ContainerGraphEditor({
     () => shiftSwapLog.filter(item => item.status === "accepted"),
     [shiftSwapLog],
   );
+  const swapEventsByCell = useMemo(
+    () => getActiveGraphSwapEventsByCell(
+      acceptedShiftSwapLog, persistedGraphId, Number(form.year), Number(form.month), cellMap, protectedCorrectionValues,
+    ),
+    [acceptedShiftSwapLog, cellMap, protectedCorrectionValues, persistedGraphId, form.year, form.month],
+  );
+  const approvedCorrectionsByCell = useMemo(() => {
+    const active = new Map<string, ShiftCorrectionRequest>();
+    for (const request of corrections) {
+      if (request.status !== "approved" || request.activeGraphCellValue == null ||
+          request.scheduleId !== persistedGraphId || request.containerId !== graphContainerId ||
+          request.year !== Number(form.year) || request.month !== Number(form.month)) continue;
+      const key = getGraphCellKey(request.employeeId, request.dayOfMonth);
+      if (normalizeGraphSwapCellValue(protectedCorrectionValues?.get(key) ?? cellMap[key] ?? "") ===
+          normalizeGraphSwapCellValue(request.activeGraphCellValue)) active.set(key, request);
+    }
+    return active;
+  }, [corrections, cellMap, protectedCorrectionValues, persistedGraphId, graphContainerId, form.year, form.month]);
+  const activityCorrections = useMemo(() => corrections.map(request =>
+    request.status === "pending" && lockedCellKeys?.has(getGraphCellKey(request.employeeId, request.dayOfMonth))
+      ? { ...request, isCellLocked: true } : request), [corrections, lockedCellKeys]);
   const openManagerManualShifts = useMemo(
     () => shiftSwapLog.filter(item => item.status === "open" && item.isManagerCreated && item.manualColumnId != null),
     [shiftSwapLog],
@@ -657,19 +675,6 @@ export function ContainerGraphEditor({
   const contractApprovals = contractQuery.data ?? [];
   const requests = [...corrections, ...contractApprovals];
   const pendingApprovals = requests.filter(item => item.status === "pending").length;
-  const manualActivityCount = openManagerManualShifts.length + pendingManualShiftPublishes.length;
-  const activitySummary: ScheduleActivitySummary = {
-    swaps: acceptedShiftSwapLog.length,
-    manual: manualActivityCount,
-    corrections: corrections.length,
-    contractApprovals: contractApprovals.length,
-    total: acceptedShiftSwapLog.length + manualActivityCount + requests.length,
-    pending: pendingApprovals + pendingManualShiftPublishes.length,
-    approvedOrAccepted: acceptedShiftSwapLog.length + requests.filter(item => item.status === "approved").length,
-    rejected: requests.filter(item => item.status === "rejected").length,
-    offered: openManagerManualShifts.length,
-  };
-
   if (isLoading) {
     return <div className={styles.state}>{t("Loading schedule editor...")}</div>;
   }
@@ -766,55 +771,6 @@ export function ContainerGraphEditor({
     />
   );
 
-  const swapPanel = (
-    <ContainerGraphSwapLogPanel acceptedSwaps={acceptedShiftSwapLog} isLoading={isShiftSwapLogLoading}
-      highlightColor={swapHighlightColor} highlightError={swapColorError}
-      highlightSettingDisabled={persistedGraphId === null || saveSwapHighlightSettingMutation.isPending}
-      onOpenHighlightColorPicker={() => setIsSwapColorDialogOpen(true)}
-      onViewComparison={setSelectedShiftSwapHistory} />
-  );
-  const manualPanel = (
-    <>
-      <ContainerGraphManualColumnsCard
-        highlightColor={manualHighlightColor}
-        highlightSettingDisabled={persistedGraphId === null || saveManualHighlightSettingMutation.isPending}
-        onOpenHighlightColorPicker={() => { setManualColorError(null); setIsManualColorDialogOpen(true); }}
-        columns={manualColumns}
-        allowSwap={form.allowSwap}
-        isSchedulePublished={form.publicationStatus === "public"}
-        year={displayGraphYear}
-        month={displayGraphMonth}
-        employees={employees}
-        isPublishingShift={isPublishingManualShift || isGenerating || isSaving}
-        isCancellingPublishedShift={isCancellingManualShift}
-        refreshingPublishedShiftId={refreshingManualShiftId}
-        refreshedPublishedShiftId={refreshedManualShiftId}
-        publishError={manualShiftPublishError}
-        publishedShifts={openManagerManualShifts}
-        pendingPublishedShifts={pendingManualShiftPublishes}
-        onPublishShift={onPublishManualShift}
-        onCancelPublishedShift={onCancelManualShift}
-        onRefreshPublishedShift={onRefreshManualShift}
-        onCancelPendingPublishedShift={onCancelPendingManualShift}
-      />
-      {manualColorError || manualHighlightSettingQuery.error
-        ? <ErrorBanner>{manualColorError ?? getErrorMessage(manualHighlightSettingQuery.error, t("Could not load the accepted manual shift highlight color."))}</ErrorBanner>
-        : null}
-    </>
-  );
-  const correctionsPanel = (
-    <ContainerGraphShiftCorrectionsCard
-      graphRequests={corrections}
-      containerId={graphContainerId}
-      graphId={persistedGraphId}
-      hasUnsavedChanges={hasUnsavedCorrectionChanges}
-      disabled={isSaving || isGenerating}
-      onApproved={onVersionCheckoutComplete}
-    >
-      <ContainerGraphContractApprovalsCard containerId={graphContainerId} graphId={persistedGraphId}
-        disabled={isSaving || isGenerating} hasUnsavedChanges={Boolean(hasUnsavedChanges)} onApproved={onVersionCheckoutComplete} />
-    </ContainerGraphShiftCorrectionsCard>
-  );
 
   return (
     <>
@@ -974,58 +930,41 @@ export function ContainerGraphEditor({
               collapsedOffset={allSectionsCollapsed ? "flush" : "default"}
               onExpand={() => setSectionCollapsed("publication", false)}
             >
-              <CardSection
-                className={styles.sidebarCard}
+              <PublicationSection
                 title={`${t("Publication")}${pendingApprovals > 0 ? ` (${pendingApprovals})` : ""}`}
-                icon={<EyeIcon size={18} />}
+                status={form.publicationStatus}
+                savedStatus={graph?.publicationStatus}
+                hasUnsavedChanges={hasUnsavedChanges}
+                employeeIds={graphEmployeeRows.map(row => row.employeeId)}
+                publicAudienceHint={t("Assigned employees can access this schedule after saving.")}
+                statusLabel={t("Schedule publication status")}
                 headerRightSlot={renderCollapseButton(t("Publication"), "publication")}
+                onStatusChange={onFieldChange("publicationStatus")}
               >
-                <div className={styles.publicationCard}>
-                  <div className={styles.publicationControl} role="radiogroup" aria-label={t("Schedule publication status")}>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={form.publicationStatus === "private"}
-                      className={joinClassNames(
-                        styles.publicationSegment,
-                        form.publicationStatus === "private" && styles.publicationSegmentActive,
-                      )}
-                      onClick={() => onFieldChange("publicationStatus")("private")}
-                    >
-                      {t("Private")}</button>
-
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={form.publicationStatus === "public"}
-                      className={joinClassNames(
-                        styles.publicationSegment,
-                        form.publicationStatus === "public" && styles.publicationSegmentActive,
-                      )}
-                      onClick={() => onFieldChange("publicationStatus")("public")}
-                    >
-                      {t("Public")}</button>
+                <div className={styles.swapPermission}>
+                  <div className={styles.swapPermissionCopy}>
+                    <strong>{t("Allow swap")}</strong>
+                    <span>{t("Controls employee offers and manager Manual-column swaps.")}</span>
                   </div>
-
-                  <div className={styles.swapPermission}>
-                    <div className={styles.swapPermissionCopy}>
-                      <strong>{t("Allow swap")}</strong>
-                      <span>{t("Controls employee offers and manager Manual-column swaps.")}</span>
-                    </div>
-                    <div className={styles.swapPermissionControl} role="radiogroup" aria-label={t("Allow schedule swaps")}>
-                      <button type="button" role="radio" aria-checked={!form.allowSwap} className={joinClassNames(styles.publicationSegment, !form.allowSwap && styles.publicationSegmentActive)} onClick={() => onFieldChange("allowSwap")(false)}>{t("Off")}</button>
-                      <button type="button" role="radio" aria-checked={form.allowSwap} className={joinClassNames(styles.publicationSegment, form.allowSwap && styles.publicationSegmentActive)} onClick={() => onFieldChange("allowSwap")(true)}>{t("On")}</button>
-                    </div>
-                  </div>
-
-                  <button type="button" className={styles.openActivityButton} aria-haspopup="dialog" tabIndex={collapsedSections.publication ? -1 : undefined} onClick={event => {
-                    event.currentTarget.focus();
-                    setIsScheduleActivityOpen(true);
-                  }}>
-                    {t("Open details")}
-                  </button>
+                  <button
+                    type="button"
+                    role="switch"
+                    className={styles.swapPermissionSwitch}
+                    aria-label={t("Allow swap")}
+                    aria-checked={form.allowSwap}
+                    onClick={() => onFieldChange("allowSwap")(!form.allowSwap)}
+                  />
                 </div>
-              </CardSection>
+
+                <button type="button" className={styles.openActivityButton} aria-haspopup="dialog" tabIndex={collapsedSections.publication ? -1 : undefined} onClick={event => {
+                  event.currentTarget.focus();
+                  setActivityTarget(null);
+                  setIsScheduleActivityOpen(true);
+                }}>
+                  {t("Open details")}
+                  <ChevronRightIcon size={16} />
+                </button>
+              </PublicationSection>
             </AvailabilitySidebarSection>
 
           <AvailabilitySidebarSection
@@ -1121,8 +1060,16 @@ export function ContainerGraphEditor({
                       : value
                   )}
                   onSelectedCellKeysChange={onSelectedCellKeysChange}
+                  lockedCellKeys={lockedCellKeys}
                   protectedCorrectionValues={protectedCorrectionValues}
                   pendingCorrectionIds={pendingCorrectionIds}
+                  approvedCorrectionsByCell={approvedCorrectionsByCell}
+                  onCorrectionDetails={openCorrectionDetails}
+                  swapEventsByCell={swapEventsByCell}
+                  swapHighlightColor={swapHighlightColor}
+                  manualSwapHighlightColor={manualHighlightColor}
+                  swapGraphId={persistedGraphId}
+                  onSwapDetails={openSwapDetails}
                   onPendingCorrectionClick={onPendingCorrectionClick}
                   onCellChange={onCellChange}
                   onFillColorShortcut={onApplyFillColorShortcut}
@@ -1170,6 +1117,16 @@ export function ContainerGraphEditor({
                         disabled={persistedGraphId === null || isSaving || isGenerating || isStylingBusy}
                         onClick={() => setIsVersionsDialogOpen(true)}
                       />
+                      {cellLockAction ? (
+                        <ToolbarActionButton
+                          label={cellLockAction.unlock ? t("Unlock") : t("Lock")}
+                          title={cellLockAction.unlock ? t("Unlock selected cells ({0})", cellLockAction.count) :
+                            t("Lock selected cells ({0})", cellLockAction.count)}
+                          icon={cellLockAction.unlock ? <UnlockIcon size={15} /> : <LockIcon size={15} />}
+                          disabled={!cellLockAction.count || cellLockAction.disabled || isSaving || isGenerating || isStylingBusy}
+                          onClick={cellLockAction.onToggle}
+                        />
+                      ) : null}
 
                     </div>
                   }
@@ -1277,8 +1234,45 @@ export function ContainerGraphEditor({
           setManualDeleteTarget(null);
           onDeleteManualColumn(pendingManualDelete.id);
         }} />}
-      <ContainerGraphScheduleActivityDialog open={isScheduleActivityOpen} onClose={() => setIsScheduleActivityOpen(false)}
-        summary={activitySummary} swapPanel={swapPanel} manualPanel={manualPanel} correctionsPanel={correctionsPanel} />
+      <ContainerGraphScheduleActivityDialog key={columnMenuGraphKey} open={isScheduleActivityOpen}
+        targetSwapId={activityTarget?.kind === "swap" ? activityTarget.id : null}
+        targetCorrectionId={activityTarget?.kind === "correction" ? activityTarget.id : null}
+        onClose={() => { setIsScheduleActivityOpen(false); setActivityTarget(null); }}
+        containerId={graphContainerId} graphId={persistedGraphId}
+        corrections={activityCorrections} contracts={contractApprovals} swaps={acceptedShiftSwapLog}
+        correctionSource={{ loading: isCorrectionsLoading, error: correctionsError,
+          retry: () => client.invalidateQueries({ queryKey: queryKeys.shiftSwaps.graphCorrections(graphContainerId ?? 0, persistedGraphId ?? 0) }) }}
+        contractSource={{ loading: contractQuery.isLoading, error: contractQuery.error,
+          retry: () => client.invalidateQueries({ queryKey: queryKeys.shiftSwaps.graphApprovals(graphContainerId ?? 0, persistedGraphId ?? 0) }) }}
+        swapSource={{ loading: isShiftSwapLogLoading, error: shiftSwapLogError,
+          retry: () => client.invalidateQueries({ queryKey: queryKeys.shiftSwaps.graphLog(graphContainerId ?? 0, persistedGraphId ?? 0) }) }}
+        manual={{
+          columns: manualColumns, allowSwap: form.allowSwap, isSchedulePublished: form.publicationStatus === "public",
+          year: displayGraphYear, month: displayGraphMonth, employees,
+          isPublishingShift: isPublishingManualShift || isGenerating || isSaving,
+          isCancellingPublishedShift: isCancellingManualShift,
+          refreshingPublishedShiftId: refreshingManualShiftId, refreshedPublishedShiftId: refreshedManualShiftId,
+          publishError: manualShiftPublishError, publishedShifts: openManagerManualShifts, pendingPublishedShifts: pendingManualShiftPublishes,
+          onPublishShift: onPublishManualShift, onCancelPublishedShift: onCancelManualShift,
+          onRefreshPublishedShift: onRefreshManualShift, onCancelPendingPublishedShift: onCancelPendingManualShift,
+        }}
+        schedule={displayGraphName} shop={shops.find(shop => shop.id === Number(form.shopId))?.name ?? ""}
+        disabled={isSaving || isGenerating} hasUnsavedChanges={hasUnsavedChanges} hasUnsavedCorrectionChanges={hasUnsavedCorrectionChanges}
+        onApproved={onVersionCheckoutComplete} onCompare={setSelectedShiftSwapHistory}
+        colors={{
+          correction: { value: correctionHighlightSettingQuery.data?.highlightColor, loading: correctionHighlightSettingQuery.isLoading,
+            error: correctionHighlightSettingQuery.error, save: (color, callbacks) => saveCorrectionSetting.mutate(color, callbacks) },
+          manual: { value: manualHighlightSettingQuery.data?.highlightColor, loading: manualHighlightSettingQuery.isLoading,
+            error: manualHighlightSettingQuery.error, save: (highlightColor, callbacks) => {
+              if (graphContainerId !== null && persistedGraphId !== null)
+                saveManualHighlightSettingMutation.mutate({ containerId: graphContainerId, graphId: persistedGraphId, highlightColor }, callbacks);
+            } },
+          swap: { value: swapHighlightSettingQuery.data?.highlightColor, loading: swapHighlightSettingQuery.isLoading,
+            error: swapHighlightSettingQuery.error, save: (highlightColor, callbacks) => {
+              if (graphContainerId !== null && persistedGraphId !== null)
+                saveSwapHighlightSettingMutation.mutate({ containerId: graphContainerId, graphId: persistedGraphId, highlightColor }, callbacks);
+            } },
+        }} />
 
       <ContainerGraphColorDialog
         open={colorDialogMode !== null}
@@ -1327,15 +1321,6 @@ export function ContainerGraphEditor({
         swap={selectedShiftSwapHistory}
         onCancel={() => setSelectedShiftSwapHistory(null)}
       />
-      <ContainerGraphHighlightColorDialog open={isSwapColorDialogOpen} value={swapHighlightColor}
-        eyebrow={t("Publication")} title={t("Choose accepted swap color")} inputLabel={t("Accepted swap highlight hex color")}
-        isSaving={saveSwapHighlightSettingMutation.isPending}
-        onCancel={() => setIsSwapColorDialogOpen(false)} onSave={handleSwapHighlightColorChange} />
-      <ContainerGraphHighlightColorDialog open={isManualColorDialogOpen} value={manualHighlightColor}
-        eyebrow={t("Manual shifts")} title={t("Choose accepted shift color")}
-        inputLabel={t("Accepted manual shift highlight hex color")}
-        isSaving={saveManualHighlightSettingMutation.isPending}
-        onCancel={() => setIsManualColorDialogOpen(false)} onSave={handleManualHighlightColorChange} />
       {showGenerationOverlay ? (
         <div className={styles.generationOverlay} role="status" aria-live="polite" aria-label={t("Generating schedule")}>
           <div className={styles.generationOverlayCard}>

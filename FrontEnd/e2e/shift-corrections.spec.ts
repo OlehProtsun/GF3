@@ -13,12 +13,15 @@ const commentLabels = {
   uk: { detail: "Коментар", input: "Коментар (необов’язково)" },
 };
 
-async function correctionFixture(page: Page, language: string, includeScheduleActivity = false) {
+async function correctionFixture(page: Page, language: string, includeScheduleActivity = false, lockPending = false,
+  demo?: { month: number; shopName: string },
+) {
   await page.addInitScript(() => {
     localStorage.setItem("gf3.auth.access-token", "correction-ui-test");
     sessionStorage.setItem("gf3.pwa.install.dismissed", "1");
   });
-  const graph = { id: 3, containerId: 1, shopId: 4, name: "Schedule", note: "", year: 2026, month: 10,
+  const graph = { id: 3, containerId: 1, shopId: 4, name: "Schedule", note: "", year: 2026, month: demo?.month ?? 10,
+    lockedCells: lockPending ? [{ employeeId: 2, dayOfMonth: 21 }] : [],
     publicationStatus: "public", allowSwap: true, peoplePerShift: 1, shift1Time: "15:00 - 22:00", shift2Time: "08:00 - 14:00",
     maxHoursPerEmpMonth: 160, maxConsecutiveDays: 5, maxConsecutiveFull: 3, maxFullPerMonth: 10 };
   const requests = Array.from({ length: 25 }, (_, index) => ({
@@ -54,7 +57,8 @@ async function correctionFixture(page: Page, language: string, includeScheduleAc
     else if (path === "/api/containers/1/graphs/3") body = graph;
     else if (path === "/api/containers/1/graphs/3/employees") body = [{ id: 1, scheduleId: 3, employeeId: 2, displayOrder: 0 }];
     else if (path === "/api/containers/1/graphs/3/slots") body = [{ id: 1, scheduleId: 3, employeeId: 2, dayOfMonth: 21, slotNo: 1, fromTime: "15:00", toTime: "22:00", status: "ASSIGNED" }];
-    else if (path === "/api/containers/1/graphs/3/shift-corrections") body = requests;
+    else if (path === "/api/containers/1/graphs/3/shift-corrections") body = lockPending
+      ? [{ ...requests[0], isCellLocked: true }] : requests;
     else if (path === "/api/containers/1/graphs/3/shift-swap-approvals") body = includeScheduleActivity ? [pickup] : [];
     else if (path === "/api/containers/1/graphs/3/shift-swap-approvals/4/reject") {
       pickup.status = "rejected";
@@ -63,8 +67,9 @@ async function correctionFixture(page: Page, language: string, includeScheduleAc
     else if (path === "/api/containers/1/graphs/3/shift-swaps") body = includeScheduleActivity ? [accepted, open, nonManual] : [];
     else if (path.endsWith("/highlight-setting") || path.endsWith("/manual-highlight-setting")) body = { highlightColor: "#BBF7D0" };
     else if (path === "/api/manager-shift-correction-settings") body = { highlightColor: "#FDE68A" };
-    else if (path === "/api/employees") body = [{ id: 2, firstName: "Oleh", lastName: "Protsun" }];
-    else if (path === "/api/shops") body = [{ id: 4, name: "Central" }];
+    else if (path === "/api/employees") body = [demo ? { id: 2, firstName: "Marta", lastName: "Kowalska" }
+      : { id: 2, firstName: "Oleh", lastName: "Protsun" }];
+    else if (path === "/api/shops") body = [{ id: 4, name: demo?.shopName ?? "Central" }];
     else if (path.includes("notepad")) body = { notes: [], state: { isExpanded: false, isPinned: false, height: 700 } };
     if (/\/graphs\/\d+\/(shift-corrections|shift-swap-approvals|shift-swaps)/.test(path)) activityRequests.push(path);
     await route.fulfill({ json: body });
@@ -88,7 +93,64 @@ async function showScheduleActivity(page: Page) {
   return { trigger, activity: page.getByRole("dialog", { name: "Schedule Activity", exact: true }) };
 }
 
-test("employee requests removal of a workday and manager approves the same request", async ({ page, isMobile }) => {
+test("manager cannot edit or decide a locked pending correction in the cell or Activity", async ({ page, isMobile }) => {
+  test.skip(isMobile, "PC schedule editor");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await correctionFixture(page, "en", false, true);
+  await page.goto("/container/1/graphs/3/edit");
+  const combined = page.getByRole("button", { name: /Locked cell Pending correction .*day 21/ });
+  await expect(combined).toBeVisible();
+  await combined.dblclick();
+  await combined.press("F2");
+  await expect(page.getByRole("textbox", { name: /day 21$/ })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "Review request" })).toHaveCount(0);
+  const { activity } = await showScheduleActivity(page);
+  await activity.getByRole("tab", { name: /Shift Corrections/ }).press("Enter");
+  const detail = activity.getByRole("region", { name: "Activity details" });
+  await expect(detail.getByText("Unlock the affected schedule cells first.")).toBeVisible();
+  await expect(detail.getByRole("button", { name: "Approve" })).toBeDisabled();
+  await expect(detail.getByRole("button", { name: "Reject" })).toBeDisabled();
+});
+
+test("manager opens an approved correction from its cell and hides it on edit", async ({ page, isMobile }) => {
+  test.skip(isMobile, "PC schedule editor");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await correctionFixture(page, "en");
+  const approved = {
+    id: 21, containerId: 1, scheduleId: 3, scheduleSlotId: 1, isDayOffRequest: false, requestType: "adjustShift",
+    employeeId: 2, employeeName: "Oleh Protsun", scheduleName: "Schedule", shopName: "Central",
+    year: 2026, month: 10, dayOfMonth: 21, originalFromTime: "16:00", originalToTime: "22:00",
+    requestedFromTime: "15:00", requestedToTime: "22:00", createdAtUtc: "2026-10-21T12:26:00Z",
+    reviewedAtUtc: "2026-10-21T13:26:00Z", status: "approved", reviewedByManagerName: "Ada Manager",
+    activeGraphCellValue: "15:00 - 22:00", comment: "Correct record",
+  };
+  await page.route("**/api/containers/1/graphs/3/shift-corrections", route => route.fulfill({ json: [
+    { ...approved, id: 22, activeGraphCellValue: null, comment: "Earlier record" }, approved,
+  ] }));
+  await page.goto("/container/1/graphs/3/edit");
+  const marker = page.getByRole("button", { name: "Correction approved", exact: true });
+  await marker.scrollIntoViewIfNeeded();
+  await expect(marker).toBeInViewport();
+  await marker.click();
+  const popover = page.getByRole("dialog", { name: "Correction approved" });
+  await expect(popover).toContainText("16:00 – 22:00 → 15:00 – 22:00");
+  await popover.getByRole("button", { name: "Details" }).click();
+  const activity = page.getByRole("dialog", { name: "Schedule Activity" });
+  await expect(activity.getByRole("region", { name: "Activity details" })).toContainText("Correct record");
+  await expect(activity.locator('[data-activity-key="correction:21"]')).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await expect(marker).toBeFocused();
+  await page.getByRole("button", { name: /day 21$/ }).first().dblclick();
+  const input = page.getByRole("textbox", { name: /day 21$/ }).first();
+  await input.fill("14:00 - 22:00");
+  await expect(marker).toHaveCount(0);
+  await input.press("Escape");
+  await expect(marker).toBeVisible();
+});
+
+test("employee requests removal of a workday and sees it when the schedule editor approves", async ({ page, isMobile }) => {
   test.setTimeout(90_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -96,6 +158,11 @@ test("employee requests removal of a workday and manager approves the same reque
   await page.addInitScript(() => sessionStorage.setItem("gf3.pwa.install.dismissed", "1"));
   let manager = false;
   let posted = false;
+  let highlightColor = "#FDE68A";
+  await page.route("**/api/manager-shift-correction-settings", route => {
+    if (route.request().method() === "PUT") highlightColor = route.request().postDataJSON().highlightColor;
+    return route.fulfill({ json: { highlightColor } });
+  });
   const originalShifts = [{ slotId: 51, fromTime: "08:00", toTime: "12:00" }, { slotId: 52, fromTime: "15:00", toTime: "19:00" }];
   const request = { id: 85, containerId: 1, scheduleId: 3, scheduleSlotId: null, requestType: "removeShift", isDayOffRequest: false,
     originalShifts, employeeId: 2, employeeName: "Fixture Worker", scheduleName: "Schedule", shopName: "Central",
@@ -125,6 +192,7 @@ test("employee requests removal of a workday and manager approves the same reque
   await page.route("**/api/containers/1/graphs/3/shift-corrections", route => route.fulfill({ json: posted ? [request] : [] }));
   await page.route("**/api/containers/1/graphs/3/shift-corrections/85/approve", route => {
     expect(route.request().method()).toBe("POST");
+    expect(route.request().postDataJSON()).toEqual({ highlightColor: "#AABBCC" });
     request.status = "approved";
     request.reviewedAtUtc = new Date().toISOString();
     return route.fulfill({ json: request });
@@ -153,9 +221,28 @@ test("employee requests removal of a workday and manager approves the same reque
   await page.goto("/container/1/graphs/3/edit");
   const { activity } = await showScheduleActivity(page);
   await activity.getByRole("tab", { name: /Shift Corrections/ }).press("Enter");
-  const requests = activity.getByRole("list", { name: "Shift correction requests" });
-  await requests.getByRole("listitem").filter({ hasText: "Fixture Worker" }).click();
-  const detail = requests.getByRole("listitem").filter({ hasText: "Fixture reason" });
+  const list = activity.getByRole("region", { name: "Activity list" });
+  await list.getByRole("button", { name: /Fixture Worker/ }).click();
+  await activity.getByRole("button", { name: "Highlight colors" }).click();
+  await activity.getByRole("button", { name: "Approved corrections" }).click();
+  await activity.getByRole("button", { name: "Custom HEX" }).click();
+  const colorDialog = page.getByRole("dialog", { name: "Choose approval color" });
+  await colorDialog.getByRole("textbox", { name: "Approval highlight hex color" }).fill("#AABBCC");
+  await colorDialog.getByRole("button", { name: "Use color" }).click();
+  expect(highlightColor).toBe("#FDE68A");
+  await activity.getByRole("button", { name: "Done" }).click();
+  await expect.poll(() => highlightColor).toBe("#AABBCC");
+  await expect(activity.getByRole("button", { name: "Done" })).toHaveCount(0);
+  await activity.getByRole("button", { name: "Close", exact: true }).click();
+  const openDetails = page.getByRole("button", { name: "Open details" });
+  await openDetails.press("Enter");
+  await activity.getByRole("button", { name: "Highlight colors" }).click();
+  await activity.getByRole("button", { name: "Approved corrections" }).click();
+  await activity.getByRole("button", { name: "Custom HEX" }).click();
+  await expect(colorDialog.getByRole("textbox", { name: "Approval highlight hex color" })).toHaveValue("#AABBCC");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  const detail = activity.getByRole("region", { name: "Activity details" });
   await expect(detail.getByText("Day off requested", { exact: true })).toBeVisible();
   await detail.getByRole("button", { name: "Approve", exact: true }).click();
   await expect.poll(() => request.status).toBe("approved");
@@ -354,69 +441,174 @@ isolatedTest("an unenrolled employee joins a public schedule only when " + sourc
 });
 }
 
-test("Schedule Activity preserves graph panels, live counts and overlay layering", async ({ page }) => {
+for (const language of ["en", "pl"] as const) {
+  test(`Schedule Activity shows the date-group timeline and correction detail from Publication in ${language}`, async ({ page, isMobile }, testInfo) => {
+    test.skip(isMobile, "PC schedule editor");
+    await page.setViewportSize({ width: 1914, height: 973 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.clock.setFixedTime(new Date("2026-12-17T14:00:00Z"));
+    await correctionFixture(page, language, false, false, { month: 12, shopName: "F35" });
+    const polish = language === "pl";
+    const label = (key: keyof typeof pl) => polish ? pl[key] : key;
+    const commentText = polish ? "Proszę o przesunięcie zmiany o godzinę." : "Could I move my shift by one hour?";
+    const pending = {
+      id: 31, containerId: 1, scheduleId: 3, scheduleSlotId: 1, isDayOffRequest: false, requestType: "adjustShift",
+      employeeId: 2, employeeName: "Marta Kowalska", scheduleName: "Schedule", shopName: "F35",
+      year: 2026, month: 12, dayOfMonth: 18, originalFromTime: "09:00", originalToTime: "15:00",
+      requestedFromTime: "10:00", requestedToTime: "16:00", createdAtUtc: "2026-12-17T13:32:00Z",
+      status: "pending", comment: commentText,
+    };
+    await page.route("**/api/containers/1/graphs/3/shift-corrections", route => route.fulfill({ json: [
+      { ...pending, id: 35, employeeName: "Jan Wójcik", status: "approved", reviewedAtUtc: "2026-12-15T10:20:00Z" },
+      { ...pending, id: 33, employeeName: "Ola Wiśniewska", createdAtUtc: "2026-12-16T17:05:00Z" },
+      { ...pending, id: 34, employeeName: "Piotr Zieliński", status: "rejected", reviewedAtUtc: "2026-12-16T09:10:00Z" },
+      { ...pending, id: 32, employeeName: "Tomasz Mazur", status: "approved", reviewedAtUtc: "2026-12-17T09:15:00Z" },
+      pending,
+    ] }));
+    await page.goto("/container/1/graphs/3/edit");
+    const collapse = page.getByRole("button", { name: label("Collapse sidebar"), exact: true });
+    if (await collapse.isVisible()) await collapse.press("Enter");
+    await page.getByRole("button", { name: polish ? "Rozwiń Publikacja" : "Expand Publication", exact: true }).press("Enter");
+    await page.getByRole("button", { name: label("Open details"), exact: true }).press("Enter");
+    const activity = page.getByRole("dialog", { name: label("Schedule Activity") });
+    const list = activity.getByRole("region", { name: label("Activity list") });
+    const detail = activity.getByRole("region", { name: label("Activity details") });
+    await expect(activity.getByText(polish ? "F35 · Grudzień 2026" : "F35 · December 2026")).toBeVisible();
+    await expect(list.getByRole("heading", { name: new RegExp(label("Today")) })).toBeVisible();
+    await expect(list.getByRole("heading", { name: new RegExp(label("Yesterday")) })).toBeVisible();
+    await expect(list.getByRole("heading", { name: polish ? "15 gru 2026" : "15 Dec 2026", exact: true })).toBeVisible();
+    const first = list.getByRole("button", { name: /Marta Kowalska.*14:32/ });
+    await expect(first).toHaveAttribute("aria-pressed", "true");
+    await expect(detail.locator("time")).toHaveText(polish ? "17 gru 2026 · 14:32" : "17 Dec 2026 · 14:32");
+    await expect(detail.getByText(polish ? /Piątek.*18 grudnia/ : /Friday.*18 December/)).toBeVisible();
+    await expect(detail.getByText("09:00 – 15:00")).toBeVisible();
+    const requestedShift = detail.getByText("10:00 – 16:00");
+    await expect(requestedShift).toBeVisible();
+    expect(await requestedShift.evaluate(element => {
+      const text = document.createRange();
+      text.selectNodeContents(element);
+      return text.getClientRects().length;
+    })).toBe(1);
+    await expect(detail.getByText(polish ? "6 godz." : "6h", { exact: true })).toHaveCount(2);
+    const comment = await detail.getByText(commentText, { exact: true }).boundingBox();
+    const controls = await detail.getByRole("button", { name: label("Approve") }).boundingBox();
+    const modal = await activity.boundingBox();
+    expect(comment).not.toBeNull();
+    expect(controls).not.toBeNull();
+    expect(controls!.y - comment!.y - comment!.height).toBeLessThan(80);
+    expect(modal?.width).toBeCloseTo(1020, 0);
+    expect(modal?.height).toBeCloseTo(740, 0);
+    expect(await detail.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    expect(await list.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    if (!polish) await page.screenshot({ path: testInfo.outputPath("GF3-Schedule-Activity-1020x740.png"), animations: "disabled" });
+    await first.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(detail.locator("time")).toHaveText(polish ? "17 gru 2026 · 10:15" : "17 Dec 2026 · 10:15");
+    await expect(detail.getByRole("button", { name: label("Approve") })).toHaveCount(0);
+  });
+}
+
+test("Schedule Activity preserves live Publication counts, scroll and overlay layering", async ({ page }, testInfo) => {
   test.setTimeout(60_000);
-  await page.setViewportSize({ width: 1694, height: 864 });
+  await page.setViewportSize({ width: 1366, height: 768 });
   await correctionFixture(page, "en", true);
   await page.goto("/container/1/graphs/3/edit");
   await expect(page.getByRole("button", { name: "Expand Publication" })).toBeVisible({ timeout: 20_000 });
   expect(await page.getByRole("button", { name: /^Expand (Manual shifts|Shift Corrections)$/ }).count()).toBe(0);
-  for (const label of ["Schedule Details", "Employees", "Bind Information"]) {
+  for (const label of ["Schedule Details", "Employees", "Bind Information"])
     await expect(page.getByRole("button", { name: `Expand ${label}`, exact: true })).toBeVisible();
-  }
   const { trigger, activity } = await showScheduleActivity(page);
   const publication = trigger.locator("xpath=ancestor::section[1]");
   await expect(publication).toContainText("Publication (3)");
-  await expect(publication.getByRole("radio")).toHaveCount(4);
-  await expect(publication.getByText("Swap log")).toHaveCount(0);
+  await expect(publication.getByRole("radio", { name: "Private", exact: true })).toBeVisible();
+  await expect(publication.getByRole("radio", { name: "Public", exact: true })).toBeChecked();
+  await expect(publication.getByRole("switch", { name: "Allow swap", exact: true })).toBeChecked();
   const tabs = activity.getByRole("tab");
-  await expect(tabs).toHaveText(["All28", "Shift Corrections26", "Manual shifts1", "Swap log1"]);
-  await expect(activity.getByText("Offered", { exact: true }).locator("..")).toHaveText("Offered1");
-  for (const [width, height] of [[1694, 864], [1920, 1080], [1366, 768], [1024, 768], [768, 1024], [390, 844]]) {
-    await page.setViewportSize({ width, height });
-    const box = (await activity.boundingBox())!;
-    expect(box.width).toBeLessThanOrEqual(width - 31);
-    expect(box.height).toBeLessThanOrEqual(height - 31);
-    expect(await activity.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
-    const grid = activity.getByRole("tabpanel");
-    const columns = await grid.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(" ").length);
-    expect(columns).toBe(width > 1050 ? 3 : width > 760 ? 2 : 1);
-    if (width <= 760) expect(await grid.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
-  }
+  const list = activity.getByRole("region", { name: "Activity list" });
+  const detail = activity.getByRole("region", { name: "Activity details" });
   const search = activity.getByRole("searchbox");
+  await expect(tabs).toHaveText(["All28", "Shift Corrections26", "Manual shifts1", "Swap log1"]);
+  const frame = list.locator("..");
+  await expect(frame).not.toHaveAttribute("data-fade-start", "");
+  await expect(frame).toHaveAttribute("data-fade-end", "");
+  const positions = [await tabs.first().boundingBox(), await search.boundingBox(), await detail.boundingBox()];
+  expect(positions[1]!.x).toBeLessThan(positions[2]!.x);
+  await list.evaluate(element => { element.scrollTop = (element.scrollHeight - element.clientHeight) / 2; });
+  await expect(frame).toHaveAttribute("data-fade-start", "");
+  await expect(frame).toHaveAttribute("data-fade-end", "");
+  await activity.screenshot({ path: testInfo.outputPath("activity-desktop-middle.png") });
+  await list.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await expect(frame).toHaveAttribute("data-fade-start", "");
+  await expect(frame).not.toHaveAttribute("data-fade-end", "");
+  await expect(list.getByRole("button", { pressed: false }).last()).toBeInViewport({ ratio: 1 });
+  expect([await tabs.first().boundingBox(), await search.boundingBox(), await detail.boundingBox()]).toEqual(positions);
+  await activity.screenshot({ path: testInfo.outputPath("activity-desktop-end.png") });
+  await list.evaluate(element => { element.scrollTop = 0; });
+
+  await activity.getByRole("button", { name: "All statuses" }).click();
+  const menu = activity.getByRole("menu");
+  await expect(menu.getByRole("menuitemradio", { name: "Approved 11" })).toBeVisible();
+  await expect(menu.getByRole("menuitemradio", { name: "Accepted 1" })).toBeVisible();
+  await activity.screenshot({ path: testInfo.outputPath("activity-status.png") });
+  await page.keyboard.press("Escape");
   await search.fill("Swap Receiver");
   await tabs.nth(3).click();
   await expect(search).toHaveValue("Swap Receiver");
-  for (const [tab, control, childName] of [
-    [3, "View swap comparison for Swap Giver", "Swap Giver to Swap Receiver"],
-    [3, "Accepted swap highlight color", "Choose accepted swap color"],
-    [2, "Accepted manual shift highlight color", "Choose accepted shift color"],
-    [1, "Approved correction highlight color", "Choose approval color"],
-  ] as const) {
-    await tabs.nth(tab).click();
-    await activity.getByRole("button", { name: control, exact: true }).click();
-    const child = page.getByRole("dialog", { name: childName, exact: true });
-    await expect(child).toBeVisible();
-    await expect.poll(() => child.evaluate(element => Number(getComputedStyle(element).zIndex))).toBeGreaterThan(1500);
-    await expect.poll(() => child.evaluate(element => element.contains(document.elementFromPoint(innerWidth / 2, innerHeight / 2)))).toBe(true);
-    if (childName === "Swap Giver to Swap Receiver") {
-      await expect(child.getByRole("table")).toHaveCount(2);
-    }
-    await page.keyboard.press("Escape");
-    await expect(child).toHaveCount(0);
-    await expect(activity).toBeVisible();
-  }
-  const contract = activity.getByRole("region", { name: "Contract approvals" });
-  await contract.getByRole("button", { name: /Pickup Worker/ }).click();
-  await contract.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(detail.getByRole("heading", { name: "Shift transfer" })).toBeVisible();
+  await activity.screenshot({ path: testInfo.outputPath("activity-transfer.png") });
+  const compare = activity.getByRole("button", { name: "View swap comparison for Swap Giver" });
+  await compare.click();
+  const child = page.getByRole("dialog", { name: "Swap Giver to Swap Receiver", exact: true });
+  await expect(child.getByRole("table")).toHaveCount(2);
+  await expect.poll(() => child.evaluate(element => element.contains(document.elementFromPoint(innerWidth / 2, innerHeight / 2)))).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(child).toHaveCount(0);
+  await search.clear();
+
+  await activity.getByRole("button", { name: "Highlight colors" }).click();
+  await activity.getByRole("button", { name: "Accepted swaps" }).click();
+  await activity.screenshot({ path: testInfo.outputPath("activity-colors.png") });
+  await activity.getByRole("button", { name: "Custom HEX" }).click();
+  const color = page.getByRole("dialog", { name: "Choose accepted swap color" });
+  await expect(color.getByRole("textbox", { name: "Accepted swap highlight hex color" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(color).toHaveCount(0);
+  await expect(activity.getByRole("button", { name: "Done" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await tabs.nth(1).click();
+  const row = list.getByRole("button", { name: /Pickup Worker/ });
+  await row.click();
+  await activity.screenshot({ path: testInfo.outputPath("activity-contract.png") });
+  await detail.getByRole("button", { name: "Approve", exact: true }).click();
   const confirmation = page.getByRole("dialog", { name: "Approve shift transfer?" });
   await expect(confirmation).toBeVisible();
-  expect(await confirmation.evaluate(element => element.parentElement === document.body)).toBe(true);
+  await expect.poll(() => confirmation.evaluate(element => element.contains(document.elementFromPoint(innerWidth / 2, innerHeight / 2)))).toBe(true);
   await page.keyboard.press("Escape");
   await expect(confirmation).toHaveCount(0);
-  await contract.getByRole("button", { name: "Reject", exact: true }).click();
-  await expect(activity.getByText("Pending", { exact: true }).first().locator("..")).toHaveText("Pending2");
+  await detail.getByRole("button", { name: "Reject", exact: true }).click();
+  await expect(row).toContainText("Rejected");
   await expect(publication).toContainText("Publication (2)");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const box = (await activity.boundingBox())!;
+  expect(box.width).toBeLessThanOrEqual(359);
+  expect(box.height).toBeLessThanOrEqual(813);
+  expect(await activity.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+  await expect(detail).not.toBeVisible();
+  await list.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await expect(frame).not.toHaveAttribute("data-fade-end", "");
+  const last = list.getByRole("button", { pressed: false }).last();
+  await expect(last).toBeInViewport({ ratio: 1 });
+  const position = await list.evaluate(element => element.scrollTop);
+  await activity.screenshot({ path: testInfo.outputPath("activity-mobile-list.png") });
+  await last.click();
+  await expect(list).not.toBeVisible();
+  await expect(detail.getByRole("button", { name: "Back" })).toBeFocused();
+  await activity.screenshot({ path: testInfo.outputPath("activity-mobile-detail.png") });
+  await detail.getByRole("button", { name: "Back" }).click();
+  await expect.poll(() => list.evaluate(element => element.scrollTop)).toBe(position);
+  await expect(list.getByRole("button", { pressed: true })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(activity).toHaveCount(0);
   await expect(trigger).toBeFocused();
@@ -446,11 +638,14 @@ test("Schedule Activity compares cross-schedule exchanges one schedule at a time
   }] }));
   await page.goto("/container/1/graphs/3/edit");
   const { activity } = await showScheduleActivity(page);
-  await activity.getByRole("tab", { name: /Swap log/ }).click();
-  await expect(activity.getByText("F27 · Central", { exact: true })).toBeVisible();
-  await expect(activity.getByText("F35 · West", { exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await activity.getByRole("region", { name: "Activity list" }).getByRole("button", { name: /Alice.*Bob/ }).click();
+  await expect(activity.getByText("Central · F27", { exact: true })).toBeVisible();
+  await expect(activity.getByText("West · F35", { exact: true })).toBeVisible();
   await expect(activity.getByRole("group", { name: "Alice", exact: true })).toContainText("Gives to Bob");
   await expect(activity.getByRole("group", { name: "Bob", exact: true })).toContainText("Gives to Alice");
+  await page.screenshot({ path: testInfo.outputPath("activity-all-exchange.png") });
+  await page.setViewportSize({ width: 1694, height: 864 });
   await activity.getByRole("button", { name: "View swap comparison for Alice" }).click();
   const dialog = page.getByRole("dialog", { name: "Alice to Bob" });
   const tables = dialog.getByRole("table");
@@ -474,10 +669,8 @@ test("Schedule Activity compares cross-schedule exchanges one schedule at a time
   if (captureDemoScreenshots) await dialog.screenshot({ path: testInfo.outputPath("cross-schedule-desktop.png"), scale: "css" });
   const body = dialog.getByRole("region", { name: "Swap comparison" });
   expect(await body.evaluate(element => element.scrollHeight <= element.clientHeight + 1)).toBe(true);
-  expect(await tables.first().evaluate(element => {
-    const tableViewport = element.parentElement!.parentElement!;
-    return tableViewport.scrollHeight > tableViewport.clientHeight;
-  })).toBe(true);
+  await expect(tables.nth(0).getByRole("button", { name: "Bob (F35) day 3", exact: true })).toHaveText("09:30 - 14:00");
+  await expect(tables.nth(1).getByRole("button", { name: "Alice (F35) day 3", exact: true })).toHaveText("09:30 - 14:00");
   const desktopShadowSpace = await body.evaluate(element => {
     const lastCard = element.firstElementChild!.lastElementChild!;
     return element.getBoundingClientRect().bottom - lastCard.getBoundingClientRect().bottom;
@@ -489,14 +682,13 @@ test("Schedule Activity compares cross-schedule exchanges one schedule at a time
     await expect(returned).toBeVisible();
     await expect(tables).toHaveCount(2);
   }
-  expect(await tables.first().evaluate(element => {
-    const tableViewport = element.parentElement!.parentElement!;
-    return tableViewport.scrollWidth > tableViewport.clientWidth &&
-      tableViewport.scrollHeight <= tableViewport.clientHeight + 1;
-  })).toBe(true);
+  const returnCell = tables.nth(1).getByRole("button", { name: "Alice (F35) day 3", exact: true });
+  await returnCell.scrollIntoViewIfNeeded();
+  await expect(returnCell).toBeInViewport({ ratio: 0.98 });
+  await returnCell.click({ trial: true });
   if (!mobileWebKit) {
     await body.evaluate(element => { element.scrollTop = 0; });
-    await tables.first().getByRole("columnheader", { name: "Bob (F35)" }).hover();
+    await body.hover({ position: { x: 4, y: 40 } });
     await page.mouse.wheel(0, 280);
     await expect.poll(() => body.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
   }
@@ -524,11 +716,11 @@ test("new graph manual columns are matrix drafts and Schedule Activity keeps off
   });
   await page.goto("/container/1/graphs/new");
   const { activity } = await showScheduleActivity(page);
-  await expect(activity.getByText("No accepted swaps yet.")).toBeVisible();
-  await expect(activity.getByText("No correction requests yet.")).toBeVisible();
+  await expect(activity.getByText("No schedule activity yet.")).toBeVisible();
   await activity.getByRole("tab", { name: /Manual shifts/ }).click();
   await expect(activity.getByRole("region", { name: "Columns" })).toHaveCount(0);
-  await expect(activity.getByRole("button", { name: "Publish shift" })).toBeDisabled();
+  await expect(activity.getByText("No available shifts. Enter a time range in the matrix.")).toBeVisible();
+  await expect(activity.getByRole("button", { name: "Publish shift" })).toHaveCount(0);
   await activity.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("button", { name: "Add manual column on the left" }).click();
   const column = page.getByRole("textbox", { name: "Manual column 1 header" });
@@ -540,100 +732,49 @@ test("new graph manual columns are matrix drafts and Schedule Activity keeps off
 });
 
 for (const language of ["en", "pl", "uk"] as const) {
-  test(`compact correction history and details in ${language}`, async ({ page, isMobile }, info) => {
-    test.setTimeout(60_000);
-    await page.setViewportSize({ width: 1440, height: 1000 });
+  test(`compact correction history and details in ${language}`, async ({ page }, info) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
     await correctionFixture(page, language);
     await page.goto("/container/1/graphs/3/edit");
-    const list = page.getByRole("list", { name: language === "en" ? "Shift correction requests" : language === "pl" ? "Wnioski o korektę zmiany" : "Запити на коригування змін" });
+    const dictionary = language === "en" ? null : language === "pl" ? pl : uk;
+    const label = (key: keyof typeof pl) => dictionary?.[key] ?? key;
     const expand = page.getByRole("button", { name: /^(Expand Publication|Rozwiń Publikacja|Розгорнути Публікація)$/ });
     await expect(expand).toBeVisible({ timeout: 20_000 });
-    const collapseNavigation = page.getByRole("button", { name: language === "en" ? "Collapse sidebar" : language === "pl" ? "Zwiń pasek boczny" : "Згорнути бічну панель", exact: true });
-    if (await collapseNavigation.isVisible()) {
-      await collapseNavigation.focus();
-      await page.keyboard.press("Enter");
-    }
-    await page.mouse.move(1300, 100);
-    // Keyboard activation avoids the app navigation's hover-to-open overlay.
-    await expand.focus();
-    await page.keyboard.press("Enter");
-    await page.getByRole("button", { name: /^(Open details|Otwórz szczegóły|Відкрити подробиці)$/ }).click();
-    await page.getByRole("tab", { name: /^(Shift Corrections|Korekty zmian|Коригування змін)/ }).click();
-    await expect(list).toBeVisible();
-    const shell = list.locator("..");
-    for (const width of [320, 240]) {
-      await shell.evaluate((element, value) => { (element as HTMLElement).style.width = `${value}px`; (element as HTMLElement).style.boxSizing = "border-box"; }, width);
-      await list.getByRole("listitem").first().focus();
-      await page.keyboard.press("Enter");
-      const article = list.locator("article");
-      await expect(article).toBeVisible();
-      const comment = article.getByText(commentLabels[language].detail, { exact: true }).locator("..").locator("p");
+    const collapse = page.getByRole("button", { name: label("Collapse sidebar"), exact: true });
+    if (await collapse.isVisible()) await collapse.press("Enter");
+    await expand.press("Enter");
+    await page.getByRole("button", { name: label("Open details"), exact: true }).press("Enter");
+    const activity = page.getByRole("dialog", { name: label("Schedule Activity") });
+    await activity.getByRole("tab", { name: new RegExp(`^${label("Shift Corrections")}`) }).click();
+    const list = activity.getByRole("region", { name: label("Activity list") });
+    const detail = activity.getByRole("region", { name: label("Activity details") });
+    await expect(list.getByRole("button")).toHaveCount(25);
+    await expect(list.getByRole("button", { pressed: true })).toContainText("Oleh Protsun");
+    const comment = detail.getByText(commentLabels[language].detail, { exact: true }).locator("..").locator("p");
+    const decisions = [detail.getByRole("button", { name: label("Reject"), exact: true }), detail.getByRole("button", { name: label("Approve"), exact: true })];
+    for (const [width, height] of [[1366, 768], [390, 844], [320, 700]]) {
+      await page.setViewportSize({ width, height });
+      const mobile = width < 900;
+      if (mobile) await list.getByRole("button", { pressed: true }).press("Enter");
       expect(await comment.textContent()).toBe(correctionComment);
       await expect(comment.locator("strong")).toHaveCount(0);
       await expect(comment).toHaveCSS("white-space", "pre-wrap");
       expect(await comment.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
-      await expect(article.locator("svg")).toHaveCount(10);
-      for (const icon of await article.locator("svg").all()) {
-        await expect(icon).toBeVisible();
-        const size = await icon.boundingBox();
-        expect(size!.width).toBeGreaterThanOrEqual(12);
-        expect(size!.height).toBeGreaterThanOrEqual(12);
+      for (const decision of decisions) {
+        await expect(decision).toBeEnabled();
+        expect((await decision.boundingBox())!.height).toBeGreaterThanOrEqual(42 * (mobile ? 1 : 0.6));
       }
-      await expect(article.locator("dt").first()).toContainText(language === "en" ? "Date" : language === "pl" ? "Data" : "Дата");
-      const buttons = article.locator('button').filter({ has: page.locator('span[title]') });
-      await expect(buttons).toHaveCount(2);
-      for (const button of await buttons.all()) {
-        expect(await button.evaluate(element => element.getBoundingClientRect().height)).toBe(42);
-        expect(await button.evaluate(element => element.scrollHeight <= element.clientHeight + 1)).toBe(true);
-      }
-      const sizes = await buttons.evaluateAll(elements => elements.map(element => element.getBoundingClientRect().width));
-      expect(Math.abs(sizes[0] - sizes[1])).toBeLessThan(1);
-      expect(await article.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
-      await article.screenshot({ path: info.outputPath(`pending-${width}.png`) });
-      await article.getByRole("button").first().focus();
-      await page.keyboard.press("Enter");
+      expect(await detail.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+      if (width !== 320) await activity.screenshot({ path: info.outputPath(`correction-${width}.png`) });
+      if (mobile) await detail.getByRole("button", { name: label("Back"), exact: true }).click();
     }
-    await list.getByRole("listitem").nth(1).focus();
-    await page.keyboard.press("Enter");
-    expect(await list.locator("article").evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
-    if (captureDemoScreenshots) await list.locator("article").screenshot({ path: info.outputPath("long-names-240.png") });
-    await list.locator("article button").first().focus();
-    await page.keyboard.press("Enter");
-    await shell.evaluate(element => { (element as HTMLElement).style.width = ""; });
-    await page.setViewportSize({ width: 375, height: 812 });
-    for (const index of [2, 3]) {
-      await list.getByRole("listitem").nth(index).focus();
-      await page.keyboard.press("Enter");
-      await expect(list.locator("article em")).toBeVisible();
-      await expect(list.locator("article").getByText(commentLabels[language].detail, { exact: true })).toHaveCount(index === 2 ? 1 : 0);
-      await expect(list.locator("article svg")).toHaveCount(9);
-      await expect(list.locator("article p svg")).toBeVisible();
-      await expect(list.locator("article p:has(svg)")).toContainText("Ada Manager");
-      expect(await list.locator("article button").count()).toBe(1);
-      if (captureDemoScreenshots) await list.locator("article").screenshot({ path: info.outputPath(`resolved-${index}.png`) });
-      await list.locator("article button").focus();
-      await page.keyboard.press("Enter");
-    }
-    expect(await list.evaluate(element => getComputedStyle(element).scrollbarWidth)).toBe("none");
-    expect(await list.evaluate(element => getComputedStyle(element).touchAction)).toBe("auto");
-    expect(await list.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
-    const color = page.getByRole("button", { name: language === "en" ? "Approved correction highlight color" : language === "pl" ? "Kolor wyróżnienia zatwierdzonej korekty" : "Колір виділення схвалених коригувань", exact: true });
-    await color.focus();
-    await page.keyboard.press("Tab");
-    await expect(list).toBeFocused();
-    expect(await list.evaluate(element => getComputedStyle(element).outlineStyle)).toBe("solid");
-    await page.keyboard.press("End");
-    await expect.poll(() => list.evaluate(element => element.scrollTop + element.clientHeight >= element.scrollHeight - 1)).toBe(true);
-    const bottomSpace = await list.evaluate(element => element.getBoundingClientRect().bottom - element.lastElementChild!.getBoundingClientRect().bottom);
-    expect(bottomSpace).toBeGreaterThanOrEqual(18);
-    await shell.screenshot({ path: info.outputPath("history-bottom.png") });
-    await page.keyboard.press("Home");
-    await expect.poll(() => list.evaluate(element => element.scrollTop)).toBe(0);
-    if (!isMobile) {
-      await list.hover();
-      await page.mouse.wheel(0, 180);
-      await expect.poll(() => list.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
-    }
+    const reviewed = list.getByRole("button", { name: /Employee 2\b/ }).first();
+    await reviewed.click();
+    await expect(detail).toContainText("Ada Manager");
+    await expect(decisions[0]).toHaveCount(0);
+    await expect(decisions[1]).toHaveCount(0);
+    await detail.getByRole("button", { name: label("Back"), exact: true }).click();
+    await expect(reviewed).toBeFocused();
   });
 }
 

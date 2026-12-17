@@ -10,6 +10,18 @@ internal sealed class EmployeePushMessages(string? language)
     private readonly CultureInfo culture = CultureInfo.GetCultureInfo(language == "uk" ? "uk-UA" : language == "pl" ? "pl-PL" : "en-GB");
     private static readonly TimeZoneInfo Warsaw = TimeZoneInfo.FindSystemTimeZoneById("Europe/Warsaw");
 
+    public (string Title, string Body) FormatAvailabilityReminder(string name, int year, int month,
+        DateTimeOffset deadline, int hours)
+    {
+        var title = language switch
+        {
+            "pl" => $"Przypomnienie o dostępności · {hours} godz.",
+            "uk" => $"Нагадування про доступність · {hours} год",
+            _ => $"Availability reminder · {hours}h",
+        };
+        return (title, Format(EmployeePushMessageKind.Availability, name, year, month, deadline).Body);
+    }
+
     public (string Title, string Body) FormatOverdueSwap(DateOnly sourceDate, DateTimeOffset deadlineUtc)
     {
         var date = sourceDate.ToString("dd.MM.yyyy", culture);

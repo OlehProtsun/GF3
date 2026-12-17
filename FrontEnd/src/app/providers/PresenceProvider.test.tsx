@@ -7,8 +7,8 @@ import { setAuthAccessToken } from "@shared/api/httpClient";
 import { beginGraphSaveTraffic, finishGraphSaveTraffic } from "@shared/api/graphSaveTraffic";
 
 const realtime = vi.hoisted(() => ({ handlers: new Map<string, (update: unknown) => void>(), invocations: vi.fn(), snapshots: vi.fn(),
-  start: vi.fn(), stop: vi.fn(), reconnected: null as (() => void) | null }));
-const session = { role: "manager", managerId: 3, employeeId: undefined as number | undefined, userName: "chief", workspaceMode: "pc" };
+  start: vi.fn(), stop: vi.fn(), analytics: vi.fn(), reconnected: null as (() => void) | null }));
+const session = { role: "manager", managerId: 3, employeeId: undefined as number | undefined, userName: "chief", workspaceMode: "pc", isSystemManager: false };
 vi.mock("@app/providers/AuthProvider", () => ({
   useAuth: () => ({ status: "authenticated", session, logout: vi.fn() }),
 }));
@@ -30,9 +30,10 @@ vi.mock("@microsoft/signalr", () => ({
         onreconnected: (handler: () => void) => { realtime.reconnected = handler; },
         start: async () => { realtime.start(); },
         stop: async () => { realtime.stop(); },
-        invoke: async (method: string, locks: unknown) => {
+        invoke: async (method: string, ...args: unknown[]) => {
           if (method === "GetActiveScheduleEditLocks") return realtime.snapshots();
-          if (method === "SetManagerEditLocks") return realtime.invocations(locks);
+          if (method === "SetManagerEditLocks") return realtime.invocations(args[0]);
+          if (method === "RecordAppVisit" || method === "RecordForegroundActivity") realtime.analytics(method, ...args);
           return [];
         },
       };
@@ -40,7 +41,7 @@ vi.mock("@microsoft/signalr", () => ({
   },
 }));
 
-beforeEach(() => { session.role = "manager"; session.employeeId = undefined; session.workspaceMode = "pc"; realtime.handlers.clear(); realtime.invocations.mockReset().mockResolvedValue([]); realtime.snapshots.mockReset().mockResolvedValue({ sequence: 0, states: [] }); realtime.start.mockClear(); realtime.stop.mockClear(); realtime.reconnected = null; setAuthAccessToken("old-token"); });
+beforeEach(() => { session.role = "manager"; session.employeeId = undefined; session.workspaceMode = "pc"; session.isSystemManager = false; realtime.handlers.clear(); realtime.invocations.mockReset().mockResolvedValue([]); realtime.snapshots.mockReset().mockResolvedValue({ sequence: 0, states: [] }); realtime.start.mockClear(); realtime.stop.mockClear(); realtime.analytics.mockClear(); realtime.reconnected = null; setAuthAccessToken("old-token"); });
 afterEach(() => { cleanup(); vi.useRealTimers(); setAuthAccessToken(null); });
 
 function scheduleLock(sequence: number, managerId: number | null, graphId = 34): ManagerEditLockState {
@@ -50,6 +51,29 @@ function scheduleLock(sequence: number, managerId: number | null, graphId = 34):
     changedAtUtc: "2026-11-09T10:00:00Z", sequence,
   };
 }
+
+test("records one authenticated app visit without resending it on reconnect or synthetic input", async () => {
+  render(<QueryClientProvider client={new QueryClient()}><PresenceProvider><button type="button">Example</button></PresenceProvider></QueryClientProvider>);
+  await waitFor(() => expect(realtime.analytics).toHaveBeenCalledExactlyOnceWith("RecordAppVisit"));
+  await act(async () => { realtime.reconnected?.(); });
+  fireEvent.keyDown(screen.getByRole("button", { name: "Example" }), { key: "Enter" });
+  expect(realtime.analytics).toHaveBeenCalledExactlyOnceWith("RecordAppVisit");
+});
+
+test("scopes workflow log refreshes to the system manager's History and analytics cache", async () => {
+  session.isSystemManager = true;
+  const client = new QueryClient();
+  const invalidate = vi.spyOn(client, "invalidateQueries");
+  client.setQueryData(queryKeys.workflowLogs.list(), []);
+  render(<QueryClientProvider client={client}><PresenceProvider>Example</PresenceProvider></QueryClientProvider>);
+  await waitFor(() => expect(realtime.handlers.has("WorkflowLogCreated")).toBe(true));
+  invalidate.mockClear();
+  act(() => realtime.handlers.get("ManagerDataChanged")!({ resourceType: "workflow-logs", reason: "visit-recorded" }));
+  expect(invalidate).toHaveBeenCalledExactlyOnceWith({ queryKey: queryKeys.workflowLogs.all });
+  invalidate.mockClear();
+  act(() => realtime.handlers.get("WorkflowLogCreated")!({ id: 8, actorRole: "employee", actorName: "Example", action: "Opened platform" }));
+  expect(invalidate).toHaveBeenCalledExactlyOnceWith({ queryKey: queryKeys.workflowLogs.analyticsAll, refetchType: "none" });
+});
 
 test("reconciles delayed transitions against the snapshot and retains unlock ordering", async () => {
   let completeSnapshot!: (snapshot: { sequence: number; states: ManagerEditLockState[] }) => void;

@@ -11,6 +11,9 @@ import { IosButton } from "@shared/ui/components/IosButton";
 import { ArrowRightIcon, CheckIcon, ChevronRightIcon, ClockIcon, CloseIcon, GroupIcon, ScheduleIcon } from "@shared/ui/icons";
 import activity from "./ContainerGraphActivity.module.css";
 import styles from "./ContainerGraphContractApprovalsCard.module.css";
+import { ActivityDateLocation, ActivityDetailHeading, ActivityParticipants, ActivityPeriod, ActivitySurface } from "./ScheduleActivityDetail";
+import { activityDate, activityPeriodMinutes } from "./scheduleActivityRows";
+import detail from "./ContainerGraphScheduleActivityDialog.module.css";
 
 const submittedAt = dateTimeFormat("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 function initials(name: string) {
@@ -41,14 +44,16 @@ function Transfer({ from, to, period, label, focused }: { from: string; to: stri
 }
 
 export function ContainerGraphContractApprovalsCard({ containerId, graphId, disabled, hasUnsavedChanges,
-  onApproved, onPendingCountChange, reviewRequestId, onReviewBusyChange, onReviewTypeChange, reviewScheduleLink }: {
+  onApproved, onPendingCountChange, reviewRequestId, onReviewBusyChange, onReviewTypeChange, reviewScheduleLink, activitySelection }: {
   containerId: number | null; graphId: number | null; disabled: boolean; hasUnsavedChanges: boolean;
   onApproved: () => void; onPendingCountChange?: (count: number) => void;
   reviewRequestId?: number; onReviewBusyChange?: (busy: boolean) => void;
   onReviewTypeChange?: (type: string) => void; reviewScheduleLink?: ReactNode;
+  activitySelection?: { request: ContractShiftApproval | null; timestamp?: number | null; requests: ContractShiftApproval[] };
 }) {
   const focused = reviewRequestId !== undefined;
-  const query = useGraphContractApprovalsQuery(containerId, graphId, reviewRequestId);
+  const inActivity = activitySelection !== undefined;
+  const query = useGraphContractApprovalsQuery(activitySelection ? null : containerId, graphId, reviewRequestId);
   const mutation = useReviewContractApprovalMutation();
   const client = useQueryClient();
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -58,8 +63,8 @@ export function ContainerGraphContractApprovalsCard({ containerId, graphId, disa
   const confirmRef = useRef<HTMLDivElement>(null);
   const notFound = focused && query.error instanceof ApiError && query.error.status === 404;
   const isReading = focused && (query.isLoading || query.isFetching);
-  const requests = notFound ? [] : (query.data ?? []).filter(item => !focused || item.id === reviewRequestId)
-    .sort((a, b) => Number(b.status === "pending") - Number(a.status === "pending") || Date.parse(b.createdAtUtc) - Date.parse(a.createdAtUtc));
+  const requests = activitySelection?.requests ?? (notFound ? [] : (query.data ?? []).filter(item => !focused || item.id === reviewRequestId)
+    .sort((a, b) => Number(b.status === "pending") - Number(a.status === "pending") || Date.parse(b.createdAtUtc) - Date.parse(a.createdAtUtc)));
   const count = requests.filter(item => item.status === "pending").length;
   const blocked = disabled || hasUnsavedChanges || mutation.isPending || (focused && (isReading || query.isError));
   const confirmRequest = confirm && requests.find(item => item.id === confirm.id && item.status === "pending");
@@ -73,13 +78,13 @@ export function ContainerGraphContractApprovalsCard({ containerId, graphId, disa
   }, [focused, onReviewTypeChange, reviewType]);
   useLayoutEffect(() => {
     const root = confirmRef.current;
-    if (!focused || !root) return;
+    if ((!focused && !inActivity) || !root) return;
     const previous = document.activeElement;
     root.querySelector<HTMLElement>("button:not(:disabled)")?.focus();
     return () => {
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
     };
-  }, [focused, confirm?.id]);
+  }, [focused, inActivity, confirm?.id]);
 
   function finishReview() {
     reviewInFlight.current = false;
@@ -113,6 +118,47 @@ export function ContainerGraphContractApprovalsCard({ containerId, graphId, disa
   const confirmation = confirm && <ConfirmDialog open title={t("Approve shift transfer?")} message={t("Approval transfers the requested shifts and records schedule history.")}
     confirmText={t("Approve")} confirmDisabled={blocked || !confirmRequest} cancelDisabled={mutation.isPending}
     onCancel={() => setConfirm(null)} onConfirm={() => { if (confirmRequest) review(confirmRequest, "approve"); }} />;
+  if (activitySelection) {
+    const item = activitySelection.request;
+    const parties = item && participants(item);
+    return <>
+      {error && <ErrorBanner dismissible={false}>{error}</ErrorBanner>}
+      {item && parties && <article className={detail.detailContent}>
+        <ActivityDetailHeading title={t("Contract approval")} status={item.status} timestamp={activitySelection.timestamp} />
+        <ActivityParticipants {...parties} label={t("Shift transfer")} />
+        <ActivitySurface>
+          <ActivityDateLocation date={activityDate(item.year, item.month, item.dayOfMonth, true)}
+            location={[...new Set([item.shopName, item.scheduleName].filter(Boolean))].join(" · ")} />
+          <ActivityPeriod from={item.fromTime} to={item.toTime} minutes={activityPeriodMinutes(item.fromTime, item.toTime)} />
+        </ActivitySurface>
+        {item.requestKind === "exchange" && <ActivitySurface>
+          <strong>{t("Return shift")}</strong>
+          <ActivityParticipants from={parties.to} to={parties.from} label={t("Return shift")} />
+          {item.returnDayOfMonth && item.returnMonth && item.returnYear && <ActivityDateLocation date={activityDate(item.returnYear, item.returnMonth, item.returnDayOfMonth, true)} />}
+          <ActivityPeriod from={item.returnFromTime} to={item.returnToTime} />
+        </ActivitySurface>}
+        <div className={detail.notes}>
+          <strong>{item.employeeName || t("Unknown employee")}</strong>
+          <p>{t(item.kind === "claim" ? "Shift pickup approval" : "Monthly minimum exception")}</p>
+          {item.minimumShopName && <p>{item.minimumShopName} · {item.minimumMonth}.{item.minimumYear}</p>}
+          {item.projectedMinutes != null && <p className={item.minimumMinutes != null && item.projectedMinutes < item.minimumMinutes ? detail.warning : undefined}>
+            {t("Monthly minimum: {0} h; after transfer: {1} h.", item.minimumMinutes == null ? t("Not configured") : item.minimumMinutes / 60, item.projectedMinutes / 60)}
+          </p>}
+          {item.shiftSwapRequestId && <p>{t("Related offer")} #{item.shiftSwapRequestId}</p>}
+          {item.kind === "claim" && item.status === "pending" && <p>{t("The offer is reserved while this pickup request awaits manager approval.")}</p>}
+          {item.failureReason && <p>{translateServerMessage(item.failureReason)}</p>}
+        </div>
+        {item.status === "pending" && <>
+          {hasUnsavedChanges && <p className={detail.muted}>{t("Save your changes before reviewing requests.")}</p>}
+          <div className={detail.actions}>
+            <button type="button" disabled={blocked} onClick={() => review(item, "reject")}><CloseIcon size={20} />{t("Reject")}</button>
+            <button type="button" disabled={blocked} onClick={() => item.kind === "claim" ? setConfirm(item) : review(item, "approve")}><CheckIcon size={20} />{t("Approve")}</button>
+          </div>
+        </>}
+      </article>}
+      {confirmation && createPortal(<div ref={confirmRef}>{confirmation}</div>, document.body)}
+    </>;
+  }
   return <section className={styles.root} data-review-part={focused ? "panel" : undefined} aria-label={t("Contract approvals")}>
     {!focused && <header className={styles.summary}><strong>{t("Contract approvals")}</strong><span className={`${activity.badge} ${activity.pending}`}><ClockIcon size={13} />{t("{0} pending", count)}</span></header>}
     {hasUnsavedChanges ? <p className={`${activity.state} ${activity.pending}`} role="status">{t("Save your changes before reviewing requests.")}</p> : null}

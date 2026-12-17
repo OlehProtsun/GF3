@@ -44,6 +44,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options, TimeProvider? 
     public DbSet<SchedulePresetEmployeeModel> SchedulePresetEmployees => Set<SchedulePresetEmployeeModel>();
     public DbSet<ScheduleEmployeeModel> ScheduleEmployees => Set<ScheduleEmployeeModel>();
     public DbSet<ScheduleSlotModel> ScheduleSlots => Set<ScheduleSlotModel>();
+    public DbSet<ScheduleCellLockModel> ScheduleCellLocks => Set<ScheduleCellLockModel>();
     public DbSet<ScheduleCellStyleModel> ScheduleCellStyles => Set<ScheduleCellStyleModel>();
     public DbSet<ScheduleVersionModel> ScheduleVersions => Set<ScheduleVersionModel>();
     public DbSet<ScheduleVersionStateModel> ScheduleVersionStates => Set<ScheduleVersionStateModel>();
@@ -51,6 +52,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options, TimeProvider? 
     public DbSet<ShiftSwapHistoryModel> ShiftSwapHistories => Set<ShiftSwapHistoryModel>();
     public DbSet<ShiftCorrectionRequestModel> ShiftCorrectionRequests => Set<ShiftCorrectionRequestModel>();
     public DbSet<WorkflowLogEntryModel> WorkflowLogEntries => Set<WorkflowLogEntryModel>();
+    public DbSet<ForegroundActivitySessionModel> ForegroundActivitySessions => Set<ForegroundActivitySessionModel>();
     public DbSet<WorkflowLogSettingsModel> WorkflowLogSettings => Set<WorkflowLogSettingsModel>();
     public DbSet<PublicHolidaySettingsModel> PublicHolidaySettings => Set<PublicHolidaySettingsModel>();
     public DbSet<PriorityGenerationSettingsModel> PriorityGenerationSettings => Set<PriorityGenerationSettingsModel>();
@@ -189,6 +191,16 @@ public class AppDbContext(DbContextOptions<AppDbContext> options, TimeProvider? 
         ConfigureSchedulePresetEmployee(modelBuilder);
         ConfigureScheduleEmployee(modelBuilder);
         ConfigureScheduleSlot(modelBuilder);
+        modelBuilder.Entity<ScheduleCellLockModel>(entity =>
+        {
+            entity.HasKey(cell => new { cell.ScheduleId, cell.EmployeeId, cell.DayOfMonth });
+            entity.HasOne(cell => cell.Schedule).WithMany().HasForeignKey(cell => cell.ScheduleId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(cell => cell.Employee).WithMany().HasForeignKey(cell => cell.EmployeeId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.ToTable(table => table.HasCheckConstraint(
+                "ck_schedule_cell_lock_dom", "day_of_month BETWEEN 1 AND 31"));
+        });
         ConfigureScheduleCellStyle(modelBuilder);
         ConfigureScheduleVersion(modelBuilder);
         ConfigureScheduleVersionState(modelBuilder);
@@ -196,6 +208,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options, TimeProvider? 
         ConfigureShiftSwapHistory(modelBuilder);
         ConfigureShiftCorrectionRequest(modelBuilder);
         ConfigureWorkflowLogEntry(modelBuilder);
+        modelBuilder.Entity<ForegroundActivitySessionModel>().Property(session => session.ActorRole).HasMaxLength(32);
         ConfigureWorkflowLogSettings(modelBuilder);
         ConfigurePublicHolidaySettings(modelBuilder);
         ConfigurePriorityGenerationSettings(modelBuilder);

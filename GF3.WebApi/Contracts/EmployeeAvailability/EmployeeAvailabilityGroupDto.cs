@@ -2,6 +2,9 @@ using WebApi.Contracts.AvailabilityGroups.Slots;
 
 namespace WebApi.Contracts.EmployeeAvailability;
 
+public sealed record AvailabilityReminderDto(
+    string NotificationId, int Hours, DateTimeOffset OccurredAtUtc, DateTimeOffset ExpiresAtUtc);
+
 /// <summary>
 /// Employee-scoped representation of one published availability group.
 /// </summary>
@@ -24,6 +27,8 @@ public sealed class EmployeeAvailabilityGroupDto
     public DateTimeOffset? PublishedAtUtc { get; set; }
     public string? NotificationId { get; set; }
     public DateTimeOffset? NotificationOccurredAtUtc { get; set; }
+
+    public IReadOnlyList<AvailabilityReminderDto> Reminders { get; set; } = [];
 
     public bool CanSubmit { get; set; }
 

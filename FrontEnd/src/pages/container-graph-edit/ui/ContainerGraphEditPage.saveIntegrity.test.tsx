@@ -7,7 +7,9 @@ import type { ContainerGraphEditor } from "@entities/containers/ui/ContainerGrap
 import type { ConfirmDialog } from "@shared/ui/ConfirmDialog";
 import type { GraphSlot } from "@entities/containers/model/types";
 import type { PersistedGraphState } from "@entities/containers/model/graphSaveIntegrity";
-import type { BatchUpdateGraphCellStylesDto, GraphVersionTreeDto, SaveGraphDto, SaveGraphSlotDto, UpsertGraphCellStyleDto } from "@entities/containers/api/dto";
+import type { BatchUpdateGraphCellStylesDto, GraphVersionTreeDto, ReplaceGraphSlotsDto, SaveGraphDto, SaveGraphSlotDto, UpsertGraphCellStyleDto } from "@entities/containers/api/dto";
+import type { ShiftCorrectionRequest } from "@entities/shift-corrections";
+import type { EditorCorrectionApprovalDialog } from "@pages/home/ui/HomeApprovalDialog";
 import type { ShiftSwap } from "@entities/shift-swaps";
 import { buildGraphNoteContent, parseGraphNoteContent } from "@entities/containers/model/graphNote";
 import { createGraphFormFromGraph } from "@entities/containers/model/graphForm";
@@ -34,6 +36,7 @@ const m = vi.hoisted(() => ({
   states: new Map<number, PersistedGraphState>(),
   versions: new Map<number, GraphVersionTreeDto>(),
   offers: new Map<number, ShiftSwap[]>(),
+  corrections: [] as ShiftCorrectionRequest[],
   empty: [], shops: [{ id: 1, name: "Shop" }],
   groups: [] as Array<{ id: number; name: string; year: number; month: number }>,
   members: [] as Array<{ id: number; employeeId: number; displayOrder: number }>,
@@ -101,6 +104,38 @@ vi.mock("@entities/containers", async importOriginal => {
     },
   };
 });
+vi.mock("@entities/shift-corrections", async importOriginal => ({
+  ...await importOriginal<typeof import("@entities/shift-corrections")>(),
+  useGraphShiftCorrectionsQuery: () => ({ data: m.corrections }),
+}));
+vi.mock("@pages/home/ui/HomeApprovalDialog", () => ({
+  EditorCorrectionApprovalDialog: ({ target, session, onClose }: ComponentProps<typeof EditorCorrectionApprovalDialog>) => {
+    const decide = async (decision: "approve" | "reject") => {
+      if (target.kind !== "correction" || !session.startDecision(decision)) return;
+      const request = m.corrections.find(item => item.id === target.requestId)!;
+      const state = m.states.get(request.scheduleId)!;
+      if (decision === "approve") {
+        state.slots = state.slots.filter(slot => slot.dayOfMonth !== request.dayOfMonth || slot.employeeId !== request.employeeId);
+        if (request.requestType !== "removeShift") {
+          state.slots.push({ ...changedSlot(request.scheduleId), id: request.id, dayOfMonth: request.dayOfMonth });
+        }
+        setStyle(request.scheduleId, { employeeId: request.employeeId, dayOfMonth: request.dayOfMonth, backgroundColorArgb: -5 });
+      }
+      m.corrections = m.corrections.map(item => item.id === request.id
+        ? { ...item, status: decision === "approve" ? "approved" : "rejected" } : item);
+      try {
+        if (decision === "approve") await session.onApproved();
+      } finally {
+        session.finishDecision();
+        onClose();
+      }
+    };
+    return <div role="dialog" aria-label="Review request">
+      <button disabled={session.hasUnsavedChanges} onClick={() => void decide("approve")}>Approve</button>
+      <button onClick={() => void decide("reject")}>Reject</button>
+    </div>;
+  },
+}));
 vi.mock("@entities/employees/api/queries", () => ({ useEmployeesListQuery: () => ({ data: m.employees }) }));
 vi.mock("@entities/shops/api/queries", () => ({ useShopsListQuery: () => ({ data: m.shops }) }));
 vi.mock("@entities/employment-contracts", () => ({ useEmploymentContractSettingsQuery: () => ({ data: { automaticWeekdayAvailability: false } }) }));
@@ -192,7 +227,7 @@ beforeEach(() => {
   window.sessionStorage.clear();
   vi.clearAllMocks();
   Object.values(defaults).forEach(mock => mock.mockReset());
-  m.states.clear(); m.versions.clear(); m.offers.clear();
+  m.states.clear(); m.versions.clear(); m.offers.clear(); m.corrections = [];
   m.publish.mockReset();
   m.employees = [{ id: 1, firstName: "Test", lastName: "One" }, { id: 2, firstName: "Test", lastName: "Two" }];
   m.groups = []; m.members = []; m.availabilitySlots = [];
@@ -222,8 +257,9 @@ beforeEach(() => {
   defaults.updateGraph.mockImplementation(async (_, id, payload: SaveGraphDto) => {
     getState(id).graph = { ...getState(id).graph, ...payload, note: payload.note ?? null };
   });
-  defaults.replaceGraphSlots.mockImplementation(async (_, id, { slots }: { slots: SaveGraphSlotDto[] }) => {
-    getState(id).slots = slots.map((slot, index) => ({ ...slot, id: index + 1, scheduleId: id, status: Number(slot.status) }));
+  defaults.replaceGraphSlots.mockImplementation(async (_, id, { slots, lockedCells }: ReplaceGraphSlotsDto) => {
+    if (slots) getState(id).slots = slots.map((slot, index) => ({ ...slot, id: index + 1, scheduleId: id, status: Number(slot.status) }));
+    if (lockedCells) getState(id).graph = { ...getState(id).graph, lockedCells };
   });
   defaults.applyGraphCellStyleBatch.mockImplementation(async (_, id, { changes }: BatchUpdateGraphCellStylesDto) => {
     const updates = changes.map(patch => {
@@ -1078,4 +1114,78 @@ test("style removal, undo, checkout and edit locks retain their editor behavior"
   open();
   expect(screen.getByText("Another manager is editing this schedule.")).toBeVisible();
   expect(screen.queryByRole("button", { name: "Save editor" })).not.toBeInTheDocument();
+});
+
+test.each([true, false])("a new lock cannot strand a pending color write (create=%s)", create => {
+  if (create) m.id = Number.NaN;
+  open();
+  if (create) {
+    act(() => m.editor!.onSelectedEmployeeIdChange(1));
+    act(() => m.editor!.onAddEmployee());
+  }
+  paint("background", "#123456", ["1:2"]);
+  act(() => m.editor!.onSelectedCellKeysChange(["1:2"]));
+  act(() => m.editor!.cellLockAction!.onToggle());
+  expect(m.editor!.submitError).toBe("Save color changes before locking these cells.");
+  expect(m.editor!.lockedCellKeys?.has("1:2")).toBe(false);
+  act(() => m.editor!.onSelectedCellKeysChange(["1:3"]));
+  act(() => m.editor!.cellLockAction!.onToggle());
+  expect(m.editor!.lockedCellKeys?.has("1:3")).toBe(true);
+});
+
+test("mixed draft locks retain existing keys, exclude manual cells and persist through the guarded save", async () => {
+  getState().graph.lockedCells = [{ employeeId: 1, dayOfMonth: 2 }];
+  open();
+  act(() => m.editor!.onSelectedCellKeysChange(["1:2", "2:4", "-1:4", "1:31"]));
+  expect(m.editor!.cellLockAction).toMatchObject({ count: 2, unlock: false });
+  act(() => m.editor!.cellLockAction!.onToggle());
+  expect(m.editor!.cellLockAction).toMatchObject({ count: 2, unlock: true });
+  expect(m.editor!.lockedCellKeys).toEqual(new Set(["1:2", "2:4"]));
+  expect(defaults.replaceGraphSlots).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(m.editor!.lockedCellKeys).toEqual(new Set(["1:2"]));
+  act(() => m.editor!.cellLockAction!.onToggle());
+  save();
+
+  await waitFor(() => expect(m.navigate).toHaveBeenCalled());
+  expect(defaults.updateGraph).not.toHaveBeenCalled();
+  expect(defaults.replaceGraphSlots).toHaveBeenCalledWith(7, 34, expect.objectContaining({
+    expectedLockedCells: [{ employeeId: 1, dayOfMonth: 2 }],
+    lockedCells: [{ employeeId: 1, dayOfMonth: 2 }, { employeeId: 2, dayOfMonth: 4 }],
+  }));
+  expect(defaults.replaceGraphSlots.mock.calls[0][2]).not.toHaveProperty("slots");
+  expect(defaults.commitGraphVersion).toHaveBeenCalledTimes(1);
+  expect(m.editor!.lockedCellKeys).toEqual(new Set(["1:2", "2:4"]));
+});
+
+test("approves a removal, rejects another correction and approves the next without saving availability defaults", async () => {
+  getState().graph.availabilityGroupId = 1;
+  getState().graph.lockedCells = [{ employeeId: 2, dayOfMonth: 6 }];
+  m.groups = [{ id: 1, name: "Availability", year: 2026, month: 11 }];
+  m.members = [{ id: 2, employeeId: 2, displayOrder: 1 }];
+  m.availabilitySlots = [{ availabilityGroupMemberId: 2, dayOfMonth: 8, kind: 2, intervalStr: "" }];
+  m.corrections = [3, 4, 5].map(dayOfMonth => ({
+    id: dayOfMonth, containerId: 7, scheduleId: 34, dayOfMonth, employeeId: 2, employeeName: "Test Two",
+    isDayOffRequest: dayOfMonth === 3, requestType: dayOfMonth === 3 ? "removeShift" : "addShift",
+    scheduleSlotId: dayOfMonth === 3 ? 1 : null, scheduleName: "Graph 34", shopName: "Shop",
+    year: 2026, month: 11, originalFromTime: null, originalToTime: null,
+    requestedFromTime: dayOfMonth === 3 ? null : "08:00", requestedToTime: dayOfMonth === 3 ? null : "12:00",
+    comment: null, status: "pending", createdAtUtc: "2026-11-02T10:00:00Z",
+  }));
+  open();
+  expect(m.editor!.styleMap["2:8"]?.backgroundColorArgb).toBe(argb("#f8b4b4"));
+
+  for (const [id, decision] of [[3, "Approve"], [4, "Reject"], [5, "Approve"]] as const) {
+    act(() => m.editor!.onPendingCorrectionClick!(id, document.createElement("button")));
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: decision }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Review request" })).not.toBeInTheDocument());
+    expect(m.editor!.hasUnsavedCorrectionChanges).toBe(false);
+  }
+
+  expect(getState().slots.map(slot => slot.dayOfMonth)).toEqual([5]);
+  expect(m.editor!.lockedCellKeys).toEqual(new Set(["2:6"]));
+  expect(defaults.replaceGraphSlots).not.toHaveBeenCalled();
+  expect(defaults.updateGraph).not.toHaveBeenCalled();
 });

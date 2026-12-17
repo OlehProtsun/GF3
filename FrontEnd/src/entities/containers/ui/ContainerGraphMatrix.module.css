@@ -595,6 +595,16 @@
   contain: layout paint style;
 }
 
+.table td.matrixCell {
+  border-color: transparent;
+}
+
+.matrixCell:has(.cellStatusBadge) {
+  outline: 1px solid color-mix(in srgb, var(--matrix-cell-fill) 65%, black);
+  outline-color: oklch(from var(--matrix-cell-fill) calc(l * 0.76) c h);
+  outline-offset: -1px;
+}
+
 .matrixCell[data-cell-adornment-count] { --cell-adornment-space: 24px; }
 .matrixCell[data-cell-adornment-count="2"] { --cell-adornment-space: 34px; }
 .matrixCell[data-cell-adornment-count="3"] { --cell-adornment-space: 49px; }
@@ -1044,38 +1054,240 @@
 .urlopInfoCell input:not(:focus) { color: transparent; }
 .urlopInfoCell:focus-within .urlopBadge { display: none; }
 
-.cellButton.pendingCorrection {
+.cellStatuses {
+  position: absolute;
+  inset: 0;
   display: flex;
-  max-inline-size: 12rem;
-  margin-inline: auto;
   align-items: center;
-  justify-content: center;
-  gap: clamp(2px, 0.4vw, 6px);
-  padding-inline: 3px;
-  min-width: 0;
-  border-radius: 8px;
-  background: #ffe3c2;
-  color: #8c2900;
-  box-shadow: inset 0 0 0 1px #ff9400;
+  gap: 3px;
+  padding-inline: 4px 1px;
+  container-type: inline-size;
+}
+
+.cellStatuses:has(:focus-visible) {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+.cellStatuses .statusValue {
+  position: relative;
+  inset: auto;
+  width: auto;
+  flex: 1;
+  padding: 0;
+  background: transparent;
+}
+
+.cellStatuses .statusEditor {
+  position: relative;
+  inset: auto;
+  flex: 1;
+  text-align: center;
+}
+
+@container (max-width: 144px) {
+  .cellStatusBadge:has(> :nth-child(2)) + .statusValue {
+    font-size: calc(var(--matrix-cell-font-size, 1em) * 0.95);
+  }
+
+  .cellStatusBadge:has(> :nth-child(3)) + .statusValue {
+    font-size: calc(var(--matrix-cell-font-size, 1em) * 0.8);
+  }
+}
+
+@container (min-width: 145px) {
+  .cellStatusBadge {
+    margin-inline-end: 3px;
+  }
+}
+
+.statusValue span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cellStatusBadge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  padding-inline: 1px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--matrix-cell-fill) 86%, black);
+  background: oklch(from var(--matrix-cell-fill) calc(l * 0.93) calc(c * 1.45) h);
+  color: color-mix(in srgb, var(--matrix-cell-fill) 38%, black);
+  color: oklch(from var(--matrix-cell-fill) calc(l * 0.53) calc(c * 2) h);
+}
+
+.cellStatusIcon {
+  position: relative;
+  flex: 0 0 16px;
+  inline-size: 16px;
+  block-size: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+}
+
+.cellStatusIcon::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: currentColor;
+  mask: var(--matrix-status-icon) center / 18px 18px no-repeat;
+  pointer-events: none;
+}
+
+.cellStatusIcon + .cellStatusIcon::after {
+  content: "";
+  position: absolute;
+  inset-block: 4px;
+  inset-inline-start: -0.5px;
+  width: 1px;
+  background: currentColor;
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+.swapStatusIcon { --matrix-status-icon: url("../../../shared/ui/icons/swap-sync.svg"); }
+.approvedStatusIcon { display: grid; place-items: center; }
+.approvedStatusIcon::before, .approvedPopoverIcon::before { display: none; }
+.correctionStatusIcon { --matrix-status-icon: url("./assets/icon_pending_clock.svg"); }
+.lockStatusIcon { --matrix-status-icon: url("./assets/icon_lock.svg"); }
+
+button.cellStatusIcon, .correctionReviewValue { cursor: pointer; }
+button.cellStatusIcon:hover { filter: brightness(0.94); }
+button.cellStatusIcon:focus-visible { outline: 1px solid currentColor; }
+
+.swapPopover {
+  position: fixed;
+  z-index: 1200;
+  width: min(23rem, calc(100vw - 16px));
+  outline: none;
+}
+
+.swapPopover::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  left: var(--swap-popover-anchor, 50%);
+  top: -6px;
+  width: 12px;
+  height: 12px;
+  border-top: 1px solid #d5deeb;
+  border-left: 1px solid #d5deeb;
+  border-start-start-radius: 2px;
+  background: #fff;
+  transform: translateX(-50%) rotate(45deg);
+  pointer-events: none;
+}
+
+.swapPopover[data-side="above"]::after {
+  top: auto;
+  bottom: -6px;
+  transform: translateX(-50%) rotate(225deg);
+}
+
+.swapPopoverPanel {
+  box-sizing: border-box;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 16px 18px 14px;
+  border: 1px solid #d5deeb;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 12px 28px rgb(15 23 42 / 16%);
+  color: #17233c;
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+.swapPopoverHeader {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.swapPopoverHeader h2,
+.swapPopoverHeader p {
+  margin: 0;
+}
+
+.swapPopoverHeader h2 {
+  font-size: 18px;
+  font-weight: 750;
+}
+
+.swapPopoverHeader p {
+  color: #475569;
+}
+
+.swapPopoverIcon {
+  display: grid;
+  flex: 0 0 42px;
+  height: 42px;
+  place-items: center;
+  border-radius: 10px;
+  background: #e4efff;
+  color: #1354bd;
+}
+
+.swapPopoverIcon::before {
+  content: "";
+  width: 30px;
+  height: 30px;
+  background: currentColor;
+  mask: url("../../../shared/ui/icons/swap-sync.svg") center / contain no-repeat;
+}
+
+.swapPopoverEvent {
+  display: grid;
+  gap: 10px;
+}
+
+.swapPopoverEvent + .swapPopoverEvent {
+  margin-top: 12px;
+  border-top: 1px solid #e2e8f0;
+  padding-top: 12px;
+}
+
+.swapPopoverRows {
+  display: grid;
+  gap: 8px;
+  border-top: 1px solid #e8edf5;
+  padding-top: 10px;
+}
+
+.swapPopoverRow {
+  display: grid;
+  grid-template-columns: 19px minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+
+.swapPopoverRow svg {
+  margin-top: 1px;
+  color: #64748b;
+}
+
+.swapPopoverPeople {
+  text-transform: uppercase;
+}
+
+.swapPopoverDetails {
+  justify-self: start;
+  margin-top: 2px;
+  padding: 6px 17px;
+  border: 0;
+  border-radius: 10px;
+  background: #e4efff;
+  color: #083eb8;
+  font: inherit;
+  font-weight: 650;
   cursor: pointer;
 }
 
-.pendingCorrection svg {
-  flex: 0 0 auto;
-  color: #ff8900;
-}
-
-.pendingCorrection span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cellButton.pendingCorrection:hover {
-  background: #ffd6a7;
-}
-
-.cellButton.pendingCorrection:focus-visible {
-  outline: 2px solid #8c2900;
-  outline-offset: -2px;
-}
+.swapPopoverDetails:hover { background: #d7e8ff; }
+.swapPopoverDetails:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }

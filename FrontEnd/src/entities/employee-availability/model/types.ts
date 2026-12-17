@@ -19,6 +19,12 @@ export type EmployeeAvailabilityGroup = {
   publishedAtUtc?: string | null;
   notificationId?: string | null;
   notificationOccurredAtUtc?: string | null;
+  reminders?: {
+    notificationId: string;
+    hours: 24 | 6 | 1;
+    occurredAtUtc: string;
+    expiresAtUtc: string;
+  }[];
   canSubmit: boolean;
   isEditLocked: boolean;
   editLockedBy?: string | null;

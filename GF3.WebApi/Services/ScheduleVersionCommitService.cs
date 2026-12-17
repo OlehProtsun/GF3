@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using DataAccessLayer.Models;
 using DataAccessLayer.Models.DataBaseContext;
 using Microsoft.EntityFrameworkCore;
@@ -10,8 +11,10 @@ public sealed class ScheduleVersionCommitService(AppDbContext db)
     private static readonly JsonSerializerOptions SnapshotJsonOptions = new(JsonSerializerDefaults.Web);
 
     public async Task<ScheduleVersionModel?> CommitAsync(
-        int scheduleId, int? authorManagerId, string authorName, CancellationToken cancellationToken)
+        int scheduleId, int? authorManagerId, string authorName, CancellationToken cancellationToken, int? acceptedSwapId = null, int? approvedCorrectionId = null)
     {
+        await using var transaction = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
         var schedule = await db.Schedules.AsNoTracking().AsSplitQuery()
             .Include(schedule => schedule.Employees)
             .Include(schedule => schedule.Slots)
@@ -30,19 +33,36 @@ public sealed class ScheduleVersionCommitService(AppDbContext db)
             .MaxAsync(version => (int?)version.VersionNumber, cancellationToken)
             .ConfigureAwait(false) ?? 0) + 1;
         var branchName = await ResolveCommitBranchNameAsync(scheduleId, currentVersion, cancellationToken).ConfigureAwait(false);
+        var lockedCells = await db.ScheduleCellLocks.AsNoTracking().Where(cell => cell.ScheduleId == scheduleId)
+            .OrderBy(cell => cell.EmployeeId).ThenBy(cell => cell.DayOfMonth)
+            .Select(cell => new ScheduleVersionCellLockSnapshot(cell.EmployeeId, cell.DayOfMonth))
+            .ToListAsync(cancellationToken);
         var version = CreateVersion(
             schedule,
+            lockedCells,
             currentVersion?.Id,
             nextVersionNumber,
             branchName,
             authorManagerId,
             authorName);
 
-        if (currentVersion is not null && string.Equals(currentVersion.SnapshotJson, version.SnapshotJson, StringComparison.Ordinal))
+        var currentSnapshotJson = currentVersion?.SnapshotJson;
+        if (currentSnapshotJson is not null && DeserializeSnapshot(currentSnapshotJson) is { } currentSnapshot &&
+            (currentSnapshot.AcceptedSwapId is not null || currentSnapshot.ApprovedCorrectionId is not null))
+            currentSnapshotJson = JsonSerializer.Serialize(currentSnapshot with { AcceptedSwapId = null, ApprovedCorrectionId = null }, SnapshotJsonOptions);
+        if (approvedCorrectionId is null && string.Equals(currentSnapshotJson, version.SnapshotJson, StringComparison.Ordinal))
         {
             return null;
         }
 
+        if (acceptedSwapId is not null || approvedCorrectionId is not null)
+        {
+            var snapshot = DeserializeSnapshot(version.SnapshotJson) with
+            {
+                AcceptedSwapId = acceptedSwapId, ApprovedCorrectionId = approvedCorrectionId,
+            };
+            version.SnapshotJson = JsonSerializer.Serialize(snapshot, SnapshotJsonOptions);
+        }
         db.ScheduleVersions.Add(version);
         if (state is null)
         {
@@ -55,6 +75,7 @@ public sealed class ScheduleVersionCommitService(AppDbContext db)
         }
 
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         return version;
     }
 
@@ -67,13 +88,14 @@ public sealed class ScheduleVersionCommitService(AppDbContext db)
 
     private static ScheduleVersionModel CreateVersion(
         ScheduleModel schedule,
+        List<ScheduleVersionCellLockSnapshot> lockedCells,
         int? parentVersionId,
         int versionNumber,
         string branchName,
         int? managerId,
         string managerName)
     {
-        var snapshot = CreateSnapshot(schedule);
+        var snapshot = CreateSnapshot(schedule) with { LockedCells = lockedCells.Count == 0 ? null : lockedCells };
         return new ScheduleVersionModel
         {
             ScheduleId = schedule.Id,
@@ -185,7 +207,15 @@ internal sealed record ScheduleVersionSnapshot(
         int? AvailabilityGroupId,
         List<ScheduleVersionEmployeeSnapshot> Employees,
         List<ScheduleVersionSlotSnapshot> Slots,
-        List<ScheduleVersionCellStyleSnapshot> CellStyles, string? AcceptedSwapHighlightColor = null);
+        List<ScheduleVersionCellStyleSnapshot> CellStyles, string? AcceptedSwapHighlightColor = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        List<ScheduleVersionCellLockSnapshot>? LockedCells = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        int? AcceptedSwapId = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        int? ApprovedCorrectionId = null);
+
+internal sealed record ScheduleVersionCellLockSnapshot(int EmployeeId, int DayOfMonth);
 
 internal sealed record ScheduleVersionEmployeeSnapshot(int EmployeeId, int? MinHoursMonth, int DisplayOrder);
 internal sealed record ScheduleVersionSlotSnapshot(

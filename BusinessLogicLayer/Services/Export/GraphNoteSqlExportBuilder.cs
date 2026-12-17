@@ -37,6 +37,21 @@ public static class GraphNoteSqlExportBuilder
         return ComposeNote(visibleNote, metadata);
     }
 
+    public static string? RemoveTextCellOverrides(string? note, IReadOnlySet<(int EmployeeId, int DayOfMonth)> cells)
+    {
+        if (cells.Count == 0) return note;
+        var textCells = GraphNoteExportMetadataParser.Parse(note).TextCells;
+        var remaining = textCells.Where(cell => !cells.Contains((cell.EmployeeId, cell.DayOfMonth))).ToList();
+        if (remaining.Count == textCells.Count ||
+            !TryExtractMetadata(note, out var visible, out var raw, out _) ||
+            TryParseMetadataObject(raw) is not { } metadata) return note;
+
+        metadata.Remove("t");
+        metadata.Remove("textCells");
+        if (remaining.Count > 0) metadata["t"] = BuildCompactTextCells(remaining);
+        return metadata.Count == 0 ? visible : ComposeNote(visible, metadata);
+    }
+
     public static string BuildPublicPreviewNote(string? note)
     {
         if (!TryExtractMetadata(note, out _, out var rawMetadata, out _))

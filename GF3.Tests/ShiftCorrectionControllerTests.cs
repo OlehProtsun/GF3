@@ -55,7 +55,30 @@ public sealed class ShiftCorrectionControllerTests
         Assert.Equal("12:00", afterSave.Single(slot => slot.Id == fixture.MorningSlotId).ToTime);
         Assert.Equal(ShiftCorrectionStatus.Pending, (await db.ShiftCorrectionRequests.SingleAsync()).Status);
 
-        Assert.IsType<OkObjectResult>((await ManagerController(db, fixture).Approve(fixture.ContainerId,
+        var employeeRow = await db.ScheduleEmployees.AsNoTracking().SingleAsync();
+        await Assert.ThrowsAsync<BusinessLogicLayer.Common.ValidationException>(() =>
+            service.UpdateGraphEmployeeAsync(fixture.ContainerId, fixture.ScheduleId, employeeRow.Id,
+                new() { EmployeeId = fixture.EmployeeId + 1 }));
+        var day = afterSave.Single(slot => slot.Id == fixture.MorningSlotId).DayOfMonth;
+        db.ScheduleCellLocks.Add(new ScheduleCellLockModel
+        {
+            ScheduleId = fixture.ScheduleId, EmployeeId = fixture.EmployeeId, DayOfMonth = day
+        });
+        await db.SaveChangesAsync();
+        var manager = ManagerController(db, fixture);
+        var locked = Assert.IsType<ShiftCorrectionRequestDto>(Assert.IsType<OkObjectResult>(
+            (await manager.GetGraphRequest(fixture.ContainerId, fixture.ScheduleId, created.Id, default)).Result).Value);
+        Assert.True(locked.IsCellLocked);
+        Assert.IsType<ConflictObjectResult>((await manager.Approve(fixture.ContainerId,
+            fixture.ScheduleId, created.Id, new(), default)).Result);
+        Assert.IsType<ConflictObjectResult>((await manager.Reject(fixture.ContainerId,
+            fixture.ScheduleId, created.Id, default)).Result);
+        Assert.Equal(ShiftCorrectionStatus.Pending, (await db.ShiftCorrectionRequests.AsNoTracking().SingleAsync()).Status);
+        Assert.Equal("12:00", (await db.ScheduleSlots.AsNoTracking().SingleAsync(slot => slot.Id == fixture.MorningSlotId)).ToTime);
+        Assert.Equal(day, (await db.ScheduleCellLocks.AsNoTracking().SingleAsync()).DayOfMonth);
+        db.ScheduleCellLocks.Remove(await db.ScheduleCellLocks.SingleAsync());
+        await db.SaveChangesAsync();
+        Assert.IsType<OkObjectResult>((await manager.Approve(fixture.ContainerId,
             fixture.ScheduleId, created.Id, new(), default)).Result);
         var stale = new WebApi.Contracts.Containers.Graphs.Slots.ReplaceGraphSlotsRequest
         {
@@ -1014,6 +1037,36 @@ public sealed class ShiftCorrectionControllerTests
         Assert.Equal(unchecked((int)0xFFFDE68A), style.BackgroundColorArgb);
         Assert.Equal(-16777216, style.TextColorArgb);
         Assert.Equal("#FDE68A", (await db.ManagerShiftCorrectionSettings.AsNoTracking().SingleAsync()).HighlightColor);
+
+        async Task<ShiftCorrectionRequestDto> ReadCell()
+            => Assert.Single(Assert.IsAssignableFrom<IEnumerable<ShiftCorrectionRequestDto>>(
+                Assert.IsType<OkObjectResult>((await managerController.GetGraphRequests(
+                    fixture.ContainerId, fixture.ScheduleId, default)).Result).Value));
+        var active = await ReadCell();
+        Assert.Equal(created.Id, active.Id);
+        Assert.Equal("08:00 - 12:30, 15:00 - 19:00", active.ActiveGraphCellValue);
+        var graph = await db.Schedules.SingleAsync(item => item.Id == fixture.ScheduleId);
+        var originalShopId = graph.ShopId;
+        var movedShop = TestDataFactory.CreateDalShop("Other store");
+        db.Add(movedShop);
+        await db.SaveChangesAsync();
+        graph.ShopId = movedShop.Id;
+        await db.SaveChangesAsync();
+        Assert.Null((await ReadCell()).ActiveGraphCellValue);
+        graph.ShopId = originalShopId;
+        await db.SaveChangesAsync();
+        var versions = new ScheduleVersionCommitService(db);
+        Assert.Null(await versions.CommitAsync(fixture.ScheduleId, fixture.ManagerId, "No-op", default));
+        var other = await db.ScheduleSlots.SingleAsync(slot => slot.Id == fixture.AfternoonSlotId);
+        other.ToTime = "18:45";
+        await db.SaveChangesAsync();
+        Assert.Null((await ReadCell()).ActiveGraphCellValue);
+        await versions.CommitAsync(fixture.ScheduleId, fixture.ManagerId, "Edit", default);
+        other.ToTime = "19:00";
+        await db.SaveChangesAsync();
+        await versions.CommitAsync(fixture.ScheduleId, fixture.ManagerId, "Retype", default);
+        Assert.Null((await ReadCell()).ActiveGraphCellValue);
+        Assert.Equal("approved", (await ReadCell()).Status);
     }
 
     [Fact]

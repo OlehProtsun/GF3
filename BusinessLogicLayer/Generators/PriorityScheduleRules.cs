@@ -17,7 +17,11 @@ internal static class PriorityScheduleRules
     }
 
     internal sealed record DayConstraint(Interval Original, Interval External, bool ExplicitFullDay);
-    internal sealed record Assignment(int Day, int Shift, int Lane, int EmployeeId, Interval Time, bool LockedPriority);
+    internal sealed record Assignment(int Day, int Shift, int Lane, int EmployeeId, Interval Time, bool LockedPriority,
+        ScheduleSlotModel? FixedSlot = null)
+    {
+        public bool IsMovable => !LockedPriority && FixedSlot is null;
+    }
 
     internal static List<Interval> ParseShifts(ScheduleModel schedule)
     {
@@ -138,7 +142,7 @@ internal static class PriorityScheduleRules
     }
 
     internal static bool CheckMonthlyAndConsecutiveLimits(ScheduleModel schedule, ScheduleEmployeeModel employee,
-        Assignment candidate, IReadOnlyList<Assignment> assignments, IReadOnlyDictionary<(int, int), DayConstraint> constraints, int shiftCount)
+        Assignment candidate, IReadOnlyList<Assignment> assignments, IReadOnlyDictionary<(int, int), DayConstraint> constraints, int shiftCount, IReadOnlyList<Interval>? shifts = null)
     {
         var own = assignments.Where(a => a.EmployeeId == employee.EmployeeId).ToList();
         var minutes = own.Sum(a => a.Time.Minutes);
@@ -147,7 +151,9 @@ internal static class PriorityScheduleRules
         if (schedule.MaxConsecutiveDays > 0 && LongestRun(own.Select(a => a.Day)) > schedule.MaxConsecutiveDays) return false;
         if (employee.IsPriority) return own.Count(a => a.Day == candidate.Day) == 1;
         if (own.Count(a => a.Day == candidate.Day) > shiftCount) return false;
-        var fullDays = own.GroupBy(a => a.Day).Where(g => g.Count() >= 2).Select(g => g.Key).ToArray();
+        var fullDays = own.GroupBy(a => a.Day)
+            .Where(g => shifts is null ? g.Count() >= 2 : FixedScheduleAssignments.IsFullDay(g, shifts))
+            .Select(g => g.Key).ToArray();
         var exceeds = schedule.MaxFullPerMonth > 0 && fullDays.Length > schedule.MaxFullPerMonth ||
             schedule.MaxConsecutiveFull > 0 && LongestRun(fullDays) > schedule.MaxConsecutiveFull;
         return !exceeds || constraints[(employee.EmployeeId, candidate.Day)].ExplicitFullDay &&
@@ -165,6 +171,8 @@ internal static class PriorityScheduleRules
         if (candidate.EmployeeId != employee.EmployeeId || employee.EmployeeId <= 0 || candidate.Shift < 0 || candidate.Shift >= shifts.Count ||
             candidate.Lane < 1 || candidate.Lane > schedule.PeoplePerShift || candidate.Time.Minutes <= 0 ||
             !Envelopes(shifts).Any(e => e.Contains(candidate.Time)) || !candidate.Time.Overlaps(shifts[candidate.Shift])) return false;
+        if (schedule.FixedCells?.Any(cell => cell.EmployeeId == employee.EmployeeId && cell.DayOfMonth == candidate.Day) == true)
+            return false;
         var constraint = constraints[(employee.EmployeeId, candidate.Day)];
         if (!constraint.External.Contains(candidate.Time)) return false;
         if (employee.IsPriority)
@@ -172,22 +180,29 @@ internal static class PriorityScheduleRules
             if (!BuildPriorityIntervals(constraint, hours, shifts).Contains(candidate.Time)) return false;
         }
         else if (!constraint.Original.Contains(candidate.Time)) return false;
-        var today = assignments.Where(a => a.Day == candidate.Day).ToArray();
-        if (today.Any(a => a.Shift == candidate.Shift && (a.Lane == candidate.Lane || a.EmployeeId == candidate.EmployeeId) ||
+        var today = schedule.FixedCells is { Count: > 0 }
+            ? FixedScheduleAssignments.DailyCoverage(assignments, candidate.Day).ToArray()
+            : assignments.Where(a => a.Day == candidate.Day).ToArray();
+        if (today.Any(a => a.Shift == candidate.Shift && (a.EmployeeId == candidate.EmployeeId ||
+                a.Lane == candidate.Lane && (schedule.FixedCells is not { Count: > 0 } || a.Time.Overlaps(candidate.Time))) ||
             a.EmployeeId == candidate.EmployeeId && a.Time.Overlaps(candidate.Time))) return false;
         var points = GetCoverageBreakpoints(shifts, today.Append(candidate));
         for (var i = 0; i + 1 < points.Length; i++)
             if (candidate.Time.Start <= points[i] && candidate.Time.End >= points[i + 1] &&
                 today.Count(a => a.Time.Start <= points[i] && a.Time.End >= points[i + 1]) >= schedule.PeoplePerShift) return false;
-        return CheckMonthlyAndConsecutiveLimits(schedule, employee, candidate, assignments, constraints, shifts.Count);
+        return CheckMonthlyAndConsecutiveLimits(schedule, employee, candidate, assignments, constraints, shifts.Count, schedule.FixedCells is { Count: > 0 } ? shifts : null);
     }
 
     internal static void ValidateOutput(ScheduleModel schedule, IReadOnlyList<ScheduleEmployeeModel> employees,
         IReadOnlyList<Assignment> assignments, IReadOnlyDictionary<(int, int), DayConstraint> constraints, IReadOnlyList<Interval> shifts, int hours)
     {
-        var accepted = new List<Assignment>();
+        var fixedAssignments = FixedScheduleAssignments.Seed(schedule, employees.Select(e => e.EmployeeId), shifts,
+            DateTime.DaysInMonth(schedule.Year, schedule.Month));
+        if (!assignments.Where(a => a.FixedSlot is not null).SequenceEqual(fixedAssignments))
+            throw ValidationException.ForField("LockedCells", "Generated schedule changed a locked cell.");
+        var accepted = fixedAssignments;
         // Replay additions with minimum-directed full-day overrides in their original construction order.
-        foreach (var assignment in assignments)
+        foreach (var assignment in assignments.Where(a => a.FixedSlot is null))
         {
             var employee = employees.Single(e => e.EmployeeId == assignment.EmployeeId);
             if (!ValidateAssignment(schedule, employee, assignment, accepted, constraints, shifts, hours))

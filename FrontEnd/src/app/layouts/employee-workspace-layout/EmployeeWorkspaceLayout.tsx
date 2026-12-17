@@ -1,6 +1,7 @@
 import { t } from "@shared/i18n";
 import { useLanguageRevision } from "@shared/i18n/useLanguageRevision";
 import { useEffect, useMemo, useRef, useState, type PropsWithChildren } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { NavLink, useLocation } from "react-router-dom";
 import { useAuth } from "@app/providers/AuthProvider";
 import { useRealtime } from "@app/providers/PresenceProvider";
@@ -10,6 +11,9 @@ import { EmployeePushInvitation } from "@entities/employee-push/ui/EmployeePushI
 import { useEmployeeShiftSwapsQuery, type ShiftSwap } from "@entities/shift-swaps";
 import { useEmployeeScheduleListQuery, type EmployeeSchedule } from "@entities/employee-schedule";
 import { employeeUiStateApi, useEmployeeUiStateQuery } from "@entities/employee-ui-state";
+import { useEmployeeCorrectionDecisionsQuery } from "@entities/shift-corrections";
+import { queryKeys } from "@shared/api/queryKeys";
+import { updatePwaAppBadge } from "@shared/lib/pwaAppBadge";
 import { useSystemNewsQuery } from "@entities/system-news";
 import {
   useEmployeeAvailabilityListQuery,
@@ -22,6 +26,10 @@ import {
   writeEmployeeNotificationIdsForAccount,
 } from "@shared/lib/employeeNotificationReadState";
 import {
+  buildEmployeeNotificationItems,
+  countUnreadEmployeeNotifications,
+  countUnreadNews,
+  employeeNotificationRetentionMs,
   getUnreadEmployeeNotificationTargets,
   type EmployeeNavNotificationTarget,
 } from "@pages/employee-notifications/model/notifications";
@@ -96,13 +104,16 @@ export function EmployeeWorkspaceLayout({ children }: PropsWithChildren) {
     if (isMobileTabsCollapsed) mobileOpenTabRef.current?.focus({ preventScroll: true });
     else mobileNavRef.current?.querySelector<HTMLAnchorElement>('[aria-current="page"]')?.focus({ preventScroll: true });
   }, [isMobileTabsCollapsed]);
-  const { session } = useAuth();
+  const { status, session } = useAuth();
+  const employeeId = status === "authenticated" && session?.role === "employee" ? (session.employeeId ?? null) : null;
+  const queryClient = useQueryClient();
   const { notifications } = useRealtime();
   const swapsQuery = useEmployeeShiftSwapsQuery();
   const schedulesQuery = useEmployeeScheduleListQuery();
   const availabilityQuery = useEmployeeAvailabilityListQuery();
   const { data: uiState, refetch: refetchUiState } = useEmployeeUiStateQuery(Boolean(session?.employeeId));
-  const newsQuery = useSystemNewsQuery(Boolean(session?.employeeId));
+  const newsQuery = useSystemNewsQuery(Boolean(employeeId));
+  const decisionsQuery = useEmployeeCorrectionDecisionsQuery(employeeId, employeeNotificationRetentionMs);
   const swaps = swapsQuery.data ?? emptySwaps;
   const schedules = schedulesQuery.data ?? emptySchedules;
   const availabilityGroups = availabilityQuery.data ?? emptyAvailabilityGroups;
@@ -116,8 +127,31 @@ export function EmployeeWorkspaceLayout({ children }: PropsWithChildren) {
     window.addEventListener("focus", refresh);
     return () => { window.clearInterval(timer); window.removeEventListener("focus", refresh); };
   }, []);
-  const [readNotificationIds, setReadNotificationIds] = useState<Set<string>>(() =>
+  useEffect(() => {
+    if (!employeeId) return;
+    const refreshVisibleSources = () => {
+      if (document.visibilityState !== "visible") return;
+      setNowMs(Date.now());
+      const keys = [
+        queryKeys.shiftSwaps.employee(),
+        queryKeys.shiftSwaps.employeeCorrectionHistory(),
+        queryKeys.employeeSchedules.list(),
+        queryKeys.employeeAvailability.list(),
+        queryKeys.employeeUiState.current(),
+        queryKeys.systemNews.visible(),
+      ];
+      keys.forEach(queryKey => queryClient.invalidateQueries({ queryKey }));
+    };
+    document.addEventListener("visibilitychange", refreshVisibleSources);
+    return () => document.removeEventListener("visibilitychange", refreshVisibleSources);
+  }, [employeeId, queryClient]);
+
+  const [localReadIds, setLocalReadIds] = useState(() =>
     readEmployeeNotificationIdsForAccount(session?.userName, session?.employeeId),
+  );
+  const readNotificationIds = useMemo(
+    () => new Set([...localReadIds, ...(uiState?.readNotificationIds ?? [])]),
+    [localReadIds, uiState],
   );
   const isProfileRoute = pathname === "/profile";
   const isAvailabilityRoute = pathname === "/availability";
@@ -192,16 +226,13 @@ export function EmployeeWorkspaceLayout({ children }: PropsWithChildren) {
   useEffect(() => {
     const storageKeys = getEmployeeNotificationReadStorageKeys(session?.userName, session?.employeeId);
     const refreshReadState = () => {
-      setReadNotificationIds(new Set([
-        ...readEmployeeNotificationIdsForAccount(session?.userName, session?.employeeId),
-        ...(uiState?.readNotificationIds ?? []),
-      ]));
+      setLocalReadIds(readEmployeeNotificationIdsForAccount(session?.userName, session?.employeeId));
     };
 
     refreshReadState();
 
     const handleStorage = (event: StorageEvent) => {
-      if (event.key && storageKeys.includes(event.key)) {
+      if (!event.key || storageKeys.includes(event.key)) {
         refreshReadState();
       }
     };
@@ -213,7 +244,7 @@ export function EmployeeWorkspaceLayout({ children }: PropsWithChildren) {
       window.removeEventListener("storage", handleStorage);
       window.removeEventListener(employeeNotificationReadStateEventName, refreshReadState);
     };
-  }, [session?.employeeId, session?.userName, uiState]);
+  }, [session?.employeeId, session?.userName]);
   useEffect(() => {
     if (!uiState) {
       return;
@@ -222,7 +253,6 @@ export function EmployeeWorkspaceLayout({ children }: PropsWithChildren) {
     const localReadIds = readEmployeeNotificationIdsForAccount(session?.userName, session?.employeeId);
     const serverReadIds = new Set(uiState.readNotificationIds ?? []);
     const mergedReadIds = new Set([...localReadIds, ...serverReadIds]);
-    setReadNotificationIds(mergedReadIds);
     if ([...serverReadIds].some(id => !localReadIds.has(id))) {
       writeEmployeeNotificationIdsForAccount(session?.userName, session?.employeeId, mergedReadIds);
     }
@@ -234,6 +264,23 @@ export function EmployeeWorkspaceLayout({ children }: PropsWithChildren) {
         .catch(() => undefined);
     }
   }, [session?.employeeId, session?.userName, uiState, refetchUiState]);
+
+  const corrections = decisionsQuery.data;
+  const newsItems = newsQuery.data;
+  const badgeCount = useMemo(() => {
+    // Preserve the last badge until all account queries have data, including empty results.
+    if (!employeeId || !swapsQuery.data || !schedulesQuery.data || !availabilityQuery.data ||
+        !uiState || !corrections || !newsItems) return undefined;
+    const inbox = buildEmployeeNotificationItems(notifications, swaps, schedules, availabilityGroups, nowMs, corrections, employeeId);
+    return countUnreadEmployeeNotifications(inbox, readNotificationIds) + countUnreadNews(newsItems);
+  }, [
+    employeeId, swapsQuery.data, schedulesQuery.data, availabilityQuery.data, uiState, corrections, newsItems,
+    notifications, swaps, schedules, availabilityGroups, nowMs, readNotificationIds,
+  ]);
+
+  useEffect(() => {
+    if (badgeCount !== undefined) updatePwaAppBadge(badgeCount);
+  }, [badgeCount]);
 
   const hasUnreadNavigationDot = (item: EmployeeNavItem) =>
     item.notificationTarget ? unreadNotificationTargets[item.notificationTarget] ||

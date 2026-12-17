@@ -50,7 +50,7 @@ public sealed class RealtimeNotifier(IHubContext<EmployeePresenceHub, IEmployeeP
         int? graphId = null)
         => (resourceType switch
         {
-            "employee-launches" => hubContext.Clients.Group(EmployeePresenceHub.SystemManagersGroupName),
+            "employee-launches" or "workflow-logs" => hubContext.Clients.Group(EmployeePresenceHub.SystemManagersGroupName),
             "manager-notepad" => hubContext.Clients.Group(EmployeePresenceHub.ManagersGroupName),
             _ => hubContext.Clients.All,
         })

@@ -1,5 +1,7 @@
 import { t } from "@shared/i18n";
 import { useGraphApprovedUrlopQuery, approvedKeys } from "@entities/urlop";
+import { useGraphShiftCorrectionsQuery } from "@entities/shift-corrections";
+import { useGraphShiftSwapLogQuery } from "@entities/shift-swaps";
 import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useScheduleLockObservation } from "@app/providers/PresenceProvider";
@@ -85,6 +87,11 @@ export function ContainerGraphProfilePage() {
   const containerQuery = useContainerByIdQuery(containerId);
   const containerGraphsQuery = useContainerGraphsQuery(containerId, graphQueriesEnabled);
   const graphQuery = useGraphByIdQuery(containerId, graphId, graphQueriesEnabled);
+  const shiftSwapLogQuery = useGraphShiftSwapLogQuery(containerId, graphId, graphQueriesEnabled);
+  const correctionsQuery = useGraphShiftCorrectionsQuery(
+    graphQueriesEnabled ? containerId : null,
+    graphQueriesEnabled ? graphId : null,
+  );
   const graphEmployeesQuery = useGraphEmployeesQuery(containerId, graphId, graphQueriesEnabled);
   const slotsQuery = useGraphSlotsQuery(containerId, graphId, graphQueriesEnabled);
   const cellStylesQuery = useGraphCellStylesQuery(containerId, graphId, graphQueriesEnabled);
@@ -335,6 +342,8 @@ export function ContainerGraphProfilePage() {
           shop={shop}
           availabilityGroup={availabilityGroup}
           graphEmployees={graphEmployeesQuery.data ?? []}
+          corrections={correctionsQuery.data}
+          shiftSwapLog={shiftSwapLogQuery.data}
           slots={slotsQuery.data ?? []}
           cellStyles={cellStylesQuery.data ?? []}
           relatedGraphs={relatedGraphs}

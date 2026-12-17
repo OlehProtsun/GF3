@@ -83,6 +83,16 @@ test("editor review reuses the supplied lock and disables decisions when ownersh
   trigger.remove();
 });
 
+test("Fast Approve blocks both decisions for a locked cell, even without an edit-session lock", async () => {
+  mocks.correction.mockResolvedValue({ ...correction, isCellLocked: true });
+  const { open } = mount("correction");
+  await open();
+  const dialog = within(screen.getByRole("dialog", { name: "Review request" }));
+  expect(await dialog.findByRole("button", { name: "Approve" })).toBeDisabled();
+  expect(dialog.getByRole("button", { name: "Reject" })).toBeDisabled();
+  expect(dialog.getByText("Unlock the affected schedule cells first.")).toBeVisible();
+});
+
 test.each([false, true])("blocks review while checking or locked by another manager (locked=%s)", async locked => {
   mocks.lock.mockReturnValue({ isCheckingLocks: !locked, isLockedByOther: locked, lockedByOtherState: { lockedBy: "Other manager" } });
   mocks.lockMessage.mockReturnValue("This schedule is locked by Other manager.");

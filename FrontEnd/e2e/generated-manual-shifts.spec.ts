@@ -8,10 +8,28 @@ test.use({ actionTimeout: 10_000, launchOptions: process.platform === "win32" ? 
 
 async function openManualActivity(page: Page) {
   const publication = page.getByRole("button", { name: /^(Expand Publication|Rozwiń Publikacja|Розгорнути Публікація)$/ });
-  await publication.focus({ timeout: 20_000 });
-  await page.keyboard.press("Enter");
-  await page.getByRole("button", { name: /^(Open details|Otwórz szczegóły|Відкрити подробиці)$/ }).click();
+  const trigger = page.getByRole("button", { name: /^(Open details|Otwórz szczegóły|Відкрити подробиці)$/ });
+  if (!(await trigger.isVisible())) await publication.press("Enter", { timeout: 20_000 });
+  await trigger.press("Enter");
   await page.getByRole("tab", { name: /^(Manual shifts|Zmiany ręczne|Ручні зміни)/ }).click();
+}
+
+const manualColorLabels = {
+  en: { settings: "Highlight colors", row: "Manual shifts", hex: "Custom HEX", input: "Accepted manual shift highlight hex color", use: "Use color", done: "Done" },
+  pl: { settings: "Kolory wyróżnienia", row: "Zmiany ręczne", hex: "Własny HEX", input: "Kolor HEX wyróżnienia przyjętej ręcznej zmiany", use: "Zastosuj kolor", done: "Gotowe" },
+  uk: { settings: "Кольори виділення", row: "Ручні зміни", hex: "Власний HEX", input: "HEX-колір виділення прийнятої ручної зміни", use: "Застосувати колір", done: "Готово" },
+} as const;
+
+async function openManualColor(page: Page, language: keyof typeof manualColorLabels = "en") {
+  const labels = manualColorLabels[language];
+  await page.getByRole("button", { name: labels.settings, exact: true }).click();
+  await page.getByRole("button", { name: labels.row, exact: true }).click();
+  await page.getByRole("button", { name: labels.hex, exact: true }).click();
+  return labels;
+}
+
+function availableActivityRows(page: Page) {
+  return page.locator('[data-activity-key^="available:"]');
 }
 
 test("real backend manual acceptance persists and refreshes both colored cells", async ({ browser }, testInfo) => {
@@ -35,11 +53,12 @@ test("real backend manual acceptance persists and refreshes both colored cells",
     const managerPage = await manager.newPage();
     await managerPage.goto(`${url}/container/${containerId}/graphs/${graphId}/edit`);
     await openManualActivity(managerPage);
-    const swatch = managerPage.getByRole("button", { name: "Accepted manual shift highlight color", exact: true });
-    await swatch.click();
+    await openManualColor(managerPage);
     await managerPage.getByRole("textbox", { name: "Accepted manual shift highlight hex color" }).fill("#99F6E4");
     await managerPage.getByRole("button", { name: "Use color", exact: true }).click();
     await expect(managerPage.getByRole("dialog", { name: "Choose accepted shift color" })).toHaveCount(0);
+    await managerPage.getByRole("button", { name: "Done", exact: true }).click();
+    await expect(managerPage.getByRole("button", { name: "Done", exact: true })).toHaveCount(0);
     const headers = managerPage.locator('table thead th');
     await expect(headers.nth(1).locator("input")).toHaveValue("Generated");
     await expect(headers.nth(1)).toHaveAttribute("draggable", "false");
@@ -397,15 +416,17 @@ test("manual color retains confirmed value when the server rejects saving", asyn
     : route.fallback());
   await page.goto("/container/1/graphs/1/edit");
   await openManualActivity(page);
-  const swatch = page.getByRole("button", { name: "Accepted manual shift highlight color", exact: true });
-  await swatch.click();
+  await openManualColor(page);
   await page.getByRole("textbox", { name: "Accepted manual shift highlight hex color" }).fill("#AABBCC");
   await page.getByRole("button", { name: "Use color", exact: true }).click();
+  await page.getByRole("button", { name: "Done", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Schedule Activity" }).getByText("Color conflict", { exact: true })).toBeVisible();
-  await expect(page.getByRole("dialog", { name: "Choose accepted shift color" })).toBeVisible();
+  await page.getByRole("button", { name: "Custom HEX", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Accepted manual shift highlight hex color" })).toHaveValue("#AABBCC");
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("dialog", { name: "Choose accepted shift color" })).toHaveCount(0);
-  await expect(swatch.locator("span")).toHaveCSS("background-color", "rgb(186, 230, 253)");
+  await page.keyboard.press("Escape");
+  await openManualColor(page);
+  await expect(page.getByRole("textbox", { name: "Accepted manual shift highlight hex color" })).toHaveValue("#BAE6FD");
 });
 
 for (const count of [0, 1, 5, 30, 62]) {
@@ -419,19 +440,20 @@ for (const count of [0, 1, 5, 30, 62]) {
     expect(labels.filter(label => label !== "Expand header")).toEqual(["Expand Schedule Details", "Expand Employees", "Expand Publication", "Expand Bind Information"]);
     await expect(page.locator("#graph-note")).toHaveCount(0);
     await openManualActivity(page);
-    const card = page.locator("section").filter({ has: page.getByText(/^Manual shifts/) }).last();
-    const list = card.getByRole("region", { name: "Available shifts", exact: true });
+    const card = page.getByRole("dialog", { name: "Schedule Activity" });
+    const list = card.getByRole("region", { name: "Activity list" });
+    const rows = availableActivityRows(page);
     await expect(card.getByRole("button", { name: /Show all|Show less|Load more/ })).toHaveCount(0);
     if (!count) {
-      await expect(list).toHaveCount(0);
-      await expect(card.getByRole("button", { name: "Publish shift", exact: true })).toBeDisabled();
+      await expect(rows).toHaveCount(0);
+      await expect(card.getByRole("button", { name: "Publish shift", exact: true })).toHaveCount(0);
       return;
     }
-    await expect(list.getByRole("button")).toHaveCount(count);
+    await expect(rows).toHaveCount(count);
     for (const width of [1280, 375, 320]) {
       await page.setViewportSize({ width, height: 740 });
       const metrics = await list.evaluate(element => ({ height: element.clientHeight, content: element.scrollHeight, overflow: getComputedStyle(element).overflowY }));
-      expect(metrics.height).toBeLessThanOrEqual(350);
+      expect(metrics.height).toBeLessThan(740);
       expect(metrics.overflow).toBe("auto");
       if (count >= 30) {
         expect(metrics.content).toBeGreaterThan(metrics.height);
@@ -444,17 +466,16 @@ for (const count of [0, 1, 5, 30, 62]) {
         }
         await expect.poll(() => list.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
       }
-      const last = list.getByRole("button").last();
+      const last = rows.last();
       await last.scrollIntoViewIfNeeded();
       if (testInfo.project.use.hasTouch) await last.tap();
       else await last.click();
       await expect(last).toHaveAttribute("aria-pressed", "true");
+      expect(await card.evaluate(element => element.scrollWidth > element.clientWidth + 1)).toBe(false);
+      if (captureDemoScreenshots && count === 62 && width === 375) await card.screenshot({ path: testInfo.outputPath("scrollable-manual-shifts-375.png") });
+      if (width < 900) await card.getByRole("button", { name: "Back", exact: true }).click();
       await list.evaluate(element => { element.scrollTop = 0; });
       await expect(last).toHaveAttribute("aria-pressed", "true");
-      expect(await card.evaluate(element => element.scrollWidth > element.clientWidth + 1)).toBe(false);
-      const heading = card.getByText(/^Available shifts/);
-      expect(await heading.evaluate(element => element.closest('[role="region"]'))).toBeNull();
-      if (captureDemoScreenshots && (count === 62 && width === 375)) await card.screenshot({ path: testInfo.outputPath("scrollable-manual-shifts-375.png") });
     }
   });
 }
@@ -466,7 +487,8 @@ for (const language of ["en", "pl", "uk"]) {
     const fixtureState = await fixture(page, language);
     await page.goto("/container/1/graphs/1/edit");
     // The fixture serves this language through the same account-language API the app uses.
-    const titles = { en: "Manual shifts", pl: "Zmiany ręczne", uk: "Ручні зміни" };
+    const dialogLabels = { en: "Schedule Activity", pl: "Aktywność grafiku", uk: "Активність розкладу" };
+    const backLabels = { en: "Back", pl: "Wstecz", uk: "Назад" };
     const generateLabels = { en: "Generate", pl: "Generuj", uk: "Згенерувати" };
     const generate = page.getByRole("button", { name: generateLabels[language as keyof typeof generateLabels], exact: true });
     const expandDetails = page.getByRole("button", { name: /Expand Schedule Details|Rozwiń Szczegóły grafiku|Розгорнути Дані графіка/, exact: true });
@@ -475,19 +497,18 @@ for (const language of ["en", "pl", "uk"]) {
     await page.keyboard.press("Enter");
     await expect(generate).toBeVisible(); await generate.click();
     await expect(page.getByRole("columnheader", { name: "do obstawienia", exact: true })).toBeVisible();
-    const card = page.locator("section").filter({ has: page.getByText(new RegExp(`^${titles[language as keyof typeof titles]}`)) }).last();
+    const card = page.getByRole("dialog", { name: dialogLabels[language as keyof typeof dialogLabels], exact: true });
     await openManualActivity(page);
-    await expect(card).toBeVisible();
-    const colorLabels = {
-      en: { swatch: "Accepted manual shift highlight color", input: "Accepted manual shift highlight hex color", use: "Use color" },
-      pl: { swatch: "Kolor wyróżnienia przyjętej ręcznej zmiany", input: "Kolor HEX wyróżnienia przyjętej ręcznej zmiany", use: "Zastosuj kolor" },
-      uk: { swatch: "Колір виділення прийнятої ручної зміни", input: "HEX-колір виділення прийнятої ручної зміни", use: "Застосувати колір" },
-    }[language as "en" | "pl" | "uk"];
-    await card.getByRole("button", { name: colorLabels.swatch }).click();
+    const colorLabels = await openManualColor(page, language as keyof typeof manualColorLabels);
     await page.getByRole("textbox", { name: colorLabels.input }).fill("#99F6E4");
     await page.getByRole("button", { name: colorLabels.use, exact: true }).click();
-    await expect(card.getByRole("button", { name: colorLabels.swatch }).locator("span")).toHaveCSS("background-color", "rgb(153, 246, 228)");
-    const rows = card.locator('button[aria-pressed]').filter({ hasText: "08:00–12:00" });
+    await card.getByRole("button", { name: colorLabels.done, exact: true }).click();
+    await expect(card.getByRole("button", { name: colorLabels.done, exact: true })).toHaveCount(0);
+    await openManualColor(page, language as keyof typeof manualColorLabels);
+    await expect(page.getByRole("textbox", { name: colorLabels.input })).toHaveValue("#99F6E4");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    const rows = availableActivityRows(page);
     await expect(rows).toHaveCount(2);
     for (const width of [1280, 375, 390, 430, 320]) {
       await page.setViewportSize({ width, height: 900 });
@@ -498,10 +519,11 @@ for (const language of ["en", "pl", "uk"]) {
       await expect(row).toHaveAttribute("aria-pressed", "true");
       const overflow = await card.evaluate(element => element.scrollWidth > element.clientWidth + 1);
       expect(overflow, `card overflow at ${width}`).toBe(false);
-      await expect(rows.nth(1)).toBeVisible();
       if (captureDemoScreenshots && (width === 375 || width === 1280)) await card.screenshot({ path: testInfo.outputPath(`manual-shifts-${width}.png`) });
+      if (width < 900) await card.getByRole("button", { name: backLabels[language as keyof typeof backLabels], exact: true }).click();
     }
-    await rows.nth(0).focus(); await page.keyboard.press("Space"); await expect(rows.nth(0)).toHaveAttribute("aria-pressed", "true");
+    await rows.nth(0).press("Space");
+    await expect(rows.nth(0)).toHaveAttribute("aria-pressed", "true");
     expect(fixtureState.publications).toEqual([]);
     if (language === "en") {
       await page.setViewportSize({ width: 1280, height: 900 });
@@ -519,8 +541,7 @@ for (const language of ["en", "pl", "uk"]) {
       await expect(rows).toHaveCount(0);
       await expect(card.getByRole("button", { name: /Offered \(2\)/ })).toHaveAttribute("aria-expanded", "true");
       const activity = page.getByRole("dialog", { name: "Schedule Activity" });
-      await expect(activity.getByText("Offered", { exact: true }).locator("..")).toHaveText("Offered0");
-      await expect(activity.getByText("Pending", { exact: true }).locator("..")).toHaveText("Pending2");
+      await expect(activity.locator('[data-activity-key^="publish:"]')).toHaveCount(2);
       expect(fixtureState.publications).toEqual([]);
       await page.getByRole("dialog", { name: "Schedule Activity" }).getByRole("button", { name: "Close", exact: true }).click();
       await openManualActivity(page);
@@ -538,7 +559,7 @@ for (const language of ["en", "pl", "uk"]) {
       await expect(page.getByRole("textbox", { name: "Manual column 1 header" })).toHaveValue("do obstawienia", { timeout: 20_000 });
       await openManualActivity(page);
       await expect(rows).toHaveCount(0);
-      await card.getByRole("button", { name: /Offered \(2\)/ }).click();
+      await card.locator('[data-activity-key^="offer:"]').first().click();
       await card.getByRole("button", { name: "Cancel shift on 01 Feb", exact: true }).first().click();
       await expect(rows).toHaveCount(1);
     }
@@ -557,8 +578,8 @@ for (const flexible of [true, false]) {
     await page.getByRole("button", {name:"Generate",exact:true}).click();
     await expect(page.getByRole("columnheader", { name: "do obstawienia", exact: true })).toBeVisible();
     await openManualActivity(page);
-    const card=page.locator("section").filter({has:page.getByText(/^Manual shifts/)}).last();
-    await card.getByRole("region",{name:"Available shifts",exact:true}).getByRole("button",{name:/09:00–21:00/}).click();
+    const card = page.getByRole("dialog", { name: "Schedule Activity" });
+    await availableActivityRows(page).filter({ hasText: "09:00 – 21:00" }).click();
     if(flexible) await card.getByRole("button",{name:"Allow custom time",exact:true}).click();
     await card.getByRole("button",{name:"Publish shift",exact:true}).click();
     await page.getByRole("dialog", { name: "Schedule Activity" }).getByRole("button", { name: "Close", exact: true }).click();

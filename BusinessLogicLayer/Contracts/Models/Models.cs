@@ -237,6 +237,17 @@ public class AvailabilityGroupDayModel
 /// </summary>
 public class ScheduleModel
 {
+    // Null represents a preview without a draft lock payload.
+    public IReadOnlyList<FixedScheduleCell>? FixedCells { get; set; }
+    public IReadOnlyList<(int EmployeeId, int DayOfMonth)>? ExpectedLockCoordinates { get; set; }
+
+    internal ScheduleModel WithFixedCells(IReadOnlyList<FixedScheduleCell> fixedCells)
+    {
+        var schedule = (ScheduleModel)MemberwiseClone();
+        schedule.FixedCells = fixedCells;
+        return schedule;
+    }
+
     /// <summary>
     /// Persistent schedule identifier.
     /// </summary>

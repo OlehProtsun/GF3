@@ -92,6 +92,11 @@ test("matrix actions stay in their graph drafts until one explicit save", async 
   await page.getByRole("tab", { name: "First schedule" }).click();
   await expect.poll(order).toEqual(["Generated coverage", "Left demand", "Second Worker"]);
   await expect(leftCell).toContainText("09:00 - 13:00");
+  const workingCell = matrix.locator(`[data-cell-key="${secondId}:2"]`);
+  await workingCell.getByRole("button").click();
+  await page.getByRole("button", { name: "Lock", exact: true }).click();
+  await expect(workingCell.getByRole("button", { name: /Locked cell Second Worker day 2/ })).toBeVisible();
+  expect(await api("GET", graphRoute)).toMatchObject({ lockedCells: [] });
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByRole("dialog", { name: "Save schedule" }).getByRole("button", { name: "Save", exact: true }).click();
   await expect(page).toHaveURL(url => !url.pathname.endsWith("/edit"), { timeout: 45_000 });
@@ -100,4 +105,8 @@ test("matrix actions stay in their graph drafts until one explicit save", async 
   await page.goto("/container/" + containerId + "/graphs/" + graphId + "/edit");
   await expect.poll(order).toEqual(["Generated coverage", "Left demand", "Second Worker"]);
   await expect(leftCell).toContainText("09:00 - 13:00");
+  expect(await api("GET", graphRoute)).toMatchObject({ lockedCells: [{ employeeId: secondId, dayOfMonth: 2 }] });
+  await expect(workingCell.getByRole("button", { name: /Locked cell Second Worker day 2/ })).toBeVisible();
+  await workingCell.getByRole("button").click();
+  await expect(page.getByRole("button", { name: "Unlock", exact: true })).toBeEnabled();
 });

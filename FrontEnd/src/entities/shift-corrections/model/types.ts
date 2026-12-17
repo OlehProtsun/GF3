@@ -30,6 +30,8 @@ export type ShiftCorrectionRequest = {
   status: ShiftCorrectionStatus;
   createdAtUtc: string;
   reviewedAtUtc?: string | null;
+  isCellLocked?: boolean;
+  activeGraphCellValue?: string | null;
   cancelledAtUtc?: string | null;
   reviewedByManagerName?: string | null;
 };

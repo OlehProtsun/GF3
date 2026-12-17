@@ -50,7 +50,8 @@ public interface IWorkflowLogService
 public sealed class WorkflowLogService(
     AppDbContext db,
     IRealtimeNotifier realtimeNotifier,
-    IHttpContextAccessor? httpContextAccessor = null) : IWorkflowLogService
+    IHttpContextAccessor? httpContextAccessor = null,
+    TimeProvider? timeProvider = null) : IWorkflowLogService
 {
     public Task<WorkflowLogEntryModel> LogAsync(
         ClaimsPrincipal user,
@@ -148,9 +149,20 @@ public sealed class WorkflowLogService(
             db.WorkflowLogSettings.Add(settings);
         }
 
+        var changed = settings.IsEnabled != isEnabled || settings.Audience != normalizedAudience;
         settings.IsEnabled = isEnabled;
         settings.Audience = normalizedAudience;
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        if (changed)
+        {
+            // Do not stitch observations across a logging-policy change, even if it is undone quickly.
+            var cutoff = (timeProvider ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds() - WorkflowAnalyticsService.MaximumGapSeconds;
+            await db.ForegroundActivitySessions.Where(session => !session.IsClosed && session.LastUnix >= cutoff)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(session => session.IsClosed, true), cancellationToken)
+                .ConfigureAwait(false);
+        }
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         return settings;
     }
 
@@ -167,7 +179,7 @@ public sealed class WorkflowLogService(
             .ConfigureAwait(false) > 0;
     }
 
-    public Task<int> DeleteRangeAsync(
+    public async Task<int> DeleteRangeAsync(
         DateTimeOffset fromUtc,
         DateTimeOffset toUtc,
         CancellationToken cancellationToken = default)
@@ -177,13 +189,28 @@ public sealed class WorkflowLogService(
             throw new ArgumentException("The end of the workflow-log range must be after its start.", nameof(toUtc));
         }
 
-        return db.Database.ExecuteSqlInterpolatedAsync(
-            $"DELETE FROM workflow_log_entry WHERE occurred_at_utc >= {fromUtc} AND occurred_at_utc < {toUtc}",
-            cancellationToken);
+        // A session touching a deleted interval cannot continue to contribute an inferred duration.
+        var fromUnix = fromUtc.ToUnixTimeSeconds();
+        var toUnix = toUtc.ToUnixTimeSeconds() + (toUtc.Ticks % TimeSpan.TicksPerSecond == 0 ? 0 : 1);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await db.ForegroundActivitySessions
+            .Where(session => session.StartedUnix < toUnix && session.LastUnix >= fromUnix)
+            .ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
+        var count = await db.Database.ExecuteSqlInterpolatedAsync(
+            $"DELETE FROM workflow_log_entry WHERE occurred_at_utc >= {fromUtc.ToUniversalTime()} AND occurred_at_utc < {toUtc.ToUniversalTime()}",
+            cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return count;
     }
 
-    public Task<int> DeleteAllAsync(CancellationToken cancellationToken = default)
-        => db.WorkflowLogEntries.ExecuteDeleteAsync(cancellationToken);
+    public async Task<int> DeleteAllAsync(CancellationToken cancellationToken = default)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await db.ForegroundActivitySessions.ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
+        var count = await db.WorkflowLogEntries.ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return count;
+    }
 
     private static bool ShouldPersist(WorkflowLogSettingsModel settings, string actorRole)
     {

@@ -1,5 +1,5 @@
 import { t } from "@shared/i18n";
-import { useEffect, useId, useState, type MouseEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { IosButton } from "@shared/ui/components/IosButton";
 import { CheckIcon, CloseIcon } from "@shared/ui/icons";
@@ -12,6 +12,7 @@ type ContainerGraphHighlightColorDialogProps = {
   title: string;
   inputLabel: string;
   isSaving: boolean;
+  focusOnOpen?: boolean;
   onCancel: () => void;
   onSave: (value: string) => void;
 };
@@ -41,11 +42,17 @@ export function ContainerGraphHighlightColorDialog({
   title,
   inputLabel,
   isSaving,
+  focusOnOpen,
   onCancel,
   onSave,
 }: ContainerGraphHighlightColorDialogProps) {
   const titleId = useId();
   const [draft, setDraft] = useState(value);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useLayoutEffect(() => {
+    if (open && focusOnOpen) inputRef.current?.focus();
+  }, [open, focusOnOpen]);
 
   useEffect(() => {
     if (open) setDraft(value);
@@ -84,7 +91,7 @@ export function ContainerGraphHighlightColorDialog({
         </div>
         <label className={styles.hexControl}>
           <span className={styles.hexSwatch} style={{ backgroundColor: previewColor }} aria-hidden="true" />
-          <input value={draft} maxLength={7} aria-label={inputLabel}
+          <input ref={inputRef} value={draft} maxLength={7} aria-label={inputLabel}
             onChange={event => setDraft(event.target.value)} />
         </label>
         {!normalizedDraft ? <p className={styles.error}>{t("Enter a color like #BBF7D0.")}</p> : null}

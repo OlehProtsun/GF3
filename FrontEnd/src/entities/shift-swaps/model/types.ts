@@ -13,6 +13,14 @@ export type ShiftSwapScheduleSnapshot = {
 };
 
 export type ShiftSwap = {
+  activeGraphCells?: Array<{
+    scheduleId: number;
+    year: number;
+    month: number;
+    employeeId: number;
+    dayOfMonth: number;
+    value: string;
+  }>;
   isAwaitingManagerApproval?: boolean;
   pickupApprovalPolicyApplies?: boolean;
   requiresManagerApproval?: boolean;
@@ -64,6 +72,7 @@ export type ShiftSwap = {
   isFinished?: boolean;
   acceptedAtUtc?: string | null;
   rejectedAtUtc?: string | null;
+  cancelledAtUtc?: string | null;
   rejectedByEmployeeId?: number | null;
   shiftHours: number;
   currentEmployeeHoursBefore: number;

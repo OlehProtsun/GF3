@@ -361,6 +361,8 @@ public sealed class ShiftSwapExecutionService(
             var original = swap.IsManagerCreated ? (OriginalSlotSnapshot?)null : ShiftSwapOpenOfferRebinder.Capture(slot);
             var remainingSlots = ApplyAcceptedSwapPeriod(slot, swap.IsManagerCreated ? null : swap.FromEmployeeId, employeeId, claimedPeriod, swap.Schedule.Slots.ToList());
             foreach (var remainderSlot in remainingSlots) db.ScheduleSlots.Add(remainderSlot);
+            await ScheduleCellLockWorkflow.ClearSupersededTextAsync(db, swap.Schedule, slot.DayOfMonth,
+                employeeId, swap.FromEmployeeId, cancellationToken);
             swap.OfferedFromTime = claimedPeriod.FromTime;
             swap.OfferedToTime = claimedPeriod.ToTime;
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -436,7 +438,7 @@ public sealed class ShiftSwapExecutionService(
             });
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             writingVersion = true;
-            var acceptedVersion = await versionCommitService.CommitAsync(swap.ScheduleId, null, $"Swap accepted: {acceptingEmployeeName}", cancellationToken).ConfigureAwait(false);
+            var acceptedVersion = await versionCommitService.CommitAsync(swap.ScheduleId, null, $"Swap accepted: {acceptingEmployeeName}", cancellationToken, swap.Id).ConfigureAwait(false);
             if (acceptedVersion is null)
                 throw new InvalidOperationException("The accepted swap did not create a schedule version.");
             writingVersion = false;
@@ -1118,6 +1120,9 @@ public sealed class ShiftSwapExecutionService(
             var backUniverse = back.Schedule.Slots.Concat(sourceRemainders.Where(s => s.ScheduleId == back.ScheduleId)).Distinct().ToList();
             var returnRemainders = ShiftSwapExchangeRules.ApplyExchangeTransferToSlot(back, employeeId, ownerId, returnPeriod, backUniverse);
             foreach (var remainder in returnRemainders) db.ScheduleSlots.Add(remainder);
+            await ScheduleCellLockWorkflow.ClearSupersededTextAsync(db, source.Schedule, source.DayOfMonth, employeeId, ownerId, ct);
+            if (source.ScheduleId != back.ScheduleId || source.DayOfMonth != back.DayOfMonth)
+                await ScheduleCellLockWorkflow.ClearSupersededTextAsync(db, back.Schedule, back.DayOfMonth, ownerId, employeeId, ct);
             ScheduleEmployeeEnrollment.Ensure(source.Schedule, employeeId);
             ScheduleEmployeeEnrollment.Ensure(back.Schedule, ownerId);
             await HighlightAcceptedSwapCellsAsync(swap, employeeId, ct);
@@ -1153,7 +1158,7 @@ public sealed class ShiftSwapExecutionService(
             });
             await db.SaveChangesAsync(ct);
             foreach (var schedule in schedules)
-                if (await versionCommitService.CommitAsync(schedule.Id, null, $"Exchange accepted: {name}", ct) is null)
+                if (await versionCommitService.CommitAsync(schedule.Id, null, $"Exchange accepted: {name}", ct, swap.Id) is null)
                     throw new InvalidOperationException("The accepted exchange did not create a schedule version.");
             await ShiftSwapArchive.PreserveCompletedAsync(db, swap.ScheduleId, ct, swap.Id);
             if (review is null) await transaction.CommitAsync(ct);

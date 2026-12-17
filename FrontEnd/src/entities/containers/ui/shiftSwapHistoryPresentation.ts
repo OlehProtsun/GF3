@@ -1,5 +1,33 @@
 import type { ShiftSwap } from "@entities/shift-swaps";
 import { dateTimeFormat, t } from "@shared/i18n";
+import { getGraphCellKey, normalizeGraphSwapCellValue, type GraphMatrixCellMap } from "../model/graphWorkspace";
+
+export const DEFAULT_SWAP_HIGHLIGHT_COLOR = "#BBF7D0";
+export const DEFAULT_MANUAL_SWAP_HIGHLIGHT_COLOR = "#BAE6FD";
+
+export function getActiveGraphSwapEventsByCell(
+  swaps: readonly ShiftSwap[],
+  scheduleId: number | null,
+  year: number,
+  month: number,
+  cellMap: GraphMatrixCellMap,
+  protectedValues?: ReadonlyMap<string, string>,
+) {
+  const result = new Map<string, ShiftSwap[]>();
+  for (const swap of swaps) {
+    if (swap.status !== "accepted") continue;
+    for (const cell of swap.activeGraphCells ?? []) {
+      if (cell.scheduleId !== scheduleId || cell.year !== year || cell.month !== month) continue;
+      const key = getGraphCellKey(cell.employeeId, cell.dayOfMonth);
+      if (normalizeGraphSwapCellValue(protectedValues?.get(key) ?? cellMap[key] ?? "") !==
+        normalizeGraphSwapCellValue(cell.value)) continue;
+      const events = result.get(key);
+      if (!events) result.set(key, [swap]);
+      else if (!events.some(item => item.id === swap.id)) events.push(swap);
+    }
+  }
+  return result;
+}
 
 export function isCrossScheduleExchange(swap: ShiftSwap) {
   return swap.requestKind === "exchange" && swap.returnScheduleId != null &&

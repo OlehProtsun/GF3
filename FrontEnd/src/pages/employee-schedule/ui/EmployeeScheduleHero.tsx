@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { EmployeeSchedule } from "@entities/employee-schedule";
 import { dateTimeFormat, t } from "@shared/i18n";
 import { getHeroShifts } from "./scheduleHeroShifts";
+import { useHeroOrientation } from "./useHeroOrientation";
 import styles from "./EmployeeScheduleHero.module.css";
+
+const HeroOrientationDebug = lazy(() => import("./HeroOrientationDebug"));
 
 type Props = {
   schedules: EmployeeSchedule[];
@@ -14,6 +17,9 @@ type Props = {
 
 export function EmployeeScheduleHero({ schedules, employeeId, displayName, isLoading, hasError }: Props) {
   const heroRef = useRef<HTMLElement>(null);
+  const debugEnabled = new URLSearchParams(window.location.search).get("heroDebug") === "1";
+  const orientation = useHeroOrientation(heroRef, debugEnabled);
+  const { canRequestPermission, requestPermission } = orientation;
   useEffect(() => {
     const hero = heroRef.current;
     if (!hero) return;
@@ -21,7 +27,8 @@ export function EmployeeScheduleHero({ schedules, employeeId, displayName, isLoa
     const update = () => {
       const bounds = hero.getBoundingClientRect();
       root.style.setProperty("--schedule-hero-width", `${bounds.width}px`);
-      root.style.setProperty("--schedule-hero-background", getComputedStyle(hero).backgroundImage);
+      const extension = getComputedStyle(hero, "::before").backgroundImage;
+      root.style.setProperty("--schedule-hero-background", extension && extension !== "none" ? extension : getComputedStyle(hero).backgroundImage);
     };
     const observer = new ResizeObserver(update);
     observer.observe(hero);
@@ -54,6 +61,21 @@ export function EmployeeScheduleHero({ schedules, employeeId, displayName, isLoa
   };
   return (
     <section ref={heroRef} className={styles.hero} data-employee-motion="from-top" aria-label={t("Your upcoming shifts")}>
+      <div className={styles.material} aria-hidden="true" />
+      {canRequestPermission && (
+        <button
+          type="button"
+          className={styles.motionPermission}
+          aria-label={t("Enable tilt reflections")}
+          title={t("Enable tilt reflections")}
+          onClick={() => void requestPermission()}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="8" y="5" width="8" height="14" rx="2" transform="rotate(25 12 12)" />
+            <path d="M5 6a9 9 0 0 0-2 5m16 7a9 9 0 0 0 2-5" />
+          </svg>
+        </button>
+      )}
       <div className={styles.heading}>
         <div className={styles.greeting}>
           <time dateTime={now.toISOString()}>{dateTimeFormat("en-GB", { weekday: "long", month: "long", day: "numeric" }).format(now)}</time>
@@ -79,6 +101,11 @@ export function EmployeeScheduleHero({ schedules, employeeId, displayName, isLoa
           </div>
         ))}
       </div>
+      {debugEnabled && (
+        <Suspense fallback={null}>
+          <HeroOrientationDebug heroRef={heroRef} orientation={orientation} />
+        </Suspense>
+      )}
     </section>
   );
 }

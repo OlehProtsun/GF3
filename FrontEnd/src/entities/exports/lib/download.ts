@@ -1,5 +1,4 @@
 import { ApiError } from "@shared/api/httpClient";
-import { exportsApi } from "../api/exportsApi";
 import type { ExportFile } from "../model/types";
 
 type ExportKind = "excel" | "pdf";
@@ -32,24 +31,13 @@ export function downloadExportFile(file: ExportFile, fallbackFileName: string) {
 
   anchor.href = url;
   anchor.download = fileName;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-
-  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
-}
-
-export async function downloadGraphPdfs(containerId: number, graphs: readonly { id: number; name: string; year: number; month: number }[]) {
-  const failures: { name: string; error: unknown }[] = [];
-  for (const graph of graphs) {
-    try {
-      const file = await exportsApi.exportGraphPdf(containerId, graph.id);
-      downloadExportFile(file, buildGraphExportFallbackFilename("pdf", `${graph.name}-${graph.id}`, graph.year, graph.month));
-    } catch (error) {
-      failures.push({ name: graph.name, error });
-    }
+  try {
+    document.body.append(anchor);
+    anchor.click();
+  } finally {
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
   }
-  return failures;
 }
 
 export function getExportErrorMessage(error: unknown, fallbackMessage: string) {

@@ -51,6 +51,11 @@ public class ScheduleCellStyleRepository : GenericRepository<ScheduleCellStyleMo
         var employees = keys.Select(key => key.EmployeeId).Distinct().ToArray();
         var days = keys.Select(key => key.DayOfMonth).Distinct().ToArray();
         await using var transaction = await _db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+        var locks = await _db.ScheduleCellLocks.AsNoTracking()
+            .Where(cell => cell.ScheduleId == scheduleId && employees.Contains(cell.EmployeeId) && days.Contains(cell.DayOfMonth))
+            .Select(cell => new { cell.EmployeeId, cell.DayOfMonth }).ToListAsync(ct);
+        if (locks.Any(cell => keys.Contains((cell.EmployeeId, cell.DayOfMonth))))
+            throw new ValidationException("Unlock the affected schedule cells first.");
         var pendingCells = await _db.ShiftCorrectionRequests
             .Where(request => request.ScheduleId == scheduleId &&
                 request.Status == DataAccessLayer.Models.Enums.ShiftCorrectionStatus.Pending &&

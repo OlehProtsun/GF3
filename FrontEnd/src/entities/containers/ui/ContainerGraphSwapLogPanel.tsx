@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { ShiftSwap } from "@entities/shift-swaps";
 import { filterAcceptedShiftSwapHistory } from "@entities/shift-swaps/model/history";
 import { dateTimeFormat, numberFormat, t } from "@shared/i18n";
@@ -12,6 +12,7 @@ import styles from "./ContainerGraphSwapLogPanel.module.css";
 type ContainerGraphSwapLogPanelProps = {
   acceptedSwaps: ShiftSwap[];
   isLoading: boolean;
+  targetSwapId?: number | null;
   highlightColor: string;
   highlightSettingDisabled: boolean;
   highlightError: string | null;
@@ -93,6 +94,7 @@ function ExchangeShift({ shift, recipient }: { shift: SwapHistoryShift; recipien
 export function ContainerGraphSwapLogPanel({
   acceptedSwaps,
   isLoading,
+  targetSwapId,
   highlightColor,
   highlightSettingDisabled,
   highlightError,
@@ -100,8 +102,20 @@ export function ContainerGraphSwapLogPanel({
   onViewComparison,
 }: ContainerGraphSwapLogPanelProps) {
   const [search, setSearch] = useState("");
+  const [highlightedId, setHighlightedId] = useState<number | null>(null);
+  const targetRef = useRef<HTMLElement>(null);
   const accepted = acceptedSwaps.filter(item => item.status === "accepted");
   const filtered = filterAcceptedShiftSwapHistory(accepted, search);
+  const targetVisible = targetSwapId != null && filtered.some(item => item.id === targetSwapId);
+
+  useLayoutEffect(() => { setSearch(""); }, [targetSwapId]);
+  useLayoutEffect(() => {
+    if (!targetVisible || !targetRef.current || isLoading) return;
+    targetRef.current.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    setHighlightedId(targetSwapId);
+    const timer = window.setTimeout(() => setHighlightedId(null), 2400);
+    return () => window.clearTimeout(timer);
+  }, [targetSwapId, isLoading, targetVisible]);
 
   return (
     <CardSection className={activity.card} headerClassName={activity.header}
@@ -143,7 +157,9 @@ export function ContainerGraphSwapLogPanel({
               {filtered.map(item => {
                 const exchange = item.requestKind === "exchange" ? getSwapHistoryShifts(item) : null;
                 return (
-                  <article key={item.id} className={styles.swap}>
+                  <article key={item.id} className={styles.swap} data-swap-id={item.id}
+                    data-targeted={highlightedId === item.id || undefined}
+                    ref={targetSwapId === item.id ? targetRef : undefined}>
                     <div className={styles.swapHeader}>
                       <div className={styles.people}>
                         <strong>{item.fromEmployeeName}</strong>

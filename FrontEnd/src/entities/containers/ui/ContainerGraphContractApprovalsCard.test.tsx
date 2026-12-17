@@ -66,18 +66,21 @@ test("pickup confirmation portals above Schedule Activity and Escape closes only
   const onClose = vi.fn();
   const onApproved = vi.fn();
   const user = userEvent.setup();
+  const source = { loading: false, retry: vi.fn() };
+  const color = { loading: false, save: vi.fn() };
   render(<QueryClientProvider client={new QueryClient()}>
-    <ContainerGraphScheduleActivityDialog open onClose={onClose}
-      summary={{ swaps: 0, manual: 0, corrections: 0, contractApprovals: 1, total: 1, pending: 1, approvedOrAccepted: 0, rejected: 0, offered: 0 }}
-      swapPanel={null} manualPanel={null}
-      correctionsPanel={<ContainerGraphContractApprovalsCard containerId={1} graphId={10} disabled={false} hasUnsavedChanges={false} onApproved={onApproved} />} />
+    <ContainerGraphScheduleActivityDialog open onClose={onClose} containerId={1} graphId={10}
+      corrections={[]} contracts={[pending]} swaps={[]} schedule="October" shop="Central"
+      correctionSource={source} contractSource={source} swapSource={source}
+      manual={{ columns: [], employees: [], month: 10, year: 2026, onPublishShift: vi.fn() }}
+      disabled={false} hasUnsavedChanges={false} onApproved={onApproved} onCompare={vi.fn()}
+      colors={{ correction: color, manual: color, swap: color }} />
   </QueryClientProvider>);
   const activity = screen.getByRole("dialog", { name: "Schedule Activity" });
-  await user.click(await within(activity).findByRole("button", { name: /Ada Worker/ }));
   const approve = within(activity).getByRole("button", { name: "Approve" });
   await user.click(approve);
   const confirmation = screen.getByRole("dialog", { name: "Approve shift transfer?" });
-  expect(confirmation.parentElement).toBe(document.body);
+  expect(confirmation.parentElement?.parentElement).toBe(document.body);
   expect(activity).not.toContainElement(confirmation);
   await user.keyboard("{Escape}");
   expect(confirmation).not.toBeInTheDocument();

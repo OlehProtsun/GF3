@@ -153,3 +153,7 @@
 .details dt { display: flex; align-items: center; gap: 4px; color: #546581; font-size: .67rem; }
 .details dt svg { flex-shrink: 0; }
 .details dd { margin: 4px 0 0; color: #273952; font-size: .72rem; font-weight: 650; line-height: 1.4; }
+.swap[data-targeted] {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
+}

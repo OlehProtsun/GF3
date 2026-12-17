@@ -1,5 +1,6 @@
+import type { MouseEvent } from "react";
 import { t } from "@shared/i18n";
-import { ExcelIcon, NewsIcon } from "@shared/ui/icons";
+import { ExcelIcon, PdfDocumentIcon } from "@shared/ui/icons";
 import styles from "./ProfileExportActions.module.css";
 
 type ProfileExportActionsProps = {
@@ -10,7 +11,7 @@ type ProfileExportActionsProps = {
   disabled?: boolean;
   className?: string;
   onExportExcel: () => void;
-  onExportPdf: () => void;
+  onExportPdf: (event: MouseEvent<HTMLButtonElement>) => void;
 };
 
 function joinClassNames(...values: Array<string | false | null | undefined>) {
@@ -63,8 +64,7 @@ export function ProfileExportActions({
           )}
           onClick={onExportPdf}
         >
-          <NewsIcon size={12} />
-          <span aria-hidden="true">PDF</span>
+          <PdfDocumentIcon size={17} />
         </button>
       </div>
     </div>

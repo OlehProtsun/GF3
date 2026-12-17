@@ -1,3 +1,4 @@
+using System.Globalization;
 using DataAccessLayer.Models;
 using DataAccessLayer.Models.DataBaseContext;
 using DataAccessLayer.Models.Enums;
@@ -37,6 +38,12 @@ public class ScheduleSlotRepository : GenericRepository<ScheduleSlotModel>, ISch
         await using var transaction = _db.Database.CurrentTransaction is null
             ? await _db.Database.BeginTransactionAsync(ct).ConfigureAwait(false) : null;
 
+        var lockedCells = (await _db.ScheduleCellLocks.AsNoTracking()
+            .Where(cell => cell.ScheduleId == scheduleId)
+            .Select(cell => new { cell.EmployeeId, cell.DayOfMonth }).ToListAsync(ct))
+            .Select(cell => ((int?)cell.EmployeeId, cell.DayOfMonth)).ToHashSet();
+        bool IsLocked(ScheduleSlotModel slot) => lockedCells.Contains((slot.EmployeeId, slot.DayOfMonth));
+
         if (overwrite)
         {
             var protectedSlots = await GetProtectedManagerManualOfferSlotsAsync(scheduleId, ct).ConfigureAwait(false);
@@ -59,6 +66,17 @@ public class ScheduleSlotRepository : GenericRepository<ScheduleSlotModel>, ISch
 
                 incomingSlots.RemoveAll(slot => IsProtected(slot));
                 protectedSlots.AddRange(correctionSlots);
+            }
+            if (lockedCells.Count > 0)
+            {
+                var lockedSlots = existing.Where(IsLocked).ToList();
+                if (!incomingSlots.Where(IsLocked).Select(LockedSlotContent).Order()
+                    .SequenceEqual(lockedSlots.Where(slot => !correctionCells.Contains((slot.EmployeeId, slot.DayOfMonth)))
+                        .Select(LockedSlotContent).Order()))
+                    throw new System.ComponentModel.DataAnnotations.ValidationException("Unlock the affected schedule cells first.");
+
+                incomingSlots.RemoveAll(slot => IsLocked(slot));
+                protectedSlots.AddRange(lockedSlots.Where(slot => !correctionCells.Contains((slot.EmployeeId, slot.DayOfMonth))));
             }
             incomingSlots = ExcludeProtectedOpenOfferSlots(incomingSlots, protectedSlots);
             var slotList = PrepareSlotBatch(scheduleId, incomingSlots);
@@ -97,6 +115,9 @@ public class ScheduleSlotRepository : GenericRepository<ScheduleSlotModel>, ISch
         }
         else
         {
+            if (incomingSlots.Any(IsLocked))
+                throw new System.ComponentModel.DataAnnotations.ValidationException("Unlock the affected schedule cells first.");
+
             var slotList = PrepareSlotBatch(scheduleId, incomingSlots);
             if (slotList.Count > 0)
             {
@@ -116,6 +137,14 @@ public class ScheduleSlotRepository : GenericRepository<ScheduleSlotModel>, ISch
     private static (int? EmployeeId, int DayOfMonth, string FromTime, string ToTime, SlotStatus Status)
         CorrectionSlotContent(ScheduleSlotModel slot) =>
         (slot.EmployeeId, slot.DayOfMonth, slot.FromTime, slot.ToTime, slot.Status);
+
+    private static (int? EmployeeId, int DayOfMonth, string FromTime, string ToTime) LockedSlotContent(ScheduleSlotModel slot) =>
+        (slot.EmployeeId, slot.DayOfMonth, NormalizeTime(slot.FromTime), NormalizeTime(slot.ToTime));
+
+    private static string NormalizeTime(string value) =>
+        TimeSpan.TryParse(value, CultureInfo.InvariantCulture, out var time)
+            ? time.ToString("c", CultureInfo.InvariantCulture)
+            : value.Trim();
 
     private async Task<List<ScheduleSlotModel>> GetProtectedManagerManualOfferSlotsAsync(int scheduleId, CancellationToken ct)
     {
@@ -157,10 +186,11 @@ public class ScheduleSlotRepository : GenericRepository<ScheduleSlotModel>, ISch
         IEnumerable<ScheduleSlotModel> slots,
         IReadOnlyCollection<ScheduleSlotModel> protectedSlots)
     {
-        var protectedSlotIds = protectedSlots.Select(slot => slot.Id).ToHashSet();
+        var protectedById = protectedSlots.Where(slot => slot.EmployeeId is null).ToDictionary(slot => slot.Id);
 
         return slots
-            .Where(slot => slot.Id <= 0 || !protectedSlotIds.Contains(slot.Id) || slot.EmployeeId is > 0)
+            .Where(slot => slot.EmployeeId is > 0 || !protectedById.TryGetValue(slot.Id, out var existing) ||
+                CorrectionSlotContent(existing) != CorrectionSlotContent(slot))
             .ToList();
     }
 

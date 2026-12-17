@@ -65,9 +65,9 @@ public sealed class UrlopScheduleGuardTests
         Assert.Equal(before, await ShiftSwapScenarioFactory.SnapshotAsync(db));
     }
 
-    internal static ContainerService Container(AppDbContext db) => new(new ContainerRepository(db), new ScheduleRepository(db),
+    internal static ContainerService Container(AppDbContext db, IScheduleGenerator? generator = null) => new(new ContainerRepository(db), new ScheduleRepository(db),
         new SchedulePresetRepository(db), new ScheduleSlotRepository(db), new ScheduleEmployeeRepository(db),
-        new ScheduleCellStyleRepository(db), new AvailabilityGroupRepository(db), new ScheduleGenerator(),
+        new ScheduleCellStyleRepository(db), new AvailabilityGroupRepository(db), generator ?? new ScheduleGenerator(),
         urlop: UrlopTestData.Service(db), db: db);
 
     [Theory]
