@@ -54,7 +54,8 @@ if (builder.Environment.IsProduction())
 }
 builder.Services.AddWebApiCore(
     builder.Configuration,
-    requireExplicitJwtSigningKey: builder.Environment.IsProduction());
+    requireExplicitJwtSigningKey: builder.Environment.IsProduction(),
+    enableEmployeeSwapLifecycle: !maintenanceMigration && !browserTest);
 TrustedProxyConfiguration.Configure(builder.Services, builder.Configuration, builder.Environment.IsProduction());
 
 var app = builder.Build();

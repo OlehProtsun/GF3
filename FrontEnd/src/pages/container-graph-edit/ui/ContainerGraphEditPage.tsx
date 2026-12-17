@@ -4,13 +4,15 @@ import { canReserveManualShift } from "@entities/containers/model/manualShiftInt
 import { useLanguageRevision } from "@shared/i18n/useLanguageRevision";
 import { dateTimeFormat, t, translateServerMessage } from "@shared/i18n";
 import { useGraphApprovedUrlopQuery, approvedKeys } from "@entities/urlop";
+import { useGraphShiftCorrectionsQuery, type ShiftCorrectionRequest } from "@entities/shift-corrections";
+import { EditorCorrectionApprovalDialog } from "@pages/home/ui/HomeApprovalDialog";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { deriveGeneratedVacancies, reconcileGeneratedManualColumns } from "@entities/containers/model/generatedManualShifts";
 import { pinGeneratedColumnsFirst } from "@entities/containers/model/graphColumnOrder";
 import {
   buildGraphWorkspaceSaveSlots, buildStyleOnlyUpdatedNote, classifyGraphDraftChange, diffGraphColors,
   fingerprintPersistedGraph, graphSaveFields, graphSaveMismatch, hasPersistedWorkspaceChanges,
-  matchGraphColors, mergeGraphColorStyles, normalizeGraphEmployees, normalizeGraphSlots, normalizeGraphStyles,
+  matchGraphColors, mergeGraphColorStyles, normalizeGraphCellLocks, normalizeGraphEmployees, normalizeGraphSlots, normalizeGraphStyles,
   type GraphColorChange, type GraphSaveComparisonInput, type PersistedGraphState,
 } from "@entities/containers/model/graphSaveIntegrity";
 import type { GraphCellStyleFieldPatchDto, GraphVersionTreeDto } from "@entities/containers/api/dto";
@@ -46,6 +48,8 @@ import {
   ContainerGraphSessionTabs,
   ContainerGraphEditor,
   GRAPH_EMPTY_MARK,
+  normalizeGraphCellValue,
+  normalizeGraphSwapCellValue,
   applyGraphApiErrors,
   buildGraphSessionSearch,
   buildGraphNoteContent,
@@ -97,6 +101,7 @@ import {
   type ContainerGraphFormState,
   type EditableGraphManualColumn,
   type GraphAutoAvailabilityStyleSuppressionMap,
+  type GraphCellLock,
   type GraphCellStyle,
   type GraphMatrixColumn,
   type ManualColumnShiftPublicationInput,
@@ -160,6 +165,7 @@ type GraphEditorSessionDraft = {
   pendingManualShiftPublishes: PendingManualColumnShiftPublication[];
   scheduleColumnOrder: number[];
   selectedCellKeys: string[];
+  lockedCells: GraphCellLock[];
   styleRecords: GraphCellStyle[];
   autoAvailabilityStyleSuppressions: GraphAutoAvailabilityStyleSuppressionMap;
   fillColor: string;
@@ -207,6 +213,7 @@ type PreflightedGraph = {
 };
 
 type GraphEditorUndoSnapshot = {
+  lockedCells: GraphCellLock[];
   editIntent: GraphEditIntent;
   form: ContainerGraphFormState;
   graphEmployeeRows: Array<{ id: number | null; employeeId: number; minHoursMonth: string; isPriority: boolean }>;
@@ -480,6 +487,7 @@ function cloneGraphEditorSessionDraft(draft: GraphEditorSessionDraft): GraphEdit
     pendingManualShiftPublishes: draft.pendingManualShiftPublishes.map(shift => ({ ...shift })),
     scheduleColumnOrder: [...draft.scheduleColumnOrder],
     selectedCellKeys: [...draft.selectedCellKeys],
+    lockedCells: [...draft.lockedCells],
     styleRecords: draft.styleRecords.map(style => ({ ...style })),
   };
 }
@@ -544,6 +552,7 @@ function toPayload(
 }
 
 function buildGraphWorkspaceSnapshot(params: {
+  lockedCells?: GraphCellLock[];
   form: ContainerGraphFormState;
   graphEmployeeRows: Array<{ id: number | null; employeeId: number; minHoursMonth: string; isPriority: boolean }>;
   manualColumns: EditableScheduleManualColumn[];
@@ -560,6 +569,7 @@ function buildGraphWorkspaceSnapshot(params: {
   const sanitizedCellMap = sanitizeGraphCellMap(params.cellMap, employeeIds, year, month);
 
   return stableSerialize({
+    lockedCells: [...(params.lockedCells ?? [])].sort((a, b) => a.employeeId - b.employeeId || a.dayOfMonth - b.dayOfMonth),
     payload: toPayload(
       params.form,
       orderedEmployeeRows,
@@ -597,6 +607,7 @@ function buildGraphWorkspaceSnapshot(params: {
 function buildGraphDraftSnapshot(draft: GraphEditorSessionDraft) {
   return buildGraphWorkspaceSnapshot({
     form: draft.form,
+    lockedCells: draft.lockedCells,
     graphEmployeeRows: draft.graphEmployeeRows,
     manualColumns: draft.manualColumns,
     pendingManualShiftPublishes: draft.pendingManualShiftPublishes,
@@ -656,6 +667,7 @@ function createPersistedGraphDraft(state: PersistedGraphState, employeesById: Ma
     pendingManualShiftPublishes: [],
     scheduleColumnOrder,
     selectedCellKeys: [],
+    lockedCells: graph.lockedCells ?? [],
     styleRecords: filterGraphEditorStyles(persistedGraphStyles(state), graphEmployeeRows, manualColumns, graph.year, graph.month),
     autoAvailabilityStyleSuppressions: note.autoAvailabilityStyleSuppressions,
     fillColor: "#dbeafe",
@@ -1027,6 +1039,8 @@ function canResumeWorkspace(before: PersistedGraphState, intended: PersistedGrap
   const same = (a: unknown, b: unknown) => stableSerialize(a) === stableSerialize(b);
   if (!same(graphSaveFields(actual.graph), graphSaveFields(before.graph)) &&
       !same(graphSaveFields(actual.graph), graphSaveFields(intended.graph))) return false;
+  if (!same(normalizeGraphCellLocks(actual.graph.lockedCells), normalizeGraphCellLocks(before.graph.lockedCells)) &&
+      !same(normalizeGraphCellLocks(actual.graph.lockedCells), normalizeGraphCellLocks(intended.graph.lockedCells))) return false;
   if (!same(normalizeGraphSlots(actual.slots), normalizeGraphSlots(before.slots)) &&
       !same(normalizeGraphSlots(actual.slots), normalizeGraphSlots(intended.slots))) return false;
   const index = (state: PersistedGraphState) => new Map(normalizeGraphEmployees(state.employees).map(row => [row.employeeId, row]));
@@ -1195,6 +1209,9 @@ function ContainerGraphEditSession() {
     if (refreshSuccessTimeoutRef.current !== null) window.clearTimeout(refreshSuccessTimeoutRef.current);
   }, []);
   const [isHeaderCollapsed, setIsHeaderCollapsed] = useState(false);
+  const [lockedCells, setLockedCells] = useState<GraphCellLock[]>([]);
+  const lockedCellKeys = useMemo(() => new Set(lockedCells.map(cell =>
+    getGraphCellKey(cell.employeeId, cell.dayOfMonth))), [lockedCells]);
   const [selectedCellKeys, setSelectedCellKeys] = useState<string[]>([]);
   const [previewSelectedCellKeys, setPreviewSelectedCellKeys] = useState<string[]>([]);
   const [styleRecords, setStyleRecords] = useState<GraphCellStyle[]>([]);
@@ -1218,9 +1235,17 @@ function ContainerGraphEditSession() {
   const activeWriteGraphRef = useRef<number | null>(null);
   const [saveIssue, setSaveIssue] = useState<string>();
   const saveIssueRef = useRef<string | undefined>(undefined);
+  const correctionsQuery = useGraphShiftCorrectionsQuery(containerId, graphId);
+  const [correctionReview, setCorrectionReview] = useState<{ request: ShiftCorrectionRequest; trigger: HTMLButtonElement } | null>(null);
+  const [approvalReadback, setApprovalReadback] = useState<ShiftCorrectionRequest | null>(null);
+  const editorSurfaceRef = useRef<HTMLDivElement>(null);
+  const reviewOperationRef = useRef<AbortController | null>(null);
+  const correctionDraftConflictsRef = useRef(new Map<number, Set<string>>());
+  const observedPendingCorrectionIds = useRef(new Map<number, Set<number>>());
   const [sessionOperation, setSessionOperation] = useState<"save" | "review" | null>(null);
   const [undoDepth, setUndoDepth] = useState(0);
   const optimisticStyleIdRef = useRef(-1);
+  const generatedAvailabilityStyleIds = useRef(new Set<number>());
   const styleRecordsRef = useRef<GraphCellStyle[]>([]);
   const editIntentRef = useRef(initialGraphEditIntent);
   const [syncedAvailabilityGroupId, setSyncedAvailabilityGroupId] = useState<number | null>(null);
@@ -1251,6 +1276,10 @@ function ContainerGraphEditSession() {
   }, [containerId, graphId, managerId, queryClient]);
 
   const undoHistoryRef = useRef<GraphEditorUndoEntry[]>([]);
+  const generationInputRef = useRef({ cellMap, lockedCells, graph: graphQuery.data, slots: slotsQuery.data });
+  useLayoutEffect(() => {
+    generationInputRef.current = { cellMap, lockedCells, graph: graphQuery.data, slots: slotsQuery.data };
+  }, [cellMap, lockedCells, graphQuery.data, slotsQuery.data]);
   const generationSessionRef = useRef({ containerId, graphId, token: 0 });
   const generationEditorRef = useRef({ manualColumns, scheduleColumnOrder, pendingManualShiftPublishes, offers: shiftSwapLogQuery.data });
   useLayoutEffect(() => {
@@ -1281,6 +1310,7 @@ function ContainerGraphEditSession() {
     setSelectedSchedulePresetId(restored.selectedSchedulePresetId);
     setSelectedEmployeeId(restored.selectedEmployeeId);
     setCellMap(restored.cellMap);
+    setLockedCells(restored.lockedCells);
     setManualColumns(restored.manualColumns);
     setPendingManualShiftPublishes(restored.pendingManualShiftPublishes);
     setScheduleColumnOrder(restored.scheduleColumnOrder);
@@ -1335,6 +1365,7 @@ function ContainerGraphEditSession() {
       setSelectedSchedulePresetId(null);
       setSelectedEmployeeId(null);
       setCellMap({});
+      setLockedCells([]);
       setCellErrors({});
       setSubmitError(undefined);
       setManualShiftPublishError(null);
@@ -1645,15 +1676,15 @@ function ContainerGraphEditSession() {
       }),
     [shopsQuery.data],
   );
-  const currentGraphSnapshot = useMemo(
-    () =>
-      buildGraphWorkspaceSnapshot({
+  const currentWorkspace = useMemo(
+    () => ({
         form,
         graphEmployeeRows,
         manualColumns,
         pendingManualShiftPublishes,
         scheduleColumnOrder,
         styleRecords,
+        lockedCells,
         cellMap,
         autoAvailabilityStyleSuppressions,
       }),
@@ -1662,12 +1693,14 @@ function ContainerGraphEditSession() {
       cellMap,
       form,
       graphEmployeeRows,
+      lockedCells,
       manualColumns,
       pendingManualShiftPublishes,
       scheduleColumnOrder,
       styleRecords,
     ],
   );
+  const currentGraphSnapshot = useMemo(() => buildGraphWorkspaceSnapshot(currentWorkspace), [currentWorkspace]);
   const currentGraphBaselineSnapshot = isCreate
     ? createModeSnapshot
     : (graphId !== null ? savedGraphSnapshotByIdRef.current[graphId] : null);
@@ -1680,14 +1713,23 @@ function ContainerGraphEditSession() {
       const savedSnapshot = savedGraphSnapshotByIdRef.current[draft.graphId];
       return savedSnapshot ? buildGraphDraftSnapshot(draft) !== savedSnapshot : false;
     });
-  const hasUnsavedScheduleChanges = hasDirtySessionDrafts ||
-    (hasActiveDraft && Boolean(currentGraphBaselineSnapshot) && currentGraphSnapshot !== currentGraphBaselineSnapshot) ||
-    Object.values(saveGuardByIdRef.current).some(guard => guard.blockedBy);
-  const hasUnsavedChanges = hasUnsavedScheduleChanges || (
-    hasActiveDraft &&
-    Boolean(currentGraphBaselineSnapshot) &&
-    hasPendingBindDraftChanges(bindRows)
-  );
+  const hasActiveBaseline = hasActiveDraft && Boolean(currentGraphBaselineSnapshot);
+  const hasOtherUnsavedChanges = hasDirtySessionDrafts ||
+    Object.values(saveGuardByIdRef.current).some(guard => guard.blockedBy) ||
+    (hasActiveBaseline && hasPendingBindDraftChanges(bindRows));
+  const hasCurrentGraphChanges = hasActiveBaseline && currentGraphSnapshot !== currentGraphBaselineSnapshot;
+  const hasUnsavedChanges = hasOtherUnsavedChanges || hasCurrentGraphChanges;
+  // Approval rereads the schedule. Availability defaults can be regenerated after that
+  // read, while explicit edits still need to be saved before accepting a request.
+  const hasCurrentCorrectionChanges = hasCurrentGraphChanges &&
+    buildGraphWorkspaceSnapshot({
+      ...currentWorkspace,
+      styleRecords: styleRecords.filter(style => !(
+        generatedAvailabilityStyleIds.current.has(style.id) &&
+        style.backgroundColorArgb === AUTO_UNAVAILABLE_AVAILABILITY_BACKGROUND_ARGB && style.textColorArgb == null
+      )),
+    }) !== currentGraphBaselineSnapshot;
+  const hasUnsavedCorrectionChanges = hasOtherUnsavedChanges || hasCurrentCorrectionChanges;
 
   useEffect(() => {
     if (graphId === null || !hasActiveDraft || !persistedState || graphReadInProgress || graphReadFailed || saveInFlightRef.current ||
@@ -1703,6 +1745,122 @@ function ContainerGraphEditSession() {
     applyGraphDraft, captureGraphBaseline, currentGraphBaselineSnapshot, currentGraphSnapshot,
     employeesById, graphId, graphReadFailed, graphReadInProgress, hasActiveDraft, persistedState,
   ]);
+
+  const pendingCorrections = useMemo(() => {
+    const pending = new Map<string, ShiftCorrectionRequest | null>();
+    for (const request of correctionsQuery.data ?? []) {
+      if (request.status !== "pending" || request.containerId !== containerId || request.scheduleId !== graphId) continue;
+      const key = getGraphCellKey(request.employeeId, request.dayOfMonth);
+      pending.set(key, pending.has(key) ? null : request);
+    }
+    return pending;
+  }, [containerId, correctionsQuery.data, graphId]);
+  const pendingCorrectionIds = useMemo(() => new Map(
+    [...pendingCorrections].map(([key, request]) => [key, request?.id ?? null]),
+  ), [pendingCorrections]);
+  const activeApprovalReadback = approvalReadback?.containerId === containerId && approvalReadback?.scheduleId === graphId
+    ? approvalReadback : null;
+  const awaitingApprovedCorrections = useMemo(() => {
+    const unresolved = new Map<number, ShiftCorrectionRequest>();
+    if (graphId === null) return unresolved;
+    const observed = observedPendingCorrectionIds.current.get(graphId);
+    if (!observed?.size) return unresolved;
+    const baseline = baselinePersistedByIdRef.current[graphId];
+    for (const request of correctionsQuery.data ?? []) {
+      if (!observed.has(request.id) || request.status !== "approved" || request.containerId !== containerId ||
+        request.scheduleId !== graphId) continue;
+      const matchesCell = (slot: PersistedGraphState["slots"][number]) => slot.employeeId === request.employeeId && slot.dayOfMonth === request.dayOfMonth;
+      const knownSlots = baseline?.slots ?? [];
+      const installed = request.requestType === "removeShift" ? !knownSlots.some(matchesCell) :
+        knownSlots.some(slot => matchesCell(slot) && slot.fromTime === request.requestedFromTime && slot.toTime === request.requestedToTime);
+      if (!baseline || !installed) unresolved.set(request.id, request);
+    }
+    return unresolved;
+  }, [containerId, correctionsQuery.data, currentGraphBaselineSnapshot, graphId]);
+
+  useLayoutEffect(() => {
+    if (graphId === null) return;
+    const observed = observedPendingCorrectionIds.current.get(graphId) ?? new Set<number>();
+    for (const request of correctionsQuery.data ?? []) {
+      if (request.containerId !== containerId || request.scheduleId !== graphId) continue;
+      if (request.status === "pending") observed.add(request.id);
+      else if (!awaitingApprovedCorrections.has(request.id)) observed.delete(request.id);
+    }
+    if (observed.size) observedPendingCorrectionIds.current.set(graphId, observed);
+    else observedPendingCorrectionIds.current.delete(graphId);
+  }, [awaitingApprovedCorrections, containerId, correctionsQuery.data, graphId]);
+
+  const protectedCorrectionValues = useMemo(() => {
+    const baseline = graphId === null ? undefined : baselinePersistedByIdRef.current[graphId];
+    const persistedValues = buildGraphCellMap(baseline?.slots ?? []);
+    const values = new Map<string, string>();
+    for (const key of pendingCorrections.keys()) values.set(key, persistedValues[key] ?? GRAPH_EMPTY_MARK);
+    for (const request of awaitingApprovedCorrections.values()) {
+      const key = getGraphCellKey(request.employeeId, request.dayOfMonth);
+      values.set(key, persistedValues[key] ?? GRAPH_EMPTY_MARK);
+    }
+    if (activeApprovalReadback) {
+      const key = getGraphCellKey(activeApprovalReadback.employeeId, activeApprovalReadback.dayOfMonth);
+      values.set(key, persistedValues[key] ?? GRAPH_EMPTY_MARK);
+    }
+    return values;
+  }, [activeApprovalReadback, awaitingApprovedCorrections, currentGraphBaselineSnapshot, graphId, pendingCorrections]);
+  const protectedEmployees = useMemo(() => new Set(
+    [...protectedCorrectionValues.keys()].map(key => parseSelectedCellKey(key).employeeId),
+  ), [protectedCorrectionValues]);
+  const protectedDays = useMemo(() => new Set(
+    [...protectedCorrectionValues.keys()].map(key => parseSelectedCellKey(key).dayOfMonth),
+  ), [protectedCorrectionValues]);
+  const rosterIds = useMemo(() => new Set(graphEmployeeRows.map(row => row.employeeId)), [graphEmployeeRows]);
+  const isStyleLocked = (key: string) => {
+    const { employeeId, dayOfMonth } = parseSelectedCellKey(key);
+    return lockedCellKeys.has(key) || (employeeId === GRAPH_DAY_STYLE_EMPLOYEE_ID && lockedCells.some(cell => cell.dayOfMonth === dayOfMonth));
+  };
+  const isCellStyleProtected = (key: string) => {
+    const { employeeId, dayOfMonth } = parseSelectedCellKey(key);
+    return isStyleLocked(key) || protectedCorrectionValues.has(key) ||
+      (employeeId === GRAPH_DAY_STYLE_EMPLOYEE_ID && protectedDays.has(dayOfMonth)) ||
+      (protectedEmployees.has(employeeId) && !rosterIds.has(employeeId));
+  };
+  useLayoutEffect(() => {
+    if (graphId === null || !hasActiveDraft || !pendingCorrections.size) return;
+    const baseline = baselineComparisonByIdRef.current[graphId];
+    if (!baseline) return;
+    const previousStyles = buildStyleRecordByKey(baseline.styles);
+    const currentStyles = buildStyleRecordByKey(styleRecordsRef.current);
+    const conflicts = correctionDraftConflictsRef.current.get(graphId) ?? new Set<string>();
+    for (const key of pendingCorrections.keys()) {
+      if (normalizeGraphCellValue(cellMap[key] ?? GRAPH_EMPTY_MARK) !==
+          normalizeGraphCellValue(protectedCorrectionValues.get(key) ?? GRAPH_EMPTY_MARK) ||
+        stableSerialize(previousStyles.get(key)) !== stableSerialize(currentStyles.get(key))) conflicts.add(key);
+    }
+    if (conflicts.size) correctionDraftConflictsRef.current.set(graphId, conflicts);
+  }, [cellMap, graphId, hasActiveDraft, pendingCorrections, protectedCorrectionValues, styleRecords]);
+
+  useLayoutEffect(() => {
+    if (protectedCorrectionValues.size) generationSessionRef.current.token++;
+  }, [protectedCorrectionValues]);
+  const pendingCorrectionMessage = () => setSubmitError(t("Resolve the pending correction first."));
+
+  useEffect(() => {
+    setCorrectionReview(null);
+  }, [containerId, graphId]);
+
+  const openCorrectionReview = useCallback((requestId: number, trigger: HTMLButtonElement) => {
+    for (const request of pendingCorrections.values()) {
+      if (request?.id === requestId) {
+        const key = getGraphCellKey(request.employeeId, request.dayOfMonth);
+        if (lockedCellKeys.has(key)) return;
+        if (request.isCellLocked || baselinePersistedByIdRef.current[request.scheduleId]?.graph.lockedCells?.some(
+          cell => cell.employeeId === request.employeeId && cell.dayOfMonth === request.dayOfMonth)) {
+          setSubmitError(t("Save the unlocked cells before reviewing this correction."));
+          return;
+        }
+        setCorrectionReview({ request, trigger });
+        break;
+      }
+    }
+  }, [pendingCorrections, lockedCellKeys]);
 
   const displayedPeriod = hasActiveDraft || graphId === null ? effectiveGraph : routedGraph;
   const periodGraphs = (containerGraphsQuery.data ?? []).filter(item =>
@@ -1790,7 +1948,8 @@ function ContainerGraphEditSession() {
     ),
     [containerId, isCreate, openGraphIds],
   );
-  const { lockedByOtherState, isCheckingLocks, hasAcknowledgedLocks } = useManagerEditLocks(editLockTargets, true);
+  const editorLock = useManagerEditLocks(editLockTargets, true);
+  const { lockedByOtherState, isCheckingLocks, hasAcknowledgedLocks } = editorLock;
   const editLockMessage = lockedByOtherState
     ? buildManagerEditLockMessage(lockedByOtherState, t("This schedule"))
     : null;
@@ -1970,6 +2129,10 @@ function ContainerGraphEditSession() {
       scheduleAvailabilitySlotsQuery.isFetching || scheduleAvailabilitySlotsQuery.isError) return;
     const members = scheduleAvailabilityMembersQuery.data;
     const selectedIds = new Set(members.map(member => member.employeeId));
+    if ([...protectedEmployees].some(id => !selectedIds.has(id))) {
+      setSubmitError(t("Resolve the pending correction first."));
+      return;
+    }
     editIntentRef.current = { ...editIntentRef.current, removedEmployees: new Set([
       ...editIntentRef.current.removedEmployees,
       ...graphEmployeeRows.filter(row => !selectedIds.has(row.employeeId)).map(row => row.employeeId),
@@ -1982,7 +2145,7 @@ function ContainerGraphEditSession() {
     setSubmitError(undefined);
     setSyncedAvailabilityGroupId(scheduleAvailabilityGroupId);
   }, [
-    graphEmployeeRows, hasPendingAvailabilitySync, scheduleAvailabilityGroupId, scheduleAvailabilityMembersQuery.data,
+    graphEmployeeRows, hasPendingAvailabilitySync, protectedEmployees, scheduleAvailabilityGroupId, scheduleAvailabilityMembersQuery.data,
     scheduleAvailabilityMembersQuery.isError, scheduleAvailabilityMembersQuery.isFetching, scheduleAvailabilitySlotsQuery.data,
     scheduleAvailabilitySlotsQuery.isError, scheduleAvailabilitySlotsQuery.isFetching,
   ]);
@@ -1994,10 +2157,14 @@ function ContainerGraphEditSession() {
 
     const nextStyles = buildAutoAvailabilityUnavailableStyles({
       scheduleId: graphId ?? 0,
-      autoCellKeys: autoAvailabilityUnavailableCellKeys,
+      autoCellKeys: autoAvailabilityUnavailableCellKeys.filter(key => !protectedCorrectionValues.has(key) && !lockedCellKeys.has(key)),
       suppressedCellKeys: currentAutoAvailabilitySuppressionCellKeySet,
       existingStyles: styleRecordsRef.current,
-      getNextStyleId: () => optimisticStyleIdRef.current--,
+      getNextStyleId: () => {
+        const id = optimisticStyleIdRef.current--;
+        generatedAvailabilityStyleIds.current.add(id);
+        return id;
+      },
     });
 
     if (!nextStyles) {
@@ -2007,6 +2174,8 @@ function ContainerGraphEditSession() {
     syncStyleRecords(nextStyles);
   }, [
     autoAvailabilityUnavailableCellKeys,
+    protectedCorrectionValues,
+    lockedCellKeys,
     currentAutoAvailabilitySuppressionCellKeySet,
     graphId,
     hasActiveDraft,
@@ -2076,6 +2245,7 @@ function ContainerGraphEditSession() {
     setStyleRecords(nextStyles);
   };
   const createCurrentUndoSnapshot = (): GraphEditorUndoSnapshot => cloneGraphEditorUndoSnapshot({
+    lockedCells,
     editIntent: editIntentRef.current,
     form,
     graphEmployeeRows,
@@ -2110,6 +2280,34 @@ function ContainerGraphEditSession() {
     undoHistoryRef.current = nextHistory;
     setUndoDepth(nextHistory.length);
   };
+  const selectedLockCells = [...new Set(selectedCellKeys)].filter(key => /^[1-9]\d*:[1-9]\d?$/.test(key))
+    .map(parseSelectedCellKey).filter(({ employeeId, dayOfMonth }) =>
+    rosterIds.has(employeeId) && Number.isInteger(dayOfMonth) && dayOfMonth >= 1 &&
+    dayOfMonth <= getGraphDaysInMonth(Number(form.year), Number(form.month)));
+  const unlockSelection = selectedLockCells.length > 0 && selectedLockCells.every(cell =>
+    lockedCellKeys.has(getGraphCellKey(cell.employeeId, cell.dayOfMonth)));
+  const handleToggleCellLocks = () => {
+    if (!canEdit || isSaving || generateMutation.isPending || activeApprovalReadback || !selectedLockCells.length) return;
+    // The slot/lock batch is written before cell colors. Never strand a color write behind a new lock.
+    const baseline = graphId === null ? null : baselineComparisonByIdRef.current[graphId];
+    if (!unlockSelection) {
+      const selected = new Set(selectedLockCells.map(cell => getGraphCellKey(cell.employeeId, cell.dayOfMonth)));
+      if (diffGraphColors(baseline?.styles ?? [], styleRecordsRef.current).some(change =>
+          selected.has(getGraphCellKey(change.employeeId, change.dayOfMonth)))) {
+        setSubmitError(t("Save color changes before locking these cells."));
+        return;
+      }
+    }
+    captureUndoSnapshot();
+    const keys = new Map(lockedCells.map(cell => [getGraphCellKey(cell.employeeId, cell.dayOfMonth), cell]));
+    selectedLockCells.forEach(cell => {
+      const key = getGraphCellKey(cell.employeeId, cell.dayOfMonth);
+      if (unlockSelection) keys.delete(key);
+      else keys.set(key, cell);
+    });
+    setLockedCells([...keys.values()]);
+    setSubmitError(undefined);
+  };
   const handleUndo = () => {
     const nextHistory = [...undoHistoryRef.current];
     const entry = nextHistory.pop();
@@ -2118,6 +2316,29 @@ function ContainerGraphEditSession() {
     }
 
     const snapshot = cloneGraphEditorUndoSnapshot(entry.snapshot);
+    const previousStyles = buildStyleRecordByKey(styleRecordsRef.current);
+    const restoredStyles = buildStyleRecordByKey(snapshot.styleRecords);
+    const conflictingStyles = [...new Set([...previousStyles.keys(), ...restoredStyles.keys()])].filter(key =>
+      isCellStyleProtected(key) && stableSerialize(previousStyles.get(key)) !== stableSerialize(restoredStyles.get(key)));
+    if (conflictingStyles.some(isStyleLocked)) {
+      setSubmitError(t("Unlock the affected schedule cells first."));
+      return;
+    }
+    if (protectedCorrectionValues.size > 0 && (
+      snapshot.form.year !== form.year || snapshot.form.month !== form.month || snapshot.form.shopId !== form.shopId ||
+      [...protectedEmployees].some(id => !snapshot.graphEmployeeRows.some(row => row.employeeId === id)) ||
+      [...protectedCorrectionValues.keys()].some(key => snapshot.cellMap[key] !== cellMap[key]) || conflictingStyles.length > 0
+    )) {
+      pendingCorrectionMessage();
+      return;
+    }
+    if ([...lockedCellKeys].some(key =>
+      normalizeGraphCellValue(snapshot.cellMap[key] ?? GRAPH_EMPTY_MARK) !==
+        normalizeGraphCellValue(cellMap[key] ?? GRAPH_EMPTY_MARK))) {
+      setSubmitError(t("Unlock the affected schedule cells first."));
+      return;
+    }
+    setLockedCells(snapshot.lockedCells);
     editIntentRef.current = snapshot.editIntent;
     undoHistoryRef.current = nextHistory;
     setUndoDepth(nextHistory.length);
@@ -2154,6 +2375,7 @@ function ContainerGraphEditSession() {
       pendingManualShiftPublishes,
       scheduleColumnOrder,
       selectedCellKeys,
+      lockedCells,
       styleRecords: styleRecordsRef.current,
       autoAvailabilityStyleSuppressions,
       fillColor,
@@ -2197,6 +2419,15 @@ function ContainerGraphEditSession() {
 
   const setFieldValue = <K extends keyof ContainerGraphFormState>(field: K) => (value: ContainerGraphFormState[K]) => {
     if (!Object.is(form[field], value)) {
+      if ((lockedCells.length || graphQuery.data?.lockedCells?.length) &&
+          (field === "year" || field === "month" || field === "shopId")) {
+        setSubmitError(t("Unlock the affected schedule cells first."));
+        return;
+      }
+      if (protectedCorrectionValues.size && (field === "year" || field === "month" || field === "shopId")) {
+        pendingCorrectionMessage();
+        return;
+      }
       captureUndoSnapshot(`field:${String(field)}`);
     }
 
@@ -2227,6 +2458,17 @@ function ContainerGraphEditSession() {
     const preset = schedulePresetsQuery.data?.find(item => item.id === presetId);
     if (!preset) {
       setSubmitError(t("Could not find the selected preset."));
+      return;
+    }
+
+    if ((lockedCells.length || graphQuery.data?.lockedCells?.length) &&
+        (String(preset.year) !== form.year || String(preset.month) !== form.month || String(preset.shopId) !== form.shopId)) {
+      setSubmitError(t("Unlock the affected schedule cells first."));
+      return;
+    }
+    if (protectedCorrectionValues.size && (String(preset.year) !== form.year ||
+      String(preset.month) !== form.month || String(preset.shopId) !== form.shopId)) {
+      pendingCorrectionMessage();
       return;
     }
 
@@ -2289,6 +2531,16 @@ function ContainerGraphEditSession() {
     }
 
     const employeeId = employeeRemoveTargetId;
+    if (lockedCells.some(cell => cell.employeeId === employeeId)) {
+      setEmployeeRemoveTargetId(null);
+      setSubmitError(t("Unlock the affected schedule cells first."));
+      return;
+    }
+    if (protectedEmployees.has(employeeId)) {
+      setEmployeeRemoveTargetId(null);
+      pendingCorrectionMessage();
+      return;
+    }
     captureUndoSnapshot();
     editIntentRef.current = { ...editIntentRef.current, removedEmployees: new Set([...editIntentRef.current.removedEmployees, employeeId]) };
     setGraphEmployeeRows(current => current.filter(row => row.employeeId !== employeeId));
@@ -2393,6 +2645,35 @@ function ContainerGraphEditSession() {
     delete pendingReadbackByIdRef.current[id];
     delete pendingVersionRejectionByIdRef.current[id];
     setConfirmedGraph(state);
+    if (versionCommitted) {
+      const correctionsKey = queryKeys.shiftSwaps.graphCorrections(state.graph.containerId, id);
+      const cachedCorrections = queryClient.getQueryState<ShiftCorrectionRequest[]>(correctionsKey)?.data;
+      if (cachedCorrections?.length) {
+        const savedLocks = new Set(state.graph.lockedCells?.map(cell => getGraphCellKey(cell.employeeId, cell.dayOfMonth)));
+        const currentValues = { ...buildGraphCellMap(state.slots), ...rehydrateGraphNoteTextCells(parseGraphNoteContent(state.graph.note).textCells) };
+        queryClient.setQueryData(correctionsKey, cachedCorrections.map(request => {
+          const key = getGraphCellKey(request.employeeId, request.dayOfMonth);
+          const retained = request.activeGraphCellValue != null && request.year === state.graph.year && request.month === state.graph.month &&
+            normalizeGraphSwapCellValue(currentValues[key] ?? GRAPH_EMPTY_MARK) === normalizeGraphSwapCellValue(request.activeGraphCellValue);
+          return { ...request, isCellLocked: savedLocks.has(key), activeGraphCellValue: retained ? request.activeGraphCellValue : undefined };
+        }));
+        void queryClient.invalidateQueries({ queryKey: correctionsKey });
+      }
+      const logKey = queryKeys.shiftSwaps.graphLog(state.graph.containerId, id);
+      const currentLog = queryClient.getQueryState<ShiftSwap[]>(logKey).data;
+      if (currentLog?.some(swap => swap.activeGraphCells?.length)) {
+        const values = { ...buildGraphCellMap(state.slots), ...rehydrateGraphNoteTextCells(parseGraphNoteContent(state.graph.note).textCells) };
+        const updatedLog = currentLog.map(swap => {
+          const cells = swap.activeGraphCells;
+          if (!cells?.length) return swap;
+          const validCells = cells.filter(cell => cell.year === state.graph.year && cell.month === state.graph.month &&
+            normalizeGraphSwapCellValue(values[getGraphCellKey(cell.employeeId, cell.dayOfMonth)] ?? GRAPH_EMPTY_MARK) ===
+              normalizeGraphSwapCellValue(cell.value));
+          return validCells.length === cells.length ? swap : { ...swap, activeGraphCells: validCells };
+        });
+        if (updatedLog.some((swap, index) => swap !== currentLog[index])) queryClient.setQueryData(logKey, updatedLog);
+      }
+    }
     diagnoseGraphSave(id, "content-verified", { versionCommitted });
 
     setSaveOutcome(id, { status: "saved", contentPersisted: true, versionCommitted });
@@ -2414,12 +2695,114 @@ function ContainerGraphEditSession() {
     setSessionOperation(null);
   };
 
+  const correctionCellLocked = (request: ShiftCorrectionRequest) =>
+    lockedCellKeys.has(getGraphCellKey(request.employeeId, request.dayOfMonth)) ||
+    Boolean(baselinePersistedByIdRef.current[request.scheduleId]?.graph.lockedCells?.some(
+      cell => cell.employeeId === request.employeeId && cell.dayOfMonth === request.dayOfMonth));
+
+  const startCorrectionDecision = (decision: "approve" | "reject") => {
+    if (!correctionReview || !canEdit || !editLockTargets.some(target =>
+      target.containerId === correctionReview.request.containerId && target.graphId === correctionReview.request.scheduleId &&
+      target.graphId === graphId) || saveInFlightRef.current || generateMutation.isPending || activeApprovalReadback ||
+      correctionCellLocked(correctionReview.request) ||
+      (decision === "approve" && hasUnsavedCorrectionChanges)) return false;
+
+    reviewOperationRef.current = startEditorReads("review");
+    if (decision === "approve") setApprovalReadback(correctionReview.request);
+    return true;
+  };
+
+  const finishCorrectionDecision = () => {
+    const controller = reviewOperationRef.current;
+    if (!controller) return;
+    reviewOperationRef.current = null;
+    finishEditorReads(controller);
+  };
+
+  const refreshApprovedCorrection = async (request: ShiftCorrectionRequest) => {
+    const signal = reviewOperationRef.current?.signal;
+    const pacer = createGraphSavePacer();
+    const state = await readPersistedGraph(request.containerId, request.scheduleId, signal,
+      (send, requestSignal) => pacer.run(send, requestSignal));
+    signal?.throwIfAborted();
+    const local = hasCurrentCorrectionChanges ? createCurrentGraphDraft() : null;
+    const baseline = baselinePersistedByIdRef.current[request.scheduleId];
+    if (local && baseline) {
+      const isAffected = (row: { dayOfMonth: number; employeeId?: number | null }) =>
+        row.employeeId === request.employeeId && row.dayOfMonth === request.dayOfMonth;
+      const expected = {
+        ...baseline,
+        slots: [...baseline.slots.filter(row => !isAffected(row)), ...state.slots.filter(isAffected)],
+        styles: [...baseline.styles.filter(row => !isAffected(row)), ...state.styles.filter(isAffected)],
+      };
+      const withoutCorrectedText = (note: string | null | undefined) => {
+        const parsed = parseGraphNoteContent(note);
+        return { ...parsed, textCells: parsed.textCells.filter(row => !isAffected(row)) };
+      };
+      if (stableSerialize(withoutCorrectedText(expected.graph.note)) !== stableSerialize(withoutCorrectedText(state.graph.note)) ||
+          graphSaveMismatch({ ...expected, graph: { ...expected.graph, note: state.graph.note } }, state)) {
+        setApprovalReadback(null);
+        setSubmitError(t("Other saved changes were detected. Your edits are still here. Automatic merge is unavailable."));
+        return;
+      }
+      const updated = createPersistedGraphDraft(state, employeesById);
+      const key = getGraphCellKey(request.employeeId, request.dayOfMonth);
+      const cellMap = { ...local.cellMap };
+      if (updated.cellMap[key] === undefined) delete cellMap[key];
+      else cellMap[key] = updated.cellMap[key];
+      const rebased = {
+        ...local,
+        cellMap,
+        styleRecords: [...local.styleRecords.filter(row => !isAffected(row)), ...updated.styleRecords.filter(isAffected)],
+      };
+      correctionDraftConflictsRef.current.get(local.graphId)?.delete(key);
+      setConfirmedGraph(state);
+      sessionDraftsRef.current[local.graphId] = rebased;
+      applyGraphDraft(rebased);
+    } else {
+      setConfirmedGraph(state);
+    }
+    setApprovalReadback(null);
+  };
+
+  const recoverCorrectionReadback = async () => {
+    if (!activeApprovalReadback || !canEdit || saveInFlightRef.current || hasUnsavedCorrectionChanges) return;
+    const controller = startEditorReads("review");
+    reviewOperationRef.current = controller;
+    try {
+      await refreshApprovedCorrection(activeApprovalReadback);
+    } catch {
+      setSubmitError(t("The current schedule could not be read. Your edits are still here."));
+    } finally {
+      finishCorrectionDecision();
+    }
+  };
+
+  useEffect(() => {
+    if (!activeApprovalReadback || sessionOperation !== null || correctionsQuery.isFetching || correctionsQuery.isError) return;
+    const status = correctionsQuery.data?.find(request => request.id === activeApprovalReadback.id)?.status;
+    if (status === "pending" || status === "rejected" || status === "cancelled") setApprovalReadback(null);
+  }, [activeApprovalReadback, correctionsQuery.data, correctionsQuery.isError, correctionsQuery.isFetching, sessionOperation]);
+
   const preflightGraph = async (draft: GraphEditorSessionDraft, signal: AbortSignal, runSaveRequest: RunGraphSaveRequest): Promise<PreflightedGraph | null> => {
     if (!containerId) return null;
     const id = draft.graphId;
     const baseline = baselinePersistedByIdRef.current[id];
     const comparison = baselineComparisonByIdRef.current[id];
     const current = compareGraphDraft(draft);
+    const correctionConflicts = correctionDraftConflictsRef.current.get(id);
+    if (correctionConflicts?.size) {
+      const baselineValues = buildGraphCellMap(baseline.slots);
+      const previousStyles = buildStyleRecordByKey(comparison.styles);
+      const currentStyles = buildStyleRecordByKey(current.styles);
+      if ([...correctionConflicts].some(key =>
+        normalizeGraphCellValue(draft.cellMap[key] ?? GRAPH_EMPTY_MARK) !==
+          normalizeGraphCellValue(baselineValues[key] ?? GRAPH_EMPTY_MARK) ||
+        stableSerialize(previousStyles.get(key)) !== stableSerialize(currentStyles.get(key)))) {
+        setSaveOutcome(id, { status: "conflict", message: t("Other saved changes were detected. Your edits are still here. Automatic merge is unavailable.") });
+        return null;
+      }
+    }
     try {
       const remote = await readPersistedGraph(containerId, id, signal, runSaveRequest);
       const checkpoint = saveGuardByIdRef.current[id]?.checkpoint;
@@ -2643,10 +3026,10 @@ function ContainerGraphEditSession() {
         const slots = buildGraphWorkspaceSaveSlots({
           scheduleId: id, existingSlots: remote.slots, employeeIds: employeeAssignments.map(row => row.employeeId),
           year: payload.year, month: payload.month, cellMap: draft.cellMap,
-        }, true);
+        }, true, draft.lockedCells);
         if (Object.keys(slots.errors).length) throw new Error(Object.values(slots.errors)[0]);
         expected = {
-          graph: { ...remote.graph, ...payload },
+          graph: { ...remote.graph, ...payload, lockedCells: draft.lockedCells },
           employees: employeeAssignments.map((row, displayOrder) => ({ ...row, id: row.id ?? 0, scheduleId: id, displayOrder })),
           slots: slots.slots,
           styles: normalizeApiStyleRecords(workspaceStyles, id),
@@ -2663,8 +3046,9 @@ function ContainerGraphEditSession() {
           guard.blockedBy = "workspace-write";
 
           await runMutation(saveWorkspaceMutation.mutate, {
-            containerId, graphId: id, payload, employeeAssignments, cellMap: draft.cellMap, signal, runSaveRequest: writeRequest,
+            containerId, graphId: id, payload, employeeAssignments, cellMap: draft.cellMap, lockedCells: draft.lockedCells, signal, runSaveRequest: writeRequest,
             existingGraph: remote.graph, existingEmployees: remote.employees, existingSlots: remote.slots,
+            verifySourceAssignments: true,
           });
           signal.throwIfAborted();
           batchWithoutEarlierWrites = fingerprintPersistedGraph({ ...expected, styles: remote.styles }) === fingerprintPersistedGraph(remote);
@@ -2818,7 +3202,7 @@ function ContainerGraphEditSession() {
   };
 
   const handleSave = async () => {
-    if (!hasLoadedEditor || saveInFlightRef.current || generateMutation.isPending || hasLoadError || isLoading || isPolicyUnavailable) return;
+    if (!hasLoadedEditor || activeApprovalReadback || saveInFlightRef.current || generateMutation.isPending || hasLoadError || isLoading || isPolicyUnavailable) return;
 
     if (editLockMessage) {
       setSubmitError(editLockMessage);
@@ -2874,6 +3258,7 @@ function ContainerGraphEditSession() {
             isPriority: row.isPriority,
           })),
           cellMap,
+          lockedCells,
           existingEmployees: graphEmployeesQuery.data ?? [],
           existingSlots: slotsQuery.data ?? [],
         });
@@ -3035,14 +3420,23 @@ function ContainerGraphEditSession() {
   };
 
   const handleGenerate = async () => {
-    if (!containerId || !hasLoadedEditor || isPolicyUnavailable) {
+    if (!containerId || !hasLoadedEditor || isPolicyUnavailable || !canEdit || isSaving || activeApprovalReadback) {
       return;
     }
 
-    const generationRows = form.availabilityGroupId && scheduleAvailabilityMembersQuery.data
+    if (protectedCorrectionValues.size) {
+      pendingCorrectionMessage();
+      return;
+    }
+
+    let generationRows = form.availabilityGroupId && scheduleAvailabilityMembersQuery.data
       ? buildEmployeeRowsFromAvailabilityMembers(graphEmployeeRows, scheduleAvailabilityMembersQuery.data ?? [])
       : [];
 
+    const lockedEmployeeIds = new Set(lockedCells.map(cell => cell.employeeId));
+    const candidateIds = new Set(generationRows.map(row => row.employeeId));
+    generationRows = [...generationRows, ...graphEmployeeRows.filter(row =>
+      lockedEmployeeIds.has(row.employeeId) && !candidateIds.has(row.employeeId))];
     if (!handleGenerateValidate(generationRows)) {
       return;
     }
@@ -3051,6 +3445,22 @@ function ContainerGraphEditSession() {
 
     setSubmitError(undefined);
     const requestedForm = { ...form };
+    const source = generationInputRef.current;
+    const baseline = graphId === null ? undefined : baselinePersistedByIdRef.current[graphId];
+    const expectedLockedCells = baseline?.graph.lockedCells ?? [];
+    const persistedKeys = new Set(expectedLockedCells.map(cell => getGraphCellKey(cell.employeeId, cell.dayOfMonth)));
+    const tracksLocks = lockedCells.length > 0 || expectedLockedCells.length > 0;
+    const fixedPayload = lockedCells.map(cell => {
+      const key = getGraphCellKey(cell.employeeId, cell.dayOfMonth);
+      const parsed = parseGraphCellContent(cellMap[key] ?? GRAPH_EMPTY_MARK);
+      const persisted = baseline?.slots.filter(slot => getGraphCellKey(slot.employeeId ?? 0, slot.dayOfMonth) === key) ?? [];
+      const persistedValue = buildGraphCellMap(persisted)[key] ?? GRAPH_EMPTY_MARK;
+      const intervals = persistedKeys.has(key) && normalizeGraphCellValue(cellMap[key] ?? GRAPH_EMPTY_MARK) ===
+        normalizeGraphCellValue(persistedValue)
+        ? persisted.map(({ fromTime, toTime }) => ({ fromTime, toTime }))
+        : (parsed.kind === "intervals" ? parsed.value.map(({ from, to }) => ({ fromTime: from, toTime: to })) : []);
+      return { ...cell, intervals };
+    });
     const requestToken = ++generationSessionRef.current.token;
     const isCurrentRequest = () => generationSessionRef.current.containerId === containerId &&
       generationSessionRef.current.graphId === graphId && generationSessionRef.current.token === requestToken;
@@ -3060,6 +3470,7 @@ function ContainerGraphEditSession() {
         containerId,
         payload: {
           graphId,
+          ...(tracksLocks ? { expectedLockedCells, fixedCells: fixedPayload } : {}),
           graph: toPayload(
             form,
             graphEmployeeRows,
@@ -3079,11 +3490,32 @@ function ContainerGraphEditSession() {
       });
 
       if (!isCurrentRequest()) return;
+      const latestInput = generationInputRef.current;
+      const observedKeys = new Set([...lockedCellKeys, ...persistedKeys,
+        ...(latestInput.graph?.lockedCells ?? []).map(cell => getGraphCellKey(cell.employeeId, cell.dayOfMonth))]);
+      const lockedAssignments = (slots: typeof source.slots) => normalizeGraphSlots((slots ?? []).filter(slot =>
+        observedKeys.has(getGraphCellKey(slot.employeeId ?? 0, slot.dayOfMonth))));
+      if (latestInput.cellMap !== source.cellMap || latestInput.lockedCells !== source.lockedCells ||
+          stableSerialize(normalizeGraphCellLocks(latestInput.graph?.lockedCells)) !== stableSerialize(normalizeGraphCellLocks(source.graph?.lockedCells)) ||
+          stableSerialize(lockedAssignments(latestInput.slots)) !== stableSerialize(lockedAssignments(source.slots))) {
+        setSubmitError(t("Cell locks or assignments changed. Refresh and generate again."));
+        return;
+      }
       if (!Array.isArray(generated.slots) || generated.slots.length === 0) {
         setSubmitError(t("The generated schedule returned no slots. Please try again."));
         return;
       }
       if (generated.slots) {
+        const generatedValues = buildGraphCellMap(generated.slots);
+        if (lockedCells.some(cell => {
+          const key = getGraphCellKey(cell.employeeId, cell.dayOfMonth);
+          const before = parseGraphCellContent(cellMap[key] ?? GRAPH_EMPTY_MARK);
+          const after = parseGraphCellContent(generatedValues[key] ?? GRAPH_EMPTY_MARK);
+          return before.kind === "text" ? after.kind !== "empty" : stableSerialize(before) !== stableSerialize(after);
+        })) {
+          setSubmitError(t("Cell locks or assignments changed. Refresh and generate again."));
+          return;
+        }
         const generatedIds = new Set(generationRows.map(row => row.employeeId));
         editIntentRef.current = { ...editIntentRef.current, generated: true, removedEmployees: new Set([
           ...editIntentRef.current.removedEmployees,
@@ -3096,7 +3528,7 @@ function ContainerGraphEditSession() {
           .map(shift => ({ manualColumnId: shift.manualColumnId!, dayOfMonth: shift.dayOfMonth, fromTime: shift.fromTime.slice(0, 5), toTime: shift.toTime.slice(0, 5) }));
         reservations.push(...latest.pendingManualShiftPublishes);
         const reconciled = reconcileGeneratedManualColumns({
-          vacancies: deriveGeneratedVacancies({ slots: generated.slots, year: Number(requestedForm.year), month: Number(requestedForm.month),
+          vacancies: deriveGeneratedVacancies({ slots: generated.slots, useResidualIntervals: lockedCells.length > 0, year: Number(requestedForm.year), month: Number(requestedForm.month),
             shift1Time: requestedForm.shift1Time, shift2Time: requestedForm.shift2Time, peoplePerShift: Number(requestedForm.peoplePerShift) }),
           columns: latest.manualColumns, columnOrder: latest.scheduleColumnOrder, reservations,
           retainedGeneratedColumnIds: new Set(styleRecordsRef.current.filter(style =>
@@ -3113,7 +3545,7 @@ function ContainerGraphEditSession() {
           syncStyleRecords(styleRecordsRef.current.filter(style => !removedEmployeeIds.has(style.employeeId)));
         }
         setCellMap({
-          ...buildGraphCellMap(generated.slots),
+          ...generatedValues,
           ...rehydrateGraphNoteTextCells(
             serializeGraphNoteTextCells(
               cellMap,
@@ -3276,7 +3708,7 @@ function ContainerGraphEditSession() {
     colorOverride?: string,
     cellKeysOverride?: string[],
   ) => {
-    const targetCellKeys = cellKeysOverride ?? selectedCellKeys;
+    const targetCellKeys = (cellKeysOverride ?? selectedCellKeys).filter(key => !isCellStyleProtected(key));
     if (targetCellKeys.length === 0) {
       return;
     }
@@ -3329,8 +3761,9 @@ function ContainerGraphEditSession() {
     }
 
     const previousStyles = [...styleRecordsRef.current];
-    const selectedKeySet = new Set(selectedCellKeys);
-    getFullySelectedDayOfMonths(selectedCellKeys, orderedEmployeeIds).forEach(dayOfMonth => {
+    const eligibleKeys = selectedCellKeys.filter(key => !isCellStyleProtected(key));
+    const selectedKeySet = new Set(eligibleKeys);
+    getFullySelectedDayOfMonths(eligibleKeys, orderedEmployeeIds).forEach(dayOfMonth => {
       selectedKeySet.add(getGraphCellKey(GRAPH_DAY_STYLE_EMPLOYEE_ID, dayOfMonth));
     });
     const stylesToDelete = previousStyles.filter(style => selectedKeySet.has(getGraphCellKey(style.employeeId, style.dayOfMonth)));
@@ -3354,20 +3787,22 @@ function ContainerGraphEditSession() {
   };
 
   const handleClearAllCellStyles = () => {
-    if (styleRecordsRef.current.length === 0 && autoAvailabilityUnavailableCellKeys.length === 0) {
+    const retained = styleRecordsRef.current.filter(style => isCellStyleProtected(getGraphCellKey(style.employeeId, style.dayOfMonth)));
+    const suppressible = autoAvailabilityUnavailableCellKeys.filter(key => !isCellStyleProtected(key));
+    if (styleRecordsRef.current.length === retained.length && suppressible.length === 0) {
       return;
     }
 
     captureUndoSnapshot();
     setSubmitError(undefined);
-    if (autoAvailabilityUnavailableCellKeys.length > 0) {
+    if (suppressible.length > 0) {
       setAutoAvailabilityStyleSuppressions(current =>
-        addAutoAvailabilityStyleSuppressions(current, scheduleAvailabilityGroupId, autoAvailabilityUnavailableCellKeys),
+        addAutoAvailabilityStyleSuppressions(current, scheduleAvailabilityGroupId, suppressible),
       );
     }
 
     if (styleRecordsRef.current.length > 0) {
-      syncStyleRecords([]);
+      syncStyleRecords(retained);
     }
   };
 
@@ -3521,7 +3956,7 @@ function ContainerGraphEditSession() {
     });
   };
 
-  const saveDisabled = !hasLoadedEditor || isLoading || hasLoadError || isPolicyUnavailable || isSaving || generateMutation.isPending;
+  const saveDisabled = !!activeApprovalReadback || !hasLoadedEditor || isLoading || hasLoadError || isPolicyUnavailable || isSaving || generateMutation.isPending;
   const graphLabel = (id: number) =>
     baselinePersistedByIdRef.current[id]?.graph.name ?? sessionGraphs.find(graph => graph.id === id)?.name ?? t("Schedule {0}", id);
 
@@ -3597,10 +4032,40 @@ function ContainerGraphEditSession() {
         />
       ) : null}
 
+      {activeApprovalReadback && sessionOperation === null && (
+        <IosButton label={t("Retry")} variant="secondary" disabled={!canEdit || hasUnsavedCorrectionChanges}
+          onClick={() => void recoverCorrectionReadback()} />
+      )}
+      {correctionReview && correctionReview.request.containerId === containerId &&
+        correctionReview.request.scheduleId === graphId && (
+          <EditorCorrectionApprovalDialog
+            target={{ kind: "correction", containerId, graphId, requestId: correctionReview.request.id }}
+            trigger={correctionReview.trigger}
+            fallbackFocusRef={editorSurfaceRef}
+            onClose={() => setCorrectionReview(null)}
+            session={{
+              containerId, graphId, lock: editorLock,
+              disabled: isSaving || generateMutation.isPending || Boolean(activeApprovalReadback) || correctionCellLocked(correctionReview.request),
+              hasUnsavedChanges: hasUnsavedCorrectionChanges,
+              startDecision: startCorrectionDecision,
+              finishDecision: finishCorrectionDecision,
+              onApproved: () => refreshApprovedCorrection(correctionReview.request),
+            }}
+          />
+        )}
       {canEdit ? (
-        <div className={styles.editorSurface} inert={isSaving}>
+        <div ref={editorSurfaceRef} tabIndex={-1} className={styles.editorSurface} inert={isSaving}>
         <ContainerGraphEditor
         urlopCellKeys={urlopCellKeys}
+        corrections={correctionsQuery.data}
+        lockedCellKeys={lockedCellKeys}
+        cellLockAction={{
+          count: selectedLockCells.length, unlock: unlockSelection, onToggle: handleToggleCellLocks,
+          disabled: Boolean(activeApprovalReadback || correctionReview),
+        }}
+        protectedCorrectionValues={protectedCorrectionValues}
+        pendingCorrectionIds={pendingCorrectionIds}
+        onPendingCorrectionClick={openCorrectionReview}
         graph={effectiveGraph}
         isHeaderCollapsed={isHeaderCollapsed}
         compactSize={isCompactMatrix}
@@ -3612,6 +4077,9 @@ function ContainerGraphEditSession() {
         schedulePresets={schedulePresetsQuery.data ?? []}
         shiftSwapLog={shiftSwapLogQuery.data ?? []}
         isShiftSwapLogLoading={shiftSwapLogQuery.isLoading}
+        shiftSwapLogError={shiftSwapLogQuery.error}
+        isCorrectionsLoading={correctionsQuery.isLoading}
+        correctionsError={correctionsQuery.error}
         selectedSchedulePresetId={selectedSchedulePresetId}
         graphEmployeeRows={graphEmployeeRows}
         manualColumns={manualColumns}
@@ -3653,6 +4121,7 @@ function ContainerGraphEditSession() {
         isGenerationBlocked={isPolicyUnavailable}
         isStylingBusy={false}
         hasUnsavedChanges={hasUnsavedChanges}
+        hasUnsavedCorrectionChanges={hasUnsavedCorrectionChanges}
         showMatrixSaveAction={!showSessionTabs}
         isBindsLoading={bindsQuery.isLoading && bindRows.length === 0}
         isBindBusy={createBindMutation.isPending || updateBindMutation.isPending || deleteBindMutation.isPending}
@@ -3752,7 +4221,9 @@ function ContainerGraphEditSession() {
           }
 
           const key = getGraphCellKey(employeeId, dayOfMonth);
+          if (lockedCellKeys.has(key) || protectedCorrectionValues.has(key) || (protectedEmployees.has(employeeId) && !rosterIds.has(employeeId))) return;
           if ((cellMap[key] ?? "") !== value) {
+            if (graphId !== null) correctionDraftConflictsRef.current.get(graphId)?.delete(key);
             captureUndoSnapshot(`cell:${key}`);
             editIntentRef.current = { ...editIntentRef.current, editedCells: new Set([...editIntentRef.current.editedCells, key]) };
           }

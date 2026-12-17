@@ -2,7 +2,7 @@ import type { SaveGraphDto } from "../api/dto";
 import { stableSerialize } from "@shared/lib/stableSerialize";
 import { buildGraphNoteContent, parseGraphNoteContent, serializeGraphNoteCellStyles } from "./graphNote";
 import { buildGraphCellMap, buildGraphDraftSlots, parseGraphCellContent, sanitizeGraphCellMap } from "./graphWorkspace";
-import type { Graph, GraphCellStyle, GraphEmployee, GraphSlot } from "./types";
+import type { Graph, GraphCellLock, GraphCellStyle, GraphEmployee, GraphSlot } from "./types";
 
 export type PersistedGraphState = {
   graph: Graph;
@@ -50,6 +50,10 @@ export function graphSaveFields(graph: SaveGraphDto | Graph) {
   };
 }
 
+export function normalizeGraphCellLocks(cells: readonly GraphCellLock[] = []) {
+  return [...cells].sort((a, b) => a.employeeId - b.employeeId || a.dayOfMonth - b.dayOfMonth);
+}
+
 export function normalizeGraphEmployees(employees: GraphEmployee[]) {
   return employees.map(employee => ({
     employeeId: employee.employeeId,
@@ -90,6 +94,7 @@ export function graphSaveMismatch(expected: PersistedGraphState, actual: Persist
     if (fields[field] !== actualFields[field]) return { field: `graph.${field}` };
   }
   for (const [field, before, after] of [
+    ["lockedCells", normalizeGraphCellLocks(expected.graph.lockedCells), normalizeGraphCellLocks(actual.graph.lockedCells)],
     ["employees", normalizeGraphEmployees(expected.employees), normalizeGraphEmployees(actual.employees)],
     ["slots", normalizeGraphSlots(expected.slots), normalizeGraphSlots(actual.slots)],
     ["styles", normalizeGraphStyles(expected.styles.filter(row => row.employeeId > 0)),
@@ -102,12 +107,14 @@ export function graphSaveMismatch(expected: PersistedGraphState, actual: Persist
   return null;
 }
 
-export function buildGraphWorkspaceSaveSlots(params: Parameters<typeof buildGraphDraftSlots>[0], preserveExisting: boolean) {
+export function buildGraphWorkspaceSaveSlots(
+  params: Parameters<typeof buildGraphDraftSlots>[0], preserveExisting: boolean, lockedCells: GraphCellLock[] = [],
+) {
   const draft = buildGraphDraftSlots(params);
   if (!preserveExisting || Object.keys(draft.errors).length) return draft;
 
   const employeeIds = new Set(params.employeeIds);
-  if (params.existingSlots.some(slot => slot.employeeId && !employeeIds.has(slot.employeeId))) return draft;
+  const rosterUnchanged = params.existingSlots.every(slot => !slot.employeeId || employeeIds.has(slot.employeeId));
 
   // Reconstructing the displayed matrix can merge or renumber slots even when no assignment was edited.
   const assignments = (cells: typeof params.cellMap) => stableSerialize(Object.fromEntries(
@@ -116,9 +123,17 @@ export function buildGraphWorkspaceSaveSlots(params: Parameters<typeof buildGrap
       return parsed.kind === "intervals" ? [[key, parsed.value]] : [];
     }),
   ));
-  return assignments(params.cellMap) === assignments(buildGraphCellMap(params.existingSlots))
-    ? { ...draft, slots: params.existingSlots }
-    : draft;
+  const persistedValues = buildGraphCellMap(params.existingSlots);
+  if (rosterUnchanged && assignments(params.cellMap) === assignments(persistedValues)) {
+    return { ...draft, slots: params.existingSlots };
+  }
+
+  const retain = new Set(lockedCells.map(cell => `${cell.employeeId}:${cell.dayOfMonth}`).filter(key =>
+    stableSerialize(parseGraphCellContent(params.cellMap[key] ?? "-")) ===
+      stableSerialize(parseGraphCellContent(persistedValues[key] ?? "-"))));
+  if (!retain.size) return draft;
+  const isRetained = (slot: GraphSlot) => retain.has(`${slot.employeeId}:${slot.dayOfMonth}`);
+  return { ...draft, slots: [...draft.slots.filter(slot => !isRetained(slot)), ...params.existingSlots.filter(isRetained)] };
 }
 
 const styleKey = (style: Pick<GraphCellStyle, "employeeId" | "dayOfMonth">) => `${style.employeeId}:${style.dayOfMonth}`;
@@ -137,6 +152,7 @@ export function normalizeGraphStyles(styles: Array<Omit<GraphCellStyle, "id" | "
 export function fingerprintPersistedGraph(state: PersistedGraphState): string {
   return stableSerialize({
     graph: graphSaveFields(state.graph),
+    lockedCells: normalizeGraphCellLocks(state.graph.lockedCells),
     employees: normalizeGraphEmployees(state.employees),
     slots: normalizeGraphSlots(state.slots),
     styles: normalizeGraphStyles(state.styles.filter(style => style.employeeId > 0)),
@@ -158,6 +174,10 @@ export function hasPersistedWorkspaceChanges(before: PersistedGraphState, intend
   const actualEmployees = employees(actual);
   if ([...new Set([...beforeEmployees.keys(), ...intendedEmployees.keys()])].some(id =>
     beforeEmployees.get(id) !== intendedEmployees.get(id) && actualEmployees.get(id) === intendedEmployees.get(id))) return true;
+
+  const intendedLocks = stableSerialize(normalizeGraphCellLocks(intended.graph.lockedCells));
+  if (intendedLocks !== stableSerialize(normalizeGraphCellLocks(before.graph.lockedCells)) &&
+      intendedLocks === stableSerialize(normalizeGraphCellLocks(actual.graph.lockedCells))) return true;
 
   const intendedSlots = stableSerialize(normalizeGraphSlots(intended.slots));
   return (intendedSlots !== stableSerialize(normalizeGraphSlots(before.slots)) &&

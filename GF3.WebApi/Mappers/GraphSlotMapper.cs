@@ -28,8 +28,9 @@ public static class GraphSlotMapper
         => MapSlotModel(graphId, request.DayOfMonth, request.SlotNo, request.FromTime, request.ToTime, request.EmployeeId, request.Status, slotId);
 
     public static List<ScheduleSlotModel> ToReplaceModels(this ReplaceGraphSlotsRequest request, int graphId)
-        => request.Slots
-            .Select(slot => slot.ToCreateModel(graphId))
+        => (request.Slots ?? [])
+            .Select(slot => MapSlotModel(graphId, slot.DayOfMonth, slot.SlotNo, slot.FromTime,
+                slot.ToTime, slot.EmployeeId, slot.Status, slot.ExistingSlotId ?? 0))
             .ToList();
 
     private static ScheduleSlotModel MapSlotModel(

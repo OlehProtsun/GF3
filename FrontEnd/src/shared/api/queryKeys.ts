@@ -86,6 +86,8 @@ export const queryKeys = {
   workflowLogs: {
     all: ["workflowLogs"] as const,
     list: () => ["workflowLogs", "list"] as const,
+    analyticsAll: ["workflowLogs", "analytics"] as const,
+    analytics: (period: string) => ["workflowLogs", "analytics", period] as const,
     settings: () => ["workflowLogs", "settings"] as const,
   },
   communications: {

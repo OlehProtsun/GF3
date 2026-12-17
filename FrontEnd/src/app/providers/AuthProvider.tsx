@@ -1,6 +1,7 @@
 import { t } from "@shared/i18n";
-import { createContext, startTransition, useCallback, useContext, useEffect, useRef, useState, type PropsWithChildren } from "react";
+import { createContext, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type PropsWithChildren } from "react";
 import { ApiError, getAuthAccessToken, getErrorMessage, setAuthAccessToken, subscribeUnauthorized } from "@shared/api/httpClient";
+import { updatePwaAppBadge } from "@shared/lib/pwaAppBadge";
 import { authApi } from "@entities/auth";
 import type { AuthLoginResult, AuthSession, LoginInput } from "@entities/auth";
 import { disableForDevice, syncPushSubscription } from "@entities/employee-push/lib/pushSubscription";
@@ -62,7 +63,15 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const generation = useRef(0);
   const modeExchangePending = useRef(false);
   const pushSyncController = useRef<AbortController | null>(null);
-  const pushEmployeeId = status === "authenticated" && session?.role === "employee" ? session.employeeId : null;
+  const pushEmployeeId = status === "authenticated" && session?.role === "employee" ? (session.employeeId ?? null) : null;
+  const previousBadgeEmployeeId = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (status === "loading") return;
+    if (pushEmployeeId === null || (previousBadgeEmployeeId.current !== null && previousBadgeEmployeeId.current !== pushEmployeeId)) {
+      updatePwaAppBadge(0);
+    }
+    previousBadgeEmployeeId.current = pushEmployeeId;
+  }, [status, pushEmployeeId]);
   useEffect(() => {
     if (!pushEmployeeId || sessionGeneration !== generation.current || !getAuthAccessToken()) return;
     const controller = new AbortController();

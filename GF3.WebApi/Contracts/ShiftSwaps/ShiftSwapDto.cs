@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace WebApi.Contracts.ShiftSwaps;
 
 public sealed class ShiftSwapDto
@@ -48,6 +50,14 @@ public sealed class ShiftSwapDto
     public string? ManualOfferRefreshStatus { get; set; }
     public bool IsFinished { get; set; }
     public DateTimeOffset? AcceptedAtUtc { get; set; }
+    public DateTimeOffset? CancelledAtUtc { get; set; }
+    public DateTimeOffset? RejectedAtUtc { get; set; }
+    public int? RejectedByEmployeeId { get; set; }
+    public string? CancellationReason { get; set; }
+    public DateTimeOffset? OverdueAtUtc { get; set; }
+    public DateTimeOffset? AutoCancelAtUtc { get; set; }
+    public DateTimeOffset? OverdueNotifiedAtUtc { get; set; }
+    public DateTimeOffset? LifecycleObservedAtUtc { get; set; }
     public double ShiftHours { get; set; }
     public double CurrentEmployeeHoursBefore { get; set; }
     public double CurrentEmployeeHoursAfter { get; set; }
@@ -64,10 +74,15 @@ public sealed class ShiftSwapDto
     public bool IsScheduleLocked { get; set; }
     public bool CanAccept { get; set; }
     public string? AcceptanceUnavailableReason { get; set; }
+    public bool CanReject { get; set; }
     public bool CanCancel { get; set; }
     public ShiftSwapScheduleSnapshotDto? BeforeSnapshot { get; set; }
     public ShiftSwapScheduleSnapshotDto? AfterSnapshot { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ActiveGraphSwapCellDto>? ActiveGraphCells { get; set; }
 }
+
+public sealed record ActiveGraphSwapCellDto(int ScheduleId, int Year, int Month, int EmployeeId, int DayOfMonth, string Value);
 
 public sealed class ShiftSwapScheduleSnapshotDto
 {

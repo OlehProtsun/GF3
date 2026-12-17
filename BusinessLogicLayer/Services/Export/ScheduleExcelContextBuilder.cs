@@ -102,9 +102,6 @@ public sealed class ScheduleExcelContextBuilder : IScheduleExcelContextBuilder
         IReadOnlyList<ScheduleEmployeeModel> employees,
         GraphNoteExportMetadata noteMetadata)
     {
-        if (noteMetadata == GraphNoteExportMetadata.Empty)
-            return;
-
         var rowsByDay = table.Rows
             .Cast<DataRow>()
             .ToDictionary(
@@ -193,7 +190,10 @@ public sealed class ScheduleExcelContextBuilder : IScheduleExcelContextBuilder
         }
 
         var nextOrdinal = 3;
-        foreach (var columnId in orderedIds)
+        // The schedule editor pins generated vacancies ahead of the persisted drag order.
+        var generatedIds = noteMetadata.ManualColumns.Where(column => column.IsGenerated)
+            .Select(column => -column.Id).ToHashSet();
+        foreach (var columnId in orderedIds.OrderByDescending(generatedIds.Contains))
         {
             var columnName = columnId > 0
                 ? employeeColumnNamesById.GetValueOrDefault(columnId)
@@ -226,7 +226,7 @@ public sealed class ScheduleExcelContextBuilder : IScheduleExcelContextBuilder
             .GroupBy(item => item.EmployeeId)
             .Select(group => group.First())
             .OrderBy(item => item.DisplayOrder)
-            .ThenBy(item => item.Label, StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(item => item.Label, StringComparer.CurrentCulture)
             .ThenBy(item => item.EmployeeId)
             .Select(item => item.EmployeeId)
             .ToList();

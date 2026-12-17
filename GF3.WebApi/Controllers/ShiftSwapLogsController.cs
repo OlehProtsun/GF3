@@ -124,7 +124,7 @@ public sealed class ShiftSwapLogsController(
             .Include(request => request.FromEmployee)
             .Include(request => request.TargetEmployee)
             .Include(request => request.AcceptedByEmployee)
-            .Where(request => request.Schedule.ContainerId == containerId)
+            .Where(request => request.Schedule.ContainerId == containerId && request.Status != ShiftSwapStatus.Rejected)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
@@ -254,7 +254,8 @@ public sealed class ShiftSwapLogsController(
         var request = await db.ShiftSwapRequests
             .Include(item => item.Schedule)
             .Include(item => item.ScheduleSlot)
-            .FirstOrDefaultAsync(item => item.Id == id && item.Schedule.ContainerId == containerId, cancellationToken)
+            .FirstOrDefaultAsync(item => item.Id == id && item.Schedule.ContainerId == containerId &&
+                item.Status != ShiftSwapStatus.Rejected, cancellationToken)
             .ConfigureAwait(false);
 
         if (request is not null)
@@ -534,6 +535,7 @@ public sealed class ShiftSwapLogsController(
             .Concat(history.OrderByDescending(entry => entry.AcceptedAtUtc).Select(ToLogDto))
             .ToList();
 
+        await ActiveGraphSwapCells.PopulateAsync(db, graphId, result, cancellationToken).ConfigureAwait(false);
         return Ok(result);
     }
 

@@ -17,4 +17,6 @@ public sealed class EmploymentContractSettingsModel
     public bool RequireBelowMinimumGiveApproval { get; set; } = true;
     [Column("automatic_weekday_availability")]
     public bool AutomaticWeekdayAvailability { get; set; } = true;
+    [Column("swap_lifecycle_activated_at_utc")]
+    public DateTime? SwapLifecycleActivatedAtUtc { get; set; }
 }

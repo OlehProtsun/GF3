@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, test, vi } from "vitest";
 import type { GraphRelatedScheduleHintDetail } from "@entities/containers/model/graphWorkspace";
+import type { ShiftSwap } from "@entities/shift-swaps";
 import { ContainerGraphMatrix } from "./ContainerGraphMatrix";
 import styles from "./ContainerGraphMatrix.module.css";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -53,6 +54,150 @@ describe("per-cell read-only availability", () => {
     fireEvent.change(input, { target: { value: "09:00 - 17:00" } }); fireEvent.blur(input);
     expect(changed).toHaveBeenCalledWith(7, 1, "09:00 - 17:00");
   });
+  test("pending corrections show persisted values and open the exact request by mouse and keyboard", async () => {
+    const user = userEvent.setup();
+    const open = vi.fn();
+    const changed = vi.fn();
+    const props = { graph: { year: 2026, month: 12 }, columns, compactSize: true,
+      cellMap: { "7:1": "07:00 - 14:00", "8:1": "-" }, onCellChange: changed };
+    const view = render(<ContainerGraphMatrix {...props}
+      protectedCorrectionValues={new Map([["7:1", "15:00 - 22:00"], ["8:1", "-"]])}
+      pendingCorrectionIds={new Map([["7:1", 12], ["8:1", 13]])}
+      onPendingCorrectionClick={open} />);
+    const shift = screen.getByRole("button", { name: /Review request Ada day 1 / });
+    const empty = screen.getByRole("button", { name: /Review request Grace day 1 / });
+    expect(shift.parentElement).toHaveAttribute("data-correction", "true");
+    expect(shift.parentElement?.querySelector(`.${styles.cellStatusBadge} > .${styles.correctionStatusIcon}`)).toBeInTheDocument();
+    expect(shift).toHaveTextContent("15:00 - 22:00");
+    expect(empty).toHaveTextContent("-");
+    fireEvent.click(shift, { shiftKey: true });
+    expect(open).not.toHaveBeenCalled();
+    await user.click(shift);
+    empty.focus();
+    await user.keyboard("{Enter} ");
+    expect(open.mock.calls).toEqual([[12, shift], [13, empty], [13, empty]]);
+    fireEvent.keyDown(shift, { key: "Delete" });
+    fireEvent.paste(shift, { clipboardData: { getData: () => "09:00 - 17:00" } });
+    expect(changed).not.toHaveBeenCalled();
+    view.rerender(<ContainerGraphMatrix {...props} />);
+    expect(screen.getByRole("button", { name: "Ada day 1", exact: true }).parentElement).not.toHaveAttribute("data-correction");
+  });
+
+  test("keeps combined lock + pending selectable for unlocking but blocks editing and review", async () => {
+    const user = userEvent.setup();
+    const open = vi.fn();
+    const select = vi.fn();
+    const changed = vi.fn();
+    const props = { graph: { year: 2026, month: 12 }, columns, compactSize: true,
+      cellMap: { "7:1": "15:00 - 22:00", "8:1": "09:00 - 11:00" }, onCellChange: changed,
+      onSelectedCellKeysChange: select, selectedCellKeys: ["7:1", "8:1"],
+      styleMap: { "7:1": { id: 1, backgroundColor: "#dbeafe", textColor: null, backgroundColorArgb: -2364674, textColorArgb: null } } };
+    const lockedCellKeys = new Set(["7:1"]);
+    const pending = { pendingCorrectionIds: new Map([["7:1", 12]]), onPendingCorrectionClick: open };
+    const view = render(<ContainerGraphMatrix {...props} {...pending} lockedCellKeys={lockedCellKeys} />);
+    const combined = screen.getByRole("button", { name: /Locked cell Pending correction Ada day 1/ });
+    expect(combined.parentElement).toHaveClass(styles.cellStatuses);
+    expect(combined.closest("td")).toHaveStyle({ backgroundColor: "#dbeafe" });
+    expect(combined.closest("td")).toHaveAttribute("data-cell-fill", "true");
+    expect(combined.querySelectorAll("button")).toHaveLength(0);
+    const icons = combined.parentElement!.querySelectorAll(`.${styles.cellStatusBadge} > .${styles.cellStatusIcon}`);
+    expect(icons).toHaveLength(2);
+    expect(icons[1]).toHaveClass(styles.lockStatusIcon);
+    expect(combined.textContent).toBe("15:00 - 22:00");
+    await user.click(combined);
+    expect(open).not.toHaveBeenCalled();
+    expect(within(combined.parentElement!).queryByRole("button", { name: "Review request" })).toBeNull();
+    fireEvent.doubleClick(combined);
+    fireEvent.keyDown(combined, { key: "F2" });
+    fireEvent.keyDown(combined, { key: "1" });
+    expect(screen.queryByRole("textbox", { name: "Ada day 1" })).toBeNull();
+    await user.keyboard("{Control>}");
+    await user.click(combined);
+    await user.keyboard("{/Control}");
+    expect(open).not.toHaveBeenCalled();
+    expect(select).toHaveBeenCalled();
+
+    view.rerender(<ContainerGraphMatrix {...props} lockedCellKeys={lockedCellKeys} />);
+    const locked = screen.getByRole("button", { name: /Locked cell Ada day 1/ });
+    expect(locked.parentElement).toHaveAttribute("data-locked", "true");
+    expect(locked.parentElement).not.toHaveAttribute("data-correction");
+    fireEvent.doubleClick(locked);
+    fireEvent.paste(locked, { clipboardData: { getData: () => "08:00 - 12:00" } });
+    expect(changed).not.toHaveBeenCalled();
+    fireEvent.keyDown(locked, { key: "Backspace" });
+    expect(changed.mock.calls).toEqual([[8, 1, ""]]);
+
+    view.rerender(<ContainerGraphMatrix {...props} {...pending} />);
+    const correction = screen.getByRole("button", { name: /Review request Ada day 1/ });
+    expect(correction.parentElement).toHaveAttribute("data-correction", "true");
+    expect(correction.parentElement).not.toHaveAttribute("data-locked");
+    expect(correction.closest("td")).toHaveStyle({ backgroundColor: "#dbeafe" });
+  });
+
+  test("combines swap, correction and lock and navigates to a selected event without selecting the cell", async () => {
+    const user = userEvent.setup();
+    const details = vi.fn();
+    const correction = vi.fn();
+    const select = vi.fn();
+    const swap = { id: 21, status: "accepted", requestKind: "give", scheduleId: 1, year: 2026, month: 12, dayOfMonth: 1,
+      fromTime: "15:00", toTime: "22:00", fromEmployeeName: "Ada", acceptedByEmployeeName: "Grace" } as ShiftSwap;
+    const props = { graph: { year: 2026, month: 12 }, columns, cellMap: { "7:1": "15:00 - 22:00" },
+      swapEventsByCell: new Map([["7:1", [swap, { ...swap, id: 22, acceptedByEmployeeName: "Lin" }]]]),
+      swapHighlightColor: "#a7f3d0", onSwapDetails: details, onPendingCorrectionClick: correction,
+      onSelectedCellKeysChange: select, onCellChange: vi.fn(), lockedCellKeys: new Set(["7:1"]),
+      pendingCorrectionIds: new Map([["7:1", 12]]) };
+    const { rerender } = render(<ContainerGraphMatrix {...props} />);
+    const swapIcon = screen.getByRole("button", { name: "Swap", exact: true });
+    const badge = swapIcon.parentElement!;
+    const surface = badge.parentElement!;
+    expect(badge).toHaveClass(styles.cellStatusBadge);
+    expect(Array.from(badge.children, icon => icon.className)).toEqual([
+      expect.stringContaining(styles.swapStatusIcon),
+      expect.stringContaining(styles.correctionStatusIcon),
+      expect.stringContaining(styles.lockStatusIcon),
+    ]);
+    expect(within(surface).getAllByText("15:00 - 22:00")).toHaveLength(1);
+    expect(surface.closest("td")).toHaveStyle({ backgroundColor: "#ffe3c2" });
+    expect(within(surface).queryByRole("button", { name: "Review request", exact: true })).toBeNull();
+    expect(correction).not.toHaveBeenCalled();
+    await user.click(swapIcon);
+    expect(select).not.toHaveBeenCalled();
+    let popover = within(screen.getByRole("dialog", { name: "Swap" }));
+    expect(popover.getByText("Ada → Lin")).toBeVisible();
+    expect(popover.getAllByText("Shift transfer")).toHaveLength(2);
+    await user.keyboard("{Escape}");
+    expect(swapIcon).toHaveFocus();
+    await user.click(swapIcon);
+    await user.click(screen.getByRole("button", { name: "Grace day 1", exact: true }));
+    expect(screen.queryByRole("dialog", { name: "Swap" })).toBeNull();
+    await user.click(swapIcon);
+    popover = within(screen.getByRole("dialog", { name: "Swap" }));
+    await user.click(popover.getAllByRole("button", { name: "Details" })[1]);
+    expect(details).toHaveBeenCalledWith(22);
+    expect(screen.queryByRole("dialog", { name: "Swap" })).toBeNull();
+    rerender(<ContainerGraphMatrix {...props} pendingCorrectionIds={undefined} />);
+    expect(swapIcon.closest("td")).toHaveStyle({ backgroundColor: "#a7f3d0" });
+  });
+
+  test("an approved removal shows the saved fill on the now empty cell", () => {
+    render(<ContainerGraphMatrix graph={{ year: 2026, month: 12 }} columns={columns}
+      cellMap={{ "7:1": "-" }} emptyCellVariant="danger"
+      approvedCorrectionsByCell={new Map([["7:1", {
+        id: 21, status: "approved", scheduleId: 1, containerId: 1, year: 2026, month: 12,
+        dayOfMonth: 1, employeeId: 7, employeeName: "Ada", scheduleSlotId: null, requestType: "removeShift",
+        scheduleName: "First graph", shopName: "Shop", isDayOffRequest: false, requestedFromTime: null,
+        requestedToTime: null, originalFromTime: "08:00", originalToTime: "12:00", activeGraphCellValue: "",
+        comment: null, createdAtUtc: "2026-10-01T10:00:00Z",
+      }]])}
+      styleMap={{ "7:1": { id: 1, backgroundColor: "#dbeafe", textColor: null, backgroundColorArgb: -2364674, textColorArgb: null } }} />);
+    const cell = screen.getByRole("button", { name: "Ada day 1", exact: true }).closest("td");
+    expect(screen.getByRole("button", { name: "Correction approved" }).closest("td")).toBe(cell);
+    expect(cell).toHaveStyle({ backgroundColor: "#dbeafe" });
+    expect(cell).toHaveAttribute("data-cell-fill", "true");
+    expect(cell).not.toHaveClass(styles.emptyCellDanger);
+    expect(screen.getByRole("button", { name: "Grace day 1", exact: true }).closest("td")).toHaveClass(styles.emptyCellDanger);
+  });
+
   test("inline inputs remain editable only for ordinary keys and policy changes guard an already focused editor", () => {
     const changed = vi.fn();
     const props = { graph: { year: 2026, month: 12 }, columns, cellMap: { "7:1": "+", "8:1": "-" }, onCellChange: changed, editMode: "inline" as const };

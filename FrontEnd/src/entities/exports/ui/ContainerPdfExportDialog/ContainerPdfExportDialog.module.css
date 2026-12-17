@@ -1,0 +1,336 @@
+.dialog {
+  box-sizing: border-box;
+  width: min(560px, calc(100% - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid #fff;
+  border-radius: 30px;
+  color: #172033;
+  background: #f7fafc;
+  box-shadow: 0 24px 80px #0f172a35;
+}
+
+.dialog::backdrop {
+  background: #17233c45;
+  backdrop-filter: blur(4px);
+}
+
+:global(html):has(.dialog[open]) {
+  overflow: hidden;
+}
+
+.surface {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  max-height: calc(100dvh - 26px);
+  padding: 20px 27px 24px;
+  background: linear-gradient(160deg, #fff, #f3f8fc);
+}
+
+.dialog[open] {
+  animation: appear 180ms ease-out;
+}
+
+@keyframes appear {
+  from { opacity: 0; transform: translateY(6px) scale(.99); }
+  to { opacity: 1; transform: none; }
+}
+
+.header, .progressHeading, .footerActions {
+  display: flex;
+  align-items: center;
+}
+
+.header {
+  gap: 13px;
+}
+
+.heroIcon, .documentIcon, .close, .statusIcon, .refresh > span {
+  display: grid;
+  flex: none;
+  place-items: center;
+}
+
+.heroIcon {
+  width: 48px;
+  height: 48px;
+  border: 1px solid #fbd9db;
+  border-radius: 16px;
+  color: #dd3b46;
+  background: #feecec;
+}
+
+.heading {
+  flex: 1;
+  min-width: 0;
+}
+
+.heading h2, .heading p, .cardDetails h3, .cardDetails p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.heading h2 {
+  font-size: 1.35rem;
+  font-weight: 800;
+  line-height: 1.18;
+}
+
+.heading p {
+  margin-top: 4px;
+  color: #5e6b80;
+  font-size: .84rem;
+  line-height: 1.35;
+}
+
+.dialog button {
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 140ms ease, filter 140ms ease, transform 140ms ease;
+}
+
+.dialog button:focus-visible {
+  outline: 2px solid #2265e3;
+  outline-offset: 3px;
+}
+
+.dialog button:hover:not(:disabled) {
+  filter: brightness(.95);
+}
+
+.dialog button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.dialog button:disabled {
+  opacity: .58;
+  cursor: default;
+  box-shadow: none;
+}
+
+.close {
+  align-self: flex-start;
+  width: 36px;
+  height: 36px;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: #455369;
+  background: #eff3f7;
+}
+
+.progress {
+  padding: 13px 17px;
+  border-radius: 17px;
+  background: #e8f0fd;
+  --progress-accent: #1b65ec;
+}
+
+.progress[data-failed="true"] {
+  background: #fff3e3;
+  --progress-accent: #a45015;
+}
+
+.progressHeading {
+  gap: 9px;
+  font-size: .875rem;
+  font-weight: 650;
+}
+
+.progressHeading strong {
+  margin-inline-start: auto;
+  color: var(--progress-accent);
+  white-space: nowrap;
+}
+
+.statusIcon {
+  width: 23px;
+  height: 23px;
+  border-radius: 50%;
+  color: #fff;
+  background: var(--progress-accent);
+}
+
+.progressTrack {
+  height: 7px;
+  margin-top: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #17203316;
+}
+
+.progressFill {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--progress-accent), white 20%), var(--progress-accent));
+  transition: width 180ms ease-out;
+}
+
+.documents {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  min-height: 0;
+  margin: 0;
+  padding: 4px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.card {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  min-height: 90px;
+  padding: 12px 15px;
+  border: 1px solid #eaf0f4;
+  border-radius: 21px;
+  background: #fff;
+  box-shadow: 0 2px 6px #0f172a04;
+}
+
+.documentIcon {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  color: #ab6200;
+  background: #fbf0d9;
+}
+
+.documentIcon[data-color="1"] { color: #773bb8; background: #f0e7fa; }
+.documentIcon[data-color="2"] { color: #087c68; background: #ddf5ee; }
+.documentIcon[data-color="3"] { color: #1666c7; background: #e3efff; }
+
+.cardDetails h3 {
+  font-size: .96rem;
+  font-weight: 800;
+}
+
+.cardDetails h3 span {
+  color: #5e6b80;
+  font-size: .84rem;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.metadata {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 9px;
+  margin-top: 4px;
+  color: #5e6b80;
+  font-size: .77rem;
+}
+
+.metadata span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+
+.metadata svg {
+  flex: none;
+  align-self: center;
+}
+
+.cardDetails .cardStatus, .cardDetails .error {
+  margin-top: 4px;
+  color: #5e6b80;
+  font-size: .8rem;
+}
+
+.cardDetails .error {
+  color: #a11a28;
+}
+
+.footerActions {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dialog :is(.download, .refresh, .downloadAll) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 38px;
+  border: 0;
+  border-radius: 999px;
+  font-size: .83rem;
+  font-weight: 700;
+}
+
+.download {
+  padding: 6px 13px;
+  color: #0757bb;
+  background: #e8f1ff;
+}
+
+.dialog .refresh {
+  border-radius: 12px;
+  padding: 0 6px 0 0;
+  color: #253347;
+  background: transparent;
+}
+
+.refresh > span {
+  width: 36px;
+  height: 36px;
+  border: 1px solid #e3eaf1;
+  border-radius: 13px;
+  background: #f4f8fc;
+}
+
+.dialog .downloadAll {
+  min-height: 48px;
+  padding: 8px 24px;
+  color: #fff;
+  background: linear-gradient(180deg, #2776f0, #0854d6);
+  box-shadow: 0 8px 16px #2563eb40;
+}
+
+.downloadNotice {
+  margin: 0 0 8px;
+  color: #475569;
+  font-size: .8rem;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 520px), (max-height: 530px) {
+  .dialog { border-radius: 24px; }
+  .surface { gap: 10px; padding: 13px; }
+  .card { min-height: 72px; gap: 9px; padding: 10px; border-radius: 15px; }
+  .documentIcon { width: 33px; height: 33px; border-radius: 10px; }
+  .download { padding-inline: 8px; }
+  .dialog .downloadAll { min-height: 44px; padding-inline: 13px; }
+}
+
+@media (max-width: 365px) {
+  .card { grid-template-columns: auto minmax(0, 1fr); }
+  .card .download { grid-column: 2; justify-self: start; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dialog[open] { animation: none; }
+  .dialog button, .progressFill { transition: none; }
+}

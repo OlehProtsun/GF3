@@ -9,6 +9,10 @@ import { PresenceProvider } from "@app/providers/PresenceProvider";
 import { QueryProvider } from "@app/providers/QueryProvider";
 import { ErrorAlertsViewport } from "@shared/ui/feedback/error-alerts/ErrorAlertsViewport";
 
+import { initializePwaInstall } from "@shared/lib/pwaInstall";
+
+initializePwaInstall();
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <AuthProvider>

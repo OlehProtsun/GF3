@@ -464,3 +464,50 @@ test("graph availability policy loading and errors block preview presentation", 
   view.rerender(<ContainerGraphEditPage />);
   expect(mocks.editor!.hasLoadError).toBe(true);
 });
+
+test("preview sends the edited draft and reserved empty cell, then uses residual vacancy intervals", async () => {
+  render(<ContainerGraphEditPage />);
+  act(() => mocks.editor!.onCellChange(1, 1, "09:00 - 11:00"));
+  act(() => mocks.editor!.onSelectedCellKeysChange(["1:1", "1:2"]));
+  act(() => mocks.editor!.cellLockAction!.onToggle());
+  mocks.generate.mockImplementationOnce((_variables, callbacks) => callbacks.onSuccess({
+    slots: [
+      { id: 1, employeeId: 1, scheduleId: 1, dayOfMonth: 1, slotNo: 1, fromTime: "09:00", toTime: "11:00", status: 1 },
+      { id: 2, employeeId: null, scheduleId: 1, dayOfMonth: 1, slotNo: 1, fromTime: "11:00", toTime: "12:00", status: 0 },
+    ],
+  }));
+  fireEvent.click(screen.getByRole("button", { name: "Generate" }));
+  await waitFor(() => expect(mocks.editor!.manualColumns).toEqual([
+    expect.objectContaining({ cells: { "1": "11:00 - 12:00" } }),
+  ]));
+  expect(mocks.generate.mock.calls[0][0].payload).toMatchObject({
+    expectedLockedCells: [],
+    fixedCells: [
+      { employeeId: 1, dayOfMonth: 1, intervals: [{ fromTime: "09:00", toTime: "11:00" }] },
+      { employeeId: 1, dayOfMonth: 2, intervals: [] },
+    ],
+  });
+  expect(mocks.editor!.cellMap["1:1"]).toBe("09:00 - 11:00");
+  expect(mocks.editor!.cellMap["1:2"] ?? "-").toBe("-");
+  expect(mocks.save).not.toHaveBeenCalled();
+});
+
+test("preview discards output if assignments or locks change before it returns", async () => {
+  const view = render(<ContainerGraphEditPage />);
+  act(() => mocks.editor!.onCellChange(1, 1, "09:00 - 11:00"));
+  act(() => mocks.editor!.onSelectedCellKeysChange(["1:1"]));
+  act(() => mocks.editor!.cellLockAction!.onToggle());
+  let finish: ((result: { slots: GraphSlot[] }) => void) | undefined;
+  mocks.generate.mockImplementationOnce((_variables, callbacks) => { finish = callbacks.onSuccess; });
+  fireEvent.click(screen.getByRole("button", { name: "Generate" }));
+  await waitFor(() => expect(finish).toBeDefined());
+
+  mocks.graphs = mocks.graphs.map(item => item.id === 1 ? { ...item, lockedCells: [{ employeeId: 1, dayOfMonth: 7 }] } : item);
+  act(() => mocks.editor!.onCellChange(1, 3, "08:00 - 09:00"));
+  view.rerender(<ContainerGraphEditPage />);
+  await act(async () => finish!({ slots: preview() }));
+  expect(mocks.editor!.submitError).toBe("Cell locks or assignments changed. Refresh and generate again.");
+  expect(mocks.editor!.cellMap["1:1"]).toBe("09:00 - 11:00");
+  expect(mocks.editor!.cellMap["1:3"]).toBe("08:00 - 09:00");
+  expect(mocks.editor!.manualColumns).toEqual([]);
+});

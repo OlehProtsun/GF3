@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using WebApi.Auth;
 using WebApi.Controllers;
+using WebApi.Contracts.ShiftSwaps;
 using WebApi.Realtime;
 using WebApi.ShiftSwaps;
 using WebApi.Services;
@@ -28,6 +29,8 @@ public sealed class EmployeeShiftSwapVersionTests
         await using var database = await SqliteTestDatabase.CreateAsync();
         await using var db = database.CreateContext();
         var f = await SeedAsync(db, full: full);
+        db.ScheduleCellLocks.Add(new ScheduleCellLockModel { ScheduleId = f.Schedule, EmployeeId = f.Owner, DayOfMonth = 23 });
+        await db.SaveChangesAsync();
         var writer = new ScheduleVersionCommitService(db);
         if (history != "none") await writer.EnsureInitialVersionAsync(f.Schedule, default);
         if (history == "stale")
@@ -56,6 +59,9 @@ public sealed class EmployeeShiftSwapVersionTests
         Assert.Equal(f.Owner, Assert.Single(old.GetProperty("slots").EnumerateArray()).GetProperty("employeeId").GetInt32());
         Assert.Single(old.GetProperty("employees").EnumerateArray());
         Assert.Empty(old.GetProperty("cellStyles").EnumerateArray());
+        var locked = Assert.Single(await db.ScheduleCellLocks.AsNoTracking().ToListAsync());
+        Assert.Equal((f.Owner, 23), (locked.EmployeeId, locked.DayOfMonth));
+        Assert.Equal(old.GetProperty("lockedCells").GetRawText(), current.GetProperty("lockedCells").GetRawText());
         var slots = current.GetProperty("slots").EnumerateArray().ToList();
         Assert.Equal(full ? 1 : 2, slots.Count);
         Assert.Contains(slots, s => s.GetProperty("employeeId").GetInt32() == f.Target && s.GetProperty("fromTime").GetString() == "09:00" && s.GetProperty("toTime").GetString() == (full ? "22:00" : "15:00"));
@@ -83,6 +89,8 @@ public sealed class EmployeeShiftSwapVersionTests
         Assert.Equal((f.Owner, "09:00", "22:00"), (restored.EmployeeId!.Value, restored.FromTime, restored.ToTime));
         Assert.Single(await db.ScheduleEmployees.Where(e => e.ScheduleId == f.Schedule).ToListAsync());
         Assert.Empty(await db.ScheduleCellStyles.ToListAsync());
+        Assert.Equal((f.Owner, 23), await db.ScheduleCellLocks.AsNoTracking()
+            .Select(cell => new ValueTuple<int, int>(cell.EmployeeId, cell.DayOfMonth)).SingleAsync());
         var restoredSchedule = await db.Schedules.SingleAsync(s => s.Id == f.Schedule);
         Assert.Equal(old.GetProperty("name").GetString(), restoredSchedule.Name);
         Assert.Equal(old.GetProperty("note").GetString(), restoredSchedule.Note);
@@ -93,6 +101,48 @@ public sealed class EmployeeShiftSwapVersionTests
         Assert.NotNull(archived.ArchivedViewsJson);
         Assert.Single(await db.ShiftSwapHistories.ToListAsync());
         Assert.Equal(before.Id, (await db.ScheduleVersionStates.SingleAsync()).CurrentVersionId);
+    }
+
+    [Fact]
+    public async Task GraphLog_OnlyCurrentSwapCellsSurviveStyleChangesAndSameHoursDoNotResurrectAnEditedCell()
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        await using var db = database.CreateContext();
+        var f = await SeedAsync(db, full: true);
+        db.ScheduleSlots.Add(new ScheduleSlotModel
+        {
+            ScheduleId = f.Schedule, DayOfMonth = 23, SlotNo = 2,
+            EmployeeId = f.Target, FromTime = "22:00", ToTime = "23:00", Status = SlotStatus.ASSIGNED,
+        });
+        await db.SaveChangesAsync();
+        await Employee(db, f.Target).Accept(f.Swap, default);
+        var log = new ShiftSwapLogsController(db, new NoopWorkflowLogService(), new NoopRealtimeNotifier());
+        async Task<ShiftSwapDto> ReadSwap() => Assert.Single(Assert.IsAssignableFrom<IEnumerable<ShiftSwapDto>>(
+            Assert.IsType<OkObjectResult>((await log.GetGraphLog(f.Container, f.Schedule, default)).Result).Value));
+
+        var active = (await ReadSwap()).ActiveGraphCells!;
+        Assert.Equal(2, active.Count);
+        Assert.Contains(active, cell => cell.EmployeeId == f.Owner && cell.DayOfMonth == 23 && cell.Value == "");
+        Assert.Contains(active, cell => cell.EmployeeId == f.Target && cell.Value == "09:00 - 23:00");
+
+        var writer = new ScheduleVersionCommitService(db);
+        Assert.Null(await writer.CommitAsync(f.Schedule, 1, "Manager", default));
+        var style = await db.ScheduleCellStyles.SingleAsync(cell => cell.EmployeeId == f.Target);
+        style.BackgroundColorArgb = unchecked((int)0xFFFF0000);
+        db.ScheduleCellLocks.Add(new ScheduleCellLockModel { ScheduleId = f.Schedule, EmployeeId = f.Owner, DayOfMonth = 23 });
+        await db.SaveChangesAsync();
+        await writer.CommitAsync(f.Schedule, 1, "Manager", default);
+        Assert.Equal(2, (await ReadSwap()).ActiveGraphCells!.Count);
+
+        var slot = await db.ScheduleSlots.SingleAsync(cell => cell.EmployeeId == f.Target && cell.FromTime == "09:00");
+        foreach (var time in new[] { "10:00", "09:00" })
+        {
+            slot.FromTime = time;
+            await db.SaveChangesAsync();
+            await writer.CommitAsync(f.Schedule, 1, "Manager", default);
+            Assert.Equal(f.Owner, Assert.Single((await ReadSwap()).ActiveGraphCells!).EmployeeId);
+        }
+        Assert.Equal(f.Swap, (await ReadSwap()).Id);
     }
 
     [Fact]

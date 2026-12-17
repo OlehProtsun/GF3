@@ -5,6 +5,8 @@ import { ApiError, getAuthAccessToken, request, setAuthAccessToken } from "@shar
 
 const api = vi.hoisted(() => ({ session: vi.fn(), login: vi.fn(), logout: vi.fn() }));
 vi.mock("@entities/auth", () => ({ authApi: api }));
+const updateBadge = vi.hoisted(() => vi.fn());
+vi.mock("@shared/lib/pwaAppBadge", () => ({ updatePwaAppBadge: updateBadge }));
 const push = vi.hoisted(() => ({ syncPushSubscription: vi.fn(), disableForDevice: vi.fn() }));
 vi.mock("@entities/employee-push/lib/pushSubscription", () => push);
 const session = { role: "employee" as const, userName: "worker", displayName: "Worker", employeeId: 1, managerId: null };
@@ -30,6 +32,7 @@ describe("authentication lifecycle", () => {
     window.localStorage.setItem("gf3.auth.access-token", "a-token");
     render(<AuthProvider><Harness /></AuthProvider>);
     await waitFor(() => expect(push.syncPushSubscription).toHaveBeenCalledOnce());
+    expect(updateBadge).not.toHaveBeenCalled();
     const [employeeId, signal, isCurrent] = push.syncPushSubscription.mock.calls[0];
     expect(employeeId).toBe(1);
     expect(isCurrent()).toBe(true);
@@ -39,6 +42,7 @@ describe("authentication lifecycle", () => {
     expect(signal.aborted).toBe(true);
     expect(isCurrent()).toBe(false);
     expect(push.syncPushSubscription.mock.calls[1][0]).toBe(2);
+    expect(updateBadge.mock.calls).toEqual([[0]]);
   });
 
   it("aborts push sync before cleanup and protects a new login from slow cleanup", async () => {
@@ -84,9 +88,14 @@ describe("authentication lifecycle", () => {
     await screen.findByText("unauthenticated");
     fireEvent.click(screen.getByText("login"));
     await screen.findByText("authenticated");
+    // The test expires a session after its passive subscription effect has started.
+    await waitFor(() => expect(push.syncPushSubscription).toHaveBeenCalledOnce());
+    updateBadge.mockClear();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ detail: "Expired" }, { status: 401 }));
     await act(async () => { await expect(request("employee-profile/me")).rejects.toBeInstanceOf(ApiError); });
     await screen.findByText("unauthenticated");
+    expect(updateBadge.mock.calls).toEqual([[0]]);
+    expect(push.syncPushSubscription).toHaveBeenCalledOnce();
     expect(getAuthAccessToken()).toBeNull();
     expect(window.localStorage.getItem("gf3.auth.access-token")).toBeNull();
   });
@@ -98,8 +107,10 @@ describe("authentication lifecycle", () => {
     await screen.findByText("unauthenticated");
     fireEvent.click(screen.getByText("login"));
     await screen.findByText("authenticated");
+    updateBadge.mockClear();
     fireEvent.click(screen.getByText("logout"));
     await screen.findByText("unauthenticated");
+    expect(updateBadge.mock.calls).toEqual([[0]]);
     expect(window.localStorage.getItem("gf3.auth.access-token")).toBeNull();
     expect(getAuthAccessToken()).toBeNull();
     api.login.mockResolvedValueOnce({ session, accessToken: "new-token" });

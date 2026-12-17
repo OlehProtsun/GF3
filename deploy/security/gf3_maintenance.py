@@ -41,6 +41,10 @@ REVIEWED_BUILD_INPUTS = {
     "DataAccessLayer/Administration/SqliteDatabaseWorkspace.cs", "DataAccessLayer/Administration/SqliteMediaBackup.cs",
     "GF3.Tests/DatabaseMigrationStartupTests.cs", "deploy/security/tests/rehearse_release.py",
 }
+WORKFLOW_RELEASE_BUILD_INPUTS = REVIEWED_BUILD_INPUTS | {
+    "GF3.WebApi/Infrastructure/EmployeeSwapOverdueHostedService.cs",
+    "scripts/agent/testlog.py", "scripts/agent/test_testlog.py",
+}
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 HISTORY = "__EFMigrationsHistory"
 LOCK = "__EFMigrationsLock"
@@ -57,6 +61,34 @@ NOTEPAD_SCHEMA_TABLES = (
     "manager_note", "manager_note_folder", "manager_note_share", "manager_note_tag", "manager_note_tag_link", "manager_note_version",
 )
 NOTEPAD_NEW_TABLES = NOTEPAD_SCHEMA_TABLES[1:]
+WORKFLOW_RELEASE_BASELINE = "e50dabaee242798f8f38a731df5da35d62405d00"
+WORKFLOW_RELEASE_BASELINE_MIGRATION = "20261208122529_AddShiftCorrectionCancelledAtUtc"
+WORKFLOW_RELEASE_MIGRATIONS = (
+    "20261210200320_AddEmployeeSwapOverdueLifecycle",
+    "20261210200321_AddPrivateSwapRejection",
+    "20261215120000_AddScheduleCellLocks",
+    "20261217120000_AddWorkflowActivityAnalytics",
+)
+# These exact files were reviewed, including their Designer files where used.
+WORKFLOW_RELEASE_BLOBS = (
+    ("d95f6b330cf7d6f9dc6af3a10e75abd42935d98a", "2156e0a9a975f526350cd10b0c927103ad82c120"),
+    ("ee0c86159bb978b29859c1f7b13cca6c134a42ef", "5f94d39fc3a51a882b5fce4b19f0703d1bfd7de7"),
+    ("e920e623e8f76afddf127bfd0c1def7dafed5054", None),
+    ("701740519e72d79279d837d970e0197d436ceb3e", None),
+)
+WORKFLOW_SCHEMA_TABLES = (
+    "employment_contract_settings", "foreground_activity_session", "schedule_cell_lock",
+    "shift_swap_request", "workflow_log_entry",
+)
+# Ordered EF schema-prefix fingerprints for those affected tables (including their
+# SQL, columns, indexes and FKs), checked against the independent CI fixture.
+WORKFLOW_SCHEMA_PREFIX_HASHES = (
+    "8096b04e89ce1b87aae3304acc45553808ccda4f6cf389f1a65d6d6b4e18c017",
+    "7fa8d153c34f376b8b9874eb73b2f53d38eba1028815695173afa3f6028895ca",
+    "b8a1eecffb1704a50753c8d8343b98d27a7c2ef15e32f61d607876999bbf1c00",
+    "cc08ea628c23689b4c4761d61163b97afccbf0b8ee66278abfd1cd25165968e6",
+    "ff3733d4a43ca04a2bd58aa3813a38d29a83afe69f09d826d78304c2afa4a172",
+)
 REVIEWED_SCHEMA_TABLES = (
     "communication_message", "employee_account", "shift_correction_request", "shift_swap_request", "workflow_log_entry",
 )
@@ -226,6 +258,13 @@ def classify(git, before, target, ordinary=None):
                 and all(parts == {False} for parts in pairs.values()),
                 "Reviewed notepad transition requires exactly the two standalone migrations and pinned PROD2 baseline")
         notepad_migration_blobs(git, target)
+    elif set(pending).intersection(WORKFLOW_RELEASE_MIGRATIONS):
+        require(before == WORKFLOW_RELEASE_BASELINE and before_ids[-1] == WORKFLOW_RELEASE_BASELINE_MIGRATION
+                and pending == WORKFLOW_RELEASE_MIGRATIONS
+                and all(pairs[name] == ({False, True} if designer else {False})
+                        for name, (_, designer) in zip(pending, WORKFLOW_RELEASE_BLOBS, strict=True)),
+                "Reviewed workflow transition requires the exact pinned PROD2 baseline and complete ordered migration files")
+        workflow_migration_blobs(git, target)
     else:
         require(all(parts == {False, True} for parts in pairs.values()), "Expected complete, append-only EF migration pairs")
     return paths, before_ids, target_ids
@@ -259,9 +298,10 @@ def review_plan(raw, before, target):
 
 
 def bootstrap_paths(git, before, target, raw):
-    exact_review = before == NOTEPAD_RELEASE_BASELINE
+    exact_review = before in {NOTEPAD_RELEASE_BASELINE, WORKFLOW_RELEASE_BASELINE}
+    allowed_build_inputs = WORKFLOW_RELEASE_BUILD_INPUTS if before == WORKFLOW_RELEASE_BASELINE else REVIEWED_BUILD_INPUTS
     if not raw:
-        require(not exact_review, "Reviewed notepad transition requires a protected tooling review")
+        require(not exact_review, "Reviewed transition requires a protected tooling review")
         return set()
     try:
         record = json.loads(raw, object_pairs_hook=_unique_json_pairs)
@@ -280,7 +320,7 @@ def bootstrap_paths(git, before, target, raw):
                 "Reviewed installation blob differs from the candidate")
     reviewed_paths = set(blobs)
     build_inputs = record.get("reviewed_build_inputs", {})
-    require(isinstance(build_inputs, dict) and set(build_inputs) <= REVIEWED_BUILD_INPUTS,
+    require(isinstance(build_inputs, dict) and set(build_inputs) <= allowed_build_inputs,
             "Tooling review contains an unsupported build input")
     if build_inputs or exact_review:
         diff = git("diff", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff", "-z", before, target, "--").split("\0")
@@ -300,7 +340,7 @@ def bootstrap_paths(git, before, target, raw):
             reviewed_paths.add(path)
         if exact_review:
             require(reviewed_paths and set(blobs) == actual.keys() & BOOTSTRAP_PATHS
-                    and set(build_inputs) == actual.keys() & REVIEWED_BUILD_INPUTS,
+                    and set(build_inputs) == actual.keys() & allowed_build_inputs,
                     "Protected tooling review must cover exactly the changed tooling and reviewed build inputs")
             for path, blob in blobs.items():
                 status, old_mode, new_mode, _, new_blob = actual[path]
@@ -450,8 +490,42 @@ def validate_notepad_schema_contracts(contracts):
     return True
 
 
+def workflow_migration_blobs(git, target):
+    blobs = []
+    for migration, (source, designer) in zip(WORKFLOW_RELEASE_MIGRATIONS, WORKFLOW_RELEASE_BLOBS, strict=True):
+        require(git("rev-parse", f"{target}:{MIGRATIONS}/{migration}.cs").strip() == source
+                and (designer is None or git("rev-parse", f"{target}:{MIGRATIONS}/{migration}.Designer.cs").strip() == designer),
+                f"Reviewed workflow migration source or Designer blob changed: {migration}")
+        blobs.append((migration, source, designer))
+    return tuple(blobs)
+
+
 def migration_plan(git, before, target, pending):
     pending = tuple(pending)
+    if set(pending).intersection(WORKFLOW_RELEASE_MIGRATIONS):
+        require(before == WORKFLOW_RELEASE_BASELINE and pending == WORKFLOW_RELEASE_MIGRATIONS,
+                "Reviewed workflow transition requires the exact pinned PROD2 baseline and complete ordered chain")
+        contracts = tuple({"migrationId": migration, "sha256": digest} for migration, digest in zip(
+            (WORKFLOW_RELEASE_BASELINE_MIGRATION,) + pending, WORKFLOW_SCHEMA_PREFIX_HASHES, strict=True))
+        require(all(re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) for item in contracts),
+                "Reviewed workflow transition is missing verified SQLite schema contracts")
+        columns = (
+            (1, "shift_swap_request", "auto_cancel_at_utc", "TEXT"),
+            (1, "shift_swap_request", "cancellation_reason", "TEXT"),
+            (1, "shift_swap_request", "overdue_notified_at_utc", "TEXT"),
+            (1, "employment_contract_settings", "swap_lifecycle_activated_at_utc", "TEXT"),
+            (2, "shift_swap_request", "rejected_at_utc", "TEXT"),
+            (2, "shift_swap_request", "rejected_by_employee_id", "INTEGER"),
+            (4, "workflow_log_entry", "actor_manager_id", "INTEGER"),
+        )
+        return ReviewedReleaseTransition(
+            before, target, pending, workflow_migration_blobs(git, target),
+            tuple(entry[1:] for entry in columns), contracts,
+            tuple((prefix, table, column, None) for prefix, table, column, _ in columns),
+            schema_tables=WORKFLOW_SCHEMA_TABLES,
+            empty_new_tables=((3, "schedule_cell_lock"), (4, "foreground_activity_session")),
+            correction_rebuild_prefix=None,
+        )
     if set(pending) & set(NOTEPAD_RELEASE_MIGRATIONS):
         require(before == NOTEPAD_RELEASE_BASELINE and pending == NOTEPAD_RELEASE_MIGRATIONS,
                 "Reviewed notepad transition requires the exact pinned PROD2 baseline and complete ordered chain")
@@ -1054,10 +1128,22 @@ def reviewed_schema_prefix(db, migration_id, tables=REVIEWED_SCHEMA_TABLES):
     return {"migrationId": migration_id, "schemaObjects": objects, "tables": details}
 
 
+def schema_contract_hash(contract):
+    normalized = {**contract, "schemaObjects": [
+        [kind, name, table, canonical_sql(sql)]
+        for kind, name, table, sql in contract["schemaObjects"]
+    ]}
+    return hashlib.sha256(json.dumps(normalized, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def require_reviewed_schema(db, transition, prefix):
     require(0 <= prefix < len(transition.schema_prefix_contracts), "Invalid reviewed schema prefix")
     contract = transition.schema_prefix_contracts[prefix]
     actual = reviewed_schema_prefix(db, contract["migrationId"], transition.schema_tables)
+    if "sha256" in contract:
+        require(schema_contract_hash(actual) == contract["sha256"],
+                f"SQLite affected schema differs from reviewed schema prefix {prefix}")
+        return
     normalize = lambda rows: {(row[0], row[1]): (row[0], row[1], row[2], canonical_sql(row[3])) for row in rows}
     expected_objects = normalize(contract["schemaObjects"])
     actual_objects = normalize(actual["schemaObjects"])

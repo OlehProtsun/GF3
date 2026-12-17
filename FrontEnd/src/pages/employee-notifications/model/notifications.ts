@@ -9,7 +9,9 @@ import {
   getEmployeeOpenShiftScheduleNotificationId,
   getEmployeeScheduleNotificationId,
   getEmployeeSwapAcceptedNotificationId,
+  getEmployeeSwapRejectedNotificationId,
   getEmployeeSwapNotificationId,
+  getEmployeeSwapOverdueNotificationId,
 } from "@shared/lib/employeeNotificationReadState";
 
 export type NotificationTone = "schedule" | "availability" | "swap";
@@ -34,6 +36,7 @@ export type EmployeeNotificationItem = {
   meta: string;
   tone: NotificationTone;
   occurredAtUtc?: string | null;
+  expiresAtUtc?: string;
   actionPath: string;
   actionLabel: string;
 };
@@ -51,8 +54,8 @@ export function getEmployeeNotificationExpiryAtMs(value?: string | null) {
   return Number.isNaN(occurredAtMs) ? null : occurredAtMs + employeeNotificationRetentionMs;
 }
 
-export function formatEmployeeNotificationExpiry(value?: string | null, nowMs = Date.now()) {
-  const expiresAtMs = getEmployeeNotificationExpiryAtMs(value);
+export function formatEmployeeNotificationExpiry(value?: string | null, nowMs = Date.now(), expiresAtUtc?: string) {
+  const expiresAtMs = expiresAtUtc ? Date.parse(expiresAtUtc) : getEmployeeNotificationExpiryAtMs(value);
   if (expiresAtMs === null) {
     return t("This notification will be deleted automatically after 5 days.");
   }
@@ -172,6 +175,17 @@ function getOpenShiftEventReadIds(event: EmployeeRealtimeNotificationLike, swap:
 
 export function isEmployeeNotificationRead(item: Pick<EmployeeNotificationItem, "id" | "readIds">, readIds: Set<string>) {
   return item.readIds.some(id => readIds.has(id)) || readIds.has(item.id);
+}
+
+export function countUnreadEmployeeNotifications(
+  items: readonly EmployeeNotificationItem[],
+  readIds: Set<string>,
+) {
+  return items.filter(item => !isEmployeeNotificationRead(item, readIds)).length;
+}
+
+export function countUnreadNews(items: readonly { isRead: boolean }[]) {
+  return items.filter(item => item.isRead === false).length;
 }
 
 export function isWithinEmployeeNotificationRetention(value?: string | null, nowMs = Date.now()) {
@@ -355,6 +369,56 @@ function buildAcceptedOwnSwapNotification(
   };
 }
 
+function buildRejectedOwnSwapNotification(swap: ShiftSwap): EmployeeNotificationItem {
+  const id = getEmployeeSwapRejectedNotificationId(swap.id);
+  return {
+    id,
+    readIds: [id],
+    title: t("Offer rejected"),
+    body: t("Your private swap offer was rejected by {0}.", swap.targetEmployeeName || t("Unknown employee")),
+    meta: [swapContext(swap), swap.shopName].filter(Boolean).join(" · "),
+    tone: "swap",
+    occurredAtUtc: swap.rejectedAtUtc,
+    actionPath: `/swap?swapId=${swap.id}`,
+    actionLabel: t("View swap offer"),
+  };
+}
+
+const swapOverdueDeadlineFormatter = new Intl.DateTimeFormat("pl-PL", {
+  timeZone: "Europe/Warsaw", day: "2-digit", month: "2-digit", year: "numeric",
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+
+function buildOverdueOwnSwapNotification(swap: ShiftSwap, now: number): EmployeeNotificationItem | null {
+  if (swap.isManagerCreated || swap.visibility !== "public" || !swap.isCreatedByCurrentEmployee ||
+      !isWithinEmployeeNotificationRetention(swap.overdueNotifiedAtUtc, now)) return null;
+  const deadline = Date.parse(swap.autoCancelAtUtc ?? "");
+  if (swap.status === "open" && (!Number.isFinite(deadline) || Date.parse(swap.overdueAtUtc ?? "") > now)) return null;
+
+  const id = getEmployeeSwapOverdueNotificationId(swap.id);
+  const date = `${String(swap.dayOfMonth).padStart(2, "0")}.${String(swap.month).padStart(2, "0")}.${swap.year}`;
+  let body: string;
+  if (swap.status !== "open") {
+    body = t("Your offer for {0} went overdue. You can view the closed offer in swap history.", date);
+  } else if (deadline <= now) {
+    body = t("Your offer for {0} is overdue. Its automatic cancellation deadline has passed.", date);
+  } else {
+    body = t("Your offer for {0} is overdue. It will be automatically cancelled on {1}. You can cancel it yourself before then.", date, swapOverdueDeadlineFormatter.format(deadline));
+  }
+
+  return {
+    id,
+    readIds: [id],
+    title: t("Your offer is overdue"),
+    body,
+    meta: "",
+    tone: "swap",
+    occurredAtUtc: swap.overdueNotifiedAtUtc,
+    actionPath: `/swap?swapId=${swap.id}`,
+    actionLabel: t("View swap"),
+  };
+}
+
 export function buildEmployeeNotificationItems(
   realtimeNotifications: EmployeeRealtimeNotificationLike[],
   swaps: ShiftSwap[],
@@ -399,14 +463,38 @@ export function buildEmployeeNotificationItems(
 
   availabilityGroups.forEach(availability => {
     if (availability.visibleFromUtc && new Date(availability.visibleFromUtc).getTime() > nowMs) return;
-    items.push(buildAvailabilityNotification(
+    const publication = buildAvailabilityNotification(
       availability,
       findAvailabilityPublicationEvent(realtimeNotifications, availability.id),
       nowMs,
-    ));
+    );
+    items.push(publication);
+
+    // The API and push worker use the same employee-specific schedule. The existing
+    // inbox clock advances stages even if this availability query is still cached.
+    if (availability.isAutomatic || availability.employeeLastModifiedAtUtc ||
+        !availability.visibleToUtc || !(nowMs < Date.parse(availability.visibleToUtc))) return;
+    const reminder = availability.reminders?.find(stage =>
+      Date.parse(stage.occurredAtUtc) <= nowMs && nowMs < Date.parse(stage.expiresAtUtc));
+    if (reminder) {
+      items.push({
+        ...publication,
+        id: reminder.notificationId,
+        readIds: [reminder.notificationId],
+        title: t("Availability reminder · {0}h", reminder.hours),
+        occurredAtUtc: reminder.occurredAtUtc,
+        expiresAtUtc: reminder.expiresAtUtc,
+      });
+    }
   });
 
   swaps.forEach(swap => {
+    if (swap.status === "rejected" && swap.isCreatedByCurrentEmployee && swap.visibility === "private" &&
+        !swap.isManagerCreated && isWithinEmployeeNotificationRetention(swap.rejectedAtUtc, nowMs)) {
+      items.push(buildRejectedOwnSwapNotification(swap));
+    }
+    const overdue = buildOverdueOwnSwapNotification(swap, nowMs);
+    if (overdue) items.push(overdue);
     if (
       swap.status === "open" &&
       !swap.isCreatedByCurrentEmployee &&

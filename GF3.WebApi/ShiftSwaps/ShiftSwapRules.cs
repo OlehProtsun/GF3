@@ -163,6 +163,7 @@ internal static class ShiftSwapRules
             {
                 ShiftSwapStatus.Accepted => "accepted",
                 ShiftSwapStatus.Cancelled => "cancelled",
+                ShiftSwapStatus.Rejected => "rejected",
                 _ => "open",
             },
             CreatedAtUtc = model.CreatedAtUtc,
@@ -171,6 +172,10 @@ internal static class ShiftSwapRules
                 model.ScheduleSlot is { } currentSlot && !IsBeforeManualOfferEnd(model.Schedule.Year, model.Schedule.Month,
                     currentSlot.DayOfMonth, model.OfferedToTime ?? currentSlot.ToTime, DateTimeOffset.UtcNow),
             AcceptedAtUtc = model.AcceptedAtUtc,
+            CancelledAtUtc = model.CancelledAtUtc,
+            RejectedAtUtc = model.RejectedAtUtc is { } rejectedAt ? new DateTimeOffset(rejectedAt, TimeSpan.Zero) : null,
+            RejectedByEmployeeId = model.RejectedByEmployeeId,
+            CancellationReason = model.CancellationReason,
             ShiftHours = Math.Round(shiftHours, 2),
             CurrentEmployeeHoursBefore = Math.Round(currentEmployeeStats.HoursBefore, 2),
             CurrentEmployeeHoursAfter = Math.Round(currentEmployeeStats.HoursAfter, 2),
@@ -188,6 +193,9 @@ internal static class ShiftSwapRules
             CanAccept = canAccept,
             AcceptanceUnavailableReason = isOpen ? acceptanceUnavailableReason : null,
             CanCancel = isOwner && isOpen,
+            CanReject = isOpen && model.Visibility == ShiftSwapVisibility.Private &&
+                model.TargetEmployeeId == currentEmployeeId && model.FromEmployeeId.HasValue && !isOwner &&
+                !model.IsManagerCreated && model.RequestKind is ShiftSwapRequestKind.Give or ShiftSwapRequestKind.Exchange,
         };
     }
 
@@ -688,6 +696,27 @@ internal static class ShiftSwapRules
         var suffix = $"[[GF3_GRAPH_META:{encodedMeta}]]";
 
         return string.IsNullOrEmpty(visibleNote) ? suffix : $"{visibleNote}\n\n{suffix}";
+    }
+
+    internal static Dictionary<(int EmployeeId, int Day), string> ReadGraphTextCells(string? rawNote)
+    {
+        var match = GraphNoteMetaRegex.Match(rawNote ?? "");
+        var meta = match.Success
+            ? ParseGraphNoteMeta(match.Groups[2].Success ? match.Groups[2].Value : match.Groups[1].Value)
+            : null;
+        var cells = new Dictionary<(int, int), string>();
+        void Add(JsonNode? employeeId, JsonNode? day, JsonNode? value)
+        {
+            if (GetJsonInt(employeeId) is > 0 and int id && GetJsonInt(day) is >= 1 and <= 31 and int dayOfMonth &&
+                value is JsonValue scalar && scalar.TryGetValue<string>(out var text) &&
+                !string.IsNullOrWhiteSpace(text) && text.Trim() != "-")
+                cells.TryAdd((id, dayOfMonth), text.Trim());
+        }
+        if (meta?["textCells"] is JsonArray legacy)
+            foreach (var cell in legacy.OfType<JsonObject>()) Add(cell["employeeId"], cell["dayOfMonth"], cell["value"]);
+        if (cells.Count == 0 && meta?["t"] is JsonArray compact)
+            foreach (var cell in compact.OfType<JsonArray>()) Add(cell.ElementAtOrDefault(0), cell.ElementAtOrDefault(1), cell.ElementAtOrDefault(2));
+        return cells;
     }
 
     internal static JsonObject? ParseGraphNoteMeta(string rawMeta)

@@ -44,17 +44,31 @@ isolatedTest("system manager sees employee and phone presence until the last man
     return context;
   };
 
+  const settings = await page.request.put("/api/workflow-logs/settings", {
+    headers, data: { isEnabled: true, audience: "all" },
+  });
+  expect(settings.ok()).toBe(true);
   await loginAsManager(page);
   await page.goto("/information");
   const online = page.getByRole("region", { name: "Online users" });
   await expect(online.getByRole("row", { name: "Manager Manager Online", exact: true })).toBeVisible();
   const phoneToken = await tokenFor(managerUser.userName, managerUser.password, "phone");
   const phone = await open(phoneToken, { width: 390, height: 844 });
-  const worker = await open(await tokenFor(employee.username, employee.password));
+  const workerToken = await tokenFor(employee.username, employee.password);
+  const worker = await open(workerToken);
   const remote = online.getByRole("row").filter({ hasText: managerUser.displayName });
   try {
     await expect(remote).toContainText("Online", { timeout: 15_000 });
     await expect(online.getByRole("row").filter({ hasText: employeeName })).toContainText("Online", { timeout: 15_000 });
+    // No API insert or frontend mock: both rows must come from the browsers' real SignalR launches.
+    const activity = page.getByRole("region", { name: "App activity" });
+    const visitors = activity.getByRole("region", { name: "Most visits" });
+    await expect(visitors.getByText(employeeName, { exact: true })).toBeVisible({ timeout: 15_000 });
+    await expect(visitors.getByText(managerUser.displayName, { exact: true })).toBeVisible({ timeout: 15_000 });
+    const denied = await page.request.get("/api/workflow-logs/analytics?period=week", {
+      headers: { Authorization: "Bearer " + workerToken },
+    });
+    expect(denied.status()).toBe(403);
     const write = await page.request.post("/api/containers", { headers: { Authorization: "Bearer " + phoneToken }, data: { name: "Forbidden phone write" } });
     expect(write.status()).toBe(403);
     const pc = await open(await tokenFor(managerUser.userName, managerUser.password, "pc"));
@@ -163,6 +177,260 @@ async function login(page: Page) {
   await page.getByRole("button", { name: pl["Sign in"], exact: true }).click();
   await expect(page.getByRole("heading", { name: pl["Choose workspace"] })).toBeVisible();
 }
+
+async function mockInformationActivity(page: Page) {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.clock.setFixedTime(new Date("2026-12-13T21:40:00Z"));
+  const app = await fixture(page, "pc", "manager", { language: "pl" });
+  const actor = (id: number, actorName: string, visits: number) => ({ actorKey: `employee:${id}`, actorRole: "employee", actorName, visits });
+  const people = [actor(2, "Marta Kowalska", 64), actor(3, "Tomasz Mazur", 58), actor(4, "Ola Wiśniewska", 51), actor(5, "Jan Wójcik", 42)];
+  const counts = [0, 60, 66, 70, 69, 46, 73];
+  const visitsSeries = counts.map((visits, index) => ({
+    fromUtc: new Date(Date.UTC(2026, 11, 6 + index, 23)).toISOString(),
+    toUtc: new Date(Date.UTC(2026, 11, 7 + index, 23)).toISOString(), visits,
+  }));
+  const periods: string[] = [];
+  await page.route(/\/api\/workflow-logs\/analytics(?:\?|$)/, route => {
+    const period = new URL(route.request().url()).searchParams.get("period");
+    periods.push(period ?? "");
+    const day = period === "day";
+    return route.fulfill({ json: {
+      period, timeZone: "Europe/Warsaw", fromUtc: day ? "2026-12-12T23:00:00Z" : "2026-12-06T23:00:00Z",
+      toUtc: "2026-12-13T23:00:00Z", recordedDataFromUtc: "2026-11-29T23:00:00Z", isLoggingEnabled: true,
+      loggingAudience: "all", totalVisits: day ? 73 : 384, people, visitsSeries: day
+        ? [{ fromUtc: "2026-12-13T20:00:00Z", toUtc: "2026-12-13T21:00:00Z", visits: 73 }] : visitsSeries,
+      workflowCounts: { swaps: 48, corrections: 31, availability: 22, manualShifts: 12, vacations: 5, other: 3 },
+      sessions: { medianSeconds: day ? null : 520, measuredCount: day ? 0 : 151, coverageFromUtc: "2026-11-30T09:00:00Z" },
+    } });
+  });
+  const event = { actorRole: "employee", actorEmployeeId: 2, actorName: "Marta Kowalska", action: "Opened platform",
+    occurredAtUtc: "2026-12-13T21:25:46Z", launchMode: "pwa" };
+  const longName = "Aleksandra Katarzyna Wiśniewska-Nowakowska Kowalczyk";
+  await page.route("**/api/workflow-logs", route => route.fulfill({ json: [
+    { ...event, id: 401 }, { ...event, id: 402, actorName: "Jan Wójcik", launchMode: "browser", occurredAtUtc: "2026-12-13T21:24:46Z" },
+    ...Array.from({ length: 17 }, (_, index) => ({
+      ...event, id: 410 + index, actorName: index % 2 === 0 ? longName : "Katarzyna Malinowska",
+      action: index % 2 === 0 ? "Zatwierdzono korektę zmiany popołudniowej. Zaktualizowano harmonogram pracy dla dwóch zespołów i wysłano powiadomienie do pracownika." : "Opened platform",
+      occurredAtUtc: new Date(Date.UTC(2026, 11, 13, 20, 59 - index, 15)).toISOString(), launchMode: index % 2 === 0 ? "browser" : "pwa",
+    })),
+    ...Array.from({ length: 12 }, (_, index) => ({
+      ...event, id: 460 + index, actorName: "Tomasz Mazur", launchMode: "browser",
+      occurredAtUtc: new Date(Date.UTC(2026, 11, 12 - index, 11, 10)).toISOString(),
+    })),
+  ] }));
+  await page.route("**/api/workflow-logs/settings", route => route.fulfill({ json: { isEnabled: true, audience: "all" } }));
+  await page.route("**/api/employees", route => route.fulfill({ json: [
+    { id: 2, firstName: "Marta", lastName: "Kowalska", isOnline: true },
+    { id: 5, firstName: "Jan", lastName: "Wójcik", isOnline: true },
+  ] }));
+  await page.goto("/information");
+  return { app, periods, longName };
+}
+
+async function assertHistoryCardsDoNotOverlap(records: Locator) {
+  const sizes = await records.evaluateAll(cards => cards.map(card => {
+    const rect = card.getBoundingClientRect();
+    const childRects = [...card.children].map(element => element.getBoundingClientRect());
+    return {
+      top: rect.top, bottom: rect.bottom, contentBottom: Math.max(...childRects.map(child => child.bottom)),
+      contentRight: Math.max(...childRects.map(child => child.right)), right: rect.right,
+    };
+  }));
+  expect(sizes).toHaveLength(19);
+  for (const [index, size] of sizes.entries()) {
+    expect(size.contentBottom).toBeLessThan(size.bottom);
+    expect(size.contentRight).toBeLessThan(size.right);
+    if (index > 0) expect(size.top).toBeGreaterThan(sizes[index - 1].bottom);
+  }
+}
+
+test("PC Information combines analytics with interactive chart, live users and aligned History", { tag: "@manager-pc-only" }, async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1536, height: 1024 });
+  const { app, periods, longName } = await mockInformationActivity(page);
+  const analytics = page.getByRole("region", { name: "Aktywność w aplikacji" });
+  const online = page.getByRole("region", { name: "Użytkownicy online" });
+  const history = page.getByRole("region", { name: "Historia", exact: true });
+  await expect(analytics.getByText("384", { exact: true })).toBeVisible();
+  await expect(analytics.getByText(/8 min 40 s/)).toBeVisible();
+  await expect(analytics.getByRole("button", { name: "Tydzień", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(analytics.getByRole("region", { name: "Najwięcej wizyt" }).getByText("Ola Wiśniewska")).toBeVisible();
+  await expect(online.getByRole("row", { name: /Marta Kowalska.*Online/ })).toBeVisible();
+  await expect(history.getByText("PWA", { exact: true }).first()).toBeVisible();
+  await expect(history.getByRole("button", { name: pl["Delete range"], exact: true })).toBeVisible();
+  expect((await analytics.boundingBox())!.width).toBeGreaterThan(1350);
+  const chart = analytics.getByRole("group", { name: /Wizyty według dnia:/ });
+  await chart.scrollIntoViewIfNeeded();
+  const plot = (await chart.boundingBox())!;
+  const tooltip = chart.getByRole("tooltip");
+  for (const [fraction, expected, date] of [[.02, "0", "7 grudnia"], [.5, "70", "10 grudnia"], [.98, "73", "13 grudnia"]] as const) {
+    await page.mouse.move(plot.x + fraction * plot.width, plot.y + plot.height / 2);
+    await expect(tooltip.locator("strong")).toHaveText(expected);
+    await expect(tooltip.locator("time")).toContainText(date);
+    expect(await tooltip.locator("strong").evaluate(value => {
+      const range = document.createRange();
+      range.selectNodeContents(value);
+      return range.getClientRects().length;
+    })).toBe(1);
+    const bubble = (await tooltip.boundingBox())!;
+    expect(bubble.x).toBeGreaterThanOrEqual(plot.x);
+    expect(bubble.x + bubble.width).toBeLessThanOrEqual(plot.x + plot.width);
+    expect(bubble.y).toBeGreaterThanOrEqual(plot.y);
+    expect(bubble.y + bubble.height).toBeLessThanOrEqual(plot.y + plot.height);
+  }
+  await page.mouse.move(plot.x + plot.width * .5, plot.y + plot.height / 2);
+  await page.screenshot({ path: testInfo.outputPath("GF3-Information-chart-tooltip.png"), fullPage: true, animations: "disabled" });
+  await page.mouse.move(2, 2);
+  await expect(tooltip).toBeHidden();
+  await chart.focus();
+  await chart.press("End");
+  await expect(tooltip.locator("strong")).toHaveText("73");
+  await chart.press("Escape");
+  await expect(tooltip).toBeHidden();
+
+  const results = history.getByRole("region", { name: /13 grudnia/ });
+  const days = history.getByRole("region", { name: pl["Workflow log days"] });
+  await expect(results.getByText(longName).first()).toBeVisible();
+  await assertHistoryCardsDoNotOverlap(results.getByRole("article"));
+  expect((await results.boundingBox())!.height).toBeGreaterThan(390);
+  await results.evaluate(node => { node.scrollTop = 320; });
+  expect(await results.evaluate(node => node.scrollTop)).toBeGreaterThan(280);
+  expect(await days.evaluate(node => node.scrollTop)).toBe(0);
+  await days.evaluate(node => { node.scrollTop = 140; });
+  expect(await days.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+  expect(await results.evaluate(node => node.scrollTop)).toBeGreaterThan(280);
+  await days.evaluate(node => { node.scrollTop = 0; });
+  await days.getByRole("button").nth(1).click();
+  await expect(history.getByRole("article")).toHaveCount(1);
+  expect(await history.getByRole("region", { name: /12 grudnia/ }).evaluate(node => node.scrollTop)).toBe(0);
+  await days.getByRole("button").first().click();
+  await expect(results.getByRole("article")).toHaveCount(19);
+  await history.scrollIntoViewIfNeeded();
+  await history.screenshot({ path: testInfo.outputPath("GF3-Information-History.png"), animations: "disabled" });
+  await results.getByRole("button").first().click();
+  await expect(page.getByRole("dialog", { name: pl["Delete log entry"], exact: true })).toBeVisible();
+  await page.getByRole("button", { name: pl.Cancel, exact: true }).click();
+
+  await analytics.getByRole("button", { name: "Dzień", exact: true }).click();
+  await expect(analytics.getByText("Brak zmierzonych sesji w tym okresie.")).toBeVisible();
+  expect(periods).toContain("day");
+  const hourly = analytics.getByRole("group", { name: /Wizyty według godziny:/ });
+  await hourly.focus();
+  await hourly.press("Home");
+  await expect(hourly.getByRole("tooltip").locator("time")).toContainText("21:00 – 22:00");
+  const search = history.getByRole("searchbox");
+  await search.fill("Jan");
+  await expect(history.getByRole("article")).toHaveCount(1);
+  await expect(history.getByRole("article")).toContainText("Jan Wójcik");
+  expect(app.errors).toEqual([]);
+});
+
+test.describe("Information at a narrow touch viewport", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("PC Information supports touch chart exploration and keeps wrapped History records readable", { tag: "@manager-pc-only" }, async ({ page }) => {
+    const { app, longName } = await mockInformationActivity(page);
+    const analytics = page.getByRole("region", { name: "Aktywność w aplikacji" });
+    const chart = analytics.getByRole("group", { name: /Wizyty według dnia:/ });
+    await chart.scrollIntoViewIfNeeded();
+    const plot = (await chart.boundingBox())!;
+    const tooltip = chart.getByRole("tooltip");
+    for (const [fraction, expected] of [[.02, "0"], [.5, "70"], [.98, "73"]] as const) {
+      await page.touchscreen.tap(plot.x + fraction * plot.width, plot.y + 75);
+      await expect(tooltip.locator("strong")).toHaveText(expected);
+      const bubble = (await tooltip.boundingBox())!;
+      expect(bubble.x).toBeGreaterThanOrEqual(plot.x);
+      expect(bubble.x + bubble.width).toBeLessThanOrEqual(plot.x + plot.width + 1);
+    }
+    await analytics.getByRole("heading", { name: "Wizyty według dnia" }).tap();
+    await expect(tooltip).toBeHidden();
+    const history = page.getByRole("region", { name: "Historia", exact: true });
+    const results = history.getByRole("region", { name: /13 grudnia/ });
+    await expect(results.getByText(longName).first()).toBeVisible();
+    await assertHistoryCardsDoNotOverlap(results.getByRole("article"));
+    expect((await results.boundingBox())!.height).toBeLessThanOrEqual(360);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await expect(history.getByRole("button", { name: pl["Delete range"], exact: true })).toBeVisible();
+    expect(app.errors).toEqual([]);
+  });
+});
+
+test("PC Container Swaps uses the compact history style and opens the exact comparison", { tag: "@manager-pc-only" }, async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1914, height: 973 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.clock.setFixedTime(new Date("2026-12-17T14:00:00Z"));
+  await fixture(page, "pc");
+  const source = { employeeId: 2, employeeName: "Alex Morgan", kind: "employee" };
+  const recipient = { employeeId: 3, employeeName: "Riley Carter", kind: "employee" };
+  const snapshot = (person: typeof source, day: number, period: string) => ({
+    rows: [{ ...person, dayValues: { [day]: period } }],
+  });
+  const base = {
+    id: 41, scheduleId: 3, scheduleSlotId: 5, scheduleName: "F27", containerName: "All manager container",
+    shopName: "North shop", year: 2026, month: 12, dayOfMonth: 18, fromTime: "08:00", toTime: "14:00",
+    fromEmployeeId: source.employeeId, fromEmployeeName: source.employeeName,
+    targetEmployeeId: recipient.employeeId, targetEmployeeName: recipient.employeeName,
+    visibility: "private", status: "accepted", createdAtUtc: "2026-12-16T18:32:00Z",
+    acceptedAtUtc: "2026-12-17T13:32:00Z", acceptedByEmployeeId: recipient.employeeId, acceptedByEmployeeName: recipient.employeeName,
+    shiftHours: 6, canCancel: false, isManagerCreated: false,
+  };
+  const exchange = { ...base, requestKind: "exchange",
+    returnScheduleId: 6, returnScheduleSlotId: 6, returnScheduleName: "F35", returnShopName: "West shop", returnYear: 2026,
+    returnMonth: 12, returnDayOfMonth: 21, returnFromTime: "14:00", returnToTime: "20:00", returnShiftHours: 6,
+    beforeSnapshot: snapshot(source, 18, "08:00 - 14:00"), afterSnapshot: snapshot(recipient, 18, "08:00 - 14:00"),
+    returnBeforeSnapshot: snapshot(recipient, 21, "14:00 - 20:00"), returnAfterSnapshot: snapshot(source, 21, "14:00 - 20:00"),
+  };
+  const posted = { ...base, id: 42, fromEmployeeName: "Jamie Lee", targetEmployeeName: null, visibility: "public",
+    status: "open", createdAtUtc: "2026-12-16T09:05:00Z", refreshedAtUtc: "2026-12-16T16:05:00Z",
+    acceptedAtUtc: null, acceptedByEmployeeName: null, canCancel: true };
+  const cancelled = { ...base, id: 43, fromEmployeeName: "Sam Jordan", status: "cancelled", cancelledAtUtc: "2026-12-16T11:10:00Z" };
+  const accepted = { ...base, id: 44, fromEmployeeName: "Taylor Quinn", acceptedAtUtc: "2026-12-15T17:10:00Z" };
+  await page.route("**/api/containers/1/shift-swaps", route => route.fulfill({ json: [cancelled, accepted, posted, exchange] }));
+  await page.goto("/container?openContainerId=1");
+  const profile = page.getByRole("button", { name: "Open All manager container profile", exact: true });
+  const showMore = page.getByRole("button", { name: "Show more", exact: true });
+  if (await profile.isVisible()) await profile.click();
+  await showMore.click();
+  const dialog = page.getByRole("dialog", { name: "Container Swaps" });
+  const list = dialog.getByRole("region", { name: "Swaps" });
+  const detail = dialog.getByRole("region", { name: "Details" });
+  await expect(dialog.getByRole("tab", { name: "All 4" })).toHaveAttribute("aria-selected", "true");
+  await expect(list.getByRole("heading", { name: /Today/ })).toBeVisible();
+  await expect(list.getByRole("heading", { name: /Yesterday/ })).toBeVisible();
+  const exchangeRow = list.getByRole("button", { name: /Alex Morgan.*⇄.*Riley Carter/ });
+  await expect(exchangeRow).toHaveAttribute("aria-pressed", "true");
+  await expect(detail.locator("time")).toHaveText("17 Dec 2026 · 14:32");
+  await expect(detail.getByRole("group", { name: "Alex Morgan" })).toContainText("F27");
+  await expect(detail.getByRole("group", { name: "Riley Carter" })).toContainText("F35");
+  expect((await dialog.boundingBox())?.width).toBeCloseTo(1020, 0);
+  expect((await dialog.boundingBox())?.height).toBeCloseTo(740, 0);
+  expect(await dialog.getByRole("tablist").evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+  expect(await detail.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("GF3-Container-Swaps-compact.png"), animations: "disabled" });
+
+  const compareButton = detail.getByRole("button", { name: "View Comparison", exact: true });
+  await compareButton.press("Enter");
+  const comparison = page.getByRole("dialog", { name: "Alex Morgan to Riley Carter" });
+  await expect(comparison.getByRole("table")).toHaveCount(2);
+  await comparison.getByRole("button", { name: /Return schedule/ }).click();
+  await expect(comparison.getByRole("table")).toHaveCount(2);
+  await comparison.getByRole("button", { name: "Close swap comparison" }).click();
+  await expect(compareButton).toBeFocused();
+  await dialog.getByRole("searchbox").fill("Jamie 17:05");
+  await expect(list.getByRole("button")).toHaveCount(1);
+  const openRow = list.getByRole("button", { name: /Jamie Lee.*Everyone/ });
+  await expect(openRow).toBeVisible();
+  await expect(detail.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openRow.press("Enter");
+  await expect(detail.getByRole("button", { name: "Back", exact: true })).toBeFocused();
+  await expect(detail.getByRole("button", { name: "Delete", exact: true })).toBeEnabled();
+  expect(await detail.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+  await detail.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(openRow).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+});
 
 test("PC container schedule tiles preserve open and MultiOpen selection", async ({ page }) => {
   test.setTimeout(60_000);

@@ -1,6 +1,7 @@
 using System.Net;
 using DataAccessLayer.Models;
 using DataAccessLayer.Models.DataBaseContext;
+using DataAccessLayer.Models.Enums;
 using GF3.Tests.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -38,7 +39,11 @@ public sealed class EmployeeWebPushDispatchTests
         var now = EmployeePushNotificationSourceTests.Now;
         await sender.SendAsync(subscription, new("swap-public:1", now, "Shift", "Available", "/swap?swapId=1", "swap"), default);
         await sender.SendAsync(subscription, new("schedule-public:1", now.AddDays(-4), "Schedule", "Published", "/schedule", "schedule"), default);
-        Assert.Equal([3600, 86400], gateway.Ttls);
+        await sender.SendAsync(subscription, new("swap-overdue:1", now.AddHours(-12), "Overdue", "Autocancels soon", "/swap?swapId=1", "swap")
+        {
+            ExpiresAtUtc = now.AddMinutes(30),
+        }, default);
+        Assert.Equal([3600, 86400, 1800], gateway.Ttls);
         await Assert.ThrowsAsync<InvalidOperationException>(() => sender.SendAsync(subscription, new("x", now, "Bad", "Bad", "https://evil.example", "swap"), default));
         subscription.Endpoint = "https://127.0.0.1/test";
         await Assert.ThrowsAsync<InvalidOperationException>(() => sender.SendAsync(subscription, new("x", now, "Bad", "Bad", "/schedule", "schedule"), default));
@@ -83,6 +88,63 @@ public sealed class EmployeeWebPushDispatchTests
     private static EmployeeWebPushHostedService Worker(ServiceProvider provider, Clock clock, bool enabled = true) =>
         new(provider.GetRequiredService<IServiceScopeFactory>(), clock, Options.Create(new PushOptions { Enabled = enabled }), NullLogger<EmployeeWebPushHostedService>.Instance);
 
+    [Fact]
+    public async Task RealAvailabilityReminders_RestartReadAndPartialResponsePreventDuplicateOrStaleDelivery()
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        var employee = await Seed(database, 2);
+        var clock = new Clock();
+        await using var db = database.CreateContext(clock);
+        var deadline = clock.Now.AddHours(26);
+        var member = new AvailabilityGroupMemberModel { EmployeeId = employee };
+        var group = new AvailabilityGroupModel
+        {
+            Name = "November", Year = 2026, Month = 11, PublicationStatus = AvailabilityPublicationStatus.Public,
+            VisibleFromUtc = clock.Now, VisibleToUtc = deadline, Members = [member],
+        };
+        db.Add(group);
+        await db.SaveChangesAsync();
+        var sender = new Sender();
+        await using var provider = database.BuildServiceProvider(services =>
+        {
+            services.AddSingleton<IEmployeeWebPushSender>(sender);
+            services.AddSingleton<IOptions<Microsoft.AspNetCore.Mvc.JsonOptions>>(Options.Create(new Microsoft.AspNetCore.Mvc.JsonOptions()));
+            services.AddScoped<IEmployeePushNotificationSource, EmployeePushNotificationSource>();
+        });
+        using (var worker = Worker(provider, clock))
+        {
+            await worker.ScanAsync(default); // opening notification, not a reminder
+            Assert.Equal(2, sender.Calls);
+            sender.Messages.Clear();
+            clock.Now = deadline.AddHours(-24).AddSeconds(29);
+            await worker.ScanAsync(default);
+            Assert.Equal(2, sender.Messages.Count);
+            Assert.All(sender.Messages, msg => Assert.Equal("Availability reminder · 24h", msg.Candidate.Title));
+        }
+        using var restarted = Worker(provider, clock);
+        await restarted.ScanAsync(default);
+        Assert.Equal(2, sender.Messages.Count);
+        clock.Now = deadline.AddHours(-6);
+        var six = Assert.Single(await EmployeePushNotificationSourceTests.Source(db).GetCurrentAsync(employee, clock.Now, default),
+            c => c.NotificationId.StartsWith("availability-reminder:", StringComparison.Ordinal));
+        db.EmployeeNotificationReads.Add(new() { EmployeeId = employee, NotificationId = six.NotificationId, ReadAtUtc = clock.Now });
+        await db.SaveChangesAsync();
+        await restarted.ScanAsync(default);
+        Assert.Equal(2, sender.Messages.Count);
+        clock.Now = deadline.AddHours(-1);
+        sender.Send = _ => throw new HttpRequestException("temporary");
+        await restarted.ScanAsync(default);
+        Assert.Equal(4, sender.Messages.Count);
+        Assert.All(sender.Messages.Skip(2), msg => Assert.Equal(deadline, msg.Candidate.ExpiresAtUtc));
+        db.AvailabilityGroupDays.Add(new() { AvailabilityGroupMemberId = member.Id, DayOfMonth = 5, Kind = AvailabilityKind.ANY });
+        await db.SaveChangesAsync();
+        sender.Send = null;
+        clock.Now = clock.Now.AddMinutes(2);
+        await restarted.ScanAsync(default);
+        Assert.Equal(4, sender.Messages.Count);
+        Assert.Equal(2, await db.EmployeePushDeliveries.CountAsync(x => x.Outcome == "expired"));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -125,6 +187,80 @@ public sealed class EmployeeWebPushDispatchTests
         using var restarted = Worker(provider, clock); await restarted.ScanAsync(default);
         Assert.Equal(2, sender.Calls);
         Assert.Equal(2, await db.EmployeePushDeliveries.CountAsync());
+    }
+
+    [Fact]
+    public async Task RealOverdueWarning_RetriesOncePerOptedInDeviceAndSuppressesReadAndCancelledWarnings()
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        var clock = new Clock();
+        await using var db = database.CreateContext(clock);
+        var (owner, recipient, schedule, slot) = await EmployeePushNotificationSourceTests.Seed(db);
+        var ok = Warning(slot);
+        var readSlot = TestDataFactory.CreateDalSlot(schedule.Id, 2, 1, owner, "08:00", "16:00");
+        var cancelledSlot = TestDataFactory.CreateDalSlot(schedule.Id, 3, 1, owner, "08:00", "16:00");
+        db.AddRange(readSlot, cancelledSlot);
+        await db.SaveChangesAsync();
+
+        var read = Warning(readSlot);
+        var cancelled = Warning(cancelledSlot);
+        db.AddRange(ok, read, cancelled,
+            Subscription(owner, "first", clock.Now.AddMinutes(-1)),
+            Subscription(owner, "second", clock.Now.AddMinutes(-1)),
+            Subscription(owner, "later", clock.Now.AddSeconds(1)),
+            Subscription(recipient, "recipient", clock.Now.AddMinutes(-1)));
+        await db.SaveChangesAsync();
+        db.Add(new EmployeeNotificationReadModel { EmployeeId = owner, NotificationId = $"swap-overdue:{read.Id}", ReadAtUtc = clock.Now });
+        await db.SaveChangesAsync();
+
+        var sender = new Sender { Send = _ => throw new HttpRequestException("Temporary failure") };
+        await using var provider = database.BuildServiceProvider(services =>
+        {
+            services.AddSingleton<IEmployeeWebPushSender>(sender);
+            services.AddSingleton<IOptions<Microsoft.AspNetCore.Mvc.JsonOptions>>(Options.Create(new Microsoft.AspNetCore.Mvc.JsonOptions()));
+            services.AddScoped<IEmployeePushNotificationSource, EmployeePushNotificationSource>();
+        });
+        using (var worker = Worker(provider, clock))
+        {
+            await worker.ScanAsync(default);
+            Assert.Equal(4, sender.Calls);
+            Assert.All(sender.Messages, item => Assert.Equal(owner, item.EmployeeId));
+        }
+
+        cancelled.Status = ShiftSwapStatus.Cancelled;
+        await db.SaveChangesAsync();
+        clock.Now = clock.Now.AddMinutes(2);
+        sender.Send = null;
+        sender.Messages.Clear();
+        using var restarted = Worker(provider, clock);
+        await restarted.ScanAsync(default);
+        await restarted.ScanAsync(default);
+
+        Assert.Equal(2, sender.Messages.Count);
+        Assert.All(sender.Messages, item => Assert.Equal($"swap-overdue:{ok.Id}", item.Candidate.NotificationId));
+        var deliveries = await db.EmployeePushDeliveries.AsNoTracking().ToListAsync();
+        Assert.Equal(4, deliveries.Count);
+        Assert.Equal(2, deliveries.Count(item => item.NotificationId == $"swap-overdue:{ok.Id}" && item.Outcome == "sent" && item.AttemptCount == 1));
+        Assert.Equal(2, deliveries.Count(item => item.NotificationId == $"swap-overdue:{cancelled.Id}" && item.Outcome == "expired"));
+
+        ShiftSwapRequestModel Warning(ScheduleSlotModel source)
+        {
+            var offer = EmployeePushNotificationSourceTests.Offer(owner, schedule, source);
+            offer.CreatedAtUtc = clock.Now.AddDays(-2);
+            offer.OverdueNotifiedAtUtc = clock.Now.UtcDateTime;
+            offer.AutoCancelAtUtc = clock.Now.AddDays(2).UtcDateTime;
+            return offer;
+        }
+
+        static EmployeePushSubscriptionModel Subscription(int employee, string device, DateTimeOffset optedIn) => new()
+        {
+            EmployeeId = employee,
+            Endpoint = $"https://fcm.googleapis.com/send/{device}",
+            P256dh = "test",
+            Auth = "test",
+            CreatedAtUtc = optedIn,
+            UpdatedAtUtc = optedIn,
+        };
     }
 
     [Fact]

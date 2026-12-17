@@ -1,5 +1,7 @@
 import { t } from "@shared/i18n";
 import { useGraphApprovedUrlopQuery, approvedKeys } from "@entities/urlop";
+import { useGraphShiftCorrectionsQuery } from "@entities/shift-corrections";
+import { useGraphShiftSwapLogQuery } from "@entities/shift-swaps";
 import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useScheduleLockObservation } from "@app/providers/PresenceProvider";
@@ -27,7 +29,7 @@ import {
   getExportErrorMessage,
   runMutation,
   useExportGraphExcelMutation,
-  useExportGraphSqlMutation,
+  useExportGraphPdfMutation,
 } from "@entities/exports";
 import { useShopsListQuery } from "@entities/shops/api/queries";
 import { usePageScrollbarHidden } from "@shared/lib/usePageScrollbarHidden";
@@ -85,6 +87,11 @@ export function ContainerGraphProfilePage() {
   const containerQuery = useContainerByIdQuery(containerId);
   const containerGraphsQuery = useContainerGraphsQuery(containerId, graphQueriesEnabled);
   const graphQuery = useGraphByIdQuery(containerId, graphId, graphQueriesEnabled);
+  const shiftSwapLogQuery = useGraphShiftSwapLogQuery(containerId, graphId, graphQueriesEnabled);
+  const correctionsQuery = useGraphShiftCorrectionsQuery(
+    graphQueriesEnabled ? containerId : null,
+    graphQueriesEnabled ? graphId : null,
+  );
   const graphEmployeesQuery = useGraphEmployeesQuery(containerId, graphId, graphQueriesEnabled);
   const slotsQuery = useGraphSlotsQuery(containerId, graphId, graphQueriesEnabled);
   const cellStylesQuery = useGraphCellStylesQuery(containerId, graphId, graphQueriesEnabled);
@@ -92,7 +99,7 @@ export function ContainerGraphProfilePage() {
   const shopsQuery = useShopsListQuery({ refreshKey: location.key });
   const availabilityGroupsQuery = useAvailabilityGroupsListQuery(location.key);
   const exportExcelMutation = useExportGraphExcelMutation();
-  const exportSqlMutation = useExportGraphSqlMutation();
+  const exportPdfMutation = useExportGraphPdfMutation();
 
   const employeesById = useMemo(
     () => new Map((employeesQuery.data ?? []).map(employee => [employee.id, employee])),
@@ -243,7 +250,7 @@ export function ContainerGraphProfilePage() {
     }
   };
 
-  const handleExportSql = async () => {
+  const handleExportPdf = async () => {
     if (!containerId || !graph) {
       return;
     }
@@ -251,10 +258,10 @@ export function ContainerGraphProfilePage() {
     setExportError(null);
 
     try {
-      const file = await runMutation(exportSqlMutation.mutate, { containerId, graphId: graph.id });
-      downloadExportFile(file, buildGraphExportFallbackFilename("sql", graph.name, graph.year, graph.month));
+      const file = await runMutation(exportPdfMutation.mutate, { containerId, graphId: graph.id });
+      downloadExportFile(file, buildGraphExportFallbackFilename("pdf", graph.name, graph.year, graph.month));
     } catch (error) {
-      setExportError(getExportErrorMessage(error, t("Could not export this schedule to code.")));
+      setExportError(getExportErrorMessage(error, t("Could not export this schedule to PDF.")));
     }
   };
 
@@ -272,9 +279,9 @@ export function ContainerGraphProfilePage() {
               <div className={styles.headerActionCluster}>
                 <ProfileExportActions
                   isExcelPending={exportExcelMutation.isPending}
-                  isCodePending={exportSqlMutation.isPending}
+                  isPdfPending={exportPdfMutation.isPending}
                   onExportExcel={() => void handleExportExcel()}
-                  onExportCode={() => void handleExportSql()}
+                  onExportPdf={() => void handleExportPdf()}
                 />
 
                 <CompactSizeHeaderToggle
@@ -310,9 +317,9 @@ export function ContainerGraphProfilePage() {
               <div className={styles.headerActions}>
                 <ProfileExportActions
                   isExcelPending={exportExcelMutation.isPending}
-                  isCodePending={exportSqlMutation.isPending}
+                  isPdfPending={exportPdfMutation.isPending}
                   onExportExcel={() => void handleExportExcel()}
-                  onExportCode={() => void handleExportSql()}
+                  onExportPdf={() => void handleExportPdf()}
                 />
 
                 <CompactSizeHeaderToggle
@@ -335,6 +342,8 @@ export function ContainerGraphProfilePage() {
           shop={shop}
           availabilityGroup={availabilityGroup}
           graphEmployees={graphEmployeesQuery.data ?? []}
+          corrections={correctionsQuery.data}
+          shiftSwapLog={shiftSwapLogQuery.data}
           slots={slotsQuery.data ?? []}
           cellStyles={cellStylesQuery.data ?? []}
           relatedGraphs={relatedGraphs}

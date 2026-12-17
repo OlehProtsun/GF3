@@ -13,6 +13,7 @@ namespace GF3.Tests;
 
 public sealed class EmployeeSchedulePdfControllerTests
 {
+    private static readonly DateTimeOffset GeneratedAtUtc = new(2026, 12, 11, 14, 32, 0, TimeSpan.Zero);
     [Fact]
     public async Task GetPdf_ReturnsAuthorizedAttachmentWithNoStore()
     {
@@ -25,6 +26,7 @@ public sealed class EmployeeSchedulePdfControllerTests
         Assert.EndsWith(".pdf", result.FileDownloadName);
         Assert.Equal(renderer.Bytes, result.FileContents);
         Assert.Equal((7, 33), exporter.Request);
+        Assert.Equal(GeneratedAtUtc, renderer.GeneratedAtUtc);
         Assert.Equal("private, no-store", controller.Response.Headers.CacheControl.ToString());
     }
 
@@ -99,6 +101,7 @@ public sealed class EmployeeSchedulePdfControllerTests
             Assert.Equal("application/pdf", file.ContentType);
             Assert.EndsWith(".pdf", file.FileDownloadName);
             Assert.Equal(renderer.Bytes, file.FileContents);
+            Assert.Equal(GeneratedAtUtc, renderer.GeneratedAtUtc);
             var unrelated = await controller.GetPublicPdf(fixture.Unrelated, db, default);
             Assert.IsType<FileContentResult>(unrelated);
         }
@@ -111,13 +114,18 @@ public sealed class EmployeeSchedulePdfControllerTests
     }
 
     private static EmployeeSchedulePdfController Create(Exporter exporter, Renderer renderer, string? claim = "7")
-        => new(exporter, renderer, NullLogger<EmployeeSchedulePdfController>.Instance)
+        => new(exporter, renderer, new TestClock(), NullLogger<EmployeeSchedulePdfController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext
             {
                 User = new ClaimsPrincipal(new ClaimsIdentity(claim is null ? [] : [new Claim("employee_id", claim)], "test")),
             } },
         };
+
+    private sealed class TestClock : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => GeneratedAtUtc;
+    }
 
     private sealed class Exporter : IGraphTemplateExportService
     {
@@ -144,6 +152,12 @@ public sealed class EmployeeSchedulePdfControllerTests
     {
         public byte[] Bytes { get; } = "%PDF-synthetic"u8.ToArray();
         public Exception? Error { get; init; }
-        public byte[] Render(byte[] workbookBytes, CancellationToken ct = default) => Error is null ? Bytes : throw Error;
+        public DateTimeOffset GeneratedAtUtc { get; private set; }
+
+        public byte[] Render(byte[] workbookBytes, DateTimeOffset generatedAtUtc, CancellationToken ct = default)
+        {
+            GeneratedAtUtc = generatedAtUtc;
+            return Error is null ? Bytes : throw Error;
+        }
     }
 }

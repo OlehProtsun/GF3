@@ -24,7 +24,9 @@ public sealed class EmployeeWebPushSender(HttpClient httpClient, IOptions<PushOp
             notificationId = candidate.NotificationId, title = candidate.Title, body = candidate.Body, url = candidate.Url, tone = candidate.Tone
         });
         if (Encoding.UTF8.GetByteCount(payload) > 3072) throw new InvalidOperationException("Push payload exceeds the limit.");
-        var remaining = candidate.OccurredAtUtc + EmployeeNotificationRetention.Duration - timeProvider.GetUtcNow();
+        var expiresAt = candidate.OccurredAtUtc + EmployeeNotificationRetention.Duration;
+        if (candidate.ExpiresAtUtc is { } deadline && deadline < expiresAt) expiresAt = deadline;
+        var remaining = expiresAt - timeProvider.GetUtcNow();
         var ttl = Math.Clamp((int)remaining.TotalSeconds, 0, candidate.NotificationId.StartsWith("swap-public:", StringComparison.Ordinal) || candidate.NotificationId.StartsWith("open-shift:", StringComparison.Ordinal) ? 3600 : 432000);
         var target = new PushSubscription
         {

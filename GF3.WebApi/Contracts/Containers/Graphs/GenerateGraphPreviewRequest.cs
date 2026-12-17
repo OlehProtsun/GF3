@@ -8,6 +8,9 @@ namespace WebApi.Contracts.Containers.Graphs;
 /// </summary>
 public sealed class GenerateGraphPreviewRequest
 {
+    public List<GraphCellLockDto>? ExpectedLockedCells { get; set; }
+    public List<GenerateGraphFixedCellRequest>? FixedCells { get; set; }
+
     /// <summary>
     /// Optional existing graph identifier when the preview is based on an already persisted graph.
     /// </summary>

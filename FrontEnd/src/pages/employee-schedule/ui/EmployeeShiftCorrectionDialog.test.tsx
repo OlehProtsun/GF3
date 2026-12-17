@@ -154,19 +154,59 @@ describe("EmployeeShiftCorrectionDialog", () => {
     expect(screen.getByLabelText("End time")).toHaveValue("");
   });
 
-  test.each(["pending", "unavailable"])("blocks day-off resubmission when %s", async reason => {
-    const own = { ...schedule, slots: [] };
-    const other = { ...schedule, id: 10, name: "Other", slots: [{ ...schedule.slots[0], dayOfMonth: 1 }] };
+  test("blocks an added shift when the day already has a pending correction", async () => {
     const { user } = setup({
-      schedules: reason === "unavailable" ? [own, other] : [own],
-      existingRequests: reason === "pending" ? [pending({ dayOfMonth: 1, scheduleSlotId: null,
-        isDayOffRequest: true, originalFromTime: null, originalToTime: null })] : [],
+      schedules: [{ ...schedule, slots: [] }],
+      existingRequests: [pending({ dayOfMonth: 1, scheduleSlotId: null,
+        isDayOffRequest: true, originalFromTime: null, originalToTime: null })],
     });
     await chooseSchedule(user);
     const blocked = dayChoices()[0];
     expect(blocked).toBeDisabled();
-    expect(blocked).toHaveTextContent(reason === "pending" ? "Pending approval" : "Already working on another schedule (Other)");
+    expect(blocked).toHaveTextContent("Pending approval");
     expect(next()).toBeDisabled();
+  });
+
+  test("lists every busy interval and permits an added shift between assignments", async () => {
+    const { props, user } = setup({ schedules: [
+      { ...schedule, shopName: "F35", slots: [] },
+      { ...schedule, id: 10, name: "Other", shopName: "F27", slots: [
+        { ...schedule.slots[0], dayOfMonth: 1, fromTime: "09:00", toTime: "15:00" },
+      ] },
+      { ...schedule, id: 11, name: "Third", shopName: "F36", slots: [
+        { ...schedule.slots[1], dayOfMonth: 1, fromTime: "21:00", toTime: "23:00" },
+      ] },
+    ] });
+    await chooseSchedule(user);
+    const firstDay = dayChoices()[0];
+    expect(firstDay).toHaveTextContent("F27 · 09:00–15:00");
+    expect(firstDay).toHaveTextContent("F36 · 21:00–23:00");
+    await user.click(firstDay);
+    await user.click(next());
+    expect(screen.getByText("F27 · 09:00–15:00, F36 · 21:00–23:00")).toBeVisible();
+
+    const start = screen.getByLabelText("Start time");
+    const end = screen.getByLabelText("End time");
+    expect(start).toHaveValue("");
+    expect(end).toHaveValue("");
+    const setPeriod = (from: string, to: string) => {
+      fireEvent.change(start, { target: { value: from } });
+      fireEvent.change(end, { target: { value: to } });
+    };
+    setPeriod("06:00", "09:00");
+    expect(next()).toBeEnabled();
+    for (const [from, to] of [["08:00", "12:00"], ["14:00", "21:00"], ["09:00", "15:00"],
+      ["10:00", "11:00"], ["15:00", "22:00"]]) {
+      setPeriod(from, to);
+      expect(screen.getByText("This time overlaps another shift on the same day.")).toBeVisible();
+      expect(next()).toBeDisabled();
+    }
+    setPeriod("15:00", "21:00");
+    await review(user);
+    await user.click(send());
+    expect(props.onSubmit).toHaveBeenCalledWith({
+      scheduleId: 9, dayOfMonth: 1, requestedFromTime: "15:00", requestedToTime: "21:00",
+    });
   });
 
   test("blocks duplicate send and cancellation while the request is sending", async () => {

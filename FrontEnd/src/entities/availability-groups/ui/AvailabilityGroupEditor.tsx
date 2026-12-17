@@ -34,6 +34,8 @@ type AvailabilityGroupEditorProps = {
   compactSize?: boolean;
   informationErrors?: AvailabilityInformationErrors;
   publicationStatus: AvailabilityPublicationStatus;
+  savedPublicationStatus?: AvailabilityPublicationStatus;
+  hasUnsavedChanges: boolean;
   visibleFrom: string;
   visibleTo: string;
   publicationErrors?: AvailabilityPublicationErrors;
@@ -114,6 +116,8 @@ export function AvailabilityGroupEditor({
   compactSize = false,
   informationErrors,
   publicationStatus,
+  savedPublicationStatus,
+  hasUnsavedChanges,
   visibleFrom,
   visibleTo,
   publicationErrors,
@@ -359,6 +363,9 @@ export function AvailabilityGroupEditor({
           >
             <AvailabilityPublicationCard
               publicationStatus={publicationStatus}
+              savedPublicationStatus={savedPublicationStatus}
+              hasUnsavedChanges={hasUnsavedChanges}
+              employeeIds={assignedEmployees.map(employee => employee.id)}
               visibleFrom={visibleFrom}
               visibleTo={visibleTo}
               errors={publicationErrors}

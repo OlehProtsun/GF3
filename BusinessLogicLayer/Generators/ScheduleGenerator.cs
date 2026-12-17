@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using BusinessLogicLayer.Contracts.Models;
 using BusinessLogicLayer.Contracts.Enums;
+using static BusinessLogicLayer.Generators.PriorityScheduleRules;
 
 namespace BusinessLogicLayer.Generators
 {
@@ -549,6 +550,16 @@ namespace BusinessLogicLayer.Generators
                 }
             }
 
+            List<Assignment>? fixedAssignments = null;
+            Interval[]? templates = null;
+            if (schedule.FixedCells is { Count: > 0 } cells)
+            {
+                templates = shifts.Select(shift => new Interval(shift.StartMin, shift.EndMin)).ToArray();
+                fixedAssignments = FixedScheduleAssignments.Seed(schedule, employeeIds, templates, daysInMonth);
+                foreach (var cell in cells)
+                    unavailable[cell.DayOfMonth * n + idToIndex[cell.EmployeeId]] = true;
+            }
+
             // 3) Available employees per day + scarcity (how many days they are available)
             var availableByDay = new int[daysInMonth + 1][];
             var scarcityDays = new int[n];
@@ -587,6 +598,12 @@ namespace BusinessLogicLayer.Generators
                 n,
                 remainingPotentialHours,
                 totalPotentialHours);
+
+            if (fixedAssignments is not null)
+            {
+                foreach (var assignment in fixedAssignments)
+                    totalPotentialHours[idToIndex[assignment.EmployeeId]] += assignment.Time.Minutes / 60d;
+            }
 
             var desiredHours = BuildDesiredHours(
                 minHours,
@@ -633,6 +650,79 @@ namespace BusinessLogicLayer.Generators
             var rrCursor = 0;
 
             progress?.Report(0);
+
+            if (fixedAssignments is not null && templates is not null)
+            {
+                // Fixed intervals can span templates or outnumber the normal lane count. Keep their exact
+                // intervals in daily occupancy, and allocate against remaining minute-level capacity.
+                var assignments = fixedAssignments;
+                foreach (var dayGroup in assignments.GroupBy(a => (a.EmployeeId, a.Day)))
+                {
+                    var emp = idToIndex[dayGroup.Key.EmployeeId];
+                    var full = FixedScheduleAssignments.IsFullDay(dayGroup, templates);
+                    shiftsPerDay[emp * stride + dayGroup.Key.Day] = full ? 2 : 1;
+                    if (full) fullDaysCount[emp]++;
+                    totalHours[emp] += dayGroup.Sum(a => a.Time.Minutes) / 60d;
+                }
+
+                for (var day = 1; day <= daysInMonth; day++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var today = FixedScheduleAssignments.DailyCoverage(assignments, day).ToList();
+                    for (var shift = 0; shift < shiftCount; shift++)
+                    {
+                        while (true)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            var gaps = FixedScheduleAssignments.FreeIntervals(templates[shift], today, pps).ToArray();
+                            if (gaps.Length == 0) break;
+                            var chosen = -1;
+                            Interval chosenTime = default;
+                            CandidatePriority? best = null;
+                            foreach (var employee in availableByDay[day])
+                            {
+                                var employeeId = employeeIds[employee];
+                                var own = today.Where(a => a.EmployeeId == employeeId).ToArray();
+                                if (own.Any(a => a.Shift == shift)) continue;
+                                var window = templates[shift].Intersect(new Interval(
+                                    availStartMin[day * n + employee], availEndMin[day * n + employee]));
+                                var maxMinutes = schedule.MaxHoursPerEmpMonth > 0
+                                    ? (int)Math.Round((schedule.MaxHoursPerEmpMonth - totalHours[employee]) * 60)
+                                    : 1440;
+                                if (maxMinutes <= 0) continue;
+                                foreach (var gap in gaps)
+                                {
+                                    var free = gap.Intersect(window);
+                                    if (free.Minutes <= 0) continue;
+                                    var time = new Interval(free.Start, Math.Min(free.End, free.Start + maxMinutes));
+                                    if (own.Any(a => a.Time.Overlaps(time))) continue;
+                                    var hours = time.Minutes / 60d;
+                                    if (!CanAddShiftOrderIndependent(schedule, employee, day, hours, minHours, totalHours,
+                                        shiftsPerDay, fullDaysCount, explicitFullDayAvailability, daysInMonth, shiftCount, stride))
+                                        continue;
+                                    var priority = BuildCandidatePriority(false, false, employee, day, hours, minHours,
+                                        desiredHours, remainingPotentialHours, totalHours, fullDaysCount, scarcityDays,
+                                        unavailableBoundaryPressure, rrCursor, n, stride);
+                                    if (best.HasValue && !IsBetterCandidate(priority, best.Value)) continue;
+                                    best = priority;
+                                    chosen = employee;
+                                    chosenTime = time;
+                                }
+                            }
+                            if (chosen < 0) break;
+
+                            var addition = new Assignment(day, shift, 0, employeeIds[chosen], chosenTime, false);
+                            assignments.Add(addition);
+                            today.Add(addition);
+                            totalHours[chosen] += chosenTime.Minutes / 60d;
+                            if (++shiftsPerDay[chosen * stride + day] == 2) fullDaysCount[chosen]++;
+                            rrCursor = (chosen + 1) % n;
+                        }
+                    }
+                    progress?.Report((int)Math.Round(day * 100d / daysInMonth));
+                }
+                return FixedScheduleAssignments.BuildOutput(schedule, assignments, templates, daysInMonth);
+            }
 
             // =========================
             // PHASE 1: fast greedy (fair)

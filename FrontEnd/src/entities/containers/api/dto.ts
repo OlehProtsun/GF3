@@ -1,6 +1,7 @@
 import type {
   Container,
   Graph,
+  GraphCellLock,
   GraphCellStyle,
   GraphEmployee,
   GraphSlot,
@@ -68,6 +69,8 @@ export type GenerateGraphPreviewRequestDto = {
   graphId?: number | null;
   graph: SaveGraphDto;
   employees: GenerateGraphPreviewEmployeeDto[];
+  expectedLockedCells?: GraphCellLock[];
+  fixedCells?: Array<GraphCellLock & { intervals: Array<{ fromTime: string; toTime: string }> }>;
 };
 export type GenerateGraphResponseDto = {
   containerId: number;
@@ -78,6 +81,7 @@ export type GenerateGraphResponseDto = {
 };
 
 export type SaveGraphSlotDto = {
+  existingSlotId?: number;
   dayOfMonth: number;
   slotNo: number;
   fromTime: string;
@@ -87,7 +91,11 @@ export type SaveGraphSlotDto = {
 };
 
 export type ReplaceGraphSlotsDto = {
-  slots: SaveGraphSlotDto[];
+  expectedAssignments?: string;
+  expectedLockedCells?: GraphCellLock[];
+  lockedCells?: GraphCellLock[];
+  notePatch?: { expected: string | null; value: string | null };
+  slots?: SaveGraphSlotDto[];
 };
 
 export type SaveGraphEmployeeDto = {

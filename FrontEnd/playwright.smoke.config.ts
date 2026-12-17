@@ -24,7 +24,9 @@ export default defineConfig({
     timeout: 120_000,
   },
   projects: [
-    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
-    { name: "webkit-iphone-x", use: { ...devices["iPhone X"] } },
+    { name: "chromium", grepInvert: /@android-install/, use: { ...devices["Desktop Chrome"] } },
+    { name: "webkit-iphone-x", grepInvert: /@android-install/, use: { ...devices["iPhone X"] } },
+    // The smoke verifier requires a pass for every discovered test, including Android PWA install.
+    { name: "mobile-chrome", grep: /@android-install/, use: { ...devices["Pixel 7"] } },
   ],
 });

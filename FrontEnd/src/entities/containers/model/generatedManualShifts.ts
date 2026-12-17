@@ -19,6 +19,7 @@ function formatTime(minutes: number) {
 
 export function deriveGeneratedVacancies(input: {
   slots: GraphSlot[]; year: number; month: number; shift1Time: string; shift2Time: string; peoplePerShift: number;
+  useResidualIntervals?: boolean;
 }): GeneratedVacancy[] {
   const { year, month, peoplePerShift } = input;
   if (!Number.isInteger(year) || clampGraphYear(year) !== year || !Number.isInteger(month) || month < 1 || month > 12 ||
@@ -26,6 +27,14 @@ export function deriveGeneratedVacancies(input: {
   const days = getGraphDaysInMonth(year, month);
   const slots = input.slots.filter(slot => Number.isInteger(slot.dayOfMonth) && slot.dayOfMonth >= 1 && slot.dayOfMonth <= days);
   if (!slots.length) return [];
+  if (input.useResidualIntervals) {
+    return slots.filter(slot => slot.employeeId == null &&
+      (slot.status === 0 || String(slot.status).toUpperCase() === "UNFURNISHED"))
+      .map(slot => ({
+        dayOfMonth: slot.dayOfMonth, shiftIndex: 1, position: slot.slotNo,
+        fromTime: slot.fromTime, toTime: slot.toTime,
+      }));
+  }
   const result: GeneratedVacancy[] = [];
   for (let dayOfMonth = 1; dayOfMonth <= days; dayOfMonth++) {
     [input.shift1Time, input.shift2Time].forEach((template, index) => {

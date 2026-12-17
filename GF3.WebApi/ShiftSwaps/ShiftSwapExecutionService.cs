@@ -33,8 +33,11 @@ public sealed class ShiftSwapExecutionService(
     IRealtimeNotifier realtimeNotifier,
     ScheduleVersionCommitService versionCommitService,
     IEmploymentContractPolicyService? contractPolicy = null,
-    IUrlopService? urlopService = null)
+    IUrlopService? urlopService = null,
+    TimeProvider? timeProvider = null,
+    ILogger<ShiftSwapExecutionService>? logger = null)
 {
+    private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
     private readonly IUrlopService urlop = urlopService ?? new UrlopService(db, TimeProvider.System);
     private int? reviewingManagerId;
     private readonly IEmploymentContractPolicyService policy = contractPolicy ?? new EmploymentContractPolicyService(db);
@@ -76,6 +79,7 @@ public sealed class ShiftSwapExecutionService(
                  request.AcceptedByEmployeeId == employeeId ||
                  (request.Visibility == ShiftSwapVisibility.Public &&
                   sharedContainerIds.Contains(request.Schedule.ContainerId))))
+            .Where(request => request.Status != ShiftSwapStatus.Rejected || request.FromEmployeeId == employeeId)
             .Where(request => request.Status == ShiftSwapStatus.Open ||
                               (request.RequestKind == ShiftSwapRequestKind.Exchange && request.TargetEmployeeId == employeeId) ||
                               request.AcceptedByEmployeeId == employeeId ||
@@ -116,6 +120,12 @@ public sealed class ShiftSwapExecutionService(
             return PopulateExchangeDto(request, employeeId, dto, exchangeContext);
         }).ToList();
         await ApplyContractReadPoliciesAsync(orderedRequests, dtos, employeeId, cancellationToken);
+        if (dtos.Count > 0 && await EmployeeSwapOverdueLifecycle.IsActiveAsync(db, cancellationToken))
+        {
+            var observedAt = clock.GetUtcNow();
+            for (var index = 0; index < dtos.Count; index++)
+                AttachLifecycle(dtos[index], orderedRequests[index], employeeId, observedAt);
+        }
         return dtos;
     }
 
@@ -140,6 +150,7 @@ public sealed class ShiftSwapExecutionService(
             var minimum = await EmploymentSwapRules.CheckOutgoingMinimumAsync(employeeId, schedule, offeredPeriod,
                 validated.Return?.Schedule, validated.ReturnPeriod, policy, cancellationToken);
             if (minimum?.RequiresException == true && review?.Approval.Kind != "below_minimum_give") throw EmploymentSwapRules.GiveApprovalRequired();
+            await EnsureCreationBeforeDeadlineAsync(slot, targetEmployeeId, cancellationToken);
 
             var model = new ShiftSwapRequestModel
             {
@@ -159,7 +170,7 @@ public sealed class ShiftSwapExecutionService(
                 TargetEmployeeId = targetEmployeeId,
                 Visibility = targetEmployeeId.HasValue ? ShiftSwapVisibility.Private : ShiftSwapVisibility.Public,
                 Status = ShiftSwapStatus.Open,
-                CreatedAtUtc = DateTimeOffset.UtcNow,
+                CreatedAtUtc = clock.GetUtcNow(),
             };
 
             db.ShiftSwapRequests.Add(model);
@@ -193,7 +204,10 @@ public sealed class ShiftSwapExecutionService(
             created.Schedule.Month,
             cancellationToken).ConfigureAwait(false);
 
-        return await BuildExchangeDtoAsync(created, employeeId, ToDto(created, employeeId, false, employeeMonthSlots), cancellationToken);
+        var dto = await BuildExchangeDtoAsync(created, employeeId, ToDto(created, employeeId, false, employeeMonthSlots), cancellationToken);
+        if (await EmployeeSwapOverdueLifecycle.IsActiveAsync(db, cancellationToken))
+            AttachLifecycle(dto, created, employeeId, clock.GetUtcNow());
+        return dto;
     }
 
     public Task<ShiftSwapDto> Accept(int employeeId, HttpContext context, int id, CancellationToken cancellationToken, AcceptEmployeeShiftSwapRequest? request = null)
@@ -216,11 +230,13 @@ public sealed class ShiftSwapExecutionService(
             .ConfigureAwait(false)
             ?? throw new KeyNotFoundException($"Shift swap with id {id} was not found.");
 
+        var lifecycleActive = EmployeeSwapDeadlines.AppliesTo(swap) && await EmployeeSwapOverdueLifecycle.IsActiveAsync(db, cancellationToken);
+        EnsureBeforeDeadline(swap, lifecycleActive);
         if (swap.RequestKind == ShiftSwapRequestKind.Exchange) {
             if ((request?.FromTime is null) != (request?.ToTime is null)) throw ValidationException.ForField("FromTime", "Supply both start and end times.");
             if (request?.FromTime is not null && NormalizePeriod(request.FromTime, request.ToTime!, "FromTime", "ToTime") != GetSwapPeriod(swap, swap.ScheduleSlot!))
                 throw new ValidationException("This offer must be accepted for the whole published period.");
-            return await AcceptExchangeAsync(swap, employeeId, context, transaction, cancellationToken, review).ConfigureAwait(false);
+            return await AcceptExchangeAsync(swap, employeeId, context, transaction, cancellationToken, review, lifecycleActive).ConfigureAwait(false);
         }
 
         if (swap.Schedule.PublicationStatus != SchedulePublicationStatus.Public)
@@ -296,7 +312,7 @@ public sealed class ShiftSwapExecutionService(
             acceptingEmployeeName);
 
         var residualOffers = new List<ShiftSwapRequestModel>();
-        var acceptedAtUtc = DateTimeOffset.UtcNow;
+        var acceptedAtUtc = swap.IsManagerCreated ? DateTimeOffset.UtcNow : clock.GetUtcNow();
         var writingVersion = false;
         try
         {
@@ -308,6 +324,9 @@ public sealed class ShiftSwapExecutionService(
             writingVersion = true;
             await versionCommitService.CommitAsync(swap.ScheduleId, null, "System (before accepted swap)", cancellationToken).ConfigureAwait(false);
             writingVersion = false;
+            var executionTime = clock.GetUtcNow();
+            EnsureBeforeDeadline(swap, lifecycleActive, executionTime);
+            if (lifecycleActive) RecordOverdueWarning(swap, executionTime);
             var affectedRows = await db.ShiftSwapRequests
                 .Where(request => request.Id == id && request.Status == ShiftSwapStatus.Open)
                 .ExecuteUpdateAsync(update => update
@@ -342,6 +361,8 @@ public sealed class ShiftSwapExecutionService(
             var original = swap.IsManagerCreated ? (OriginalSlotSnapshot?)null : ShiftSwapOpenOfferRebinder.Capture(slot);
             var remainingSlots = ApplyAcceptedSwapPeriod(slot, swap.IsManagerCreated ? null : swap.FromEmployeeId, employeeId, claimedPeriod, swap.Schedule.Slots.ToList());
             foreach (var remainderSlot in remainingSlots) db.ScheduleSlots.Add(remainderSlot);
+            await ScheduleCellLockWorkflow.ClearSupersededTextAsync(db, swap.Schedule, slot.DayOfMonth,
+                employeeId, swap.FromEmployeeId, cancellationToken);
             swap.OfferedFromTime = claimedPeriod.FromTime;
             swap.OfferedToTime = claimedPeriod.ToTime;
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -364,6 +385,7 @@ public sealed class ShiftSwapExecutionService(
                     AllowPartialAcceptance = swap.AllowPartialAcceptance, RequestKind = ShiftSwapRequestKind.Give,
                     OfferedFromTime = residual.FromTime, OfferedToTime = residual.ToTime,
                     CreatedAtUtc = acceptedAtUtc, Status = ShiftSwapStatus.Open,
+                    AutoCancelAtUtc = swap.AutoCancelAtUtc,
                 };
                 db.ShiftSwapRequests.Add(residualOffer);
                 residualOffers.Add(residualOffer);
@@ -416,7 +438,7 @@ public sealed class ShiftSwapExecutionService(
             });
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             writingVersion = true;
-            var acceptedVersion = await versionCommitService.CommitAsync(swap.ScheduleId, null, $"Swap accepted: {acceptingEmployeeName}", cancellationToken).ConfigureAwait(false);
+            var acceptedVersion = await versionCommitService.CommitAsync(swap.ScheduleId, null, $"Swap accepted: {acceptingEmployeeName}", cancellationToken, swap.Id).ConfigureAwait(false);
             if (acceptedVersion is null)
                 throw new InvalidOperationException("The accepted swap did not create a schedule version.");
             writingVersion = false;
@@ -470,79 +492,229 @@ public sealed class ShiftSwapExecutionService(
 
     public async Task<ShiftSwapDto> Cancel(int employeeId, HttpContext context, int id, CancellationToken cancellationToken)
     {
-        var swap = await BuildSwapRequestQuery()
-            .FirstOrDefaultAsync(request => request.Id == id, cancellationToken)
-            .ConfigureAwait(false)
-            ?? throw new KeyNotFoundException($"Shift swap with id {id} was not found.");
-
-        if (swap.FromEmployeeId != employeeId)
-        {
-            throw new ValidationException("Only the employee who opened this swap can cancel it.");
-        }
-
-        if (swap.Status != ShiftSwapStatus.Open)
-        {
-            throw new ValidationException("Only open swap offers can be cancelled.");
-        }
-
-        IDbContextTransaction cancelTransaction;
+        ShiftSwapRequestModel swap;
+        string action;
         try
         {
-            cancelTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+            swap = await BuildSwapRequestQuery().FirstOrDefaultAsync(request => request.Id == id, cancellationToken)
+                ?? throw new KeyNotFoundException($"Shift swap with id {id} was not found.");
+            if (swap.FromEmployeeId != employeeId)
+                throw new ValidationException("Only the employee who opened this swap can cancel it.");
+
+            var now = clock.GetUtcNow();
+            if (EmployeeSwapDeadlines.AppliesTo(swap) && await EmployeeSwapOverdueLifecycle.IsActiveAsync(db, cancellationToken))
+                RecordOverdueWarning(swap, now);
+            action = await CancelOpenOfferAsync(swap, now, null, cancellationToken);
+            await tx.CommitAsync(cancellationToken);
         }
         catch (Exception exception) when (IsSqliteWriterConflict(exception))
         {
             throw new ValidationException("This swap changed during another request. Refresh and try again.");
         }
-        await using var cancelTransactionLifetime = cancelTransaction;
-        var cancelledSlot = swap.ScheduleSlot;
-        var cancelledAtUtc = DateTimeOffset.UtcNow;
-        try
-        {
-            var affectedRows = await db.ShiftSwapRequests
-                .Where(request => request.Id == id && request.FromEmployeeId == employeeId && request.Status == ShiftSwapStatus.Open)
-                .ExecuteUpdateAsync(update => update
-                    .SetProperty(request => request.Status, ShiftSwapStatus.Cancelled)
-                    .SetProperty(request => request.CancelledAtUtc, cancelledAtUtc), cancellationToken)
-                .ConfigureAwait(false);
-            if (affectedRows != 1)
-                throw new ValidationException("Only open swap offers can be cancelled.");
-            await db.ContractShiftApprovalRequests.Where(x => x.ShiftSwapRequestId == id && x.Kind == "claim" && x.Status == "pending")
-                .ExecuteUpdateAsync(update => update.SetProperty(x => x.Status, "expired")
-                    .SetProperty(x => x.FailureReason, "The offer was cancelled by its owner."), cancellationToken);
-            swap.Status = ShiftSwapStatus.Cancelled;
-            swap.CancelledAtUtc = cancelledAtUtc;
-            if (swap.RequestKind == ShiftSwapRequestKind.Exchange)
-                await ShiftSwapArchive.PreserveCompletedAsync(db, swap.ScheduleId, cancellationToken, swap.Id);
-            await cancelTransaction.CommitAsync(cancellationToken);
-        }
-        catch (Exception exception) when (IsSqliteWriterConflict(exception))
-        {
-            throw new ValidationException("This swap changed during another request. Refresh and try again.");
-        }
-        await cancelTransaction.DisposeAsync();
-        await PostCommitActions.RunAsync(context, () => realtimeNotifier.NotifyManagerDataChangedAsync(
-            "schedule", $"{swap.Schedule.ContainerId}:{swap.ScheduleId}", "employee-swap-cancelled", swap.Schedule.ContainerId, swap.ScheduleId));
 
-        await PostCommitActions.RunAsync(context, () => workflowLogService
-            .LogAsync(
-                context.User,
-                $"Cancelled the shift swap from schedule \"{swap.Schedule.Name}\" for {swap.Schedule.Year}-{swap.Schedule.Month:00}-{cancelledSlot!.DayOfMonth:00}, {swap.OfferedFromTime ?? cancelledSlot.FromTime}-{swap.OfferedToTime ?? cancelledSlot.ToTime}.",
-                cancellationToken)).ConfigureAwait(false);
-        await PostCommitActions.RunAsync(context, () => realtimeNotifier
-            .NotifyShiftSwapsChangedAsync(swap.Schedule.ContainerId, swap.ScheduleId, swap.ScheduleId, "employee-swap-cancelled", swap.Id)).ConfigureAwait(false);
-
+        await PublishCancellationAsync(swap, action, context, cancellationToken);
         var employeeMonthSlots = await LoadPublishedEmployeeMonthSlotsAsync(
-            employeeId,
-            swap.Schedule.Year,
-            swap.Schedule.Month,
-            cancellationToken).ConfigureAwait(false);
+            employeeId, swap.Schedule.Year, swap.Schedule.Month, cancellationToken);
+        var dto = await BuildExchangeDtoAsync(swap, employeeId, ToDto(swap, employeeId,
+            scheduleEditLockService.IsLocked(swap.Schedule.ContainerId, swap.ScheduleId), employeeMonthSlots), cancellationToken);
+        AttachLifecycle(dto, swap, employeeId, clock.GetUtcNow());
+        return dto;
+    }
 
-        return await BuildExchangeDtoAsync(swap, employeeId, ToDto(
-            swap,
-            employeeId,
-            scheduleEditLockService.IsLocked(swap.Schedule.ContainerId, swap.ScheduleId),
-            employeeMonthSlots), cancellationToken);
+    public async Task<ShiftSwapDto> Reject(int employeeId, HttpContext context, int id, CancellationToken cancellationToken)
+    {
+        const string change = "employee-swap-rejected";
+        ShiftSwapRequestModel swap;
+        ShiftSwapDto result;
+        try
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+            var eligible = db.ShiftSwapRequests.Where(request => request.Id == id &&
+                request.Visibility == ShiftSwapVisibility.Private && request.TargetEmployeeId == employeeId &&
+                request.FromEmployeeId.HasValue && request.FromEmployeeId != employeeId && !request.IsManagerCreated &&
+                (request.RequestKind == ShiftSwapRequestKind.Give || request.RequestKind == ShiftSwapRequestKind.Exchange));
+            if (await eligible.Select(request => (int?)request.ScheduleId).SingleOrDefaultAsync(cancellationToken) is not { } scheduleId)
+                throw new KeyNotFoundException("This private swap offer is unavailable.");
+
+            var now = clock.GetUtcNow().UtcDateTime;
+            if (await eligible.Where(request => request.Status == ShiftSwapStatus.Open)
+                .ExecuteUpdateAsync(update => update.SetProperty(request => request.Status, ShiftSwapStatus.Rejected)
+                    .SetProperty(request => request.RejectedAtUtc, now)
+                    .SetProperty(request => request.RejectedByEmployeeId, employeeId), cancellationToken) != 1)
+                throw new ContractShiftConflictException("CONTRACT_OFFER_STALE", "This swap offer is no longer open.");
+
+            await db.ContractShiftApprovalRequests
+                .Where(request => request.ShiftSwapRequestId == id && request.Kind == "claim" && request.Status == "pending")
+                .ExecuteUpdateAsync(update => update.SetProperty(request => request.Status, "expired")
+                    .SetProperty(request => request.FailureReason, "The offer was rejected by its recipient."), cancellationToken);
+            if (db.ShiftSwapRequests.Local.FirstOrDefault(request => request.Id == id) is { } tracked)
+                await db.Entry(tracked).ReloadAsync(cancellationToken);
+            await ShiftSwapArchive.PreserveCompletedAsync(db, scheduleId, cancellationToken, id);
+
+            swap = await db.ShiftSwapRequests.AsNoTracking().Include(request => request.Schedule)
+                .SingleAsync(request => request.Id == id, cancellationToken);
+            result = ShiftSwapArchive.ReadView(swap.ArchivedViewsJson!, employeeId);
+            await tx.CommitAsync(cancellationToken);
+        }
+        catch (Exception exception) when (IsSqliteWriterConflict(exception))
+        {
+            throw new ContractShiftConflictException("CONTRACT_CONCURRENT_CHANGE", "This swap changed during another request. Refresh and try again.");
+        }
+
+        var containerId = swap.Schedule.ContainerId;
+        await PostCommitActions.RunAsync(context, () => realtimeNotifier.NotifyShiftSwapsChangedAsync(containerId,
+            swap.ScheduleId, swap.ScheduleId, change));
+        await PostCommitActions.RunAsync(context, () => realtimeNotifier.NotifyManagerDataChangedAsync(
+            "schedule", $"{containerId}:{swap.ScheduleId}", change, containerId, swap.ScheduleId));
+        if (swap.ReturnScheduleId is { } returnScheduleId && returnScheduleId != swap.ScheduleId)
+            await PostCommitActions.RunAsync(context, () => realtimeNotifier.NotifyManagerDataChangedAsync(
+                "schedule", $"{containerId}:{returnScheduleId}", change, containerId, returnScheduleId));
+        await PostCommitActions.RunAsync(context, () => workflowLogService.LogAsync(context.User,
+            $"Rejected private shift swap #{id} from schedule \"{result.ScheduleName}\" (#{swap.ScheduleId}).", cancellationToken));
+        return result;
+    }
+
+    internal async Task ProcessOverdueAsync(int id, CancellationToken ct)
+    {
+        ShiftSwapRequestModel swap;
+        string? cancellationAction = null;
+        bool notified;
+        await using (var tx = await db.Database.BeginTransactionAsync(ct))
+        {
+            var pending = await db.ShiftSwapRequests
+                .Include(x => x.Schedule).Include(x => x.ScheduleSlot).Include(x => x.FromEmployee)
+                .SingleOrDefaultAsync(x => x.Id == id, ct);
+            if (pending is null || !EmployeeSwapDeadlines.TryGet(pending, out var overdueAt, out var deadline))
+                return;
+            var now = clock.GetUtcNow();
+            if (overdueAt > now.UtcDateTime) return;
+
+            swap = pending;
+            notified = RecordOverdueWarning(swap, now);
+            if (deadline <= now.UtcDateTime)
+                cancellationAction = await CancelOpenOfferAsync(swap, now, EmployeeSwapDeadlines.AutoCancellationReason, ct);
+            else if (notified)
+                await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+
+        if (cancellationAction is not null)
+        {
+            logger?.LogInformation("Automatically cancelled employee swap {ShiftSwapId} in schedule {ScheduleId}.", swap.Id, swap.ScheduleId);
+            await PublishCancellationAsync(swap, cancellationAction, null, ct);
+        }
+        else if (notified)
+            await RunCancellationPostCommitAsync(null, () => realtimeNotifier.NotifyEmployeeSwapOverdueAsync(
+                swap.FromEmployeeId!.Value, swap.Schedule.ContainerId, swap.ScheduleId, swap.Id));
+    }
+
+    private static bool RecordOverdueWarning(ShiftSwapRequestModel swap, DateTimeOffset now)
+    {
+        if (swap.OverdueNotifiedAtUtc is not null ||
+            !EmployeeSwapDeadlines.TryGet(swap, out var overdueAt, out _) || overdueAt > now.UtcDateTime)
+            return false;
+        // An offer created after local midnight first becomes overdue when it is created.
+        swap.OverdueNotifiedAtUtc = overdueAt >= swap.CreatedAtUtc.UtcDateTime ? overdueAt : swap.CreatedAtUtc.UtcDateTime;
+        return true;
+    }
+
+    private async Task<string> CancelOpenOfferAsync(ShiftSwapRequestModel swap, DateTimeOffset now, string? reason, CancellationToken ct)
+    {
+        var action = $"Cancelled the shift swap from schedule \"{swap.Schedule.Name}\"";
+        if (swap.ScheduleSlot is { } slot)
+            action += $" for {swap.Schedule.Year}-{swap.Schedule.Month:00}-{slot.DayOfMonth:00}, {swap.OfferedFromTime ?? slot.FromTime}-{swap.OfferedToTime ?? slot.ToTime}";
+        if (swap.Status != ShiftSwapStatus.Open || await db.ShiftSwapRequests
+            .Where(x => x.Id == swap.Id && x.Status == ShiftSwapStatus.Open)
+            .ExecuteUpdateAsync(update => update.SetProperty(x => x.Status, ShiftSwapStatus.Cancelled)
+                .SetProperty(x => x.CancelledAtUtc, now).SetProperty(x => x.CancellationReason, reason)
+                .SetProperty(x => x.OverdueNotifiedAtUtc, swap.OverdueNotifiedAtUtc), ct) != 1)
+            throw new ValidationException("Only open swap offers can be cancelled.");
+
+        var failureReason = reason is null ? "The offer was cancelled by its owner." : "The offer was automatically cancelled after its deadline.";
+        await db.ContractShiftApprovalRequests.Where(x => x.ShiftSwapRequestId == swap.Id && x.Kind == "claim" && x.Status == "pending")
+            .ExecuteUpdateAsync(update => update.SetProperty(x => x.Status, "expired")
+                .SetProperty(x => x.FailureReason, failureReason), ct);
+
+        swap.Status = ShiftSwapStatus.Cancelled;
+        swap.CancelledAtUtc = now;
+        swap.CancellationReason = reason;
+        if (swap.RequestKind == ShiftSwapRequestKind.Exchange)
+            await ShiftSwapArchive.PreserveCompletedAsync(db, swap.ScheduleId, ct, swap.Id);
+        return $"{action}.";
+    }
+
+    private async Task PublishCancellationAsync(ShiftSwapRequestModel swap, string action, HttpContext? context, CancellationToken ct)
+    {
+        const string change = "employee-swap-cancelled";
+        var containerId = swap.Schedule.ContainerId;
+        await NotifyScheduleAsync(swap.ScheduleId);
+        if (swap.ReturnScheduleId is { } returnScheduleId && returnScheduleId != swap.ScheduleId)
+            await NotifyScheduleAsync(returnScheduleId);
+
+        await RunCancellationPostCommitAsync(context, () => context is null
+            ? workflowLogService.LogAsync("system", "System", null, $"{action} Swap #{swap.Id}. Reason: {swap.CancellationReason}.", ct)
+            : workflowLogService.LogAsync(context.User, action, ct));
+
+        async Task NotifyScheduleAsync(int scheduleId)
+        {
+            await RunCancellationPostCommitAsync(context, () => realtimeNotifier.NotifyManagerDataChangedAsync(
+                "schedule", $"{containerId}:{scheduleId}", change, containerId, scheduleId));
+            await RunCancellationPostCommitAsync(context, () => realtimeNotifier.NotifyShiftSwapsChangedAsync(
+                containerId, scheduleId, scheduleId, change, swap.Id));
+        }
+    }
+
+    private async Task RunCancellationPostCommitAsync(HttpContext? context, Func<Task> action)
+    {
+        if (context is not null)
+        {
+            await PostCommitActions.RunAsync(context, action);
+            return;
+        }
+        try
+        {
+            await action();
+        }
+        catch (Exception exception)
+        {
+            logger?.LogError(exception, "A post-commit action failed for the employee swap overdue lifecycle.");
+        }
+    }
+
+    private static void AttachLifecycle(ShiftSwapDto dto, ShiftSwapRequestModel swap, int employeeId, DateTimeOffset now)
+    {
+        dto.LifecycleObservedAtUtc = now;
+        if (!EmployeeSwapDeadlines.AppliesTo(swap)) return;
+        if (swap.FromEmployeeId == employeeId && swap.OverdueNotifiedAtUtc is { } occurredAt)
+            dto.OverdueNotifiedAtUtc = DateTime.SpecifyKind(occurredAt, DateTimeKind.Utc);
+        if (!EmployeeSwapDeadlines.TryGet(swap, out var overdueAt, out var deadline)) return;
+        dto.OverdueAtUtc = overdueAt;
+        dto.AutoCancelAtUtc = deadline;
+        if (deadline > now.UtcDateTime) return;
+
+        dto.CanAccept = false;
+        dto.CanAcceptFull = false;
+        dto.CanRequestManagerApproval = false;
+        dto.EligibleClaimWindows = [];
+        dto.AcceptanceUnavailableReason = EmployeeSwapDeadlines.DeadlineMessage;
+    }
+
+    private async Task EnsureCreationBeforeDeadlineAsync(ScheduleSlotModel slot, int? targetEmployeeId, CancellationToken ct)
+    {
+        if (targetEmployeeId is null && EmployeeSwapDeadlines.TryGet(slot, out _, out var deadline) &&
+            deadline <= clock.GetUtcNow().UtcDateTime && await EmployeeSwapOverdueLifecycle.IsActiveAsync(db, ct))
+            throw DeadlinePassed();
+    }
+
+    private static ContractShiftConflictException DeadlinePassed()
+        => new(EmployeeSwapDeadlines.DeadlineCode, EmployeeSwapDeadlines.DeadlineMessage);
+
+    private void EnsureBeforeDeadline(ShiftSwapRequestModel swap, bool lifecycleActive, DateTimeOffset? checkedAt = null)
+    {
+        if (lifecycleActive && EmployeeSwapDeadlines.TryGet(swap, out _, out var deadline) &&
+            deadline <= (checkedAt ?? clock.GetUtcNow()).UtcDateTime)
+            throw DeadlinePassed();
     }
 
     public async Task<ShiftSwapReturnCandidatePageDto> GetReturnCandidates(int employeeId, HttpContext context, 
@@ -689,6 +861,7 @@ public sealed class ShiftSwapExecutionService(
         if (slot.EmployeeId != employeeId || slot.Status != SlotStatus.ASSIGNED)
             throw ValidationException.ForField(nameof(request.ScheduleSlotId), "You can only offer your own assigned shift.");
         EnsureValidSwapDate(slot);
+        if (requestId is null) await EnsureCreationBeforeDeadlineAsync(slot, request.TargetEmployeeId, ct);
         var period = ResolveRequestedPeriod(request, slot);
         if (request.TargetEmployeeId == employeeId)
             throw ValidationException.ForField(nameof(request.TargetEmployeeId), "Choose another employee or publish this swap for everyone.");
@@ -884,7 +1057,7 @@ public sealed class ShiftSwapExecutionService(
     }
 
     private async Task<ShiftSwapDto> AcceptExchangeAsync(ShiftSwapRequestModel swap, int employeeId, HttpContext context,
-        IDbContextTransaction transaction, CancellationToken ct, ReviewExecution? review = null)
+        IDbContextTransaction transaction, CancellationToken ct, ReviewExecution? review, bool lifecycleActive)
     {
         if (swap.Status != ShiftSwapStatus.Open) throw new ValidationException("This swap offer is no longer open.");
         if (await HasOtherPendingClaimAsync(swap.Id, review?.Approval.Id, ct)) throw OfferPendingApproval();
@@ -915,13 +1088,16 @@ public sealed class ShiftSwapExecutionService(
         var name = GetEmployeeName(swap.TargetEmployee, employeeId);
         var schedules = new[] { source.Schedule, back.Schedule }.DistinctBy(s => s.Id).OrderBy(s => s.Id).ToList();
         var before = ShiftSwapHistorySnapshotBuilder.BuildExchangeJson(schedules, schedules.SelectMany(s => s.Slots), swap, employeeId, name);
-        var acceptedAt = DateTimeOffset.UtcNow;
+        var acceptedAt = clock.GetUtcNow();
         var originalSource = ShiftSwapOpenOfferRebinder.Capture(source);
         var originalReturn = ShiftSwapOpenOfferRebinder.Capture(back);
         try
         {
             foreach (var schedule in schedules)
                 await versionCommitService.CommitAsync(schedule.Id, null, "System (before accepted exchange)", ct);
+            var executionTime = clock.GetUtcNow();
+            EnsureBeforeDeadline(swap, lifecycleActive, executionTime);
+            if (lifecycleActive) RecordOverdueWarning(swap, executionTime);
             var claimed = await db.ShiftSwapRequests.Where(s => s.Id == swap.Id && s.Status == ShiftSwapStatus.Open && s.TargetEmployeeId == employeeId)
                 .ExecuteUpdateAsync(update => update.SetProperty(s => s.Status, ShiftSwapStatus.Accepted)
                     .SetProperty(s => s.AcceptedByEmployeeId, employeeId).SetProperty(s => s.AcceptedAtUtc, acceptedAt), ct);
@@ -944,6 +1120,9 @@ public sealed class ShiftSwapExecutionService(
             var backUniverse = back.Schedule.Slots.Concat(sourceRemainders.Where(s => s.ScheduleId == back.ScheduleId)).Distinct().ToList();
             var returnRemainders = ShiftSwapExchangeRules.ApplyExchangeTransferToSlot(back, employeeId, ownerId, returnPeriod, backUniverse);
             foreach (var remainder in returnRemainders) db.ScheduleSlots.Add(remainder);
+            await ScheduleCellLockWorkflow.ClearSupersededTextAsync(db, source.Schedule, source.DayOfMonth, employeeId, ownerId, ct);
+            if (source.ScheduleId != back.ScheduleId || source.DayOfMonth != back.DayOfMonth)
+                await ScheduleCellLockWorkflow.ClearSupersededTextAsync(db, back.Schedule, back.DayOfMonth, ownerId, employeeId, ct);
             ScheduleEmployeeEnrollment.Ensure(source.Schedule, employeeId);
             ScheduleEmployeeEnrollment.Ensure(back.Schedule, ownerId);
             await HighlightAcceptedSwapCellsAsync(swap, employeeId, ct);
@@ -979,7 +1158,7 @@ public sealed class ShiftSwapExecutionService(
             });
             await db.SaveChangesAsync(ct);
             foreach (var schedule in schedules)
-                if (await versionCommitService.CommitAsync(schedule.Id, null, $"Exchange accepted: {name}", ct) is null)
+                if (await versionCommitService.CommitAsync(schedule.Id, null, $"Exchange accepted: {name}", ct, swap.Id) is null)
                     throw new InvalidOperationException("The accepted exchange did not create a schedule version.");
             await ShiftSwapArchive.PreserveCompletedAsync(db, swap.ScheduleId, ct, swap.Id);
             if (review is null) await transaction.CommitAsync(ct);
@@ -1233,6 +1412,8 @@ public sealed class ShiftSwapExecutionService(
             ?? throw new KeyNotFoundException("The swap offer was not found.");
         if (swap.Status != ShiftSwapStatus.Open || swap.Schedule.PublicationStatus != SchedulePublicationStatus.Public)
             throw new ContractShiftConflictException("CONTRACT_OFFER_STALE", "This swap offer is no longer open.");
+        if (!swap.IsManagerCreated)
+            EnsureBeforeDeadline(swap, await EmployeeSwapOverdueLifecycle.IsActiveAsync(db, ct));
         if (await HasOtherPendingClaimAsync(offerId, permittedApprovalId, ct))
         {
             var from = command?.FromTime ?? swap.OfferedFromTime ?? swap.ScheduleSlot?.FromTime;

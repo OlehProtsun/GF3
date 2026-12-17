@@ -1,7 +1,7 @@
 import { useLanguageRevision } from "@shared/i18n/useLanguageRevision";
 import { t } from "@shared/i18n";
 import { graphDateRange, useApprovedUrlopQuery } from "@entities/urlop";
-import { startTransition, useDeferredValue, useEffect, useMemo, useState, type FormEvent } from "react";
+import { startTransition, useDeferredValue, useEffect, useMemo, useState, type FormEvent, type MouseEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -32,13 +32,13 @@ import {
 } from "@entities/containers";
 import { useEmployeesListQuery } from "@entities/employees/api/queries";
 import {
+  ContainerPdfExportDialog,
   ProfileExportActions,
   buildContainerExportFallbackFilename,
   downloadExportFile,
   getExportErrorMessage,
   runMutation,
   useExportContainerExcelMutation,
-  useExportContainerSqlMutation,
 } from "@entities/exports";
 import { useShopsListQuery } from "@entities/shops/api/queries";
 import { ApiError } from "@shared/api/httpClient";
@@ -135,6 +135,7 @@ export function ContainerPage() {
   const [selectedGraphIds, setSelectedGraphIds] = useState<number[]>([]);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [profileExportError, setProfileExportError] = useState<string | null>(null);
+  const [pdfSession, setPdfSession] = useState<{ containerId: number; locationKey: string; trigger: HTMLButtonElement } | null>(null);
 
   usePageScrollbarHidden(mode === "list" || mode === "profile");
 
@@ -147,7 +148,6 @@ export function ContainerPage() {
   const updateMutation = useUpdateContainerMutation();
   const deleteMutation = useDeleteContainerMutation();
   const exportContainerExcelMutation = useExportContainerExcelMutation();
-  const exportContainerSqlMutation = useExportContainerSqlMutation();
 
   const profileContainerId = mode === "profile" ? selectedContainerId : null;
   const editContainerId = mode === "edit" && editingContainerId !== null ? editingContainerId : null;
@@ -300,6 +300,7 @@ export function ContainerPage() {
     }
 
     startTransition(() => {
+      setPdfSession(null);
       setSelectedContainerId(nextContainerId);
       setEditingContainerId(null);
       setGraphSearchQuery("");
@@ -323,6 +324,7 @@ export function ContainerPage() {
     const stillExists = allContainers.some((container) => container.id === selectedContainerId);
     if (!stillExists && !profileContainerQuery.isLoading && !profileContainerQuery.data) {
       startTransition(() => {
+        setPdfSession(null);
         setMode("list");
         setSelectedContainerId(null);
         setEditingContainerId(null);
@@ -343,6 +345,7 @@ export function ContainerPage() {
   ]);
 
   const handleOpenProfile = (containerId: number) => {
+    setPdfSession(null);
     setSelectedContainerId(containerId);
     setEditingContainerId(null);
     setGraphSearchQuery("");
@@ -490,6 +493,7 @@ export function ContainerPage() {
     deleteMutation.mutate(selectedContainerId, {
       onSuccess: () => {
         setIsDeleteOpen(false);
+        setPdfSession(null);
         setMode("list");
         setSelectedContainerId(null);
         setEditingContainerId(null);
@@ -510,25 +514,16 @@ export function ContainerPage() {
 
     try {
       const file = await runMutation(exportContainerExcelMutation.mutate, { containerId: profileContainer.id });
-      downloadExportFile(file, buildContainerExportFallbackFilename("excel", profileContainer.name));
+      downloadExportFile(file, buildContainerExportFallbackFilename(profileContainer.name));
     } catch (error) {
       setProfileExportError(getExportErrorMessage(error, t("Could not export this container to Excel.")));
     }
   };
 
-  const handleExportContainerCode = async () => {
-    if (!profileContainer) {
-      return;
-    }
-
+  const handleExportContainerPdf = (event: MouseEvent<HTMLButtonElement>) => {
+    if (!profileContainer || graphs.length === 0) return;
     setProfileExportError(null);
-
-    try {
-      const file = await runMutation(exportContainerSqlMutation.mutate, { containerId: profileContainer.id });
-      downloadExportFile(file, buildContainerExportFallbackFilename("sql", profileContainer.name));
-    } catch (error) {
-      setProfileExportError(getExportErrorMessage(error, t("Could not export this container to code.")));
-    }
+    setPdfSession({ containerId: profileContainer.id, locationKey: location.key, trigger: event.currentTarget });
   };
 
   const header = (() => {
@@ -552,10 +547,10 @@ export function ContainerPage() {
             profileContainer ? (
               <ProfileExportActions
                 isExcelPending={exportContainerExcelMutation.isPending}
-                isCodePending={exportContainerSqlMutation.isPending}
+                pdfLabel={t("Export container schedules to PDF")}
                 disabled={graphsQuery.isLoading || graphRecordsState.isLoading || graphs.length === 0}
                 onExportExcel={() => void handleExportContainerExcel()}
-                onExportCode={() => void handleExportContainerCode()}
+                onExportPdf={handleExportContainerPdf}
               />
             ) : null
           }
@@ -641,6 +636,25 @@ export function ContainerPage() {
         {mode === "profile" ? (
           <>
             {profileExportError ? <ErrorBanner className={styles.profileBanner}>{profileExportError}</ErrorBanner> : null}
+            {profileContainer && pdfSession?.containerId === profileContainer.id && pdfSession.locationKey === location.key && (
+              <ContainerPdfExportDialog
+                key={profileContainer.id}
+                containerId={profileContainer.id}
+                containerName={profileContainer.name}
+                trigger={pdfSession.trigger}
+                schedules={graphSummaries.map(({ graph, shopName, employeeCount, assignedHoursText }) => ({
+                  id: graph.id,
+                  name: graph.name,
+                  year: graph.year,
+                  month: graph.month,
+                  lastUpdatedAtUtc: graph.lastUpdatedAtUtc,
+                  shopName: graph.shopId > 0 ? shopName : undefined,
+                  employeeCount: graphRecordsState.recordsByGraphId[graph.id] ? employeeCount : undefined,
+                  assignedHoursText: graphRecordsState.recordsByGraphId[graph.id] ? assignedHoursText : undefined,
+                }))}
+                onClose={() => setPdfSession(null)}
+              />
+            )}
 
             <ContainerProfileWorkspace
               container={profileContainer}

@@ -4,8 +4,7 @@ import { dateTimeFormat, t } from "@shared/i18n";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AvailabilityPublicationStatus } from "@entities/availability-groups/model/types";
 import { ErrorPill } from "@shared/ui/forms/Field";
-import { EyeIcon } from "@shared/ui/icons";
-import { CardSection } from "@shared/ui/sections/CardSection";
+import { PublicationSection } from "@shared/ui/sections/PublicationSection";
 import styles from "./AvailabilityPublicationCard.module.css";
 
 export type AvailabilityPublicationErrors = {
@@ -15,6 +14,9 @@ export type AvailabilityPublicationErrors = {
 
 type AvailabilityPublicationCardProps = {
   publicationStatus: AvailabilityPublicationStatus;
+  savedPublicationStatus?: AvailabilityPublicationStatus;
+  hasUnsavedChanges: boolean;
+  employeeIds: readonly number[];
   visibleFrom: string;
   visibleTo: string;
   errors?: AvailabilityPublicationErrors;
@@ -355,6 +357,9 @@ export function AvailabilityDateTimeField({
 
 export function AvailabilityPublicationCard({
   publicationStatus,
+  savedPublicationStatus,
+  hasUnsavedChanges,
+  employeeIds,
   visibleFrom,
   visibleTo,
   errors = {},
@@ -366,34 +371,17 @@ export function AvailabilityPublicationCard({
   const fieldId = useId();
 
   return (
-    <CardSection
-      className={styles.card}
-      title={t("Publication")}
-      icon={<EyeIcon size={18} />}
+    <PublicationSection
+      status={publicationStatus}
+      savedStatus={savedPublicationStatus}
+      hasUnsavedChanges={hasUnsavedChanges}
+      employeeIds={employeeIds}
+      publicAudienceHint={t("Public availability is visible only to assigned employees after saving.")}
+      statusLabel={t("Publication status")}
       headerRightSlot={headerRightSlot}
+      onStatusChange={onPublicationStatusChange}
     >
-      <div className={styles.layout}>
-        <div className={styles.segmentedControl} role="radiogroup" aria-label={t("Publication status")}>
-          <button
-            type="button"
-            className={joinClassNames(styles.segmentButton, publicationStatus === "private" && styles.segmentButtonActive)}
-            role="radio"
-            aria-checked={publicationStatus === "private"}
-            onClick={() => onPublicationStatusChange("private")}
-          >
-            {t("Private")}</button>
-          <button
-            type="button"
-            className={joinClassNames(styles.segmentButton, publicationStatus === "public" && styles.segmentButtonActive)}
-            role="radio"
-            aria-checked={publicationStatus === "public"}
-            onClick={() => onPublicationStatusChange("public")}
-          >
-            {t("Public")}</button>
-        </div>
-
-        <p className={styles.hint}>{t("Public availability is visible only to assigned employees after saving.")}</p>
-
+      <div className={styles.visibilityWindow}>
         <AvailabilityDateTimeField
           id={`${fieldId}-visible-from`}
           label={t("Visible From")}
@@ -412,6 +400,6 @@ export function AvailabilityPublicationCard({
           onChange={onVisibleToChange}
         />
       </div>
-    </CardSection>
+    </PublicationSection>
   );
 }

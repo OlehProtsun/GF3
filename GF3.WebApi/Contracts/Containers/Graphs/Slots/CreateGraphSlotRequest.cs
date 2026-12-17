@@ -9,6 +9,9 @@ namespace WebApi.Contracts.Containers.Graphs.Slots;
 /// </summary>
 public sealed class CreateGraphSlotRequest
 {
+    [Range(1, int.MaxValue)]
+    public int? ExistingSlotId { get; set; }
+
     /// <summary>
     /// Calendar day within the graph month.
     /// </summary>

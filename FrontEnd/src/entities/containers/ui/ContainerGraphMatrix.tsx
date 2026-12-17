@@ -4,6 +4,9 @@ import { getPolishPublicHoliday, type PolishPublicHoliday } from "@shared/lib/po
 import { t } from "@shared/i18n";
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import type { ShiftSwap } from "@entities/shift-swaps";
+import type { ShiftCorrectionRequest } from "@entities/shift-corrections";
+import { ContainerGraphCellSwapPopover } from "./ContainerGraphCellSwapPopover";
 import { getManualShiftCellPreview } from "../model/manualShiftIntervals";
 import type { CSSProperties, ClipboardEvent, DragEvent, FocusEvent, KeyboardEvent, MouseEvent, ReactNode } from "react";
 import {
@@ -14,6 +17,7 @@ import {
   getGraphDaysInMonth,
   getGraphWeekdayLabel,
   isGraphWeekend,
+  normalizeGraphSwapCellValue,
   parseGraphCellContent,
   type GraphMatrixCellMap,
   type GraphMatrixColumn,
@@ -31,7 +35,7 @@ import {
   buildMatrixAutoColumnWidths,
   MATRIX_COLUMN_MIN_WIDTH_PX,
 } from "@entities/containers/model/matrixLayout";
-import { PlusIcon, ScheduleIcon, TrashIcon } from "@shared/ui/icons";
+import { DoubleCheckIcon, PlusIcon, ScheduleIcon, TrashIcon } from "@shared/ui/icons";
 import { CardSection } from "@shared/ui/sections/CardSection";
 import styles from "./ContainerGraphMatrix.module.css";
 
@@ -58,6 +62,17 @@ type ContainerGraphMatrixProps = {
   helperText?: string;
   readOnly?: boolean;
   readOnlyCellKeys?: ReadonlySet<string>;
+  lockedCellKeys?: ReadonlySet<string>;
+  protectedCorrectionValues?: ReadonlyMap<string, string>;
+  pendingCorrectionIds?: ReadonlyMap<string, number | null>;
+  approvedCorrectionsByCell?: ReadonlyMap<string, ShiftCorrectionRequest>;
+  onCorrectionDetails?: (id: number) => void;
+  swapEventsByCell?: ReadonlyMap<string, readonly ShiftSwap[]>;
+  swapHighlightColor?: string;
+  manualSwapHighlightColor?: string;
+  swapGraphId?: number | null;
+  onSwapDetails?: (id: number) => void;
+  onPendingCorrectionClick?: (requestId: number, trigger: HTMLButtonElement) => void;
   highlightReadOnlyEmpty?: boolean;
   emptyMessage?: string;
   className?: string;
@@ -98,6 +113,7 @@ type ContainerGraphMatrixProps = {
   columnActionsDisabled?: boolean;
   onColumnMove?: (employeeId: number, targetEmployeeId: number) => void;
   pinnedColumnIds?: ReadonlySet<number>;
+  correctionOnlyColumnIds?: ReadonlySet<number>;
   onColumnLabelChange?: (columnId: number, value: string) => void;
   onCellChange?: (employeeId: number, dayOfMonth: number, value: string) => void;
   onFillColorShortcut?: (fillColor: string, cellKeys: string[]) => void;
@@ -141,6 +157,16 @@ type MatrixColumnResizeSession = {
 type MatrixEditorSelectionBehavior = "select-all" | "caret-end";
 
 type MatrixValueCellProps = {
+  statusReadOnly: boolean;
+  isLocked?: boolean;
+  pendingCorrectionId?: number | null;
+  approvedCorrectionId?: number;
+  correctionOpen?: boolean;
+  onApprovedClick: (cellKey: string, anchor: HTMLButtonElement, id: number) => void;
+  swapColor?: string;
+  swapOpen?: boolean;
+  onSwapClick: (cellKey: string, anchor: HTMLButtonElement) => void;
+  onPendingCorrectionClick?: (requestId: number, trigger: HTMLButtonElement) => void;
   activeManualPreviewCellKey: string | null;
   onManualPreviewActivate: (cellKey: string) => void;
   onManualPreviewDeactivate: (cellKey: string) => void;
@@ -308,7 +334,7 @@ function getUniformStyleValue(values: Array<string | null | undefined>) {
 }
 
 function getSelectionTarget(target: EventTarget | null) {
-  if (!(target instanceof HTMLElement)) {
+  if (!(target instanceof HTMLElement) || target.closest("[data-matrix-status-control]")) {
     return null;
   }
 
@@ -432,6 +458,16 @@ function getManualPreviewPosition(rect: DOMRect, count: number, viewportWidth: n
 }
 
 const MatrixValueCell = memo(function MatrixValueCell({
+  statusReadOnly,
+  isLocked,
+  pendingCorrectionId,
+  approvedCorrectionId,
+  correctionOpen,
+  onApprovedClick,
+  swapColor,
+  swapOpen,
+  onSwapClick,
+  onPendingCorrectionClick,
   activeManualPreviewCellKey,
   onManualPreviewActivate,
   onManualPreviewDeactivate,
@@ -471,10 +507,7 @@ const MatrixValueCell = memo(function MatrixValueCell({
 }: MatrixValueCellProps) {
   useLanguageRevision();
   const visualHintClickTimeoutRef = useRef<number | null>(null);
-  const inlineStyle = {
-    ...(backgroundColor ? { backgroundColor } : {}),
-    ...(textColor ? { color: textColor } : {}),
-  } satisfies CSSProperties;
+  const correctionPress = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const trimmedVisualHint = visualHint?.trim() ?? "";
   const hasVisualHint = Boolean(trimmedVisualHint);
   const isLockedVisualHint = Boolean(lockVisualHint && isEmpty && hasVisualHint);
@@ -568,8 +601,27 @@ const MatrixValueCell = memo(function MatrixValueCell({
     cancelPendingHoverOpen();
     cancelClose();
   }, [cancelPendingHoverOpen, cancelClose]);
+  const pendingLabel = pendingCorrectionId === null ? t("The schedule or request changed. Refresh and try again.")
+    : t("Review request");
+  const hasPendingCorrection = pendingCorrectionId !== undefined;
+  const unchanged = editorValue === undefined || normalizeGraphSwapCellValue(editorValue) === normalizeGraphSwapCellValue(value);
+  const visibleSwap = unchanged ? swapColor : null;
+  const visibleApproval = unchanged && approvedCorrectionId != null;
+  const hasStatuses = Boolean(visibleSwap || visibleApproval || hasPendingCorrection || isLocked);
+  const cellFill = backgroundColor ?? (hasPendingCorrection ? "#ffe3c2" : visibleSwap ?? (isLocked ? "#e5e7eb" : null));
+  const inlineStyle = {
+    ...(cellFill ? { backgroundColor: cellFill, "--matrix-cell-fill": cellFill } :
+      visibleApproval ? { "--matrix-cell-fill": "#dbeafe" } : {}),
+    ...(!isLocked && textColor ? { color: textColor } : {}),
+  } as CSSProperties;
+  const hasReviewAction = !statusReadOnly && !isLocked && hasPendingCorrection;
+  const cellStatusLabel = joinClassNames(
+    isLocked && t("Locked cell"),
+    hasPendingCorrection && (statusReadOnly || isLocked) && t("Pending correction"),
+    hasReviewAction && pendingLabel,
+  );
   const isSelectionOnlyReadOnlyCell = readOnly && selectionEnabled;
-  const isDangerEmpty = (isEmpty || Boolean(urlopLabel)) && emptyCellVariant === "danger";
+  const isDangerEmpty = !cellFill && (isEmpty || Boolean(urlopLabel)) && emptyCellVariant === "danger";
   const isInteractiveVisualHint = hasVisualHint && Boolean(onVisualHintClick);
   const clearVisualHintClickTimeout = () => {
     if (visualHintClickTimeoutRef.current !== null) {
@@ -644,6 +696,29 @@ const MatrixValueCell = memo(function MatrixValueCell({
     event.currentTarget.select();
   };
 
+  const editor = !isLockedVisualHint && (isInlineEditing || isEditing) ? (
+    <input
+      autoFocus={!isInlineEditing}
+      ref={onFocusTargetRef}
+      className={joinClassNames(styles.cellEditor, hasStatuses && styles.statusEditor, isTextValue && styles.textValue,
+        isEmpty && styles.cellValueEmpty, isDangerEmpty && styles.dangerEmptyValue)}
+      value={isInlineEditing ? value : editorValue ?? value}
+      onChange={event => {
+        if (isInlineEditing) onInlineValueChange?.(event.target.value);
+        else onEditorValueChange(event.target.value);
+      }}
+      onBlur={event => {
+        if (isInlineEditing) onInlineValueCommit?.(event.target.value);
+        else onEditorBlur?.();
+      }}
+      onFocus={handleEditorFocus}
+      aria-label={t("{0} day {1}", columnLabel, dayOfMonth)}
+      aria-invalid={Boolean(error)}
+      title={interactiveCellTitle}
+      data-matrix-editor="true"
+    />
+  ) : null;
+
   return (
     <td
       className={joinClassNames(
@@ -652,7 +727,7 @@ const MatrixValueCell = memo(function MatrixValueCell({
         isEmpty && styles.emptyCell,
         isDangerEmpty && styles.emptyCellDanger,
         isDangerEmpty && isWeekend && styles.emptyCellDangerWeekend,
-        readOnly && isEmpty && highlightReadOnlyEmpty && styles.readonlyEmptyCell,
+        readOnly && isEmpty && !cellFill && highlightReadOnlyEmpty && styles.readonlyEmptyCell,
         readOnly && isDangerEmpty && styles.readonlyEmptyCellDanger,
         readOnly && isDangerEmpty && isWeekend && styles.readonlyEmptyCellDangerWeekend,
         error && styles.errorCell,
@@ -661,6 +736,7 @@ const MatrixValueCell = memo(function MatrixValueCell({
         isEditing && styles.editingCell,
       )}
       style={inlineStyle}
+      data-cell-fill={Boolean(cellFill) || undefined}
       data-cell-adornment-tone={readOnlyAdornment?.tone}
       data-cell-adornment-count={readOnlyAdornment?.count}
       data-matrix-target={interactionEnabled ? "cell" : undefined}
@@ -670,7 +746,80 @@ const MatrixValueCell = memo(function MatrixValueCell({
     >
       <div className={styles.cellSurface}>
         {urlopLabel && isInlineEditing ? <span className={styles.urlopBadge} title={urlopLabel}>UR</span> : null}
-        {preview && !readOnlyAdornment ? (
+        {hasStatuses || editor ? (
+          <div className={hasStatuses ? styles.cellStatuses : undefined}
+            data-swap={Boolean(visibleSwap) || undefined} data-correction={hasPendingCorrection || undefined} data-locked={isLocked || undefined}>
+            {hasStatuses && (
+              <div className={styles.cellStatusBadge}>
+                {visibleSwap && (
+                  <button type="button" className={joinClassNames(styles.cellStatusIcon, styles.swapStatusIcon)}
+                    data-matrix-status-control
+                    aria-label={t("Swap")} aria-haspopup="dialog" aria-expanded={Boolean(swapOpen)}
+                    onMouseDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
+                    onKeyDown={event => event.stopPropagation()} onClick={event => {
+                      event.stopPropagation();
+                      onSwapClick(cellKey, event.currentTarget);
+                    }} />
+                )}
+                {visibleApproval && (
+                  <button type="button" className={joinClassNames(styles.cellStatusIcon, styles.approvedStatusIcon)}
+                    data-matrix-status-control aria-label={t("Correction approved")} title={t("Correction approved")}
+                    aria-haspopup="dialog" aria-expanded={Boolean(correctionOpen)}
+                    onMouseDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
+                    onKeyDown={event => event.stopPropagation()} onClick={event => {
+                      event.stopPropagation();
+                      onApprovedClick(cellKey, event.currentTarget, approvedCorrectionId);
+                    }}><DoubleCheckIcon size={15} aria-hidden="true" /></button>
+                )}
+                {hasPendingCorrection && (hasReviewAction && pendingCorrectionId != null ? (
+                  <button type="button" className={joinClassNames(styles.cellStatusIcon, styles.correctionStatusIcon)}
+                    data-matrix-status-control
+                    aria-label={pendingLabel} onMouseDown={event => event.stopPropagation()}
+                    onDoubleClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}
+                    onClick={event => {
+                      event.stopPropagation();
+                      onPendingCorrectionClick?.(pendingCorrectionId, event.currentTarget);
+                    }} />
+                ) : <span className={joinClassNames(styles.cellStatusIcon, styles.correctionStatusIcon)}
+                  aria-hidden="true" data-matrix-status-control />)}
+                {isLocked && <span className={joinClassNames(styles.cellStatusIcon, styles.lockStatusIcon)}
+                  title={t("Locked cell")} aria-hidden="true" data-matrix-status-control
+                  onMouseDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}
+                  onDoubleClick={event => event.stopPropagation()} />}
+              </div>
+            )}
+          {editor ?? <button type="button" ref={onFocusTargetRef} className={joinClassNames(styles.cellButton, styles.statusValue,
+            hasReviewAction && styles.correctionReviewValue)}
+            aria-label={joinClassNames(cellStatusLabel, t("{0} day {1}", columnLabel, dayOfMonth), cellStatusLabel && value)}
+            title={hasReviewAction && !isLocked ? pendingLabel :
+              joinClassNames(cellStatusLabel, isLocked && !statusReadOnly ? cellTitle : interactiveCellTitle)}
+            aria-invalid={Boolean(error)} aria-disabled={hasReviewAction && pendingCorrectionId === null}
+            onKeyDown={event => {
+              if ((hasReviewAction || isInteractiveVisualHint) && (event.key === "Enter" || event.key === " ")) {
+                if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) event.preventDefault();
+                event.stopPropagation();
+              }
+            }}
+            onPointerDown={event => { correctionPress.current = { x: event.clientX, y: event.clientY, moved: false }; }}
+            onPointerMove={event => {
+              const press = correctionPress.current;
+              if (press && (Math.abs(event.clientX - press.x) > 5 || Math.abs(event.clientY - press.y) > 5)) press.moved = true;
+            }}
+            onClick={event => {
+              if (event.detail > 0 && correctionPress.current?.moved) return;
+              if (hasReviewAction && pendingCorrectionId != null && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+                onPendingCorrectionClick?.(pendingCorrectionId, event.currentTarget);
+              } else if (!hasReviewAction && isInteractiveVisualHint) {
+                handleVisualHintButtonClick(event);
+              }
+            }}>
+            <span>
+              {statusReadOnly || (!isLocked && !hasPendingCorrection) ? renderedContent : isLocked && !hasPendingCorrection && urlopLabel ? "UR" : formatGraphCellValueForDisplay(value)}
+              {statusReadOnly && isInteractiveVisualHint && !isEmpty && <>{",\u00a0"}{trimmedVisualHint}</>}
+            </span>
+          </button>}
+          </div>
+        ) : preview && !readOnlyAdornment ? (
           <div className={styles.manualShiftValue}>
             {readOnly && !isSelectionOnlyReadOnlyCell ? (
               <span className={joinClassNames(styles.manualShiftPrimary, styles.manualShiftPrimaryTarget)} title={value}>{preview.first}</span>
@@ -748,43 +897,6 @@ const MatrixValueCell = memo(function MatrixValueCell({
               {renderedContent}
             </span>
           )
-        ) : isInlineEditing && !isLockedVisualHint ? (
-          <input
-            ref={onFocusTargetRef}
-            className={joinClassNames(
-              styles.cellEditor,
-              isTextValue && styles.textValue,
-              isEmpty && styles.cellValueEmpty,
-              isDangerEmpty && styles.dangerEmptyValue,
-            )}
-            value={value}
-            onChange={event => onInlineValueChange?.(event.target.value)}
-            onBlur={event => onInlineValueCommit?.(event.target.value)}
-            onFocus={handleEditorFocus}
-            aria-label={t("{0} day {1}", columnLabel, dayOfMonth)}
-            aria-invalid={Boolean(error)}
-            title={interactiveCellTitle}
-            data-matrix-editor="true"
-          />
-        ) : isEditing && !isLockedVisualHint ? (
-          <input
-            autoFocus
-            ref={onFocusTargetRef}
-            className={joinClassNames(
-              styles.cellEditor,
-              isTextValue && styles.textValue,
-              isEmpty && styles.cellValueEmpty,
-              isDangerEmpty && styles.dangerEmptyValue,
-            )}
-            value={editorValue ?? value}
-            onChange={event => onEditorValueChange(event.target.value)}
-            onBlur={onEditorBlur}
-            onFocus={handleEditorFocus}
-            aria-label={t("{0} day {1}", columnLabel, dayOfMonth)}
-            aria-invalid={Boolean(error)}
-            title={interactiveCellTitle}
-            data-matrix-editor="true"
-          />
         ) : isInteractiveVisualHint ? (
           <div
             className={joinClassNames(
@@ -837,6 +949,17 @@ export function ContainerGraphMatrix({
   helperText,
   readOnly = false,
   readOnlyCellKeys,
+  lockedCellKeys,
+  protectedCorrectionValues,
+  pendingCorrectionIds,
+  approvedCorrectionsByCell,
+  onCorrectionDetails,
+  swapEventsByCell,
+  swapHighlightColor,
+  manualSwapHighlightColor,
+  swapGraphId,
+  onSwapDetails,
+  onPendingCorrectionClick,
   urlopCellKeys,
   urlopInfoLabels,
   highlightReadOnlyEmpty = false,
@@ -879,6 +1002,7 @@ export function ContainerGraphMatrix({
   columnActionsDisabled = false,
   onColumnMove,
   pinnedColumnIds,
+  correctionOnlyColumnIds,
   onColumnLabelChange,
   onCellChange,
   onFillColorShortcut,
@@ -891,6 +1015,18 @@ export function ContainerGraphMatrix({
   const [editingCellKey, setEditingCellKey] = useState<string | null>(null);
   const [activeManualPreviewCellKey, setActiveManualPreviewCellKey] = useState<string | null>(null);
   const activateManualPreview = useCallback((cellKey: string) => setActiveManualPreviewCellKey(cellKey), []);
+  const [activeStatus, setActiveStatus] = useState<{ key: string; anchor: HTMLButtonElement; correctionId?: number } | null>(null);
+  const activeSwapEvents = activeStatus && activeStatus.correctionId == null && swapEventsByCell?.get(activeStatus.key);
+  const approval = activeStatus && approvedCorrectionsByCell?.get(activeStatus.key);
+  const activeApproval = approval && approval.id === activeStatus?.correctionId ? approval : null;
+  const closeStatus = useCallback(() => setActiveStatus(null), []);
+  const toggleStatus = useCallback((key: string, anchor: HTMLButtonElement, correctionId?: number) => {
+    setActiveStatus(current => current?.anchor === anchor ? null : { key, anchor, correctionId });
+  }, []);
+  useEffect(closeStatus, [swapGraphId, graph.year, graph.month, closeStatus]);
+  useEffect(() => {
+    if (activeStatus && ((!activeSwapEvents && !activeApproval) || !activeStatus.anchor.isConnected)) closeStatus();
+  });
   const deactivateManualPreview = useCallback((cellKey: string) => {
     setActiveManualPreviewCellKey(current => current === cellKey ? null : current);
   }, []);
@@ -1310,7 +1446,9 @@ export function ContainerGraphMatrix({
     });
   };
 
-  const isEffectiveCellReadOnly = (cellKey: string) => readOnly || Boolean(readOnlyCellKeys?.has(cellKey)) || Boolean(urlopCellKeys?.has(cellKey));
+  const isProtectedCell = (cellKey: string) => Boolean(lockedCellKeys?.has(cellKey) || pendingCorrectionIds?.has(cellKey) ||
+    readOnlyCellKeys?.has(cellKey) || protectedCorrectionValues?.has(cellKey));
+  const isEffectiveCellReadOnly = (cellKey: string) => readOnly || isProtectedCell(cellKey) || Boolean(urlopCellKeys?.has(cellKey));
 
   const commitCellValue = (employeeId: number, dayOfMonth: number, value: string) => {
     const cellKey = getGraphCellKey(employeeId, dayOfMonth);
@@ -1430,7 +1568,8 @@ export function ContainerGraphMatrix({
     const activeCellKeys = selectedCellKeysRef.current.includes(target.cellKey)
       ? selectedCellKeysRef.current
       : [target.cellKey];
-    applyBoundColor(boundColor, activeCellKeys);
+    const editableKeys = activeCellKeys.filter(key => !isProtectedCell(key));
+    if (editableKeys.length) applyBoundColor(boundColor, editableKeys);
     return true;
   };
 
@@ -1576,7 +1715,7 @@ export function ContainerGraphMatrix({
     }
 
     const target = getSelectionTarget(event.target);
-    if (!target || target.type !== "cell") {
+    if (!target || target.type !== "cell" || isEffectiveCellReadOnly(target.cellKey)) {
       return;
     }
 
@@ -1816,7 +1955,7 @@ export function ContainerGraphMatrix({
   };
 
   const canAddManualColumns = !readOnly && Boolean(onAddManualColumn);
-  const firstUnpinnedColumn = canAddManualColumns ? columns.findIndex(column => !pinnedColumnIds?.has(column.employeeId)) : 0;
+  const firstUnpinnedColumn = canAddManualColumns ? columns.findIndex(column => !pinnedColumnIds?.has(column.employeeId) || correctionOnlyColumnIds?.has(column.employeeId)) : 0;
   const leftAddHeaderIndex = (firstUnpinnedColumn === -1 ? columns.length : firstUnpinnedColumn) - 1;
   const addColumnButton = (position: "start" | "end") => {
     const label = t(position === "start" ? "Add manual column on the left" : "Add manual column on the right");
@@ -1886,7 +2025,7 @@ export function ContainerGraphMatrix({
                       {canAddManualColumns && leftAddHeaderIndex === -1 && addColumnButton("start")}
                     </th>
                     {columns.map((column, columnIndex) => {
-                      const hasManagerAction = !readOnly && Boolean(onColumnHeaderAction);
+                      const hasManagerAction = !readOnly && !correctionOnlyColumnIds?.has(column.employeeId) && Boolean(onColumnHeaderAction);
                       const hasLeftAdd = canAddManualColumns && columnIndex === leftAddHeaderIndex;
                       const hasRightAdd = canAddManualColumns && columnIndex === columns.length - 1;
                       const isEditableManualColumn =
@@ -2023,7 +2162,8 @@ export function ContainerGraphMatrix({
 
                       {columns.map(column => {
                         const cellKey = getGraphCellKey(column.employeeId, day.dayOfMonth);
-                        const cellValue = cellMap[cellKey] ?? GRAPH_EMPTY_MARK;
+                        const correctionId = pendingCorrectionIds?.get(cellKey);
+                        const cellValue = protectedCorrectionValues?.get(cellKey) ?? cellMap[cellKey] ?? GRAPH_EMPTY_MARK;
                         const visualHint = visualHintMap[cellKey];
                         const visualHintDetail = visualHintDetailMap[cellKey];
                         const vacation = column.kind !== "manual" && Boolean(urlopCellKeys?.has(cellKey));
@@ -2032,6 +2172,7 @@ export function ContainerGraphMatrix({
                         const isSelected = selectedCellKeySet.has(cellKey);
                         const isEditing = editingCellKey === cellKey;
                         const cellStyle = styleMap[cellKey];
+                        const swaps = column.kind !== "manual" ? swapEventsByCell?.get(cellKey) : undefined;
 
                         return (
                           <MatrixValueCell
@@ -2054,7 +2195,17 @@ export function ContainerGraphMatrix({
                             isEmpty={isEmpty}
                             isSelected={isSelected}
                             hasRowGuide={partiallySelectedDaySet.has(day.dayOfMonth)}
-                            isEditing={isEditing}
+                            isEditing={isEditing && !isEffectiveCellReadOnly(cellKey)}
+                            statusReadOnly={readOnly}
+                            isLocked={lockedCellKeys?.has(cellKey)}
+                            pendingCorrectionId={correctionId}
+                            swapColor={swaps?.length ? swaps[0].isManagerCreated ? manualSwapHighlightColor : swapHighlightColor : undefined}
+                            approvedCorrectionId={column.kind !== "manual" ? approvedCorrectionsByCell?.get(cellKey)?.id : undefined}
+                            correctionOpen={activeStatus?.key === cellKey && Boolean(activeApproval)}
+                            onApprovedClick={toggleStatus}
+                            swapOpen={activeStatus?.key === cellKey && Boolean(activeSwapEvents)}
+                            onSwapClick={toggleStatus}
+                            onPendingCorrectionClick={onPendingCorrectionClick}
                             readOnly={isEffectiveCellReadOnly(cellKey)}
                             isWeekend={day.isWeekend}
                             editMode={effectiveEditMode}
@@ -2090,6 +2241,14 @@ export function ContainerGraphMatrix({
           </div>
         )}
       </div>
+      {activeStatus && activeSwapEvents && onSwapDetails && (
+        <ContainerGraphCellSwapPopover anchor={activeStatus.anchor} swaps={activeSwapEvents}
+          onClose={closeStatus} onDetails={onSwapDetails} />
+      )}
+      {activeStatus && activeApproval && onCorrectionDetails && (
+        <ContainerGraphCellSwapPopover anchor={activeStatus.anchor} correction={activeApproval}
+          onClose={closeStatus} onDetails={onCorrectionDetails} />
+      )}
     </CardSection>
   );
 }

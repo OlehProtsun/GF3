@@ -1,27 +1,41 @@
-import { useId, useRef, useState, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import type { EmployeeSchedule } from "@entities/employee-schedule";
 import { employeeScheduleApi } from "@entities/employee-schedule/api/employeeScheduleApi";
-import type { ShiftSwap } from "@entities/shift-swaps";
+import type { ShiftSwap, ShiftSwapScheduleSnapshot } from "@entities/shift-swaps";
 import { queryKeys } from "@shared/api/queryKeys";
-import { getLocale, translateServerMessage, t } from "@shared/i18n";
+import { dateTimeFormat, translateServerMessage, t } from "@shared/i18n";
+import { parseFlexibleTimeRangeList } from "@shared/lib/timeRange";
 import { ErrorBanner } from "@shared/ui/components/ErrorBanner";
 import { CloseIcon, EmployeeIcon, EyeIcon, InfoIcon, NoteIcon, ShopIcon, SwapOffersIcon } from "@shared/ui/icons";
 import { SwapScrollRegion } from "./SwapScrollRegion";
 import { useSwapModalEnvironment } from "./useSwapModalEnvironment";
 import { swapMinutes, swapTime, type SwapPeriod } from "./SwapShiftPickerDialog";
-import { SwapReviewSections, type ReviewShift, type SwapReviewDay, type SwapReviewParty } from "./SwapCreateWizard";
+import { reviewShiftDate, type ReviewShift } from "../model/swapReview";
+import { SwapReviewSections, type SwapReviewDay, type SwapReviewParty } from "./SwapCreateWizard";
 import reviewStyles from "./SwapCreateWizard.module.css";
 import styles from "./SwapOfferDetailsDialog.module.css";
 
-export function SwapOfferDetailsDialog({ swap, currentEmployeeId, currentEmployeeName = "", schedules = [], busy, error, onClose, onAccept, onCancel, returnFocusRef }: {
+const rejectionTime = dateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Warsaw" });
+
+export function SwapOfferDetailsDialog({ swap, currentEmployeeId, currentEmployeeName = "", schedules = [], busy, error, onClose, onAccept, onCancel, onReject, confirmation, returnFocusRef }: {
   swap: ShiftSwap; currentEmployeeId: number | null; currentEmployeeName?: string; schedules?: EmployeeSchedule[]; busy: boolean; error?: string | null;
   onClose: () => void; onAccept: (swap: ShiftSwap, claimedPeriod?: SwapPeriod) => void; onCancel: (swap: ShiftSwap) => void;
+  onReject?: (swap: ShiftSwap) => void; confirmation?: ReactNode;
   returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const headingId = useId();
+  const confirmationRef = useRef<HTMLDivElement>(null);
+  const rejectButtonRef = useRef<HTMLButtonElement>(null);
+  const confirming = Boolean(confirmation);
+  useEffect(() => {
+    if (!confirming) return;
+    confirmationRef.current?.querySelector("button")?.focus({ preventScroll: true });
+    const button = rejectButtonRef.current;
+    return () => { if (button?.isConnected) button.focus({ preventScroll: true }); };
+  }, [confirming]);
   useSwapModalEnvironment(dialogRef, returnFocusRef);
   const exchange = swap.requestKind === "exchange";
   const flexible = !exchange && swap.allowPartialAcceptance;
@@ -32,68 +46,47 @@ export function SwapOfferDetailsDialog({ swap, currentEmployeeId, currentEmploye
   const allowed = (value: SwapPeriod) => /^([01]\d|2[0-3]):[0-5]\d$/.test(value.fromTime) && /^([01]\d|2[0-3]):[0-5]\d$/.test(value.toTime) &&
     value.fromTime < value.toTime && windows.some(window => value.fromTime >= window.fromTime && value.toTime <= window.toTime);
   const held = swap.isAwaitingManagerApproval || swap.approvalPendingForCurrentEmployee;
-  const valid = !held && (!swap.requiresManagerApproval || swap.canRequestManagerApproval === true) && swap.canAccept && (!flexible || (custom ? allowed(period) : fullAllowed));
+  const valid = !flexible || (custom ? allowed(period) : fullAllowed);
   const selectedWindow = windows.find(window => period.fromTime >= window.fromTime && period.toTime <= window.toTime);
   const creator = swap.isCreatedByCurrentEmployee || (currentEmployeeId !== null && currentEmployeeId === swap.fromEmployeeId);
   const recipient = !creator && currentEmployeeId !== null && (currentEmployeeId === swap.targetEmployeeId ||
     currentEmployeeId === swap.acceptedByEmployeeId || (!exchange && swap.status === "open" && swap.visibility === "public"));
   const giver = swap.isManagerCreated ? swap.manualColumnName || t("Open shift") : swap.fromEmployeeName;
+  const target = swap.targetEmployeeName || t(swap.visibility === "public" && swap.targetEmployeeId == null ? "Everyone" : "Not available");
   const unavailable = swap.acceptanceUnavailableReason || (creator ? "This is your own swap offer." :
     swap.isScheduleLocked ? "Schedule is locked while a manager is editing it." : "Not available");
-  const status = swap.status === "open" ? t(held ? "Awaiting manager approval" : "Open offer") : swap.status === "accepted" ? t("Accepted") : t("Cancelled");
-  const panels = [{ schedule: swap.scheduleName, location: swap.shopName || swap.containerName, employee: giver,
-    year: swap.year, month: swap.month, day: swap.dayOfMonth, from: swap.fromTime, to: swap.toTime, hours: swap.shiftHours,
-    heading: creator ? t("Your shift (you give)") : recipient ? t("Shift you receive") : t("Offered shift"),
-    role: creator ? "give" : recipient ? "receive" : null },
-  ...(exchange ? [{ schedule: swap.returnScheduleName, location: swap.returnShopName, employee: swap.targetEmployeeName || swap.acceptedByEmployeeName,
-    year: swap.returnYear, month: swap.returnMonth, day: swap.returnDayOfMonth, from: swap.returnFromTime, to: swap.returnToTime,
-    hours: swap.returnShiftHours ?? hoursFromBounds(swap.returnFromTime, swap.returnToTime),
-    heading: creator ? t("Shift you receive") : recipient ? t("Your shift (you give)") : t("Return shift"),
-    role: creator ? "receive" : recipient ? "give" : null }] : [])];
-  const acceptance = recipient && swap.status === "open";
+  const status = swap.status === "open" ? t(held ? "Awaiting manager approval" : "Open offer") : t(swap.status === "accepted" ? "Accepted" : swap.status === "rejected" ? "Rejected swap" : "Cancelled");
+  const open = swap.status === "open";
+  const showAccept = open && !creator && !held && swap.canAccept &&
+    (!swap.requiresManagerApproval || swap.canRequestManagerApproval === true);
+  const canReject = open && recipient && swap.visibility === "private" && swap.canReject && !swap.isManagerCreated;
+  const canCancel = open && swap.canCancel;
+  const rejectedAt = swap.rejectedAtUtc ? Date.parse(swap.rejectedAtUtc) : NaN;
   const metadata = (
-    <dl className={acceptance ? `${styles.metadata} ${styles.acceptanceMetadata}` : styles.metadata}>
-      {([[t("Request type"), t(exchange ? "Swap shifts" : "Give shift"), SwapOffersIcon], [t("From"), giver, EmployeeIcon],
-        [t("Target"), swap.targetEmployeeName || t("Everyone"), EmployeeIcon], [t("Location"), swap.shopName || swap.containerName, ShopIcon],
+    <dl className={styles.metadata}>
+      {([[t("Request type"), t(exchange ? "Swap shifts" : "Give shift"), SwapOffersIcon], [t("From"), giver || t("Not available"), EmployeeIcon],
+        [t("Target"), target, EmployeeIcon], [t("Location"), swap.shopName || swap.containerName || t("Not available"), ShopIcon],
         [t("Visibility"), t(swap.visibility === "private" ? "Private" : "Public"), EyeIcon], [t("Status"), status, NoteIcon],
-        ...(swap.acceptedByEmployeeName ? [[t("Accepted by"), swap.acceptedByEmployeeName, EmployeeIcon] as const] : [])] as const).map(([label, value, Icon]) =>
+        ...(swap.acceptedByEmployeeName ? [[t("Accepted by"), swap.acceptedByEmployeeName, EmployeeIcon] as const] : []),
+        ...(swap.status === "rejected" && swap.targetEmployeeName ? [[t("Rejected by"), swap.targetEmployeeName, EmployeeIcon] as const] : []),
+        ...(Number.isFinite(rejectedAt) ? [[t("Rejected at"), rejectionTime.format(rejectedAt), NoteIcon] as const] : [])] as const).map(([label, value, Icon]) =>
         <div key={label}><dt><Icon size={17} className={Icon === ShopIcon ? styles.shopIcon : undefined} /><span>{label}</span></dt><dd>{value}</dd></div>)}
     </dl>
   );
   return createPortal(<dialog ref={dialogRef} className={styles.dialog} aria-labelledby={headingId}
-    onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
-    onClick={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
-    <div className={styles.shell}>
+    onCancel={event => { event.preventDefault(); if (!busy && !confirming) onClose(); }}
+    onClick={event => { if (event.target === event.currentTarget && !busy && !confirming) onClose(); }}>
+    <div className={styles.shell} inert={confirming}>
       <header className={styles.header}><h2 id={headingId}>{t("Offer details")}</h2>
         <button type="button" disabled={busy} aria-label={t("Close")} onClick={onClose}><CloseIcon size={20} /></button></header>
-      <SwapScrollRegion layout="independent" className={styles.body} tabIndex={acceptance ? 0 : undefined} role={acceptance ? "region" : undefined} aria-label={acceptance ? t("Review details") : undefined}>
-        {acceptance && metadata}
+      <SwapScrollRegion layout="independent" className={styles.body} tabIndex={0} role="region" aria-label={t("Review details")}>
+        {metadata}
         {error && <ErrorBanner dismissible={false}>{error}</ErrorBanner>}
-        {acceptance ?
-          <AcceptanceReview swap={swap} schedules={schedules} employeeId={currentEmployeeId}
-            employeeName={currentEmployeeName} giver={giver} claimed={flexible && custom && allowed(period) ? period : undefined} /> :
-          panels.map((panel, index) => {
-            const date = panel.year && panel.month && panel.day ? new Date(Date.UTC(panel.year, panel.month - 1, panel.day)) : null;
-            return <div key={index}>
-              {index > 0 && <div className={styles.exchangeArrows} aria-label={t("Reciprocal exchange")}>⇅</div>}
-              <section className={styles.transferCard} aria-label={panel.heading}>
-                <header><div><h3>{panel.heading}</h3><p>{panel.employee || t("Not available")}</p></div>
-                  {panel.role && <span className={panel.role === "receive" ? styles.receiveBadge : styles.giveBadge}>{t(panel.role === "receive" ? "Receive" : "Give")}</span>}
-                </header>
-                <div className={styles.transferPeriod}>
-                  <div className={styles.dateBadge}>{date ? <><strong>{String(panel.day).padStart(2, "0")}</strong>
-                    <span>{new Intl.DateTimeFormat(getLocale(), { month: "short", timeZone: "UTC" }).format(date)}</span><small>{panel.year}</small></> : t("Not available")}</div>
-                  <div className={styles.transferMeta}><strong>{panel.schedule || t("Not available")}</strong>
-                    {panel.location && <span className={styles.detailLine}><ShopIcon size={16} className={styles.shopIcon} />{panel.location}</span>}
-                    <strong className={styles.detailLine}><ClockIcon />{panel.from && panel.to ? `${panel.from}–${panel.to}` : t("Not available")}</strong>
-                    {typeof panel.hours === "number" && Number.isFinite(panel.hours) && <small>{t("Shift hours")}: {t("{0}h", new Intl.NumberFormat(getLocale(), { maximumFractionDigits: 2 }).format(panel.hours))}</small>}
-                  </div>
-                </div>
-              </section>
-            </div>;
-          })}
+        <OfferReview swap={swap} schedules={schedules} employeeId={currentEmployeeId} employeeName={currentEmployeeName}
+          giver={giver} target={target} creator={creator} recipient={recipient}
+          claimed={showAccept && flexible && custom && allowed(period) ? period : undefined} />
         {flexible && swap.status === "open" && <p className={styles.info}><InfoIcon size={20} />{t("Allow custom time")}</p>}
-        {swap.status === "open" && flexible && swap.canAccept && <section className={styles.claim} aria-label={t("Claim period")}>
+        {showAccept && flexible && <section className={styles.claim} aria-label={t("Claim period")}>
           {!fullAllowed && <p>{t("You already work during part of this shift; you can claim {0}.", windows.map(window => `${window.fromTime}–${window.toTime}`).join(", "))}</p>}
           <div className={styles.claimModes}>
             {fullAllowed && <button type="button" aria-pressed={!custom} onClick={() => setCustom(false)}>{t("Full shift")}</button>}
@@ -124,58 +117,84 @@ export function SwapOfferDetailsDialog({ swap, currentEmployeeId, currentEmploye
             {!allowed(period) && <p role="alert">{t("Choose one continuous period inside an available claim window.")}</p>}
           </>}
         </section>}
-        {!acceptance && metadata}
         {swap.status === "open" && !swap.canAccept && <p className={styles.info}>{translateServerMessage(unavailable)}</p>}
         {held ? <p role="status">{t(swap.approvalPendingForCurrentEmployee ? "Awaiting manager approval" : "This offer is awaiting manager approval.")}</p> : null}
         {held || swap.requiresManagerApproval ? <p>{t("This offer is unavailable to others while manager approval is pending.")}</p> : null}
       </SwapScrollRegion>
-      <footer className={acceptance ? `${styles.footer} ${styles.acceptanceFooter}` : styles.footer}>
-        {swap.status === "open" ? <>
-          <button type="button" className={styles.primary} aria-busy={busy} disabled={!valid || busy} onClick={() => onAccept(swap, flexible && custom ? period : undefined)}>{t(held ? "Awaiting manager approval" : swap.requiresManagerApproval ? swap.canRequestManagerApproval ? "Request manager approval" : "Not available" : "Accept shift")}<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6" /></svg></button>
-          {swap.canCancel && <button type="button" disabled={busy} onClick={() => onCancel(swap)}>{t("Cancel offer")}</button>}
+      {(!open || showAccept || canReject || canCancel) && <footer className={[styles.footer, canReject && showAccept && styles.privateActions].filter(Boolean).join(" ")}>
+        {open ? <>
+          {canReject && <button type="button" className={styles.reject} ref={rejectButtonRef}
+            disabled={busy} onClick={() => onReject?.(swap)}><CloseIcon size={18} />{t("Reject")}</button>}
+          {showAccept && <button type="button" className={styles.primary} aria-busy={busy} disabled={!valid || busy} onClick={() => onAccept(swap, flexible && custom ? period : undefined)}>{t(swap.requiresManagerApproval ? "Request manager approval" : "Accept shift")}<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6" /></svg></button>}
+          {canCancel && <button type="button" disabled={busy} onClick={() => onCancel(swap)}>{t("Cancel offer")}</button>}
         </> : <span>{status}</span>}
-      </footer>
+      </footer>}
     </div>
+    {confirming && <div ref={confirmationRef} onKeyDown={event => {
+      if (event.key === "Escape") event.preventDefault();
+    }}>{confirmation}</div>}
   </dialog>, document.body);
 }
 
-function AcceptanceReview({ swap, schedules, employeeId, employeeName, giver, claimed }: {
+function OfferReview({ swap, schedules, employeeId, employeeName, giver, target, creator, recipient, claimed }: {
   swap: ShiftSwap; schedules: EmployeeSchedule[]; employeeId: number | null;
-  employeeName: string; giver: string; claimed?: SwapPeriod;
+  employeeName: string; giver: string; target: string; creator: boolean; recipient: boolean; claimed?: SwapPeriod;
 }) {
-  const sourceSchedule = useOfferSchedule(swap.scheduleId, schedules);
-  const returnSchedule = useOfferSchedule(swap.requestKind === "exchange" ? swap.returnScheduleId : null, schedules);
-  const comparisonSchedules = [...schedules];
+  const open = swap.status === "open";
+  const accepted = swap.status === "accepted";
+  const sourceSchedule = useOfferSchedule(open ? swap.scheduleId : null, schedules);
+  const returnSchedule = useOfferSchedule(open && swap.requestKind === "exchange" ? swap.returnScheduleId : null, schedules);
+  const comparisonSchedules = schedules.filter(schedule => schedule.publicationStatus === "public");
   for (const schedule of [sourceSchedule, returnSchedule]) {
-    if (schedule && !comparisonSchedules.some(item => item.id === schedule.id)) comparisonSchedules.push(schedule);
+    if (schedule?.publicationStatus === "public" && !comparisonSchedules.some(item => item.id === schedule.id)) comparisonSchedules.push(schedule);
   }
-  const received: ReviewShift = {
+  const sourcePeriod = claimed ?? swap;
+  const source: ReviewShift = {
     scheduleId: swap.scheduleId, scheduleName: swap.scheduleName, shopName: swap.shopName || swap.containerName,
-    year: swap.year, month: swap.month, dayOfMonth: swap.dayOfMonth, fromTime: swap.fromTime, toTime: swap.toTime,
-    durationMinutes: swap.shiftHours * 60,
+    year: swap.year, month: swap.month, dayOfMonth: swap.dayOfMonth,
+    fromTime: sourcePeriod.fromTime, toTime: sourcePeriod.toTime,
+    durationMinutes: durationMinutes(sourcePeriod.fromTime, sourcePeriod.toTime) ?? (!claimed && !accepted && Number.isFinite(swap.shiftHours) ? swap.shiftHours * 60 : null),
   };
-  if (claimed) {
-    Object.assign(received, claimed, { durationMinutes: swapMinutes(claimed.toTime) - swapMinutes(claimed.fromTime) });
-  }
-  const returned: ReviewShift | null = swap.requestKind === "exchange" && swap.returnScheduleId &&
-    swap.returnYear && swap.returnMonth && swap.returnDayOfMonth && swap.returnFromTime && swap.returnToTime ? {
-      scheduleId: swap.returnScheduleId, scheduleName: swap.returnScheduleName || t("Not available"),
-      shopName: swap.returnShopName ?? "", year: swap.returnYear, month: swap.returnMonth,
-      dayOfMonth: swap.returnDayOfMonth, fromTime: swap.returnFromTime, toTime: swap.returnToTime,
-      durationMinutes: (swap.returnShiftHours ?? hoursFromBounds(swap.returnFromTime, swap.returnToTime) ?? 0) * 60,
-    } : null;
-  const parties: SwapReviewParty[] = [
-    { id: employeeId, name: employeeName, give: returned, receive: received, receivedCustom: Boolean(claimed), label: t("Shift you receive") },
-    { id: swap.fromEmployeeId ?? null, name: giver, give: received, receive: returned, custom: Boolean(claimed), label: t("Employee shift (they give)") },
+  const returned: ReviewShift | null = swap.requestKind === "exchange" ? {
+    scheduleId: swap.returnScheduleId ?? 0, scheduleName: swap.returnScheduleName ?? "", shopName: swap.returnShopName ?? "",
+    year: swap.returnYear ?? 0, month: swap.returnMonth ?? 0, dayOfMonth: swap.returnDayOfMonth ?? 0,
+    fromTime: swap.returnFromTime ?? "", toTime: swap.returnToTime ?? "",
+    durationMinutes: swap.returnShiftHours == null ? durationMinutes(swap.returnFromTime, swap.returnToTime) : swap.returnShiftHours * 60,
+  } : null;
+  const archived = [
+    { shift: source, before: swap.beforeSnapshot, after: swap.afterSnapshot },
+    ...(returned ? [{ shift: returned, before: swap.returnBeforeSnapshot, after: swap.returnAfterSnapshot }] : []),
   ];
-  const dates = new Map([[reviewDate(received), received]]);
-  if (returned) dates.set(reviewDate(returned), returned);
-  const dailyChanges = parties.flatMap((party, index) =>
-    [...dates.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, shift]) =>
-      projectAcceptanceDay(comparisonSchedules, party, date, shift, index === 0 ? swap.returnScheduleSlotId : swap.scheduleSlotId)));
-  const initials = giver.trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("");
+  const sourceId = swap.fromEmployeeId ?? (accepted && swap.isManagerCreated ? -(swap.manualColumnId || 1) : null);
+  const recipientId = accepted ? swap.acceptedByEmployeeId ?? swap.targetEmployeeId ?? null
+    : swap.targetEmployeeId ?? (recipient ? employeeId : null);
+  const isCurrentRecipient = recipient && recipientId !== null && recipientId === employeeId;
+  const recordedRecipient = accepted ? swap.acceptedByEmployeeName ||
+    archived.flatMap(({ before, after }) => [...(before?.rows ?? []), ...(after?.rows ?? [])])
+      .find(row => row.employeeId === recipientId)?.employeeName : null;
+  const recipientName = recordedRecipient ||
+    (isCurrentRecipient ? employeeName : "") ||
+    (recipientId === swap.targetEmployeeId ? swap.targetEmployeeName : "") ||
+    (recipientId === null && !accepted ? target : t("Not available"));
+  const from: SwapReviewParty = {
+    id: sourceId, name: (creator ? employeeName : "") || giver || t("Not available"), give: source, receive: returned,
+    custom: open && isCurrentRecipient ? Boolean(claimed) : undefined,
+    isCurrent: creator, label: t(creator ? "Your shift (you give)" : isCurrentRecipient ? "Employee shift (they give)" : "Offered shift"),
+  };
+  const to: SwapReviewParty = {
+    id: recipientId, name: recipientName, give: returned, receive: source, receivedCustom: from.custom,
+    isCurrent: isCurrentRecipient, label: t(isCurrentRecipient ? "Shift you receive" : "Recipient"),
+  };
+  const parties = isCurrentRecipient ? [to, from] : [from, to];
+  const transfers = archived.map(({ shift }) => shift);
+  const dates = [...new Set(transfers.map(reviewShiftDate).filter(date => date !== null))].sort();
+  const dailyChanges = parties.map(party => open || accepted ? dates.map(date => accepted
+    ? projectHistoricalDay(archived, party, date)
+    : projectOpenDay(comparisonSchedules, transfers, party, date,
+      party === from ? swap.scheduleSlotId : swap.returnScheduleSlotId)) : []);
+  const initials = parties[1].id !== null ? parties[1].name.trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("") : "";
   return <div className={`${styles.review} ${reviewStyles.reviewLayout}`}>
-    <SwapReviewSections parties={parties} initials={initials} dailyChanges={dailyChanges} />
+    <SwapReviewSections parties={parties} initials={initials} dailyChanges={dailyChanges} historical={!open} />
   </div>;
 }
 
@@ -187,17 +206,16 @@ function useOfferSchedule(scheduleId: number | null | undefined, schedules: Empl
   }).data;
 }
 
-function reviewDate({ year, month, dayOfMonth }: ReviewShift) {
-  return `${year}-${String(month).padStart(2, "0")}-${String(dayOfMonth).padStart(2, "0")}`;
-}
-
-function projectAcceptanceDay(
-  schedules: EmployeeSchedule[], party: SwapReviewParty, date: string, shift: ReviewShift, outgoingSlotId?: number | null,
+function projectOpenDay(
+  schedules: EmployeeSchedule[], transfers: ReviewShift[], party: SwapReviewParty, date: string, outgoingSlotId?: number | null,
 ): SwapReviewDay {
-  const { year, month, dayOfMonth } = shift;
+  const [year, month, dayOfMonth] = date.split("-").map(Number);
+  const unavailable = { employeeId: party.id, date, before: null, after: null };
+  if (party.id === null || transfers.some(shift => !reviewShiftDate(shift))) return unavailable;
+  const affected = transfers.filter(shift => reviewShiftDate(shift) === date);
   const published = schedules.filter(schedule => schedule.publicationStatus === "public" && schedule.year === year && schedule.month === month);
-  const outgoing = party.give && reviewDate(party.give) === date ? party.give : null;
-  const incoming = party.receive && reviewDate(party.receive) === date ? party.receive : null;
+  const outgoing = party.give && reviewShiftDate(party.give) === date ? party.give : null;
+  const incoming = party.receive && reviewShiftDate(party.receive) === date ? party.receive : null;
   const assigned = published.flatMap(schedule => schedule.slots
     .filter(slot => party.id !== null && slot.employeeId === party.id && slot.dayOfMonth === dayOfMonth && slot.status === "ASSIGNED")
     .map(slot => ({ slot, interval: {
@@ -206,17 +224,16 @@ function projectAcceptanceDay(
     } })));
   const matchesOutgoing = ({ slot, interval }: typeof assigned[number]) => outgoing && slot.id === outgoingSlotId &&
     interval.scheduleId === outgoing.scheduleId && interval.fromTime <= outgoing.fromTime && interval.toTime >= outgoing.toTime;
-  const known = party.id !== null && published.some(schedule => schedule.id === (outgoing ?? incoming ?? shift).scheduleId &&
+  const known = affected.every(shift => durationMinutes(shift.fromTime, shift.toTime) !== null &&
+    published.some(schedule => schedule.id === shift.scheduleId)) &&
+    published.some(schedule => affected.some(shift => shift.scheduleId === schedule.id) &&
     schedule.employees?.some(employee => employee.employeeId === party.id)) &&
     !published.some(schedule => schedule.relatedScheduleAssignments?.some(assignment =>
       assignment.employeeId === party.id && assignment.dayOfMonth === dayOfMonth &&
       !published.some(other => other.id === assignment.scheduleId))) &&
     (!outgoing || assigned.some(matchesOutgoing));
+  if (!known) return unavailable;
   const before = assigned.map(({ interval }) => interval);
-  if (outgoing && !assigned.some(matchesOutgoing)) {
-    before.push({ scheduleId: outgoing.scheduleId, scheduleName: outgoing.scheduleName, shopName: outgoing.shopName,
-      fromTime: outgoing.fromTime, toTime: outgoing.toTime, kind: "unchanged" });
-  }
   const after = assigned.flatMap<NonNullable<SwapReviewDay["after"]>[number]>(({ slot, interval }) => {
     if (!outgoing || !matchesOutgoing({ slot, interval })) return [interval];
     const remaining: NonNullable<SwapReviewDay["after"]> = [];
@@ -228,18 +245,44 @@ function projectAcceptanceDay(
     after.push({ scheduleId: incoming.scheduleId, scheduleName: incoming.scheduleName, shopName: incoming.shopName,
       fromTime: incoming.fromTime, toTime: incoming.toTime, kind: "received" });
   }
-  const byTime = (a: SwapPeriod, b: SwapPeriod) => a.fromTime.localeCompare(b.fromTime) || a.toTime.localeCompare(b.toTime);
-  return { employeeId: party.id, date, before: before.length || known ? before.sort(byTime) : null,
-    after: after.length || known ? after.sort(byTime) : null };
+  return { employeeId: party.id, date, before: before.sort(byTime), after: after.sort(byTime) };
+}
+
+type ArchivedSchedule = { shift: ReviewShift; before?: ShiftSwapScheduleSnapshot | null; after?: ShiftSwapScheduleSnapshot | null };
+
+function projectHistoricalDay(schedules: ArchivedSchedule[], party: SwapReviewParty, date: string): SwapReviewDay {
+  const inMonth = schedules.filter(({ shift }) => reviewShiftDate(shift)?.slice(0, 7) === date.slice(0, 7));
+  const scheduleIds = [...new Set(inMonth.map(({ shift }) => shift.scheduleId))];
+  const readSide = (side: "before" | "after") => {
+    const intervals = scheduleIds.map(id => {
+      const entries = inMonth.filter(({ shift }) => shift.scheduleId === id);
+      const row = entries.flatMap(entry => entry[side]?.rows ?? []).find(row => row.employeeId === party.id);
+      if (!row) return null;
+      const ranges = parseFlexibleTimeRangeList(row.dayValues[Number(date.slice(-2))] ?? "");
+      const { scheduleId, scheduleName, shopName } = entries[0].shift;
+      return ranges?.map(({ from, to }) => ({
+        scheduleId, scheduleName: scheduleName || t("Not available"), shopName, fromTime: from, toTime: to, kind: "unchanged" as const,
+      })) ?? null;
+    });
+    const available = intervals.filter(interval => interval !== null);
+    return { intervals: available.length ? available.flat().sort(byTime) : null, incomplete: available.length !== intervals.length };
+  };
+  const before = readSide("before");
+  const after = readSide("after");
+  return { employeeId: party.id, date, before: before.intervals, after: after.intervals,
+    beforeIncomplete: before.incomplete, afterIncomplete: after.incomplete };
+}
+
+function byTime(a: SwapPeriod, b: SwapPeriod) {
+  return a.fromTime.localeCompare(b.fromTime) || a.toTime.localeCompare(b.toTime);
 }
 
 function ClockIcon() {
   return <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 6v6l4 2" /></svg>;
 }
 
-function hoursFromBounds(from?: string | null, to?: string | null): number | null {
+function durationMinutes(from?: string | null, to?: string | null): number | null {
   if (!from || !to || !/^([01]\d|2[0-3]):[0-5]\d$/.test(from) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(to)) return null;
-  const minutes = (value: string) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
-  const duration = minutes(to) - minutes(from);
-  return duration > 0 ? duration / 60 : null;
+  const duration = swapMinutes(to) - swapMinutes(from);
+  return duration > 0 ? duration : null;
 }

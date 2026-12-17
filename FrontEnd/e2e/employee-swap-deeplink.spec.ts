@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-async function fixture(page: Page, { authenticated = true, history = false, count = 25, longName = false } = {}) {
+async function fixture(page: Page, { authenticated = true, history = false, count = 25, longName = false, overdue = false } = {}) {
   if (authenticated) await page.addInitScript(() => localStorage.setItem("gf3.auth.access-token", "deep-link-test"));
   await page.addInitScript(() => {
     sessionStorage.setItem("gf3.pwa.install.dismissed", "1");
@@ -15,7 +15,7 @@ async function fixture(page: Page, { authenticated = true, history = false, coun
     let body: unknown = [];
     if (path === "/api/auth/session") body = session;
     else if (path === "/api/auth/login") body = { session, accessToken: "deep-link-test" };
-    else if (path === "/api/account-language") body = { language: "en" };
+    else if (path === "/api/account-language") body = { language: overdue ? "pl" : "en" };
     else if (path === "/api/employee-ui-state") body = { scheduleColumnOrders: {}, pinnedSwapIds: [], readNotificationIds: [] };
     else if (path === "/api/employee-shift-swaps") body = Array.from({ length: count }, (_, index) => ({
       id: index + 1, scheduleId: 10, scheduleSlotId: index + 100, scheduleName: longName ? `Offer ${index + 1} — bardzo długa nazwa grafiku i zmiany pracownika` : `Offer ${index + 1}`, containerName: "Main", shopName: "Central",
@@ -23,10 +23,40 @@ async function fixture(page: Page, { authenticated = true, history = false, coun
       visibility: "public", status: history ? "accepted" : "open", createdAtUtc: new Date().toISOString(), acceptedAtUtc: history ? new Date().toISOString() : null,
       shiftHours: 8, isManagerCreated: index === count - 1, manualColumnId: index === count - 1 ? 1 : null, manualColumnName: "Open shift",
       isCreatedByCurrentEmployee: false, isScheduleLocked: false, canAccept: !history, canCancel: false,
+      ...(overdue ? {
+        overdueAtUtc: "2026-10-19T22:00:00Z", autoCancelAtUtc: "2026-10-26T23:00:00Z",
+        lifecycleObservedAtUtc: "2026-10-26T18:00:00Z",
+      } : {}),
     }));
     else if (path === "/api/employee-push/config") body = { enabled: false, publicKey: null };
     else if (path.includes("negotiate")) return route.fulfill({ status: 503 });
     return route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
+  });
+}
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`overdue badge fits the offer card in ${colorScheme} appearance`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    await page.clock.setFixedTime(new Date("2026-10-26T18:00:00Z"));
+    await fixture(page, { count: 2, longName: true, overdue: true });
+    await page.goto("/swap");
+
+    const card = page.locator('[data-swap-id="1"]');
+    const badge = card.getByText("Mniej niż 1 dzień do anulowania", { exact: true });
+    const text = card.getByText(/^Automatyczne anulowanie: .*00:00\.$/);
+    await expect(page.getByRole("heading", { name: "Po terminie" })).toBeVisible();
+    await expect(card.getByRole("button").first()).toHaveAccessibleDescription(/Mniej niż 1 dzień do anulowania/);
+    await expect(badge).toBeVisible();
+    await expect(text).toBeVisible();
+    await expect(page.locator('[data-swap-id="2"]').getByText("Mniej niż 1 dzień do anulowania")).toHaveCount(0);
+
+    const warning = badge.locator("../..");
+    expect(await warning.evaluate(element => {
+      const area = element.getBoundingClientRect();
+      const offer = element.closest("article")!.getBoundingClientRect();
+      return area.left >= offer.left && area.right <= offer.right && element.scrollWidth <= element.clientWidth;
+    })).toBe(true);
+    await card.screenshot({ path: test.info().outputPath(`overdue-${colorScheme}.png`) });
   });
 }
 

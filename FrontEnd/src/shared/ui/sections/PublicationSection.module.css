@@ -1,0 +1,152 @@
+.card.card {
+  --publication-panel-background: #f0f2f6;
+  padding: clamp(12px, 3vw, 18px);
+  border-radius: 26px;
+  background: #fff;
+  box-shadow: 0 7px 22px #2033500d, inset 0 1px 0 #fff;
+}
+
+.headerIcon {
+  color: #0876c9;
+}
+
+.layout {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+
+.segments {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: #e1e4eb;
+}
+
+.segment {
+  position: relative;
+  min-width: 0;
+  border-radius: 999px;
+}
+
+.segment input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+}
+
+.segment span {
+  display: grid;
+  place-items: center;
+  min-height: 36px;
+  padding: 3px 6px;
+  border-radius: inherit;
+  color: #515c6d;
+  font-size: .88rem;
+  font-weight: 750;
+  text-align: center;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: background-color 160ms ease, color 160ms ease, box-shadow 160ms ease;
+}
+
+.segment:hover span {
+  background: #ffffff80;
+}
+
+.segment input:checked + span {
+  color: #172033;
+  background: #fff;
+  box-shadow: 0 2px 6px #2033501a;
+}
+
+.segment input:focus-visible + span {
+  outline: 2px solid #0876c9;
+  outline-offset: -2px;
+}
+
+.summary {
+  min-width: 0;
+  padding: 0 12px;
+  border-radius: 16px;
+  background: var(--publication-panel-background);
+}
+
+.summaryRow {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 9px;
+  padding-block: 10px;
+}
+
+.summaryRow + .summaryRow {
+  border-top: 1px solid #e6e9ef;
+}
+
+.rowIcon {
+  margin-top: 2px;
+  color: #626c7a;
+}
+
+.rowContent {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.label,
+.hint {
+  color: #515c6d;
+  font-size: .76rem;
+  line-height: 1.35;
+}
+
+.employeeCount {
+  color: #172033;
+  font-size: .92rem;
+}
+
+.badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.badge,
+.unsavedBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 3px 8px;
+  border-radius: 12px;
+  background: #edf0f4;
+  color: #384457;
+  font-size: .75rem;
+  font-weight: 750;
+}
+
+.badge svg {
+  flex: none;
+}
+
+.badge[data-public="true"] {
+  background: #e0f3e7;
+  color: #175c39;
+}
+
+.unsavedBadge {
+  background: #fff1d2;
+  color: #774a04;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .segment span {
+    transition: none;
+  }
+}

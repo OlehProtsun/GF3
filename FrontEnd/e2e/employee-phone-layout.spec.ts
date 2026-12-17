@@ -54,20 +54,42 @@ for (const [width, height] of [[320, 640], [375, 812], [390, 844], [430, 932]]) 
     const continuation = await hero.evaluate(element => {
       const style = getComputedStyle(element);
       const extension = getComputedStyle(element, "::before");
+      const bounds = element.getBoundingClientRect();
+      // Resolve the shared CSS token to the same color syntax as computed gradients.
+      const color = document.createElement("span");
+      color.style.cssText = "position:fixed;visibility:hidden";
+      color.style.color = style.getPropertyValue("--hero-sky-edge");
+      element.append(color);
+      const skyEdge = getComputedStyle(color).color;
+      color.remove();
+      const canvas = getComputedStyle(document.documentElement, "::before");
       return {
         background: style.backgroundImage,
         extensionBackground: extension.backgroundImage,
-        height: element.getBoundingClientRect().height,
+        height: bounds.height,
+        width: bounds.width,
+        skyEdge,
         extensionHeight: extension.height,
+        extensionBottom: extension.bottom,
+        extensionPointerEvents: extension.pointerEvents,
+        canvasBackground: canvas.backgroundImage,
+        canvasWidth: canvas.width,
         transform: extension.transform,
         overflowX: getComputedStyle(document.body).overflowX,
         overflowY: getComputedStyle(document.body).overflowY,
         scrollHeight: document.documentElement.scrollHeight,
       };
     });
-    expect(continuation.extensionBackground).toBe(continuation.background);
+    // The safe-area extension is solid at the Hero's top edge rather than a mirrored copy of its material.
+    const expectedSky = `linear-gradient(${continuation.skyEdge}, ${continuation.skyEdge})`;
+    expect(continuation.background).toContain(`linear-gradient(${continuation.skyEdge} 1px,`);
+    expect(continuation.extensionBackground).toBe(expectedSky);
+    expect(continuation.canvasBackground).toBe(expectedSky);
+    expect(Math.abs(parseFloat(continuation.canvasWidth) - continuation.width)).toBeLessThan(1);
     expect(Math.abs(parseFloat(continuation.extensionHeight) - continuation.height)).toBeLessThan(1);
-    expect(continuation.transform).toBe("matrix(1, 0, 0, -1, 0, 0)");
+    expect(Math.abs(parseFloat(continuation.extensionBottom) - (continuation.height - 1))).toBeLessThan(1);
+    expect(continuation.extensionPointerEvents).toBe("none");
+    expect(continuation.transform).toBe("none");
     expect(continuation.overflowX).toBe("clip");
     expect(continuation.overflowY).toBe("visible");
     const hideExtension = await page.addStyleTag({ content: '[class*="hero_"]::before { content: none !important; }' });

@@ -186,7 +186,9 @@ public class ContainersController(
         }
 
         var lastUpdates = await GetLastUpdatesAsync([graph.Id], cancellationToken).ConfigureAwait(false);
-        return Ok(graph.ToGraphDto(lastUpdates.GetValueOrDefault(graph.Id)));
+        var dto = graph.ToGraphDto(lastUpdates.GetValueOrDefault(graph.Id));
+        if (db is not null) dto.LockedCells = await LoadGraphCellLocksAsync(graphId, cancellationToken);
+        return Ok(dto);
     }
 
     [HttpPost("{containerId:int}/graphs")]
@@ -278,12 +280,26 @@ public class ContainersController(
         [FromBody] GenerateGraphPreviewRequest request,
         CancellationToken cancellationToken)
     {
-        // Preview never writes to the database. It reuses the generation pipeline and returns
-        // the in-memory slot set so the editor can show the result before persisting anything.
+        if (request.GraphId is int graphId &&
+            CreateEditLockConflictResult(ManagerEditLockTargets.Schedule(containerId, graphId), "This schedule") is { } conflict)
+            return conflict;
+
+        if (request.FixedCells?.Any(cell => cell is null || cell.Intervals.Any(interval => interval is null)) == true ||
+            request.ExpectedLockedCells?.Any(cell => cell is null) == true)
+            return BadRequest(new ProblemDetails { Status = 400, Title = "Cell locks must identify distinct employee cells in this schedule." });
+
+        var model = request.ToPreviewModel(containerId);
+        model.ExpectedLockCoordinates = request.ExpectedLockedCells?.Select(cell => (cell.EmployeeId, cell.DayOfMonth)).ToList();
+        model.FixedCells = request.FixedCells?.Select(cell => new FixedScheduleCell(cell.EmployeeId, cell.DayOfMonth,
+            cell.Intervals.Select((interval, index) => new ScheduleSlotModel
+            {
+                ScheduleId = model.Id, EmployeeId = cell.EmployeeId, DayOfMonth = cell.DayOfMonth, SlotNo = index + 1,
+                FromTime = interval.FromTime, ToTime = interval.ToTime, Status = SlotStatus.ASSIGNED,
+            }).ToList())).ToList();
         var result = await containerService
             .GenerateGraphPreviewAsync(
                 containerId,
-                request.ToPreviewModel(containerId),
+                model,
                 request.Employees.Select(x => x.ToPreviewModel(request.GraphId ?? 0)),
                 progress: null,
                 cancellationToken)
@@ -362,14 +378,91 @@ public class ContainersController(
             return conflict;
         }
 
-        await containerService.ReplaceGraphSlotsAsync(containerId, graphId, request.ToReplaceModels(graphId), cancellationToken).ConfigureAwait(false);
+        if (request.Slots is null && request.LockedCells is null)
+            return BadRequest(new ProblemDetails { Status = 400, Title = "The schedule matrix payload is required." });
+
+        if ((request.NotePatch is not null && request.LockedCells is null) ||
+            (request.LockedCells is not null &&
+             (db is null || request.ExpectedLockedCells is null || request.ExpectedAssignments is null)))
+            return BadRequest(new ProblemDetails { Status = 400, Title = "Cell lock updates require the current locks and assignments." });
+
+        await using var transaction = db is not null && request.ExpectedAssignments is not null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        if (transaction is not null)
+        {
+            var current = await containerService.GetGraphSlotsAsync(containerId, graphId, cancellationToken);
+            if (current is not null)
+            {
+                var assignments = string.Join(";", current.Where(slot => slot.EmployeeId.HasValue)
+                    .Select(slot => FormattableString.Invariant($"{slot.DayOfMonth},{slot.EmployeeId},{slot.FromTime},{slot.ToTime}"))
+                    .Order(StringComparer.Ordinal));
+                if (!string.Equals(assignments, request.ExpectedAssignments, StringComparison.Ordinal))
+                    return Conflict(new ProblemDetails { Status = 409, Title = "The schedule or request changed. Refresh and try again." });
+            }
+        }
+
+        IReadOnlyList<GraphCellLockDto>? savedLocks = null;
+        if (request.LockedCells is { } desired)
+        {
+            var lockGraph = await containerService.GetGraphByIdAsync(containerId, graphId, cancellationToken);
+            if (lockGraph is null) return NotFound(CreateNotFoundProblem($"Graph with id {graphId} was not found."));
+            if (request.NotePatch is { } patch && !string.Equals(patch.Expected, lockGraph.Note, StringComparison.Ordinal))
+                return Conflict(new ProblemDetails { Status = 409, Title = "The schedule or request changed. Refresh and try again." });
+
+            var currentLocks = await LoadGraphCellLocksAsync(graphId, cancellationToken);
+            var expected = request.ExpectedLockedCells!;
+            if (expected.Count != currentLocks.Count || expected.Distinct().Count() != expected.Count ||
+                !currentLocks.ToHashSet().SetEquals(expected))
+                return Conflict(new ProblemDetails { Status = 409, Title = "The schedule or request changed. Refresh and try again." });
+
+            var roster = (await containerService.GetGraphEmployeesAsync(containerId, graphId, cancellationToken))!
+                .Select(employee => employee.EmployeeId).ToHashSet();
+            var days = DateTime.DaysInMonth(lockGraph.Year, lockGraph.Month);
+            var desiredSet = desired.ToHashSet();
+            if (desiredSet.Count != desired.Count || desired.Any(cell =>
+                    cell is null || cell.DayOfMonth < 1 || cell.DayOfMonth > days || !roster.Contains(cell.EmployeeId)))
+                return BadRequest(new ProblemDetails { Status = 400, Title = "Cell locks must identify distinct employee cells in this schedule." });
+
+            // Persist removals first, so an explicit unlock can accompany an edit in this transaction.
+            var removed = (await db!.ScheduleCellLocks.Where(cell => cell.ScheduleId == graphId)
+                .ToListAsync(cancellationToken)).Where(cell => !desiredSet.Contains(new(cell.EmployeeId, cell.DayOfMonth)));
+            db.ScheduleCellLocks.RemoveRange(removed);
+            await db.SaveChangesAsync(cancellationToken);
+            if (request.NotePatch is { } notePatch)
+            {
+                lockGraph.Note = notePatch.Value;
+                await containerService.UpdateGraphAsync(containerId, graphId, lockGraph, cancellationToken);
+            }
+
+            if (request.Slots is not null)
+                await containerService.ReplaceGraphSlotsAsync(containerId, graphId, request.ToReplaceModels(graphId), cancellationToken);
+            db.ScheduleCellLocks.AddRange(desired.Except(currentLocks).Select(cell =>
+                new DataAccessLayer.Models.ScheduleCellLockModel
+                {
+                    ScheduleId = graphId, EmployeeId = cell.EmployeeId, DayOfMonth = cell.DayOfMonth
+                }));
+            await db.SaveChangesAsync(cancellationToken);
+            savedLocks = await LoadGraphCellLocksAsync(graphId, cancellationToken);
+        }
+        else
+        {
+            await containerService.ReplaceGraphSlotsAsync(containerId, graphId, request.ToReplaceModels(graphId), cancellationToken);
+        }
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         var graph = await containerService.GetGraphByIdAsync(containerId, graphId, cancellationToken).ConfigureAwait(false);
         await LogManagerActionAsync(
-            $"Saved the schedule matrix for {DescribeScheduleOrFallback(graph)} with {request.Slots.Count} shifts.",
+            request.Slots is { } slots
+                ? $"Saved the schedule matrix for {DescribeScheduleOrFallback(graph)} with {slots.Count} shifts."
+                : $"Updated cell locks for {DescribeScheduleOrFallback(graph)}.",
             cancellationToken).ConfigureAwait(false);
         await NotifyGraphChangedAsync(containerId, graphId, "manager-schedule-slots-replaced").ConfigureAwait(false);
-        return NoContent();
+        return savedLocks is null ? NoContent() : Ok(savedLocks);
     }
+
+    private async Task<List<GraphCellLockDto>> LoadGraphCellLocksAsync(int graphId, CancellationToken ct)
+        => await db!.ScheduleCellLocks.AsNoTracking().Where(cell => cell.ScheduleId == graphId)
+            .OrderBy(cell => cell.EmployeeId).ThenBy(cell => cell.DayOfMonth)
+            .Select(cell => new GraphCellLockDto(cell.EmployeeId, cell.DayOfMonth)).ToListAsync(ct);
 
     [HttpPost("{containerId:int}/graphs/{graphId:int}/slots")]
     [ProducesResponseType(typeof(GraphSlotDto), StatusCodes.Status201Created)]

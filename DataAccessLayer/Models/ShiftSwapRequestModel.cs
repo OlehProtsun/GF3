@@ -99,4 +99,20 @@ public class ShiftSwapRequestModel
 
     [Column("cancelled_at_utc")]
     public DateTimeOffset? CancelledAtUtc { get; set; }
+
+    [Column("rejected_at_utc")]
+    public DateTime? RejectedAtUtc { get; set; }
+
+    [Column("rejected_by_employee_id")]
+    public int? RejectedByEmployeeId { get; set; }
+
+    // Only rollout offers carry an override; normal deadlines follow the current source shift date.
+    [Column("auto_cancel_at_utc")]
+    public DateTime? AutoCancelAtUtc { get; set; }
+
+    [Column("overdue_notified_at_utc")]
+    public DateTime? OverdueNotifiedAtUtc { get; set; }
+
+    [MaxLength(64), Column("cancellation_reason")]
+    public string? CancellationReason { get; set; }
 }

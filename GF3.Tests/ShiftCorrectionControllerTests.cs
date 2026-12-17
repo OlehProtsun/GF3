@@ -23,6 +23,82 @@ namespace GF3.Tests;
 public sealed class ShiftCorrectionControllerTests
 {
     [Fact]
+    public async Task WorkspaceSaveKeepsPendingSlotIdentityAndRejectsAnApprovalRace()
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        await using var db = database.CreateContext();
+        var fixture = await SeedAsync(db);
+        var created = Assert.IsType<ShiftCorrectionRequestDto>(Assert.IsType<CreatedAtActionResult>(
+            (await EmployeeController(db, fixture).Create(new()
+            {
+                ScheduleId = fixture.ScheduleId, ScheduleSlotId = fixture.MorningSlotId,
+                RequestedFromTime = "08:00", RequestedToTime = "12:30",
+            }, default)).Result).Value);
+        var service = UrlopScheduleGuardTests.Container(db);
+        var persisted = (await service.GetGraphSlotsAsync(fixture.ContainerId, fixture.ScheduleId))!;
+        var morning = persisted.Single(slot => slot.Id == fixture.MorningSlotId);
+        var neighbor = persisted.Single(slot => slot.Id == fixture.AfternoonSlotId);
+        var originalFrom = morning.FromTime;
+        morning.FromTime = "08:15";
+        await Assert.ThrowsAsync<System.ComponentModel.DataAnnotations.ValidationException>(() =>
+            service.ReplaceGraphSlotsAsync(fixture.ContainerId, fixture.ScheduleId, persisted));
+        morning.FromTime = originalFrom;
+        persisted.Add(new BusinessLogicLayer.Contracts.Models.ScheduleSlotModel
+        {
+            ScheduleId = fixture.ScheduleId, DayOfMonth = 15, SlotNo = 1, EmployeeId = neighbor.EmployeeId,
+            FromTime = neighbor.FromTime, ToTime = neighbor.ToTime, Status = neighbor.Status,
+        });
+
+        await service.ReplaceGraphSlotsAsync(fixture.ContainerId, fixture.ScheduleId, persisted);
+        var afterSave = (await service.GetGraphSlotsAsync(fixture.ContainerId, fixture.ScheduleId))!;
+        Assert.Contains(afterSave, slot => slot.DayOfMonth == 15 && slot.EmployeeId == neighbor.EmployeeId);
+        Assert.Equal("12:00", afterSave.Single(slot => slot.Id == fixture.MorningSlotId).ToTime);
+        Assert.Equal(ShiftCorrectionStatus.Pending, (await db.ShiftCorrectionRequests.SingleAsync()).Status);
+
+        var employeeRow = await db.ScheduleEmployees.AsNoTracking().SingleAsync();
+        await Assert.ThrowsAsync<BusinessLogicLayer.Common.ValidationException>(() =>
+            service.UpdateGraphEmployeeAsync(fixture.ContainerId, fixture.ScheduleId, employeeRow.Id,
+                new() { EmployeeId = fixture.EmployeeId + 1 }));
+        var day = afterSave.Single(slot => slot.Id == fixture.MorningSlotId).DayOfMonth;
+        db.ScheduleCellLocks.Add(new ScheduleCellLockModel
+        {
+            ScheduleId = fixture.ScheduleId, EmployeeId = fixture.EmployeeId, DayOfMonth = day
+        });
+        await db.SaveChangesAsync();
+        var manager = ManagerController(db, fixture);
+        var locked = Assert.IsType<ShiftCorrectionRequestDto>(Assert.IsType<OkObjectResult>(
+            (await manager.GetGraphRequest(fixture.ContainerId, fixture.ScheduleId, created.Id, default)).Result).Value);
+        Assert.True(locked.IsCellLocked);
+        Assert.IsType<ConflictObjectResult>((await manager.Approve(fixture.ContainerId,
+            fixture.ScheduleId, created.Id, new(), default)).Result);
+        Assert.IsType<ConflictObjectResult>((await manager.Reject(fixture.ContainerId,
+            fixture.ScheduleId, created.Id, default)).Result);
+        Assert.Equal(ShiftCorrectionStatus.Pending, (await db.ShiftCorrectionRequests.AsNoTracking().SingleAsync()).Status);
+        Assert.Equal("12:00", (await db.ScheduleSlots.AsNoTracking().SingleAsync(slot => slot.Id == fixture.MorningSlotId)).ToTime);
+        Assert.Equal(day, (await db.ScheduleCellLocks.AsNoTracking().SingleAsync()).DayOfMonth);
+        db.ScheduleCellLocks.Remove(await db.ScheduleCellLocks.SingleAsync());
+        await db.SaveChangesAsync();
+        Assert.IsType<OkObjectResult>((await manager.Approve(fixture.ContainerId,
+            fixture.ScheduleId, created.Id, new(), default)).Result);
+        var stale = new WebApi.Contracts.Containers.Graphs.Slots.ReplaceGraphSlotsRequest
+        {
+            ExpectedAssignments = string.Join(";", afterSave.Where(slot => slot.EmployeeId.HasValue)
+                .Select(slot => FormattableString.Invariant($"{slot.DayOfMonth},{slot.EmployeeId},{slot.FromTime},{slot.ToTime}"))
+                .Order(StringComparer.Ordinal)),
+            Slots = afterSave.Select(slot => new WebApi.Contracts.Containers.Graphs.Slots.CreateGraphSlotRequest
+            {
+                DayOfMonth = slot.DayOfMonth, SlotNo = slot.SlotNo, EmployeeId = slot.EmployeeId,
+                FromTime = slot.FromTime, ToTime = slot.ToTime, Status = slot.Status,
+            }).ToList(),
+        };
+        var controller = new ContainersController(service, new NoopWorkflowLogService(), new NoopRealtimeNotifier(), db: db);
+        SetManagerUser(controller, fixture.ManagerId);
+        Assert.IsType<ConflictObjectResult>(await controller.ReplaceGraphSlots(
+            fixture.ContainerId, fixture.ScheduleId, stale, default));
+        Assert.Equal("12:30", (await db.ScheduleSlots.AsNoTracking().SingleAsync(slot => slot.Id == fixture.MorningSlotId)).ToTime);
+    }
+
+    [Fact]
     public async Task CancellationMigrationPreservesHistoryAndPendingIndexes()
     {
         await using var database = await SqliteTestDatabase.CreateAsync();
@@ -288,7 +364,7 @@ public sealed class ShiftCorrectionControllerTests
     [InlineData("deleted")]
     [InlineData("locked")]
     [InlineData("own-workday")]
-    [InlineData("foreign-workday")]
+    [InlineData("foreign-overlap")]
     [InlineData("pending-correction")]
     public async Task DayOff_CreateRejectsIneligibleRequestsWithoutScheduleWrites(string scenario)
     {
@@ -299,13 +375,13 @@ public sealed class ShiftCorrectionControllerTests
         var locks = new ManagerEditLockService();
         if (scenario == "private") schedule.PublicationStatus = SchedulePublicationStatus.Private;
         if (scenario == "deleted") (await db.Employees.SingleAsync()).IsDeleted = true;
-        if (scenario == "foreign-workday")
+        if (scenario == "foreign-overlap")
         {
             var container = TestDataFactory.CreateDalContainer("Other");
             var shop = TestDataFactory.CreateDalShop("Other"); db.AddRange(container, shop); await db.SaveChangesAsync();
             var other = TestDataFactory.CreateDalSchedule(container.Id, shop.Id, year: 2026, month: 8);
             other.PublicationStatus = SchedulePublicationStatus.Public; db.Add(other); await db.SaveChangesAsync();
-            db.Add(TestDataFactory.CreateDalSlot(other.Id, 13, 1, fixture.EmployeeId, "18:00", "20:00"));
+            db.Add(TestDataFactory.CreateDalSlot(other.Id, 13, 1, fixture.EmployeeId, "15:00", "20:00"));
         }
         if (scenario == "pending-correction") db.Add(new ShiftCorrectionRequestModel {
             ScheduleId = fixture.ScheduleId, EmployeeId = fixture.EmployeeId, DayOfMonth = 13,
@@ -393,6 +469,102 @@ public sealed class ShiftCorrectionControllerTests
         await Assert.ThrowsAsync<ValidationException>(() => manager.Reject(fixture.ContainerId, fixture.ScheduleId, created.Id, default));
         var listed = Assert.IsAssignableFrom<IEnumerable<ShiftCorrectionRequestDto>>(Assert.IsType<OkObjectResult>((await EmployeeController(db, fixture).GetMine(default)).Result).Value);
         Assert.True(Assert.Single(listed).IsDayOffRequest);
+    }
+
+    [Theory]
+    [InlineData("15:00", "21:00", true)]
+    [InlineData("06:00", "09:00", true)]
+    [InlineData("08:00", "12:00", false)]
+    [InlineData("14:00", "21:00", false)]
+    [InlineData("09:00", "15:00", false)]
+    [InlineData("10:00", "11:00", false)]
+    [InlineData("15:00", "22:00", false)]
+    public async Task AddShift_ChecksEveryPublishedAssignmentAndAllowsAdjacentTimes(
+        string from, string to, bool allowed)
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        await using var db = database.CreateContext();
+        var fixture = await SeedAsync(db);
+        await AddOtherScheduleAsync(db, fixture, "09:00", 2026, 8, day: 13, to: "15:00", shopName: "F27");
+        await AddOtherScheduleAsync(db, fixture, "21:00", 2026, 8, day: 13, to: "23:00", shopName: "F36");
+        var employee = EmployeeController(db, fixture);
+
+        Task<ActionResult<ShiftCorrectionRequestDto>> Create() => employee.Create(new()
+        {
+            ScheduleId = fixture.ScheduleId, DayOfMonth = 13, RequestedFromTime = from, RequestedToTime = to,
+        }, default);
+
+        if (!allowed)
+        {
+            var error = await Assert.ThrowsAsync<ValidationException>(Create);
+            Assert.Contains("overlap another period", error.Message);
+            Assert.Empty(await db.ShiftCorrectionRequests.ToListAsync());
+            return;
+        }
+
+        var created = Assert.IsType<ShiftCorrectionRequestDto>(Assert.IsType<CreatedAtActionResult>((await Create()).Result).Value);
+        Assert.Equal("addShift", created.RequestType);
+        await using var reviewDb = database.CreateContext();
+        var approved = await ManagerController(reviewDb, fixture).Approve(fixture.ContainerId, fixture.ScheduleId, created.Id, new(), default);
+        Assert.IsType<OkObjectResult>(approved.Result);
+        var added = await db.ScheduleSlots.AsNoTracking().SingleAsync(slot => slot.ScheduleId == fixture.ScheduleId && slot.DayOfMonth == 13);
+        Assert.Equal((from, to), (added.FromTime, added.ToTime));
+        Assert.Equal(fixture.EmployeeId, added.EmployeeId);
+    }
+
+    [Fact]
+    public async Task AddShift_ConcurrentCrossScheduleReviewCannotOverlapAnAdjustedShift()
+    {
+        await using var database = await SqliteTestDatabase.CreateAsync();
+        await using var seed = database.CreateContext();
+        var fixture = await SeedAsync(seed);
+        await AddOtherScheduleAsync(seed, fixture, "09:00", 2026, 8, day: 13, to: "15:00", shopName: "F27");
+        var otherSlot = await seed.ScheduleSlots.SingleAsync(slot => slot.ScheduleId != fixture.ScheduleId);
+        seed.Add(new ScheduleEmployeeModel { ScheduleId = otherSlot.ScheduleId, EmployeeId = fixture.EmployeeId });
+        await seed.SaveChangesAsync();
+
+        var added = Assert.IsType<ShiftCorrectionRequestDto>(Assert.IsType<CreatedAtActionResult>((await EmployeeController(seed, fixture)
+            .Create(new()
+            {
+                ScheduleId = fixture.ScheduleId, DayOfMonth = 13,
+                RequestedFromTime = "15:00", RequestedToTime = "21:00",
+            }, default)).Result).Value);
+        // Submit the adjustment after the add, as the adjustment path permits pending requests in other schedules.
+        var adjusted = Assert.IsType<ShiftCorrectionRequestDto>(Assert.IsType<CreatedAtActionResult>((await EmployeeController(seed, fixture)
+            .Create(new()
+            {
+                ScheduleId = otherSlot.ScheduleId, ScheduleSlotId = otherSlot.Id,
+                RequestedFromTime = "09:00", RequestedToTime = "17:00",
+            }, default)).Result).Value);
+
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<bool> Approve(ShiftCorrectionRequestDto request)
+        {
+            await using var db = database.CreateContext();
+            await start.Task;
+            try
+            {
+                var response = await ManagerController(db, fixture).Approve(request.ContainerId, request.ScheduleId, request.Id, new(), default);
+                Assert.True(response.Result is OkObjectResult or ConflictObjectResult);
+                return response.Result is OkObjectResult;
+            }
+            catch (ValidationException error)
+            {
+                Assert.True(error.Message.Contains("overlap another period", StringComparison.Ordinal) ||
+                    error.Message.Contains("pending correction request", StringComparison.Ordinal));
+                return false;
+            }
+        }
+
+        var addReview = Approve(added);
+        var adjustReview = Approve(adjusted);
+        start.SetResult();
+        Assert.Single(await Task.WhenAll(addReview, adjustReview), approved => approved);
+        var shifts = await seed.ScheduleSlots.AsNoTracking().Where(slot => slot.DayOfMonth == 13)
+            .OrderBy(slot => slot.FromTime).ToListAsync();
+        Assert.Equal(1, await seed.ShiftCorrectionRequests.CountAsync(request => request.Status == ShiftCorrectionStatus.Approved));
+        Assert.DoesNotContain(shifts.Zip(shifts.Skip(1)), pair =>
+            string.CompareOrdinal(pair.First.ToTime, pair.Second.FromTime) > 0);
     }
 
     [Theory]
@@ -785,14 +957,23 @@ public sealed class ShiftCorrectionControllerTests
             => throw new InvalidOperationException("Injected post-commit outage");
     }
 
-    private static async Task AddOtherScheduleAsync(DataAccessLayer.Models.DataBaseContext.AppDbContext db, Fixture fixture, string from, int year, int month)
+    private static async Task AddOtherScheduleAsync(AppDbContext db, Fixture fixture, string from, int year, int month,
+        int day = 12, string to = "14:00", string? shopName = null)
     {
         var original = await db.Schedules.SingleAsync(schedule => schedule.Id == fixture.ScheduleId);
-        var other = TestDataFactory.CreateDalSchedule(fixture.ContainerId, original.ShopId, year: year, month: month);
+        var shopId = original.ShopId;
+        if (shopName is not null)
+        {
+            var shop = TestDataFactory.CreateDalShop(shopName);
+            db.Add(shop);
+            await db.SaveChangesAsync();
+            shopId = shop.Id;
+        }
+        var other = TestDataFactory.CreateDalSchedule(fixture.ContainerId, shopId, year: year, month: month);
         other.PublicationStatus = SchedulePublicationStatus.Public;
         db.Schedules.Add(other);
         await db.SaveChangesAsync();
-        db.ScheduleSlots.Add(TestDataFactory.CreateDalSlot(other.Id, 12, 1, fixture.EmployeeId, from, "14:00"));
+        db.ScheduleSlots.Add(TestDataFactory.CreateDalSlot(other.Id, day, 1, fixture.EmployeeId, from, to));
         await db.SaveChangesAsync();
     }
 
@@ -856,6 +1037,36 @@ public sealed class ShiftCorrectionControllerTests
         Assert.Equal(unchecked((int)0xFFFDE68A), style.BackgroundColorArgb);
         Assert.Equal(-16777216, style.TextColorArgb);
         Assert.Equal("#FDE68A", (await db.ManagerShiftCorrectionSettings.AsNoTracking().SingleAsync()).HighlightColor);
+
+        async Task<ShiftCorrectionRequestDto> ReadCell()
+            => Assert.Single(Assert.IsAssignableFrom<IEnumerable<ShiftCorrectionRequestDto>>(
+                Assert.IsType<OkObjectResult>((await managerController.GetGraphRequests(
+                    fixture.ContainerId, fixture.ScheduleId, default)).Result).Value));
+        var active = await ReadCell();
+        Assert.Equal(created.Id, active.Id);
+        Assert.Equal("08:00 - 12:30, 15:00 - 19:00", active.ActiveGraphCellValue);
+        var graph = await db.Schedules.SingleAsync(item => item.Id == fixture.ScheduleId);
+        var originalShopId = graph.ShopId;
+        var movedShop = TestDataFactory.CreateDalShop("Other store");
+        db.Add(movedShop);
+        await db.SaveChangesAsync();
+        graph.ShopId = movedShop.Id;
+        await db.SaveChangesAsync();
+        Assert.Null((await ReadCell()).ActiveGraphCellValue);
+        graph.ShopId = originalShopId;
+        await db.SaveChangesAsync();
+        var versions = new ScheduleVersionCommitService(db);
+        Assert.Null(await versions.CommitAsync(fixture.ScheduleId, fixture.ManagerId, "No-op", default));
+        var other = await db.ScheduleSlots.SingleAsync(slot => slot.Id == fixture.AfternoonSlotId);
+        other.ToTime = "18:45";
+        await db.SaveChangesAsync();
+        Assert.Null((await ReadCell()).ActiveGraphCellValue);
+        await versions.CommitAsync(fixture.ScheduleId, fixture.ManagerId, "Edit", default);
+        other.ToTime = "19:00";
+        await db.SaveChangesAsync();
+        await versions.CommitAsync(fixture.ScheduleId, fixture.ManagerId, "Retype", default);
+        Assert.Null((await ReadCell()).ActiveGraphCellValue);
+        Assert.Equal("approved", (await ReadCell()).Status);
     }
 
     [Fact]

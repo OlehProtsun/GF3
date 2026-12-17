@@ -17,6 +17,9 @@ public interface IRealtimeNotifier
 
     Task NotifyShiftSwapsChangedAsync(int? containerId, int? graphId, int? scheduleId, string reason, int? shiftSwapId = null);
 
+    Task NotifyEmployeeSwapOverdueAsync(int employeeId, int containerId, int scheduleId, int shiftSwapId)
+        => Task.CompletedTask;
+
     Task NotifyWorkflowLogCreatedAsync(WorkflowLogEntryModel entry);
 
     Task NotifyScheduleEditLockChangedAsync(ScheduleEditLockState state);
@@ -47,7 +50,7 @@ public sealed class RealtimeNotifier(IHubContext<EmployeePresenceHub, IEmployeeP
         int? graphId = null)
         => (resourceType switch
         {
-            "employee-launches" => hubContext.Clients.Group(EmployeePresenceHub.SystemManagersGroupName),
+            "employee-launches" or "workflow-logs" => hubContext.Clients.Group(EmployeePresenceHub.SystemManagersGroupName),
             "manager-notepad" => hubContext.Clients.Group(EmployeePresenceHub.ManagersGroupName),
             _ => hubContext.Clients.All,
         })
@@ -69,6 +72,17 @@ public sealed class RealtimeNotifier(IHubContext<EmployeePresenceHub, IEmployeeP
             ScheduleId = scheduleId,
             ShiftSwapId = shiftSwapId,
             Reason = reason,
+            ChangedAtUtc = DateTimeOffset.UtcNow,
+        });
+
+    public Task NotifyEmployeeSwapOverdueAsync(int employeeId, int containerId, int scheduleId, int shiftSwapId)
+        => hubContext.Clients.Group(EmployeePresenceHub.GetEmployeeGroupName(employeeId)).ShiftSwapsChanged(new ShiftSwapsChangedMessage
+        {
+            ContainerId = containerId,
+            GraphId = scheduleId,
+            ScheduleId = scheduleId,
+            ShiftSwapId = shiftSwapId,
+            Reason = "employee-swap-overdue",
             ChangedAtUtc = DateTimeOffset.UtcNow,
         });
 

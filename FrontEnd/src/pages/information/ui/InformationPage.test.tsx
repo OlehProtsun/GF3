@@ -2,10 +2,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { BrowserRouter } from "react-router-dom";
-import { beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { WorkflowLog } from "@entities/workflow-logs";
 import { setLanguage } from "@shared/i18n";
 import { InformationPage } from "./InformationPage";
+import { informationAnalyticsApi } from "../api/informationAnalyticsApi";
 
 const mocks = vi.hoisted(() => ({ list: vi.fn(), settings: vi.fn(), employees: vi.fn(), managers: vi.fn() }));
 vi.mock("@entities/workflow-logs/api/workflowLogsApi", () => ({ workflowLogsApi: {
@@ -25,11 +26,19 @@ function mount() {
 
 beforeEach(() => {
   setLanguage("en");
+  vi.spyOn(informationAnalyticsApi, "read").mockImplementation(async period => ({
+    period, timeZone: "Europe/Warsaw", fromUtc: null, toUtc: "2026-12-17T14:00:00Z", recordedDataFromUtc: null,
+    isLoggingEnabled: true, loggingAudience: "all", totalVisits: 0, people: [], visitsSeries: [],
+    workflowCounts: { swaps: 0, corrections: 0, manualShifts: 0, vacations: 0, availability: 0, other: 0 },
+    sessions: { medianSeconds: null, measuredCount: 0, coverageFromUtc: null },
+  }));
   mocks.list.mockReset().mockResolvedValue([event]);
   mocks.settings.mockReset().mockResolvedValue({ isEnabled: true, audience: "all" });
   mocks.employees.mockReset().mockResolvedValue([]);
   mocks.managers.mockReset().mockResolvedValue([]);
 });
+
+afterEach(() => vi.restoreAllMocks());
 
 test("shows browser and PWA launch history in the searchable workflow log", async () => {
   mocks.list.mockResolvedValue([event, { ...event, id: 2, actorName: "Ben Worker", launchMode: "browser" }]);

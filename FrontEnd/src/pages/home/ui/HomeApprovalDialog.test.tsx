@@ -5,7 +5,7 @@ import { useRef, useState } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { ApiError } from "@shared/api/httpClient";
 import { setLanguage } from "@shared/i18n";
-import { HomeApprovalDialog } from "./HomeApprovalDialog";
+import { EditorCorrectionApprovalDialog, HomeApprovalDialog } from "./HomeApprovalDialog";
 import type { HomeApprovalTarget } from "./homeActivity";
 
 const mocks = vi.hoisted(() => ({
@@ -49,6 +49,49 @@ function mount(kind: HomeApprovalTarget["kind"], removeTrigger = false) {
   render(<QueryClientProvider client={client}><Fixture /></QueryClientProvider>);
   return { user, open: () => user.click(screen.getByRole("button", { name: "Open request" })) };
 }
+
+test("editor review reuses the supplied lock and disables decisions when ownership is lost", async () => {
+  const client = new QueryClient();
+  const fallback = { current: document.createElement("div") };
+  const trigger = document.createElement("button");
+  document.body.append(trigger);
+  const close = vi.fn();
+  const session = {
+    containerId: 3, graphId: 9, disabled: false, hasUnsavedChanges: false,
+    lock: { hasAcknowledgedLocks: true, isCheckingLocks: false, isLockedByOther: false, lockedByOtherState: null },
+    startDecision: vi.fn(() => true), finishDecision: vi.fn(), onApproved: vi.fn(async () => {}),
+  };
+  const target = { kind: "correction" as const, containerId: 3, graphId: 9, requestId: 25 };
+  const dialog = (hasAcknowledgedLocks: boolean, graphId = 9) => <QueryClientProvider client={client}>
+    <EditorCorrectionApprovalDialog target={target} trigger={trigger} fallbackFocusRef={fallback}
+      onClose={close} session={{ ...session, graphId, lock: { ...session.lock, hasAcknowledgedLocks } }} />
+  </QueryClientProvider>;
+  const view = render(dialog(true));
+  const user = userEvent.setup();
+  expect(await screen.findByRole("button", { name: "Approve" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "Go to schedule" })).toBeNull();
+  expect(mocks.lock).not.toHaveBeenCalled();
+  view.rerender(dialog(false));
+  expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
+  await user.keyboard("{Escape}");
+  expect(close).toHaveBeenCalledOnce();
+  view.rerender(dialog(true, 10));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(trigger).toHaveFocus();
+  expect(mocks.lock).not.toHaveBeenCalled();
+  trigger.remove();
+});
+
+test("Fast Approve blocks both decisions for a locked cell, even without an edit-session lock", async () => {
+  mocks.correction.mockResolvedValue({ ...correction, isCellLocked: true });
+  const { open } = mount("correction");
+  await open();
+  const dialog = within(screen.getByRole("dialog", { name: "Review request" }));
+  expect(await dialog.findByRole("button", { name: "Approve" })).toBeDisabled();
+  expect(dialog.getByRole("button", { name: "Reject" })).toBeDisabled();
+  expect(dialog.getByText("Unlock the affected schedule cells first.")).toBeVisible();
+});
 
 test.each([false, true])("blocks review while checking or locked by another manager (locked=%s)", async locked => {
   mocks.lock.mockReturnValue({ isCheckingLocks: !locked, isLockedByOther: locked, lockedByOtherState: { lockedBy: "Other manager" } });

@@ -18,6 +18,7 @@ export { SaveIcon } from "./SaveIcon";
 export { CodeIcon } from "./CodeIcon";
 export { AvailabilityIcon } from "./AvailabilityIcon";
 export { ExcelIcon } from "./ExcelIcon";
+export { PdfDocumentIcon } from "./PdfDocumentIcon";
 export { ClearFormatAllIcon } from "./ClearFormatAllIcon";
 export { ImportIcon } from "./ImportIcon";
 export { ClearFormatIcon } from "./ClearFormatIcon";
@@ -54,5 +55,6 @@ export { AccountSettingsIcon } from "./AccountSettingsIcon";
 
 export { ClockIcon } from "./ClockIcon";
 export { LockIcon } from "./LockIcon";
+export { UnlockIcon } from "./UnlockIcon";
 export { GroupIcon } from "./GroupIcon";
 export { ArrowRightIcon } from "./ArrowRightIcon";

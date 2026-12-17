@@ -487,6 +487,69 @@ class ManagedDeploymentTests(unittest.TestCase):
         self.assertEqual(self.approval.read_bytes(), self.approval_contents)
         self.assertEqual(list(self.state.glob("maintenance-*/capability.json")), [])
 
+    def test_workflow_transition_check_only_and_clone_only_share_protected_exact_plan(self):
+        predecessor = maintenance.WORKFLOW_RELEASE_BASELINE_MIGRATION
+        self.current = self.commit_file(f"{maintenance.MIGRATIONS}/{predecessor}.cs", f'[Migration("{predecessor}")]\n')
+        release.store(self.previous / "release.json", {"sha": self.current, "baseline": BASELINE})
+        self.git("push", "origin", "PROD2")
+        self.git("pull", "--ff-only", root=self.writer)
+        source_root = Path(__file__).resolve().parents[3]
+        paths = []
+        for name, (_, designer) in zip(maintenance.WORKFLOW_RELEASE_MIGRATIONS, maintenance.WORKFLOW_RELEASE_BLOBS, strict=True):
+            for suffix in ((".cs", ".Designer.cs") if designer else (".cs",)):
+                path = f"{maintenance.MIGRATIONS}/{name}{suffix}"
+                paths.append(path)
+                self.push(path, (source_root / path).read_text(encoding="utf-8"))
+        helper = prepare.HELPER_PATH
+        self.push(helper, "synthetic reviewed helper")
+        host = "GF3.WebApi/Infrastructure/EmployeeSwapOverdueHostedService.cs"
+        self.push(host, "synthetic reviewed infrastructure")
+        target = self.target
+
+        def blob(path):
+            return self.git("rev-parse", f"{target}:{path}", root=self.writer).strip()
+
+        review = self.base / "protected-tooling-review.json"
+        contents = {"before": self.current, "target": target, "blobs": {helper: blob(helper)},
+                    "reviewed_build_inputs": {host: {"status": "A", "before": None, "after": blob(host)}}}
+        review.write_text(json.dumps(contents), encoding="utf-8")
+        review.chmod(0o600)
+        self.stub_preflight_host_checks()
+        with (patch.object(maintenance, "WORKFLOW_RELEASE_BASELINE", self.current),
+              patch.object(prepare, "MAINTENANCE_TOOLING_REVIEW", review),
+              patch.object(release, "maintenance_tool", return_value=maintenance),
+              patch.object(release, "fence_rules", return_value="disposable rules"),
+              patch.object(release, "maintenance_database", return_value=self.root / "fixture.db"),
+              patch.object(maintenance, "image_id", return_value="sha256:" + "f" * 64),
+              patch.object(maintenance, "snapshot"), patch.object(maintenance, "copy_media_snapshot"),
+              patch.object(maintenance, "rehearse") as rehearse,
+              patch.object(prepare.sys.stdin, "isatty", return_value=True),
+              patch("builtins.input", side_effect=["yes", target])):
+            self.assertEqual(prepare.prepare(True), 0)
+            rehearse.assert_not_called()
+            self.assertIn("Pending migrations (4)", self.output.getvalue())
+            self.assertEqual(prepare.maintenance_rehearse(target), 0)
+            rehearse.assert_called_once()
+            self.assertEqual(rehearse.call_args.kwargs, {"verify_modes": True})
+            self.assertEqual(rehearse.call_args.args[-1].migrations, maintenance.WORKFLOW_RELEASE_MIGRATIONS)
+            review.write_text(json.dumps({**contents, "reviewed_build_inputs": {}}), encoding="utf-8")
+            with self.assertRaisesRegex(release.ReleaseError, "must cover exactly"):
+                prepare.prepare(True)
+            review.write_text(json.dumps(contents), encoding="utf-8")
+            self.job_overrides["Docker image"] = {"conclusion": "failure"}
+            with self.assertRaisesRegex(release.ReleaseError, "CI job Docker image"):
+                prepare.prepare(True)
+            self.job_overrides.clear()
+            tampered = paths[-1]
+            new_target = self.push(tampered, (source_root / tampered).read_text(encoding="utf-8") + "\n// Modified\n")
+            review.write_text(json.dumps({**contents, "target": new_target}), encoding="utf-8")
+            with self.assertRaisesRegex(release.ReleaseError, "source or Designer blob changed"):
+                prepare.prepare(True)
+        self.engine.assert_not_called()
+        self.confirm.assert_not_called()
+        self.assertEqual(self.approval.read_bytes(), self.approval_contents)
+        self.assertEqual(list(self.state.glob("maintenance-*/capability.json")), [])
+
     def test_supported_migration_passes_classification_and_preflight(self):
         migration = f"{maintenance.MIGRATIONS}/20260101000000_Initial.Designer.cs"
         self.current = self.commit_file(migration, '[Migration("20260101000000_Initial")]\n')

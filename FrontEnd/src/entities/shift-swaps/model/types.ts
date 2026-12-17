@@ -1,4 +1,4 @@
-export type ShiftSwapStatus = "open" | "accepted" | "cancelled";
+export type ShiftSwapStatus = "open" | "accepted" | "cancelled" | "rejected";
 export type ShiftSwapVisibility = "public" | "private";
 
 export type ShiftSwapScheduleSnapshotRow = {
@@ -13,6 +13,14 @@ export type ShiftSwapScheduleSnapshot = {
 };
 
 export type ShiftSwap = {
+  activeGraphCells?: Array<{
+    scheduleId: number;
+    year: number;
+    month: number;
+    employeeId: number;
+    dayOfMonth: number;
+    value: string;
+  }>;
   isAwaitingManagerApproval?: boolean;
   pickupApprovalPolicyApplies?: boolean;
   requiresManagerApproval?: boolean;
@@ -56,9 +64,16 @@ export type ShiftSwap = {
   status: ShiftSwapStatus;
   createdAtUtc: string;
   refreshedAtUtc?: string | null;
+  overdueAtUtc?: string | null;
+  autoCancelAtUtc?: string | null;
+  overdueNotifiedAtUtc?: string | null;
+  lifecycleObservedAtUtc?: string | null;
   manualOfferRefreshStatus?: "available" | "finished" | "unavailable" | null;
   isFinished?: boolean;
   acceptedAtUtc?: string | null;
+  rejectedAtUtc?: string | null;
+  cancelledAtUtc?: string | null;
+  rejectedByEmployeeId?: number | null;
   shiftHours: number;
   currentEmployeeHoursBefore: number;
   currentEmployeeHoursAfter: number;
@@ -76,6 +91,7 @@ export type ShiftSwap = {
   canAccept: boolean;
   acceptanceUnavailableReason?: string | null;
   canCancel: boolean;
+  canReject?: boolean;
   beforeSnapshot?: ShiftSwapScheduleSnapshot | null;
   afterSnapshot?: ShiftSwapScheduleSnapshot | null;
 };

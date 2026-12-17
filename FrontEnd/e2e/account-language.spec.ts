@@ -1,5 +1,6 @@
 import { expect, test, type Route } from "@playwright/test";
 import { dismissEmployeeInstallPrompt } from "./helpers";
+import { mockManagerPresence } from "./fixtures/managerPresence";
 
 test.use({ reducedMotion: "reduce" });
 
@@ -40,7 +41,6 @@ test("account language defaults to Polish, persists English and Ukrainian and st
     else if (path === "/api/manager-profile/managers") body = [manager()];
     else if (path === "/api/manager-home/activity") body = { items: [], allActivityCount: 0, requiresApprovalCount: 0, categoryCounts: {}, hasMore: false, nextOffset: 0 };
     else if (path === "/api/employee-profile/me") body = { employeeId: identity.employeeId, username: identity.userName, displayName: identity.displayName, recoveryEmail: "worker@example.com", phone: "+48 123 456 789" };
-    else if (path.includes("negotiate")) return route.fulfill({ status: 503 });
     else if (path.includes("notepad")) body = { notes: [], state: { isExpanded: false, isPinned: false, height: 400 } };
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
   };
@@ -58,6 +58,8 @@ test("account language defaults to Polish, persists English and Ukrainian and st
       lastApiActivity = Date.now();
     }
   });
+  // Register after the generic API mock so SignalR can connect instead of retrying through page reloads.
+  await mockManagerPresence(page, identity.managerId!);
   const waitForApi = () => expect.poll(() => ({
     pending: pendingApiRoutes,
     quiet: Date.now() - lastApiActivity >= 300,

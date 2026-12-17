@@ -1,6 +1,7 @@
 import { beforeEach as beforeEnglishTest } from "vitest";
 import { setLanguage as setTestLanguage } from "@shared/i18n";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EmployeeNotificationsPage } from "./EmployeeNotificationsPage";
@@ -15,10 +16,11 @@ const mocks = vi.hoisted(() => ({
   corrections: [] as unknown[],
   news: [] as { id: number; title: string; createdAtUtc: string; isRead: boolean }[],
   markAllNews: vi.fn(),
+  updateBadge: vi.fn(),
   sync: vi.fn(), refetch: vi.fn(),
   ui: { data: { readNotificationIds: [] as string[] }, refetch: vi.fn() },
 }));
-vi.mock("@app/providers/AuthProvider", () => ({useAuth: () => ({session: {employeeId: 12, userName: "worker"}})}));
+vi.mock("@app/providers/AuthProvider", () => ({useAuth: () => ({status: "authenticated", session: {role: "employee", employeeId: 12, userName: "worker"}})}));
 vi.mock("@app/providers/PresenceProvider", () => ({useRealtime: () => ({notifications: []})}));
 vi.mock("@entities/employee-schedule", () => ({useEmployeeScheduleListQuery: () => ({data: mocks.schedules})}));
 vi.mock("@entities/shift-corrections", () => ({useEmployeeCorrectionDecisionsQuery: () => ({data: mocks.corrections})}));
@@ -26,6 +28,7 @@ vi.mock("@entities/shift-swaps", () => ({useEmployeeShiftSwapsQuery: () => ({dat
 vi.mock("@entities/employee-availability", () => ({useEmployeeAvailabilityListQuery: () => ({data: []})}));
 vi.mock("@entities/employee-ui-state", () => ({useEmployeeUiStateQuery: () => mocks.ui, employeeUiStateApi: {markNotificationsRead: (...args: unknown[]) => mocks.sync(...args)}}));
 vi.mock("@entities/system-news", () => ({useSystemNewsQuery: () => ({data: mocks.news}), useMarkSystemNewsReadMutation: () => ({mutate: vi.fn()}), useMarkAllSystemNewsReadMutation: () => ({mutate: mocks.markAllNews})}));
+vi.mock("@shared/lib/pwaAppBadge", () => ({ updatePwaAppBadge: mocks.updateBadge }));
 vi.mock("@entities/communications/ui", () => ({EmployeeCommunicationDialog: () => null}));
 const now = Date.parse("2026-09-19T12:00:00Z");
 const published = new Date(now - 5 * 86_400_000 + 10_000).toISOString();
@@ -37,10 +40,16 @@ beforeEach(() => {
   mocks.news = [];
   mocks.corrections = [];
   mocks.markAllNews.mockClear();
+  mocks.updateBadge.mockClear();
   mocks.schedules = [{id: 21, name: "September", year: 2026, month: 9, publishedAtUtc: published}];
 });
 afterEach(() => {cleanup(); vi.useRealTimers();});
-const workspace = () => <BrowserRouter><EmployeeWorkspaceLayout><EmployeeNotificationsPage /></EmployeeWorkspaceLayout></BrowserRouter>;
+const queryClient = new QueryClient();
+const workspace = () => (
+  <QueryClientProvider client={queryClient}>
+    <BrowserRouter><EmployeeWorkspaceLayout><EmployeeNotificationsPage /></EmployeeWorkspaceLayout></BrowserRouter>
+  </QueryClientProvider>
+);
 const show = () => render(workspace());
 it("links a correction decision to the schedule and stores the shared push ID when read", async () => {
   mocks.schedules = [];
@@ -53,6 +62,7 @@ it("links a correction decision to the schedule and stores the shared push ID wh
   expect(screen.getByRole("link", { name: "Open schedule" })).toHaveAttribute("href", "/schedule");
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Mark as read" })));
   expect(mocks.sync).toHaveBeenCalledWith(["correction-approved:4"]);
+  expect(mocks.updateBadge.mock.calls).toEqual([[1], [0]]);
 });
 it.each([[1, "1"], [12, "12"]])("shows a compact visual count for %i unread items", (count, countText) => {
   mocks.schedules = Array.from({ length: count }, (_, index) => ({ id: index + 1, name: `Schedule ${index}`, year: 2026, month: 9, publishedAtUtc: published }));
@@ -77,6 +87,7 @@ it("caps the News badge while announcing the actual unread and read totals", () 
   mocks.news = mocks.news.map(item => ({ ...item, isRead: true }));
   rerender(workspace());
   expect(screen.getByRole("status", { name: "100 read" }).textContent).toBe("99+");
+  expect(mocks.updateBadge.mock.calls).toEqual([[101], [1]]);
   expect(badge).not.toHaveClass(styles.countBadgeUnread);
 });
 it("expires the card and navigation indicators without reloading", () => {
@@ -88,6 +99,7 @@ it("expires the card and navigation indicators without reloading", () => {
   expect(screen.queryByRole("link", {name: "Notifications, new updates"})).not.toBeInTheDocument();
   expect(screen.getByText("No notifications yet")).toBeInTheDocument();
   expect(screen.getByRole("status", { name: "0 read" }).textContent).toBe("0");
+  expect(mocks.updateBadge.mock.calls).toEqual([[1], [0]]);
 });
 it("marks a card read and clears navigation indicators", async () => {
   show();

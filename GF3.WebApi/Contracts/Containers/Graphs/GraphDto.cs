@@ -10,6 +10,8 @@ public sealed class GraphDto
     /// </summary>
     public int Id { get; set; }
 
+    public IReadOnlyList<GraphCellLockDto> LockedCells { get; set; } = [];
+
     /// <summary>
     /// Container that owns the graph.
     /// </summary>

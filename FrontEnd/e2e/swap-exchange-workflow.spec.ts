@@ -22,7 +22,7 @@ function schedule(actor: number) {
 }
 type Offer = ReturnType<typeof offer>;
 function offer(payload: Record<string, unknown>) {
-  return { id: 1, scheduleId: 10, scheduleSlotId: 100, scheduleName: "F27", containerName: "Main", shopName: "Central", year: 2026, month: 10, dayOfMonth: 1,
+  return { id: 1, rejectedAtUtc: null as string | null, scheduleId: 10, scheduleSlotId: 100, scheduleName: "F27", containerName: "Main", shopName: "Central", year: 2026, month: 10, dayOfMonth: 1,
     fromTime: "09:00", toTime: "16:30", fromEmployeeId: 1, fromEmployeeName: "Owner Worker", targetEmployeeName: "Target Worker", visibility: payload.targetEmployeeId ? "private" : "public",
     status: "open", createdAtUtc: "2026-10-01T00:00:00Z", shiftHours: 7.5, currentEmployeeHoursBefore: 7.5, currentEmployeeHoursAfter: 7.5,
     currentEmployeeWorkDaysBefore: 1, currentEmployeeWorkDaysAfter: 1, currentEmployeeFreeDaysBefore: 30, currentEmployeeFreeDaysAfter: 30,
@@ -97,17 +97,92 @@ async function mockApi(page: Page, actor: number, state: { offers: Offer[]; stal
       if (state.stale) return route.fulfill({ status: 409, contentType: "application/problem+json", body: JSON.stringify({ title: "Return shift unavailable.", detail: "Return shift unavailable." }) });
       state.offers[0] = { ...state.offers[0], status: "accepted", canAccept: false, canCancel: false };
       body = state.offers[0];
+    } else if (path === "/api/employee-shift-swaps/1/reject") {
+      const current = state.offers[0];
+      if (actor !== 2 || current.status !== "open" || current.visibility !== "private")
+        return route.fulfill({ status: 409 });
+      state.offers[0] = { ...current, status: "rejected", rejectedAtUtc: new Date().toISOString(), canAccept: false, canCancel: false };
+      body = state.offers[0];
     } else if (path === "/api/employee-shift-swaps/1/cancel") {
       state.offers[0] = { ...state.offers[0], status: "cancelled", canAccept: false, canCancel: false };
       body = state.offers[0];
     } else if (path === "/api/employee-shift-swaps") {
-      if (route.request().method() === "POST") state.offers = [offer(route.request().postDataJSON())];
-      body = route.request().method() === "POST" ? state.offers[0] : state.offers.map(item => ({ ...item,
-        canAccept: actor === 2 && item.status === "open" && !item.isScheduleLocked && !item.acceptanceUnavailableReason, canCancel: actor === 1 && item.status === "open", isCreatedByCurrentEmployee: actor === 1 }));
+      if (route.request().method() === "POST") {
+        const rejected = state.offers.filter(item => item.status === "rejected");
+        state.offers = [offer({ ...route.request().postDataJSON(), id: rejected.length ? 2 : 1 }), ...rejected];
+      }
+      body = route.request().method() === "POST" ? state.offers[0] : state.offers
+        .filter(item => item.status !== "rejected" || actor === 1)
+        .map(item => ({ ...item, canReject: actor === 2 && item.status === "open" && item.visibility === "private",
+          canAccept: actor === 2 && item.status === "open" && !item.isScheduleLocked && !item.acceptanceUnavailableReason,
+          canCancel: actor === 1 && item.status === "open", isCreatedByCurrentEmployee: actor === 1 }));
     } else if (path.includes("negotiate")) return route.fulfill({ status: 503 });
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
   });
 }
+
+test("private rejection shows mobile success, keeps sender history and permits a new offer", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 680 });
+  const state = { offers: [offer({ targetEmployeeId: 2, requestKind: "give" })] };
+  await mockApi(page, 2, { ...state, language: "pl" });
+  await page.goto("/swap?swapId=1");
+  const card = page.locator('[data-swap-id="1"]');
+  await card.getByRole("button").first().click();
+  const details = page.getByRole("dialog", { name: pl["Offer details"] });
+  const accept = details.getByRole("button", { name: pl["Accept shift"] });
+  await expect(accept).toBeEnabled();
+  const reject = details.getByRole("button", { name: "Odrzuć" });
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 680 });
+    const [frame, primary, secondary] = await Promise.all([details.boundingBox(), accept.boundingBox(), reject.boundingBox()]);
+    expect(Math.abs(primary!.height - secondary!.height)).toBeLessThan(1);
+    expect(secondary!.x).toBeGreaterThan(frame!.x);
+    expect(primary!.x + primary!.width).toBeLessThan(frame!.x + frame!.width);
+    if (width === 390) expect(Math.abs(primary!.y - secondary!.y)).toBeLessThan(1);
+    else expect(primary!.y).toBeGreaterThan(secondary!.y);
+  }
+  await reject.click();
+  const confirm = page.getByRole("dialog", { name: "Odrzucić propozycję?" });
+  await expect(confirm.getByRole("button", { name: "Wróć" })).toBeFocused();
+  await confirm.getByRole("button", { name: "Wróć" }).click();
+  await expect(reject).toBeFocused();
+  expect(state.offers[0].status).toBe("open");
+  await reject.click();
+  await page.keyboard.press("Escape");
+  await expect(reject).toBeFocused();
+  await expect(details).toBeVisible();
+  await reject.click();
+  await confirm.getByRole("button", { name: "Odrzuć" }).click();
+  const result = page.getByRole("dialog", { name: "Propozycja odrzucona" });
+  await expect(result.getByText("Twój grafik pozostaje bez zmian.")).toBeVisible();
+  await expect(card).toHaveCount(0);
+  await result.getByRole("button", { name: "Gotowe" }).click();
+  await expect(result).toHaveCount(0);
+  await expect(page.getByRole("button", { name: pl["Create offer"], exact: true })).toBeFocused();
+  await expect(page).not.toHaveURL(/swapId=/);
+  await page.goto("/swap?swapId=1");
+  await expect(page.getByText(pl["This swap is unavailable or you do not have access."])).toBeVisible();
+  await expect(card).toHaveCount(0);
+
+  const sender = await page.context().newPage();
+  await mockApi(sender, 1, state);
+  await sender.goto("/notifications");
+  await sender.getByRole("link", { name: "View swap offer" }).click();
+  const oldOffer = sender.locator('[data-swap-id="1"]');
+  await expect(oldOffer).toContainText("Rejected");
+  await oldOffer.getByRole("button").first().click();
+  await expect(sender.getByRole("dialog", { name: "Offer details" }).getByText("Rejected by")).toBeVisible();
+  await sender.getByRole("dialog", { name: "Offer details" }).getByRole("button", { name: "Close" }).click();
+  await sender.keyboard.press("Escape");
+  await sourceSteps(sender);
+  await sender.getByRole("button", { name: "Specific employee", exact: true }).click();
+  await sender.getByRole("button", { name: "Target Worker", exact: true }).click();
+  await sender.getByRole("button", { name: "Save selection" }).click();
+  await sender.getByRole("button", { name: "Continue", exact: true }).click();
+  await sender.getByRole("button", { name: "Send request", exact: true }).click();
+  await expect(sender.getByRole("heading", { name: "Swap request sent successfully!" })).toBeVisible();
+  expect(state.offers.map(({ id, status }) => ({ id, status }))).toEqual([{ id: 2, status: "open" }, { id: 1, status: "rejected" }]);
+});
 
 test("swap wizard keeps free windows beside two pending offers and disables a reserved return", async ({ page }) => {
   const state = { holdReturn: true, offers: [
@@ -820,7 +895,7 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 360, height: 750 }
       await page.reload();
       if (mode === "exchange") {
         await page.getByRole("button", { name: "View offer details for F27" }).click();
-        await expect(page.getByRole("dialog", { name: "Offer details" }).getByRole("region", { name: "Shift you receive" })).toContainText("F35");
+        await expect(page.getByRole("dialog", { name: "Offer details" }).getByRole("region", { name: "Your shift (you give)" })).toContainText(/Receive.*F35/);
         await page.getByRole("dialog", { name: "Offer details" }).getByRole("button", { name: "Close", exact: true }).click();
       }
       await expect(page.getByRole("button", { name: "Swap history", exact: true })).toBeVisible();
@@ -840,7 +915,7 @@ for (const stale of [false, true]) {
     await expect(confirmation).toContainText("F27"); await expect(confirmation).toContainText("F35");
     await confirmation.getByRole("button", { name: "Accept shift", exact: true }).click();
     if (stale) await expect(recipient.getByText("Return shift unavailable.", { exact: true }).first()).toBeVisible();
-    else { await page.reload(); await page.getByRole("button", { name: "Swap history", exact: true }).click(); await page.getByRole("dialog", { name: "Recent swap activity" }).getByRole("button", { name: "View offer details for F27" }).click(); await expect(page.getByRole("dialog", { name: "Offer details" }).getByRole("region", { name: "Shift you receive" })).toContainText("F35"); }
+    else { await page.reload(); await page.getByRole("button", { name: "Swap history", exact: true }).click(); await page.getByRole("dialog", { name: "Recent swap activity" }).getByRole("button", { name: "View offer details for F27" }).click(); await expect(page.getByRole("dialog", { name: "Offer details" }).getByRole("region", { name: "Your shift (you give)" })).toContainText(/Receive.*F35/); }
     expect(state.offers[0].status).toBe(stale ? "open" : "accepted");
     await recipientContext.close();
   });
@@ -1242,15 +1317,14 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 375, height: 667 }
   });
 }
 
-test("details lock eligibility, restore History and show creator transfer direction", async ({ page }) => {
+test("details restore History and show creator transfer direction", async ({ page }) => {
   const state = { offers: [offer({ requestKind: "exchange", targetEmployeeId: 2, returnFromTime: "10:00", returnToTime: "14:15", returnShiftHours: 4.25 }),
     offer({ id: 2, status: "accepted", requestKind: "give" })] };
   await mockApi(page, 1, state); await page.goto("/swap");
   await page.getByRole("button", { name: "View offer details for F27" }).click();
   const details = page.getByRole("dialog", { name: "Offer details" });
-  await expect(details.getByRole("region", { name: "Your shift (you give)" })).toContainText("F27");
-  await expect(details.getByRole("region", { name: "Shift you receive" })).toContainText("F35");
-  await expect(details.getByRole("button", { name: "Accept shift" })).toBeDisabled();
+  await expect(details.getByRole("region", { name: "Your shift (you give)" })).toContainText(/Give.*F27.*Receive.*F35/);
+  await expect(details.getByRole("button", { name: "Accept shift" })).toHaveCount(0);
   await expect(details.getByRole("button", { name: "Cancel offer" })).toBeEnabled();
   await details.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("button", { name: "Swap history", exact: true }).click();
@@ -1266,11 +1340,11 @@ test("details lock eligibility, restore History and show creator transfer direct
   await page.keyboard.press("Escape"); await expect(history).not.toBeVisible();
 });
 
-test("locked offer details stay disabled and backdrop dismisses", async ({ page }) => {
+test("locked offer details omit acceptance and backdrop dismisses", async ({ page }) => {
   await mockApi(page, 2, { offers: [offer({ isScheduleLocked: true, acceptanceUnavailableReason: "Schedule is locked while a manager is editing it." })] });
   await page.goto("/swap"); await page.getByRole("button", { name: "View offer details for F27" }).click();
   const details = page.getByRole("dialog", { name: "Offer details" });
-  await expect(details.getByRole("button", { name: "Accept shift" })).toBeDisabled();
+  await expect(details.getByRole("button", { name: "Accept shift" })).toHaveCount(0);
   await expect(details.getByText("Schedule is locked while a manager is editing it.", { exact: true })).toBeVisible();
   await page.mouse.click(1, 1); await expect(details).toHaveCount(0);
 });

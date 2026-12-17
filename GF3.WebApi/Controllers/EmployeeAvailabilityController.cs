@@ -145,6 +145,11 @@ public sealed class EmployeeAvailabilityController(
             PublishedAtUtc = model.PublishedAtUtc,
             NotificationId = model.NotificationId,
             NotificationOccurredAtUtc = model.NotificationOccurredAtUtc,
+            Reminders = automatic ? [] : AvailabilityReminderSchedule.Build(
+                model.NotificationId, model.NotificationOccurredAtUtc, model.Group.VisibleFromUtc, model.Group.VisibleToUtc,
+                model.Member.EmployeeLastModifiedAtUtc, model.Days.Any(day =>
+                    day.Kind != BusinessLogicLayer.Contracts.Enums.AvailabilityKind.NONE ||
+                    day.IntervalStr != null && day.IntervalStr.Trim() is not ("" or "-"))),
             IsAutomatic = automatic,
             CanSubmit = model.CanSubmit && editLockState is null && !automatic,
             IsEditLocked = editLockState is not null,

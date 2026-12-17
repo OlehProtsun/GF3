@@ -259,7 +259,9 @@ test("approval-required claim invokes only the pending route, without an instant
 test("pending requests prevent duplicate claim actions", () => {
   const onAccept = vi.fn(); render(<QueryClientProvider client={new QueryClient()}><SwapOfferDetailsDialog swap={createSwap({requiresManagerApproval:true,approvalPendingForCurrentEmployee:true})}
     currentEmployeeId={12} busy={false} onClose={vi.fn()} onAccept={onAccept} onCancel={vi.fn()} /></QueryClientProvider>);
-  expect(screen.getByRole("button",{name:"Awaiting manager approval"})).toBeDisabled(); expect(onAccept).not.toHaveBeenCalled();
+  expect(screen.getByRole("status")).toHaveTextContent("Awaiting manager approval");
+  expect(screen.queryByRole("button", { name: /Awaiting manager approval|Accept shift|Request manager approval/ })).toBeNull();
+  expect(onAccept).not.toHaveBeenCalled();
 });
 test("whole-shift contract disables shortened source controls", async () => {
   renderPage(); const user = userEvent.setup(); await user.click(screen.getByRole("button",{name:"Create offer"}));
@@ -290,7 +292,7 @@ test("a public hold shows Awaiting approval and disables other recipients", asyn
   expect(screen.queryByText("Manager approval", { exact: true })).toBeNull();
   expect(screen.getByText("Awaiting approval")).toBeInTheDocument();
   await userEvent.setup().click(screen.getByRole("button", { name: "View offer details for May Schedule" }));
-  expect(screen.getByRole("button", { name: "Awaiting manager approval" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Awaiting manager approval" })).toBeNull();
   expect(screen.getByRole("status")).toHaveTextContent("This offer is awaiting manager approval.");
   expect(screen.getByText("This offer is unavailable to others while manager approval is pending.")).toBeInTheDocument();
   expect(mocks.acceptMutate).not.toHaveBeenCalled();
@@ -377,7 +379,7 @@ test("an ineligible approval recipient has no request action", () => {
   render(<QueryClientProvider client={new QueryClient()}><SwapOfferDetailsDialog swap={createSwap({ requiresManagerApproval: true, canRequestManagerApproval: false, canAccept: false })}
     currentEmployeeId={12} busy={false} onClose={vi.fn()} onAccept={vi.fn()} onCancel={vi.fn()} /></QueryClientProvider>);
   expect(screen.queryByRole("button", { name: "Request manager approval" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Not available" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Not available" })).toBeNull();
 });
 
 

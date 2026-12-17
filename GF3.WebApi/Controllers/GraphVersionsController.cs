@@ -83,6 +83,7 @@ public sealed class GraphVersionsController(
             return conflict;
         }
 
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         var schedule = await db.Schedules
             .SingleOrDefaultAsync(item => item.Id == graphId && item.ContainerId == containerId, cancellationToken)
             .ConfigureAwait(false);
@@ -119,11 +120,11 @@ public sealed class GraphVersionsController(
             return Conflict(CreateProblem(StatusCodes.Status409Conflict, "Checkout is blocked", restoreConflict));
         }
 
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         var urlop = urlopService ?? new BusinessLogicLayer.Services.UrlopService(db, TimeProvider.System);
         await urlop.EnsureAssignmentsAllowedAsync(snapshot.ShopId, snapshot.Year, snapshot.Month,
             snapshot.Slots.Where(x => x.EmployeeId is > 0).Select(x => (x.EmployeeId!.Value, x.DayOfMonth)), cancellationToken);
         await ShiftSwapArchive.PreserveCompletedAsync(db, graphId, cancellationToken).ConfigureAwait(false);
+        await db.ScheduleCellLocks.Where(cell => cell.ScheduleId == graphId).ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
         await db.ScheduleCellStyles.Where(style => style.ScheduleId == graphId).ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
         await db.ScheduleSlots.Where(slot => slot.ScheduleId == graphId).ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
         await db.ScheduleEmployees.Where(employee => employee.ScheduleId == graphId).ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
@@ -131,10 +132,15 @@ public sealed class GraphVersionsController(
         foreach (var entry in db.ChangeTracker.Entries().Where(entry =>
             entry.Entity is ScheduleSlotModel slot && slot.ScheduleId == graphId ||
             entry.Entity is ScheduleEmployeeModel employee && employee.ScheduleId == graphId ||
-            entry.Entity is ScheduleCellStyleModel style && style.ScheduleId == graphId).ToList())
+            entry.Entity is ScheduleCellStyleModel style && style.ScheduleId == graphId ||
+            entry.Entity is ScheduleCellLockModel cell && cell.ScheduleId == graphId).ToList())
             entry.State = EntityState.Detached;
 
         RestoreSchedule(schedule, snapshot);
+        db.ScheduleCellLocks.AddRange((snapshot.LockedCells ?? []).Select(cell => new ScheduleCellLockModel
+        {
+            ScheduleId = graphId, EmployeeId = cell.EmployeeId, DayOfMonth = cell.DayOfMonth
+        }));
         db.ScheduleEmployees.AddRange(snapshot.Employees.Select(employee => new ScheduleEmployeeModel
         {
             ScheduleId = graphId,
@@ -279,7 +285,14 @@ public sealed class GraphVersionsController(
             return "The availability group stored in this commit no longer exists.";
         }
 
-        var employeeIds = snapshot.Employees.Select(employee => employee.EmployeeId)
+        var roster = snapshot.Employees.Select(employee => employee.EmployeeId).ToHashSet();
+        if (snapshot.LockedCells is { Count: > 0 } locks &&
+            (snapshot.Year is < 1 or > 9999 || snapshot.Month is < 1 or > 12 ||
+             locks.Distinct().Count() != locks.Count || locks.Any(cell => !roster.Contains(cell.EmployeeId) ||
+                cell.DayOfMonth < 1 || cell.DayOfMonth > DateTime.DaysInMonth(snapshot.Year, snapshot.Month))))
+            return "The selected commit contains invalid locked cells.";
+
+        var employeeIds = roster
             .Concat(snapshot.Slots.Where(slot => slot.EmployeeId.HasValue).Select(slot => slot.EmployeeId!.Value))
             .Concat(snapshot.CellStyles.Select(style => style.EmployeeId))
             .Distinct()

@@ -1176,6 +1176,8 @@ export function AvailabilityEditPage() {
         compactSize={isCompactMatrix}
         informationErrors={informationErrors}
         publicationStatus={publicationStatus}
+        savedPublicationStatus={groupQuery.data ? toDraftPublicationStatus(groupQuery.data.publicationStatus) : undefined}
+        hasUnsavedChanges={hasUnsavedChanges}
         visibleFrom={visibleFrom}
         visibleTo={visibleTo}
         publicationErrors={publicationErrors}

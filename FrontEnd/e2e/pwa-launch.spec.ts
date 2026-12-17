@@ -34,7 +34,7 @@ async function mockEmployee(page: Page, mode: "browser" | "media" | "ios" = "bro
   return launches;
 }
 
-test("browser install opens the employee guide and records only document launches", async ({ page }) => {
+test("browser install opens the employee guide and records only document launches", async ({ page }, testInfo) => {
   const launches = await mockEmployee(page);
   await page.goto("/swap");
   const install = page.getByRole("dialog", { name: installTitle });
@@ -48,10 +48,52 @@ test("browser install opens the employee guide and records only document launche
   await language.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByRole("heading", { name: "Install on your phone" })).toBeVisible();
   await expect(install).toHaveCount(0);
+  const platform = testInfo.project.name === "mobile-chrome" ? "Android" : "iPhone / iOS";
+  await expect(page.getByRole("button", { name: platform, exact: true })).toHaveAttribute("aria-pressed", "true");
   expect(launches).toEqual(["browser"]);
   await page.reload();
   await expect(language).toBeVisible();
   await expect.poll(() => launches).toEqual(["browser", "browser"]);
+});
+
+test("Android consumes an early install offer on the click and never prompts on history navigation", { tag: "@android-install" }, async ({ page }) => {
+  await mockEmployee(page);
+  await page.route(/\/api\/auth\/session$/, async route => {
+    const intercepted = await page.evaluate(() => {
+      const offer = Object.assign(new Event("beforeinstallprompt", { cancelable: true }), {
+        prompt: () => {
+          const calls = JSON.parse(sessionStorage.getItem("mock-install-calls") ?? "[]") as unknown[];
+          calls.push({ path: location.pathname, active: navigator.userActivation.isActive });
+          sessionStorage.setItem("mock-install-calls", JSON.stringify(calls));
+          return Promise.resolve({ outcome: "dismissed", platform: "" });
+        },
+        userChoice: new Promise(() => {}),
+      });
+      window.dispatchEvent(offer);
+      return offer.defaultPrevented;
+    });
+    expect(intercepted).toBe(true);
+    await route.fallback();
+  });
+  const calls = () => page.evaluate(() => JSON.parse(sessionStorage.getItem("mock-install-calls") ?? "[]"));
+  await page.goto("/swap");
+  const install = page.getByRole("dialog", { name: installTitle });
+  await expect(install).toBeVisible();
+  expect(await calls()).toEqual([]);
+  await install.getByRole("button", { name: "Install", exact: true }).click();
+  await expect(page).toHaveURL(/\/install\?topic=getting-started$/);
+  const expectedCalls = [{ path: "/swap", active: true }];
+  expect(await calls()).toEqual(expectedCalls);
+
+  await page.goBack();
+  await expect(page).toHaveURL(/\/swap$/);
+  await expect(install).toHaveCount(0);
+  await page.goForward();
+  await expect(page).toHaveURL(/\/install\?topic=getting-started$/);
+  await page.reload();
+  await expect(page.getByRole("dialog", { name: "Choose your language" })).toBeVisible();
+  await expect(install).toHaveCount(0);
+  expect(await calls()).toEqual(expectedCalls);
 });
 
 test("Not now survives reload in the same tab and leaves a fresh tab eligible", async ({ page, context }) => {

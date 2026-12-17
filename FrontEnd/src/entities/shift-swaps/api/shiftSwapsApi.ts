@@ -18,6 +18,8 @@ export const shiftSwapsApi = {
     request<ShiftSwap>(employeeEndpoint, { method: "POST", body: payload }),
   acceptEmployee: ({ id, ...period }: AcceptShiftSwapInput) =>
     request<ShiftSwap>(`${employeeEndpoint}/${id}/accept`, { method: "POST", ...(period.fromTime !== undefined || period.toTime !== undefined ? { body: period } : {}) }),
+  rejectEmployee: (id: number) =>
+    request<ShiftSwap>(`${employeeEndpoint}/${id}/reject`, { method: "POST" }),
   cancelEmployee: (id: number) =>
     request<ShiftSwap>(`${employeeEndpoint}/${id}/cancel`, { method: "POST" }),
   createManagerManual: ({ containerId, graphId, ...payload }: CreateManagerShiftSwapInput) =>

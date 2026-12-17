@@ -161,7 +161,28 @@ public class ContainerService : IContainerService
         var existing = await EnsureGraphOwnershipAsync(containerId, graphId, ct).ConfigureAwait(false);
 
         if (existing.ShopId != model.ShopId || existing.Year != model.Year || existing.Month != model.Month)
+        {
+            await EnsureNoPendingCorrectionsAsync(graphId, ct);
             await EnsureUrlopAssignmentsAsync(model.ShopId, model.Year, model.Month, await LoadGraphSlotsAsync(graphId, ct), ct);
+        }
+
+        if (_db is not null)
+        {
+            var structuralChange = existing.ShopId != model.ShopId || existing.Year != model.Year || existing.Month != model.Month;
+            if (structuralChange || !string.Equals(existing.Note, model.Note, StringComparison.Ordinal))
+            {
+                var locks = await _db.ScheduleCellLocks.AsNoTracking().Where(cell => cell.ScheduleId == graphId).ToListAsync(ct);
+                if (locks.Count > 0 && (structuralChange || HasChangedProtectedText(existing.Note, model.Note,
+                        locks.Select(cell => (cell.EmployeeId, cell.DayOfMonth)).ToHashSet())))
+                    throw new ValidationException("Unlock the affected schedule cells first.");
+                var pending = await _db.ShiftCorrectionRequests.AsNoTracking().Where(request =>
+                    request.ScheduleId == graphId && request.Status == DataAccessLayer.Models.Enums.ShiftCorrectionStatus.Pending)
+                    .Select(request => new { request.EmployeeId, request.DayOfMonth }).ToListAsync(ct);
+                if (pending.Count > 0 && HasChangedProtectedText(existing.Note, model.Note,
+                        pending.Select(cell => (cell.EmployeeId, cell.DayOfMonth)).ToHashSet()))
+                    throw new ValidationException("Resolve the pending correction first.");
+            }
+        }
 
         model.Id = graphId;
         model.ContainerId = containerId;
@@ -257,12 +278,14 @@ public class ContainerService : IContainerService
                 try
                 {
                     var schedule = graph.ToContract();
+                    await EnsureNoPendingCorrectionsAsync(graphId, lockToken);
+                    schedule.FixedCells = await LoadFixedCellsAsync(graphId, lockToken);
                     var employees = await LoadGraphEmployeesAsync(graphId, lockToken).ConfigureAwait(false);
                     var generatedSlots = await GenerateSlotsAsync(schedule, employees, progress, lockToken).ConfigureAwait(false);
 
                     var writtenSlotsCount = dryRun
                         ? 0
-                        : await ReplaceGeneratedSlotsAsync(graphId, generatedSlots, overwrite, lockToken).ConfigureAwait(false);
+                        : await ReplaceGeneratedSlotsAsync(schedule, generatedSlots, overwrite, lockToken).ConfigureAwait(false);
 
                     return new GenerateGraphResult
                     {
@@ -294,7 +317,44 @@ public class ContainerService : IContainerService
 
         model.ContainerId = containerId;
         var employeeList = NormalizePreviewEmployees(employees);
+        IReadOnlyList<FixedScheduleCell> persistedFixed = [];
+        if (model.Id > 0 && _db is not null)
+        {
+            var persisted = await EnsureGraphOwnershipAsync(containerId, model.Id, ct);
+            await EnsureNoPendingCorrectionsAsync(model.Id, ct);
+            persistedFixed = await LoadFixedCellsAsync(model.Id, ct);
+            if (persistedFixed.Count > 0 && (model.Year != persisted.Year || model.Month != persisted.Month || model.ShopId != persisted.ShopId))
+                throw new ValidationException("Unlock the affected schedule cells first.");
+        }
+        var expected = model.ExpectedLockCoordinates;
+        if (expected is not null && (expected.Count != persistedFixed.Count ||
+            !expected.ToHashSet().SetEquals(persistedFixed.Select(cell => (cell.EmployeeId, cell.DayOfMonth)))))
+            throw new ValidationException("Cell locks or assignments changed. Refresh and generate again.");
+        if (model.FixedCells is { } draft && expected is not null)
+        {
+            var persistedByKey = persistedFixed.ToDictionary(cell => (cell.EmployeeId, cell.DayOfMonth));
+            var newEmployees = draft.Select(cell => cell.EmployeeId).Distinct().ToArray();
+            if (_db is not null && await _db.Employees.CountAsync(employee => newEmployees.Contains(employee.Id), ct) != newEmployees.Length)
+                throw new ValidationException("Cell locks must identify distinct employee cells in this schedule.");
+            model.FixedCells = draft.Select(cell =>
+            {
+                if (!persistedByKey.TryGetValue((cell.EmployeeId, cell.DayOfMonth), out var authoritative)) return cell;
+                if (!FixedIntervalContent(cell).SequenceEqual(FixedIntervalContent(authoritative)))
+                    throw new ValidationException("Cell locks or assignments changed. Refresh and generate again.");
+                return authoritative;
+            }).ToArray();
+        }
+        else
+        {
+            model.FixedCells = persistedFixed;
+        }
+
         var generatedSlots = await GenerateSlotsAsync(model, employeeList, progress, ct).ConfigureAwait(false);
+        if (model.Id > 0)
+        {
+            await EnsureNoPendingCorrectionsAsync(model.Id, ct);
+            await VerifyFixedCellsAsync(model.Id, persistedFixed, ct);
+        }
 
         return new GenerateGraphResult
         {
@@ -344,8 +404,10 @@ public class ContainerService : IContainerService
     {
         await using var transaction = await BeginAssignmentTransactionAsync(ct);
         var graph = await EnsureGraphOwnershipAsync(containerId, graphId, ct).ConfigureAwait(false);
+        if (model.EmployeeId is > 0) await EnsureNoPendingCorrectionsAsync(graphId, ct, model.EmployeeId, model.DayOfMonth);
         await EnsureUrlopAssignmentsAsync(graph.ShopId, graph.Year, graph.Month, [model], ct);
 
+        await EnsureNoCellLocksAsync(graphId, ct, model.EmployeeId, model.DayOfMonth);
         model.ScheduleId = graphId;
         var result = await CreateGraphSlotCoreAsync(model, ct).ConfigureAwait(false);
         if (transaction is not null) await transaction.CommitAsync(ct);
@@ -358,6 +420,9 @@ public class ContainerService : IContainerService
         var graph = await EnsureGraphOwnershipAsync(containerId, graphId, ct).ConfigureAwait(false);
         await EnsureUrlopAssignmentsAsync(graph.ShopId, graph.Year, graph.Month, [model], ct);
         await EnsureSlotBelongsToGraphAsync(graphId, slotId, ct).ConfigureAwait(false);
+        await EnsureSlotCorrectionIsNotPendingAsync(graphId, slotId, ct);
+        if (model.EmployeeId is > 0) await EnsureNoPendingCorrectionsAsync(graphId, ct, model.EmployeeId, model.DayOfMonth);
+        await EnsureNoCellLocksAsync(graphId, ct, model.EmployeeId, model.DayOfMonth);
 
         model.Id = slotId;
         model.ScheduleId = graphId;
@@ -368,8 +433,11 @@ public class ContainerService : IContainerService
     public async Task DeleteGraphSlotAsync(int containerId, int graphId, int slotId, CancellationToken ct = default)
     {
         await EnsureGraphOwnershipAsync(containerId, graphId, ct).ConfigureAwait(false);
+        await using var transaction = await BeginAssignmentTransactionAsync(ct);
         await EnsureSlotBelongsToGraphAsync(graphId, slotId, ct).ConfigureAwait(false);
+        await EnsureSlotCorrectionIsNotPendingAsync(graphId, slotId, ct);
         await _slotRepo.DeleteAsync(slotId, ct).ConfigureAwait(false);
+        if (transaction is not null) await transaction.CommitAsync(ct);
     }
 
     public async Task<List<ScheduleEmployeeModel>?> GetGraphEmployeesAsync(int containerId, int graphId, CancellationToken ct = default)
@@ -395,20 +463,36 @@ public class ContainerService : IContainerService
 
     public async Task UpdateGraphEmployeeAsync(int containerId, int graphId, int graphEmployeeId, ScheduleEmployeeModel model, CancellationToken ct = default)
     {
+        await using var transaction = await BeginAssignmentTransactionAsync(ct);
         await EnsureGraphOwnershipAsync(containerId, graphId, ct).ConfigureAwait(false);
         await EnsureGraphEmployeeBelongsToGraphAsync(graphId, graphEmployeeId, ct).ConfigureAwait(false);
+        var existingEmployee = await _employeeRepo.GetByIdAsync(graphEmployeeId, ct);
+        if (existingEmployee is not null && existingEmployee.EmployeeId != model.EmployeeId)
+        {
+            await EnsureNoPendingCorrectionsAsync(graphId, ct, existingEmployee.EmployeeId);
+            await EnsureNoCellLocksAsync(graphId, ct, existingEmployee.EmployeeId);
+        }
         await EnsureGraphEmployeeIsUniqueAsync(graphId, model.EmployeeId, graphEmployeeId, ct).ConfigureAwait(false);
 
         model.Id = graphEmployeeId;
         model.ScheduleId = graphId;
         await _employeeRepo.UpdateAsync(model.ToDal(), ct).ConfigureAwait(false);
+        if (transaction is not null) await transaction.CommitAsync(ct);
     }
 
     public async Task RemoveGraphEmployeeAsync(int containerId, int graphId, int graphEmployeeId, CancellationToken ct = default)
     {
         await EnsureGraphOwnershipAsync(containerId, graphId, ct).ConfigureAwait(false);
+        await using var transaction = await BeginAssignmentTransactionAsync(ct);
         await EnsureGraphEmployeeBelongsToGraphAsync(graphId, graphEmployeeId, ct).ConfigureAwait(false);
+        var employee = await _employeeRepo.GetByIdAsync(graphEmployeeId, ct).ConfigureAwait(false);
+        if (employee is not null)
+        {
+            await EnsureNoPendingCorrectionsAsync(graphId, ct, employee.EmployeeId);
+            await EnsureNoCellLocksAsync(graphId, ct, employee.EmployeeId);
+        }
         await _employeeRepo.DeleteAsync(graphEmployeeId, ct).ConfigureAwait(false);
+        if (transaction is not null) await transaction.CommitAsync(ct);
     }
 
     public async Task<List<ScheduleCellStyleModel>?> GetGraphCellStylesAsync(int containerId, int graphId, CancellationToken ct = default)
@@ -424,7 +508,10 @@ public class ContainerService : IContainerService
 
     public async Task<ScheduleCellStyleModel> UpsertGraphCellStyleAsync(int containerId, int graphId, ScheduleCellStyleModel model, CancellationToken ct = default)
     {
+        await using var transaction = await BeginAssignmentTransactionAsync(ct);
         await EnsureGraphOwnershipAsync(containerId, graphId, ct).ConfigureAwait(false);
+        await EnsureNoCellLocksAsync(graphId, ct, model.EmployeeId, model.DayOfMonth);
+        await EnsureNoPendingCorrectionsAsync(graphId, ct, model.EmployeeId, model.DayOfMonth);
 
         var existing = await _cellStyleRepo
             .GetByScheduleCellAsync(graphId, model.DayOfMonth, model.EmployeeId, ct)
@@ -434,6 +521,7 @@ public class ContainerService : IContainerService
         {
             model.ScheduleId = graphId;
             var created = await _cellStyleRepo.AddAsync(model.ToDal(), ct).ConfigureAwait(false);
+            if (transaction is not null) await transaction.CommitAsync(ct);
             return created.ToContract();
         }
 
@@ -441,6 +529,7 @@ public class ContainerService : IContainerService
         existing.TextColorArgb = model.TextColorArgb;
 
         await _cellStyleRepo.UpdateAsync(existing, ct).ConfigureAwait(false);
+        if (transaction is not null) await transaction.CommitAsync(ct);
         return existing.ToContract();
     }
 
@@ -464,9 +553,11 @@ public class ContainerService : IContainerService
 
     public async Task DeleteGraphCellStyleAsync(int containerId, int graphId, int styleId, CancellationToken ct = default)
     {
+        await using var transaction = await BeginAssignmentTransactionAsync(ct);
         await EnsureGraphOwnershipAsync(containerId, graphId, ct).ConfigureAwait(false);
         await EnsureCellStyleBelongsToGraphAsync(graphId, styleId, ct).ConfigureAwait(false);
         await _cellStyleRepo.DeleteAsync(styleId, ct).ConfigureAwait(false);
+        if (transaction is not null) await transaction.CommitAsync(ct);
     }
 
     private async Task EnsureContainerExistsAsync(int containerId, CancellationToken ct)
@@ -583,9 +674,26 @@ public class ContainerService : IContainerService
                 schedule.Id > 0 ? schedule.Id : null,
                 ct)
             .ConfigureAwait(false);
+        var otherSlots = otherSchedules.SelectMany(otherSchedule => otherSchedule.Slots).Select(slot => slot.ToContract());
+        if (schedule.FixedCells is { Count: > 0 })
+        {
+            var otherAssignments = otherSlots.Where(slot => slot.EmployeeId is > 0).ToLookup(slot => slot.EmployeeId);
+            foreach (var fixedSlot in schedule.FixedCells.SelectMany(cell => cell.Slots))
+            {
+                if (FixedScheduleAssignments.TryReadInterval(fixedSlot, out var interval) &&
+                    otherAssignments[fixedSlot.EmployeeId].Any(slot =>
+                    {
+                        if (Math.Abs(slot.DayOfMonth - fixedSlot.DayOfMonth) > 1 ||
+                            !FixedScheduleAssignments.TryReadInterval(slot, out var other)) return false;
+                        var offset = (slot.DayOfMonth - fixedSlot.DayOfMonth) * 1440;
+                        return new PriorityScheduleRules.Interval(other.Start + offset, other.End + offset).Overlaps(interval);
+                    }))
+                    throw new ValidationException($"Locked cell for employee {fixedSlot.EmployeeId} on day {fixedSlot.DayOfMonth} overlaps work in another schedule.");
+            }
+        }
         var savedScheduleConstraint = ExternalScheduleAvailabilityBuilder.Build(
             schedule,
-            otherSchedules.SelectMany(otherSchedule => otherSchedule.Slots).Select(slot => slot.ToContract()),
+            otherSlots,
             employees.Select(employee => employee.EmployeeId));
 
         if (savedScheduleConstraint is not null)
@@ -624,6 +732,12 @@ public class ContainerService : IContainerService
         CancellationToken ct)
     {
         var employeeList = employees.ToList();
+        if (schedule.FixedCells is { Count: > 0 })
+        {
+            PriorityScheduleRules.ParseShifts(schedule);
+            await EnsureUrlopAssignmentsAsync(schedule.ShopId, schedule.Year, schedule.Month,
+                schedule.FixedCells.SelectMany(cell => cell.Slots), ct);
+        }
         var availabilities = await LoadAvailabilityGroupsAsync(schedule, employeeList, ct).ConfigureAwait(false);
 
         var slots = (await _scheduleGenerator
@@ -640,6 +754,42 @@ public class ContainerService : IContainerService
         return slots;
     }
 
+    private async Task EnsureSlotCorrectionIsNotPendingAsync(int graphId, int slotId, CancellationToken ct)
+    {
+        if (_db is null) return;
+        var slot = await _slotRepo.GetByIdAsync(slotId, ct).ConfigureAwait(false);
+        if (slot?.EmployeeId is > 0)
+        {
+            await EnsureNoPendingCorrectionsAsync(graphId, ct, slot.EmployeeId, slot.DayOfMonth);
+            await EnsureNoCellLocksAsync(graphId, ct, slot.EmployeeId, slot.DayOfMonth);
+        }
+    }
+
+    private async Task EnsureNoCellLocksAsync(int graphId, CancellationToken ct, int? employeeId, int? dayOfMonth = null)
+    {
+        if (_db is not null && employeeId is > 0 && await _db.ScheduleCellLocks.AnyAsync(cell =>
+                cell.ScheduleId == graphId && cell.EmployeeId == employeeId &&
+                (dayOfMonth == null || cell.DayOfMonth == dayOfMonth), ct))
+            throw new ValidationException("Unlock the affected schedule cells first.");
+    }
+
+    private static bool HasChangedProtectedText(string? before, string? after, HashSet<(int, int)> keys)
+    {
+        return !Export.GraphNoteExportMetadataParser.Parse(before).TextCells
+            .Where(cell => keys.Contains((cell.EmployeeId, cell.DayOfMonth))).OrderBy(cell => (cell.EmployeeId, cell.DayOfMonth))
+            .SequenceEqual(Export.GraphNoteExportMetadataParser.Parse(after).TextCells
+                .Where(cell => keys.Contains((cell.EmployeeId, cell.DayOfMonth))).OrderBy(cell => (cell.EmployeeId, cell.DayOfMonth)));
+    }
+
+    private async Task EnsureNoPendingCorrectionsAsync(int graphId, CancellationToken ct, int? employeeId = null, int? dayOfMonth = null)
+    {
+        if (_db is not null && await _db.ShiftCorrectionRequests.AnyAsync(request => request.ScheduleId == graphId &&
+            request.Status == DataAccessLayer.Models.Enums.ShiftCorrectionStatus.Pending &&
+            (employeeId == null || request.EmployeeId == employeeId) &&
+            (dayOfMonth == null || request.DayOfMonth == dayOfMonth), ct))
+            throw new ValidationException("Resolve the pending correction first.");
+    }
+
     private Task EnsureUrlopAssignmentsAsync(int shopId, int year, int month, IEnumerable<ScheduleSlotModel> slots, CancellationToken ct)
         => _urlop?.EnsureAssignmentsAllowedAsync(shopId, year, month,
             slots.Where(x => x.EmployeeId is > 0).Select(x => (x.EmployeeId!.Value, x.DayOfMonth)), ct) ?? Task.CompletedTask;
@@ -647,15 +797,50 @@ public class ContainerService : IContainerService
     private async Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction?> BeginAssignmentTransactionAsync(CancellationToken ct)
         => _db is not null && _db.Database.CurrentTransaction is null ? await _db.Database.BeginTransactionAsync(ct) : null;
 
+    private async Task<IReadOnlyList<FixedScheduleCell>> LoadFixedCellsAsync(int graphId, CancellationToken ct)
+    {
+        if (_db is null) return [];
+        var locks = await _db.ScheduleCellLocks.AsNoTracking().Where(cell => cell.ScheduleId == graphId)
+            .OrderBy(cell => cell.EmployeeId).ThenBy(cell => cell.DayOfMonth).ToListAsync(ct);
+        if (locks.Count == 0) return [];
+        var slots = (await LoadGraphSlotsAsync(graphId, ct)).ToLookup(slot => (slot.EmployeeId, slot.DayOfMonth));
+        return locks.Select(cell => new FixedScheduleCell(cell.EmployeeId, cell.DayOfMonth,
+            slots[((int?)cell.EmployeeId, cell.DayOfMonth)].ToList())).ToList();
+    }
+
+    private static IEnumerable<(int Start, int End)> FixedIntervalContent(FixedScheduleCell cell) =>
+        cell.Slots.Select(slot =>
+        {
+            if (!FixedScheduleAssignments.TryReadInterval(slot, out var time))
+                throw new ValidationException($"Check the locked intervals for employee {cell.EmployeeId} on day {cell.DayOfMonth}.");
+            return (time.Start, time.End);
+        }).Order();
+
+    private async Task VerifyFixedCellsAsync(int graphId, IReadOnlyList<FixedScheduleCell> expected, CancellationToken ct)
+    {
+        var current = await LoadFixedCellsAsync(graphId, ct);
+        static IEnumerable<string> Fingerprint(IEnumerable<FixedScheduleCell> cells) => cells.Select(cell =>
+            $"{cell.EmployeeId}/{cell.DayOfMonth}:" + string.Join(";", cell.Slots
+                .Select(slot => $"{slot.Id},{slot.FromTime},{slot.ToTime},{slot.Status}").Order(StringComparer.Ordinal)));
+        if (!Fingerprint(expected).SequenceEqual(Fingerprint(current)))
+            throw new ValidationException("Cell locks or assignments changed. Refresh and generate again.");
+    }
+
     private async Task<int> ReplaceGeneratedSlotsAsync(
-        int graphId,
+        ScheduleModel schedule,
         IEnumerable<ScheduleSlotModel> generatedSlots,
         bool overwrite,
         CancellationToken ct)
     {
         await using var transaction = await BeginAssignmentTransactionAsync(ct);
+        var graphId = schedule.Id;
         var graph = await _scheduleRepo.GetByIdAsync(graphId, ct) ?? throw new KeyNotFoundException("Schedule not found.");
-        var slots = generatedSlots.ToList();
+        await VerifyFixedCellsAsync(graphId, schedule.FixedCells ?? [], ct);
+        if (graph.Year != schedule.Year || graph.Month != schedule.Month || graph.ShopId != schedule.ShopId)
+            throw new ValidationException("The schedule or request changed. Refresh and try again.");
+        var appendFixed = overwrite ? null : schedule.FixedCells?.Select(cell => ((int?)cell.EmployeeId, cell.DayOfMonth)).ToHashSet();
+        var slots = generatedSlots.Where(slot => appendFixed?.Contains((slot.EmployeeId, slot.DayOfMonth)) != true).ToList();
+        await EnsureNoPendingCorrectionsAsync(graphId, ct);
         await EnsureUrlopAssignmentsAsync(graph.ShopId, graph.Year, graph.Month, slots, ct);
         try
         {
@@ -707,7 +892,7 @@ public class ContainerService : IContainerService
 
                 return new ScheduleSlotModel
                 {
-                    Id = 0,
+                    Id = employeeId.HasValue ? 0 : slot.Id,
                     ScheduleId = graphId,
                     DayOfMonth = slot.DayOfMonth,
                     SlotNo = Math.Max(1, slot.SlotNo),
@@ -892,6 +1077,8 @@ public class ContainerService : IContainerService
         {
             throw new KeyNotFoundException("Cell style not found in graph.");
         }
+        await EnsureNoCellLocksAsync(graphId, ct, existing.EmployeeId, existing.DayOfMonth);
+        await EnsureNoPendingCorrectionsAsync(graphId, ct, existing.EmployeeId, existing.DayOfMonth);
     }
 
     private async Task<ScheduleSlotModel> CreateGraphSlotCoreAsync(ScheduleSlotModel model, CancellationToken ct)

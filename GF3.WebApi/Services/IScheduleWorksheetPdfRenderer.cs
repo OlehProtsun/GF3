@@ -2,5 +2,5 @@ namespace WebApi.Services;
 
 public interface IScheduleWorksheetPdfRenderer
 {
-    byte[] Render(byte[] workbookBytes, CancellationToken ct = default);
+    byte[] Render(byte[] workbookBytes, DateTimeOffset generatedAtUtc, CancellationToken ct = default);
 }

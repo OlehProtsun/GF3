@@ -92,7 +92,10 @@ test("three linked schedule drafts save and reopen with their own SQLite data", 
   await expect(page).toHaveURL(url => !url.pathname.endsWith("/edit"), { timeout: 60_000 });
   expect(writes.filter(write => write.path.endsWith("/slots"))).toEqual([{
     path: `${root}/${graphIds[1]}/slots`,
-    body: { slots: [expect.objectContaining({ employeeId: casey, dayOfMonth: 13, fromTime: "08:00", toTime: "12:00" })] },
+    body: {
+      expectedAssignments: `12,${blake},08:00,12:00;13,${casey},08:00,12:00`,
+      slots: [expect.objectContaining({ employeeId: casey, dayOfMonth: 13, fromTime: "08:00", toTime: "12:00" })],
+    },
   }]);
   expect(await read("/employees")).toEqual(beforeRows);
   const afterSlots = await read("/slots");

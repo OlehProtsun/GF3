@@ -644,6 +644,14 @@ export function normalizeGraphCellValue(input: string) {
   return input.trim();
 }
 
+export function normalizeGraphSwapCellValue(input: string) {
+  const parsed = tryParseGraphIntervals(input);
+  if (!parsed.ok) return input.trim();
+  return formatGraphIntervals(mergeGraphIntervalsForDisplay(
+    parsed.value.map(({ from, to }) => ({ fromTime: from, toTime: to })), { mergeTouching: true },
+  ));
+}
+
 export function sanitizeGraphCellMap(
   cellMap: GraphMatrixCellMap,
   employeeIds: number[],

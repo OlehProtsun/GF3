@@ -1,7 +1,7 @@
 import { ApiError } from "@shared/api/httpClient";
 import type { ExportFile } from "../model/types";
 
-type ExportKind = "excel" | "sql";
+type ExportKind = "excel" | "pdf";
 
 function buildSafeName(value: string, fallback: string) {
   const safeName = value
@@ -15,14 +15,13 @@ function buildSafeName(value: string, fallback: string) {
 
 export function buildGraphExportFallbackFilename(kind: ExportKind, graphName: string, year: number, month: number) {
   const suffix = `${year}-${String(month).padStart(2, "0")}`;
-  const extension = kind === "excel" ? "xlsx" : "sql";
+  const extension = kind === "excel" ? "xlsx" : "pdf";
 
   return `${buildSafeName(graphName, "schedule")}-${suffix}.${extension}`;
 }
 
-export function buildContainerExportFallbackFilename(kind: ExportKind, containerName: string) {
-  const extension = kind === "excel" ? "xlsx" : "sql";
-  return `${buildSafeName(containerName, "container")}.${extension}`;
+export function buildContainerExportFallbackFilename(containerName: string) {
+  return `${buildSafeName(containerName, "container")}.xlsx`;
 }
 
 export function downloadExportFile(file: ExportFile, fallbackFileName: string) {
@@ -32,11 +31,13 @@ export function downloadExportFile(file: ExportFile, fallbackFileName: string) {
 
   anchor.href = url;
   anchor.download = fileName;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-
-  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+  try {
+    document.body.append(anchor);
+    anchor.click();
+  } finally {
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+  }
 }
 
 export function getExportErrorMessage(error: unknown, fallbackMessage: string) {

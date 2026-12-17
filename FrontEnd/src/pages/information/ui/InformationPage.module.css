@@ -1,5 +1,8 @@
 .page {
+  width: 100%;
+  min-width: 0;
   min-height: 100%;
+  box-sizing: border-box;
   padding: 0 18px 40px;
 }
 
@@ -626,3 +629,113 @@
 .onlineTable td:first-child { width: 60%; overflow-wrap: anywhere; }
 .onlineTable th { position: sticky; top: 0; background: #fff; }
 .onlineError { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: #b91c1c; }
+
+/* The existing people and log tools now share the width of the analytics panel. */
+.informationWorkspace {
+  width: min(1450px, 100%);
+  margin: 9px auto 0;
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.informationPanels {
+  display: grid;
+  grid-template-columns: minmax(0, 38fr) minmax(0, 62fr);
+  align-items: stretch;
+  gap: 16px;
+}
+.informationPanels > .panel {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  transform: none;
+  box-sizing: border-box;
+}
+.informationPanels .panelTitle h2 {
+  margin: 0;
+  font-size: clamp(1.05rem, 1.6vw, 1.35rem);
+  line-height: 1.15;
+  letter-spacing: -.025em;
+}
+.informationPanels .panelDescription {
+  color: #475569;
+  font-size: .82rem;
+}
+.informationPanels .panelIcon {
+  flex: none;
+  width: 43px;
+  height: 43px;
+  background: #e6efff;
+  border-color: #e1eaff;
+}
+.informationPanels .onlinePanel { align-self: start; }
+.informationPanels .onlineTable { margin-top: 6px; }
+.informationPanels .historyPanel .logSearch { flex: 1 1 180px; margin: 0; min-width: 140px; }
+.informationPanels .historyPanel .logSearch input { width: 100%; min-width: 0; }
+.informationPanels .activityLayout { margin-top: 12px; }
+.informationPanels .dayRailShell, .informationPanels .timelinePanel { min-width: 0; }
+.informationPanels .timelinePanel { gap: 9px; align-content: start; }
+.informationPanels .timelineHeaderActions { display: flex; align-items: center; }
+/* Each card keeps its own content height, even when the day's list needs to scroll. */
+.informationPanels .timelineList {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  max-height: 360px;
+  max-height: clamp(244px, 46svh, 360px);
+  gap: 8px;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+  scroll-padding: 3px;
+  padding-block: 4px;
+}
+.informationPanels .timelineItem {
+  flex: none;
+  box-sizing: border-box;
+  min-height: 64px;
+  grid-template-columns: max-content 10px minmax(0, 1fr) 32px;
+  grid-template-areas: "time marker content action";
+  align-items: start;
+  padding: 10px 12px;
+}
+.informationPanels .timelineTime { grid-area: time; white-space: nowrap; padding-top: 3px; }
+.informationPanels .timelineDot { grid-area: marker; margin-top: 7px; justify-self: center; }
+.informationPanels .timelineContent { grid-area: content; gap: 3px; }
+.informationPanels .actorLine { gap: 4px 7px; min-width: 0; }
+.informationPanels .badge { max-width: 100%; overflow-wrap: anywhere; }
+.informationPanels .badge svg { flex: none; }
+.informationPanels .timelineContent p { line-height: 1.4; }
+.informationPanels .logDeleteButton { grid-area: action; justify-self: end; align-self: start; }
+.informationPanels :is(.dayRail, .timelineList):focus-visible {
+  outline: 2px solid #185acc;
+  outline-offset: -2px;
+  border-radius: 12px;
+}
+.informationPanels .managementGrid { margin-top: 12px; }
+.informationPanels .managementCard { padding: 10px 12px; gap: 9px; }
+.informationPanels .rangeControls { flex-wrap: wrap; }
+@media (min-width: 820px) {
+  .informationPanels .activityLayout {
+    grid-template-columns: minmax(112px, 21%) minmax(0, 1fr);
+    gap: 11px;
+    min-height: 330px;
+  }
+  .informationPanels .timelineList { max-height: clamp(390px, 49vh, 530px); }
+  .informationPanels .dayRail { scrollbar-gutter: stable; }
+}
+@media (max-width: 1120px) {
+  .informationPanels { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .page { padding-inline: 12px; }
+  .informationWorkspace, .informationPanels { gap: 12px; }
+  .informationPanels .historyPanel .logSearch { flex-basis: 100%; }
+  .informationPanels .historyPanel .headerPills { width: auto; }
+  .informationPanels .timelineItem {
+    grid-template-columns: minmax(0, 1fr) 44px;
+    grid-template-areas: "time action" "content content";
+    gap: 2px 6px;
+  }
+  .informationPanels .timelineTime { align-self: center; padding-top: 0; }
+  .informationPanels .logDeleteButton { width: 44px; height: 44px; }
+}

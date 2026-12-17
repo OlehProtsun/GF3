@@ -13,6 +13,7 @@ import {
   buildGraphSummaryHeaders,
   buildGraphSummaryRows,
   buildGraphTotals,
+  getGraphCellKey,
 } from "@entities/containers/model/graphWorkspace";
 import {
   getGraphVisibleNote,
@@ -24,6 +25,8 @@ import { getEmployeeFullName } from "@entities/employees/model/presentation";
 import type { Container, Graph, GraphCellStyle, GraphEmployee, GraphSlot } from "@entities/containers/model/types";
 import type { Employee } from "@entities/employees/model/types";
 import type { Shop } from "@entities/shops/model/types";
+import type { ShiftCorrectionRequest } from "@entities/shift-corrections/model/types";
+import type { ShiftSwap } from "@entities/shift-swaps";
 import { ErrorBanner } from "@shared/ui/components/ErrorBanner";
 import { IosButton } from "@shared/ui/components/IosButton";
 import { InformationIcon, ScheduleDetailsIcon, SearchIcon, StatisticsIcon, NoteIcon, ScheduleIcon, ShopIcon, CheckIcon, EmployeeIcon, ContainerIcon, ChevronRightIcon, CloseIcon, ClockIcon, GroupIcon, AvailabilityIcon, LockIcon, PencilIcon, TrashIcon } from "@shared/ui/icons";
@@ -31,6 +34,8 @@ import { formatScheduleLastUpdate } from "@shared/lib/scheduleLastUpdate";
 import { CardSection } from "@shared/ui/sections/CardSection";
 import { ContainerGraphMatrix } from "./ContainerGraphMatrix";
 import { ContainerGraphRelatedHintDialog } from "./ContainerGraphRelatedHintDialog";
+import { ShiftSwapHistoryDialog } from "./ShiftSwapHistoryDialog";
+import { DEFAULT_MANUAL_SWAP_HIGHLIGHT_COLOR, DEFAULT_SWAP_HIGHLIGHT_COLOR, getActiveGraphSwapEventsByCell } from "./shiftSwapHistoryPresentation";
 import styles from "./ContainerGraphProfileWorkspace.module.css";
 
 type ContainerGraphProfileWorkspaceProps = {
@@ -40,6 +45,8 @@ type ContainerGraphProfileWorkspaceProps = {
   shop?: Shop | null;
   availabilityGroup?: AvailabilityGroup | null;
   graphEmployees: GraphEmployee[];
+  corrections?: readonly ShiftCorrectionRequest[];
+  shiftSwapLog?: readonly ShiftSwap[];
   slots: GraphSlot[];
   cellStyles: GraphCellStyle[];
   relatedGraphs?: Graph[];
@@ -157,6 +164,8 @@ export function ContainerGraphProfileWorkspace({
   shop,
   availabilityGroup,
   graphEmployees,
+  corrections = [],
+  shiftSwapLog = [],
   slots,
   cellStyles,
   relatedGraphs = [],
@@ -180,6 +189,7 @@ export function ContainerGraphProfileWorkspace({
   const editDescriptionId = useId();
   const editUnavailable = editLockedByOther || isCheckingEditAccess;
   const [activeRelatedHintCellKey, setActiveRelatedHintCellKey] = useState<string | null>(null);
+  const [swapDetails, setSwapDetails] = useState<{ graphId: number; swapId: number } | null>(null);
   const [selectedCellKeys, setSelectedCellKeys] = useState<string[]>([]);
   const [summarySearchQuery, setSummarySearchQuery] = useState("");
   const [phoneInformationExpanded, setPhoneInformationExpanded] = useState(false);
@@ -250,6 +260,10 @@ export function ContainerGraphProfileWorkspace({
     ...rehydrateGraphNoteTextCells(parsedGraphNote.textCells),
     ...manualCellMap,
   };
+  const swapEventsByCell = getActiveGraphSwapEventsByCell(shiftSwapLog, graph.id, graph.year, graph.month, cellMap);
+  const selectedSwap = swapDetails?.graphId === graph.id
+    ? shiftSwapLog.find(swap => swap.id === swapDetails.swapId) ?? null
+    : null;
   const styleMap = buildGraphStyleMap([
     ...cellStyles,
     ...rehydrateGraphNoteCellStyles(parsedGraphNote.cellStyles, graph.id),
@@ -357,9 +371,22 @@ export function ContainerGraphProfileWorkspace({
       </span>
     </div>
   );
+  const lockedCellKeys = new Set(graph.lockedCells?.map(cell => getGraphCellKey(cell.employeeId, cell.dayOfMonth)));
+  const pendingCorrectionIds = new Map(
+    corrections
+      .filter(request => request.status === "pending" && request.containerId === graph.containerId && request.scheduleId === graph.id)
+      .map(request => [getGraphCellKey(request.employeeId, request.dayOfMonth), request.id]),
+  );
   const matrix = (
     <ContainerGraphMatrix
       urlopCellKeys={urlopCellKeys}
+      lockedCellKeys={lockedCellKeys}
+      pendingCorrectionIds={pendingCorrectionIds}
+      swapEventsByCell={swapEventsByCell}
+      swapHighlightColor={DEFAULT_SWAP_HIGHLIGHT_COLOR}
+      manualSwapHighlightColor={DEFAULT_MANUAL_SWAP_HIGHLIGHT_COLOR}
+      swapGraphId={graph.id}
+      onSwapDetails={swapId => setSwapDetails({ graphId: graph.id, swapId })}
       className={joinClassNames(styles.matrixCard, compactSize && styles.matrixCardCompact)}
       style={matrixCardStyle}
       headerClassName={phoneMatrixViewport ? styles.phoneMatrixHeader : styles.matrixHeader}
@@ -714,6 +741,7 @@ export function ContainerGraphProfileWorkspace({
         detail={activeRelatedHint}
         onCancel={() => setActiveRelatedHintCellKey(null)}
       />
+      <ShiftSwapHistoryDialog open={selectedSwap !== null} swap={selectedSwap} onCancel={() => setSwapDetails(null)} />
     </>
   );
 }

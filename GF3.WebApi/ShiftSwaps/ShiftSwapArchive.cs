@@ -93,7 +93,8 @@ internal static class ShiftSwapArchive
                 {
                     ShiftSwapRules.PopulateReturnSummary(view, swap, returns.FirstOrDefault(s => s.Id == swap.ReturnScheduleSlotId),
                         histories.FirstOrDefault(h => h.SourceShiftSwapRequestId == swap.Id));
-                    ShiftSwapExchangeRules.PopulateProjectedStats(view, swap, employeeId, returns.FirstOrDefault(s => s.Id == swap.ReturnScheduleSlotId), monthSlots);
+                    if (swap.Status != ShiftSwapStatus.Rejected)
+                        ShiftSwapExchangeRules.PopulateProjectedStats(view, swap, employeeId, returns.FirstOrDefault(s => s.Id == swap.ReturnScheduleSlotId), monthSlots);
                 }
             swap.ArchivedViewsJson = JsonSerializer.Serialize(views, JsonOptions);
             swap.ScheduleSlotId = null;

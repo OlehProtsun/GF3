@@ -1,4 +1,4 @@
-import { dateTimeFormat, t } from "@shared/i18n";
+import { dateTimeFormat, getLocale, t } from "@shared/i18n";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { formatHoursMinutes } from "@entities/containers/model/statistics";
@@ -20,9 +20,12 @@ import { queryKeys } from "@shared/api/queryKeys";
 import { ErrorBanner } from "@shared/ui/components/ErrorBanner";
 import { IosButton } from "@shared/ui/components/IosButton";
 import { ArrowRightIcon, CheckIcon, ChevronRightIcon, ClockIcon, CloseIcon, GroupIcon, LockIcon, ScheduleDetailsIcon, ScheduleIcon, StatisticsIcon } from "@shared/ui/icons";
+import { createIcon } from "@shared/ui/icons/createIcon";
 import { CardSection } from "@shared/ui/sections/CardSection";
 import activity from "./ContainerGraphActivity.module.css";
 import { ContainerGraphHighlightColorDialog } from "./ContainerGraphHighlightColorDialog";
+import { ActivityDateLocation, ActivityDetailHeading, ActivityPerson } from "./ScheduleActivityDetail";
+import detail from "./ContainerGraphScheduleActivityDialog.module.css";
 import styles from "./ContainerGraphShiftCorrectionsCard.module.css";
 
 type ContainerGraphShiftCorrectionsCardProps = {
@@ -30,15 +33,26 @@ type ContainerGraphShiftCorrectionsCardProps = {
   graphId: number | null;
   hasUnsavedChanges: boolean;
   disabled: boolean;
-  onApproved: () => void;
+  onApproved: () => void | Promise<void>;
+  onReviewStart?: (decision: "approve" | "reject") => boolean;
+  onReviewFinish?: () => void;
+  graphRequests?: readonly ShiftCorrectionRequest[];
   children?: ReactNode;
   onPendingCountChange?: (count: number) => void;
   reviewRequestId?: number;
   onReviewBusyChange?: (busy: boolean) => void;
   onReviewTypeChange?: (type: string) => void;
   reviewScheduleLink?: ReactNode;
+  activitySelection?: { request: ShiftCorrectionRequest | null; timestamp?: number | null; highlightColor: string };
 };
 
+const ActivityCommentIcon = createIcon("M5 4h14a2.5 2.5 0 0 1 2.5 2.5V15a2.5 2.5 0 0 1-2.5 2.5h-7L7 21v-3.5H5A2.5 2.5 0 0 1 2.5 15V6.5A2.5 2.5 0 0 1 5 4Z");
+const shiftDateFormatter = dateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" });
+function formatActivityShiftDay(request: ShiftCorrectionRequest) {
+  const formatted = shiftDateFormatter.format(new Date(Date.UTC(request.year, request.month - 1, request.dayOfMonth)));
+  return formatted[0].toLocaleUpperCase(getLocale()) + formatted.slice(1);
+}
+const fullDuration = (minutes: number) => minutes % 60 === 0 ? t("{0}h", minutes / 60) : formatHoursMinutes(minutes);
 const createdAtFormatter = dateTimeFormat("en-GB", {
   day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit",
 });
@@ -73,18 +87,22 @@ export function ContainerGraphShiftCorrectionsCard({
   hasUnsavedChanges,
   disabled,
   onApproved,
+  onReviewStart,
+  onReviewFinish,
+  graphRequests,
   onPendingCountChange,
   reviewRequestId,
   onReviewBusyChange,
   onReviewTypeChange,
   reviewScheduleLink,
+  activitySelection,
   children,
 }: ContainerGraphShiftCorrectionsCardProps) {
   const hasPersistedGraph = Number.isInteger(containerId) && containerId !== null && containerId > 0
     && Number.isInteger(graphId) && graphId !== null && graphId > 0;
   const focused = reviewRequestId !== undefined;
-  const requestsQuery = useGraphShiftCorrectionsQuery(containerId, graphId, reviewRequestId);
-  const settingQuery = useShiftCorrectionSettingQuery(hasPersistedGraph && !focused);
+  const requestsQuery = useGraphShiftCorrectionsQuery(activitySelection || graphRequests ? null : containerId, graphId, reviewRequestId);
+  const settingQuery = useShiftCorrectionSettingQuery(hasPersistedGraph && !focused && !activitySelection);
   const client = useQueryClient();
   const saveSettingMutation = useSaveShiftCorrectionSettingMutation();
   const approveMutation = useApproveShiftCorrectionMutation();
@@ -95,20 +113,22 @@ export function ContainerGraphShiftCorrectionsCard({
   const [actionError, setActionError] = useState<string | null>(null);
   const reviewInFlight = useRef(false);
 
-  const requests = useMemo(() => [...(requestsQuery.data ?? [])].sort((left, right) => {
+  const requests = useMemo(() => [...(graphRequests ?? requestsQuery.data ?? [])].sort((left, right) => {
     if (left.status === "pending" && right.status !== "pending") return -1;
     if (left.status !== "pending" && right.status === "pending") return 1;
     return Date.parse(right.createdAtUtc) - Date.parse(left.createdAtUtc);
-  }), [requestsQuery.data]);
+  }), [graphRequests, requestsQuery.data]);
   const notFound = requestsQuery.error instanceof ApiError && requestsQuery.error.status === 404;
-  const selected = focused && notFound ? null : requests.find(request => request.id === (reviewRequestId ?? selectedId)) ?? null;
+  const selected = activitySelection ? activitySelection.request
+    : focused && notFound ? null : requests.find(request => request.id === (reviewRequestId ?? selectedId)) ?? null;
   const reviewType = selected?.requestType === "removeShift" ? t("Day off requested")
     : selected?.requestType === "addShift" || selected?.isDayOffRequest ? t("Add shift")
     : t("Schedule correction");
   const pendingCount = requests.filter(request => request.status === "pending").length;
   const exactKey = queryKeys.shiftSwaps.graphCorrectionById(containerId ?? 0, graphId ?? 0, reviewRequestId ?? 0);
   const isReading = focused && (requestsQuery.isLoading || requestsQuery.isFetching);
-  const isBusy = !hasPersistedGraph || disabled || approveMutation.isPending || rejectMutation.isPending ||
+  const cellLocked = selected?.status === "pending" && selected.isCellLocked;
+  const isBusy = !hasPersistedGraph || disabled || cellLocked || approveMutation.isPending || rejectMutation.isPending ||
     (focused && (isReading || requestsQuery.isError));
 
   useEffect(() => {
@@ -139,6 +159,7 @@ export function ContainerGraphShiftCorrectionsCard({
 
   function finishReview() {
     reviewInFlight.current = false;
+    onReviewFinish?.();
     onReviewBusyChange?.(false);
   }
 
@@ -149,7 +170,7 @@ export function ContainerGraphShiftCorrectionsCard({
       client.invalidateQueries({ queryKey: queryKeys.home.activity() });
       client.invalidateQueries({ queryKey: queryKeys.home.navBadges() });
     }
-    if (error instanceof ApiError && error.status === 409 && containerId !== null && graphId !== null) {
+    if ((onReviewStart || error instanceof ApiError && error.status === 409) && containerId !== null && graphId !== null) {
       client.invalidateQueries({ queryKey: queryKeys.shiftSwaps.graphCorrections(containerId, graphId) });
       client.invalidateQueries({ queryKey: queryKeys.containers.graphById(containerId, graphId) });
       client.invalidateQueries({ queryKey: queryKeys.containers.graphSlots(containerId, graphId) });
@@ -159,14 +180,21 @@ export function ContainerGraphShiftCorrectionsCard({
 
   const handleApprove = () => {
     if (selected?.status !== "pending" || isBusy || hasUnsavedChanges || reviewInFlight.current || containerId === null || graphId === null) return;
+    if (onReviewStart && !onReviewStart("approve")) return;
     setActionError(null);
     reviewInFlight.current = true;
     onReviewBusyChange?.(true);
-    approveMutation.mutate({ containerId, graphId, id: selected.id, ...(focused ? {} : { highlightColor }) }, {
+    approveMutation.mutate({ containerId, graphId, id: selected.id,
+      ...(focused ? {} : { highlightColor: activitySelection?.highlightColor ?? highlightColor }) }, {
       onSuccess: () => {
         setSelectedId(current => current === selected.id ? null : current);
-        onApproved();
-        finishReview();
+        const refresh = onApproved();
+        if (refresh) {
+          void refresh.then(finishReview, error =>
+            handleReviewError(error, t("The current schedule could not be read. Your edits are still here.")));
+        } else {
+          finishReview();
+        }
       },
       onError: error => handleReviewError(error, t("Could not approve this correction.")),
     });
@@ -174,6 +202,7 @@ export function ContainerGraphShiftCorrectionsCard({
 
   const handleReject = () => {
     if (selected?.status !== "pending" || isBusy || reviewInFlight.current || containerId === null || graphId === null) return;
+    if (onReviewStart && !onReviewStart("reject")) return;
     setActionError(null);
     reviewInFlight.current = true;
     onReviewBusyChange?.(true);
@@ -186,16 +215,54 @@ export function ContainerGraphShiftCorrectionsCard({
   const removesShift = selected?.requestType === "removeShift";
   const requestedFrom = selected?.requestedFromTime;
   const requestedTo = selected?.requestedToTime;
-  const originalShift = selected && !selected.isDayOffRequest && (!focused || selected.requestType !== "addShift")
+  const originalShift = selected && !selected.isDayOffRequest && ((!focused && !activitySelection) || selected.requestType !== "addShift")
     && selected.originalFromTime && selected.originalToTime
     ? { fromTime: selected.originalFromTime, toTime: selected.originalToTime } : null;
   const requestedShift = !removesShift && requestedFrom && requestedTo ? { fromTime: requestedFrom, toTime: requestedTo } : null;
   const originalDuration = removesShift ? shiftCorrectionOriginalMinutes(selected?.originalShifts ?? [])
-    : !originalShift ? 0 : focused ? shiftCorrectionOriginalMinutes([originalShift])
+    : !originalShift ? 0 : focused || activitySelection ? shiftCorrectionOriginalMinutes([originalShift])
       : toMinutes(originalShift.toTime) - toMinutes(originalShift.fromTime);
-  const requestedDuration = !requestedShift ? 0 : focused ? shiftCorrectionOriginalMinutes([requestedShift])
+  const requestedDuration = !requestedShift ? 0 : focused || activitySelection ? shiftCorrectionOriginalMinutes([requestedShift])
     : toMinutes(requestedShift.toTime) - toMinutes(requestedShift.fromTime);
   const durationDelta = requestedDuration - originalDuration;
+  if (activitySelection) return <>
+    {actionError && <ErrorBanner dismissible={false}>{actionError}</ErrorBanner>}
+    {selected && <article className={detail.detailContent}>
+      <ActivityDetailHeading title={selected.requestType === "removeShift" ? t("Day off requested") : t("Shift correction")} status={selected.status}
+        timestamp={activitySelection.timestamp} />
+      <div className={detail.correctionIdentity}>
+        <ActivityPerson name={selected.employeeName} details={
+          <ActivityDateLocation date={formatActivityShiftDay(selected)}
+            location={selected.shopName || selected.scheduleName} outline />
+        } />
+      </div>
+      <div className={detail.correctionCard}>
+        <div className={detail.correctionComparison}>
+          <div><span>{t("Activity current shift")}</span><strong>{removesShift || originalShift ? formatOriginalShifts(selected)
+            : selected.isDayOffRequest || selected.requestType === "addShift" ? t("Day off") : "–"}</strong>
+            {(removesShift || originalShift || selected.isDayOffRequest || selected.requestType === "addShift") && <small>{fullDuration(originalDuration)}</small>}
+          </div>
+          <span className={detail.comparisonArrow} aria-hidden="true"><ArrowRightIcon size={22} /></span>
+          <div><span>{t("Activity requested shift")}</span><strong>{requestedShift ? `${requestedShift.fromTime} – ${requestedShift.toTime}` : removesShift ? t("Day off") : "–"}</strong>
+            {(requestedShift || removesShift) && <small>{fullDuration(requestedDuration)}</small>}
+          </div>
+        </div>
+        {durationDelta !== 0 && <div className={detail.delta}><ClockIcon size={18} />{t("Duration change")} {formatDelta(durationDelta)}</div>}
+      </div>
+      {selected.comment?.trim() && <div className={detail.comment}>
+        <ActivityCommentIcon size={29} fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" />
+        <div><strong>{t("Comment")}</strong><p>{selected.comment}</p></div>
+      </div>}
+      {selected.status === "pending" ? <>
+        {cellLocked ? <p className={detail.muted}>{t("Unlock the affected schedule cells first.")}</p>
+          : hasUnsavedChanges && <p className={detail.muted}>{t("Save your current schedule edits before approving.")}</p>}
+        <div className={detail.actions}>
+          <button type="button" disabled={isBusy} onClick={handleReject}><CloseIcon size={20} />{t(rejectMutation.isPending ? "Rejecting..." : "Reject")}</button>
+          <button type="button" disabled={isBusy || hasUnsavedChanges} onClick={handleApprove}><CheckIcon size={20} />{t(approveMutation.isPending ? "Applying..." : "Approve")}</button>
+        </div>
+      </> : <p className={detail.muted}>{selected.reviewedByManagerName ? t("Reviewed by {0}", selected.reviewedByManagerName) : t("Reviewed")}</p>}
+    </article>}
+  </>;
   const selectedStatus = selected && <em className={`${styles.status} ${styles[`status${selected.status}`]}`}
     data-review-pending={focused && selected.status === "pending" ? "" : undefined}>
     {statusIcon(selected.status)}{focused && selected.status === "pending" ? t("Pending review") : statusLabel(selected.status)}
@@ -243,7 +310,8 @@ export function ContainerGraphShiftCorrectionsCard({
           <p data-empty={!selected.comment?.trim() ? "" : undefined}>{selected.comment?.trim() ? selected.comment : t("No comment provided")}</p>
         </div>
       ) : null}
-      {selected.status === "pending" && hasUnsavedChanges && <p className={styles.saveHint}>{t("Save your current schedule edits before approving.")}</p>}
+      {cellLocked ? <p className={styles.saveHint}>{t("Unlock the affected schedule cells first.")}</p>
+        : selected.status === "pending" && hasUnsavedChanges && <p className={styles.saveHint}>{t("Save your current schedule edits before approving.")}</p>}
       <div data-review-part={focused ? "footer" : undefined}>
         {reviewScheduleLink}
         {selected.status === "pending" ? (

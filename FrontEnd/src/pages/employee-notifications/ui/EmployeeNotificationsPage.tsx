@@ -26,7 +26,14 @@ import {
 import { ErrorBanner } from "@shared/ui/components/ErrorBanner";
 import { InboxIcon, NoteIcon } from "@shared/ui/icons";
 import workspaceStyles from "@pages/shared/EmployeeWorkspacePage.module.css";
-import { buildEmployeeNotificationItems, employeeNotificationRetentionMs, formatEmployeeNotificationExpiry, isEmployeeNotificationRead } from "../model/notifications";
+import {
+  buildEmployeeNotificationItems,
+  countUnreadEmployeeNotifications,
+  countUnreadNews,
+  employeeNotificationRetentionMs,
+  formatEmployeeNotificationExpiry,
+  isEmployeeNotificationRead,
+} from "../model/notifications";
 import styles from "./EmployeeNotificationsPage.module.css";
 
 const EMPTY_SWAPS: ShiftSwap[] = [];
@@ -98,12 +105,9 @@ export function EmployeeNotificationsPage() {
     [availabilityGroups, corrections, nowMs, realtimeNotifications, schedules, session?.employeeId, swaps, language],
   );
 
-  const unreadCount = notificationItems.reduce(
-    (count, item) => count + (isEmployeeNotificationRead(item, readIds) ? 0 : 1),
-    0,
-  );
+  const unreadCount = countUnreadEmployeeNotifications(notificationItems, readIds);
   const newsItems = newsQuery.data ?? [];
-  const newsUnreadCount = newsItems.filter(item => !item.isRead).length;
+  const newsUnreadCount = countUnreadNews(newsItems);
   const activeUnreadCount = activeTab === "inbox" ? unreadCount : newsUnreadCount;
   const activeItemCount = activeTab === "inbox" ? notificationItems.length : newsItems.length;
   const badgeCount = activeUnreadCount || activeItemCount;
@@ -214,7 +218,7 @@ export function EmployeeNotificationsPage() {
                     <p>{item.body}</p>
                     {item.meta && <span>{item.meta}</span>}
                     <span className={styles.notificationExpiry}>
-                      {formatEmployeeNotificationExpiry(item.occurredAtUtc, nowMs)}
+                      {formatEmployeeNotificationExpiry(item.occurredAtUtc, nowMs, item.expiresAtUtc)}
                     </span>
                   </div>
 

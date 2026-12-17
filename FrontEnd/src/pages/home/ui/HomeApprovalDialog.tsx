@@ -16,13 +16,47 @@ function hasOtherModal(root: HTMLElement) {
     element !== root && !element.closest("[hidden], [inert], [aria-hidden='true']"));
 }
 
-export function HomeApprovalDialog({ target, trigger, fallbackFocusRef, onGoToSchedule, onClose }: {
+type ReviewLock = Pick<ReturnType<typeof useManagerEditLocks>,
+  "hasAcknowledgedLocks" | "isCheckingLocks" | "isLockedByOther" | "lockedByOtherState">;
+
+type EditorReviewSession = {
+  containerId: number;
+  graphId: number;
+  lock: ReviewLock;
+  disabled: boolean;
+  hasUnsavedChanges: boolean;
+  startDecision: (decision: "approve" | "reject") => boolean;
+  finishDecision: () => void;
+  onApproved: () => Promise<void>;
+};
+
+type ApprovalDialogProps = {
   target: HomeApprovalTarget;
   trigger: HTMLElement;
   fallbackFocusRef: RefObject<HTMLElement | null>;
   onGoToSchedule?: () => void;
   onClose: () => void;
+};
+
+export function HomeApprovalDialog(props: ApprovalDialogProps) {
+  const { containerId, graphId } = props.target;
+  const targets = useMemo<ManagerEditLockTarget[]>(() => [
+    { resourceType: "schedule", resourceId: `${containerId}:${graphId}`, containerId, graphId },
+  ], [containerId, graphId]);
+  const lock = useManagerEditLocks(targets);
+  return <ApprovalDialog {...props} lock={lock} />;
+}
+
+export function EditorCorrectionApprovalDialog({ session, ...props }: Omit<ApprovalDialogProps, "onGoToSchedule"> & {
+  session: EditorReviewSession;
 }) {
+  if (props.target.kind !== "correction" || session.containerId !== props.target.containerId ||
+      session.graphId !== props.target.graphId) return null;
+  return <ApprovalDialog {...props} lock={session.lock} session={session} />;
+}
+
+function ApprovalDialog({ target, trigger, fallbackFocusRef, onGoToSchedule, onClose, lock, session }:
+  ApprovalDialogProps & { lock: ReviewLock; session?: EditorReviewSession }) {
   const { kind, containerId, graphId, requestId } = target;
   const id = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -31,10 +65,7 @@ export function HomeApprovalDialog({ target, trigger, fallbackFocusRef, onGoToSc
   const [reviewType, setReviewType] = useState<string | null>(null);
   const tryCloseRef = useRef(() => {});
   const client = useQueryClient();
-  const targets = useMemo<ManagerEditLockTarget[]>(() => [
-    { resourceType: "schedule", resourceId: `${containerId}:${graphId}`, containerId, graphId },
-  ], [containerId, graphId]);
-  const { hasAcknowledgedLocks, isCheckingLocks, isLockedByOther, lockedByOtherState } = useManagerEditLocks(targets);
+  const { hasAcknowledgedLocks, isCheckingLocks, isLockedByOther, lockedByOtherState } = lock;
 
   useLayoutEffect(() => {
     tryCloseRef.current = () => {
@@ -110,10 +141,13 @@ export function HomeApprovalDialog({ target, trigger, fallbackFocusRef, onGoToSc
           <p role="status">{t("Could not confirm edit access. Close and reopen this request to try again.")}</p>
         )}
         {isLockedByOther && <ErrorBanner dismissible={false}>{buildManagerEditLockMessage(lockedByOtherState, t("This schedule"))}</ErrorBanner>}
-        <Card containerId={containerId} graphId={graphId} reviewRequestId={requestId} hasUnsavedChanges={false}
-          disabled={!hasAcknowledgedLocks || isLockedByOther} onReviewBusyChange={setBusy}
+        <Card containerId={containerId} graphId={graphId} reviewRequestId={requestId} hasUnsavedChanges={session?.hasUnsavedChanges ?? false}
+          disabled={!hasAcknowledgedLocks || isLockedByOther || Boolean(session?.disabled)} onReviewBusyChange={setBusy}
+          onReviewStart={session?.startDecision} onReviewFinish={session?.finishDecision}
           onReviewTypeChange={setReviewType} reviewScheduleLink={scheduleLink}
-          onApproved={() => client.invalidateQueries({ queryKey: queryKeys.containers.graphVersions(containerId, graphId) })} />
+          onApproved={session?.onApproved ?? (() => {
+            void client.invalidateQueries({ queryKey: queryKeys.containers.graphVersions(containerId, graphId) });
+          })} />
       </div>
     </div>
   </div>, document.body);

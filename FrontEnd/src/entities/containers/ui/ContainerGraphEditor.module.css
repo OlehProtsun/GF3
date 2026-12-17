@@ -475,66 +475,34 @@
   padding-bottom: 18px;
 }
 
-.publicationCard {
-  display: grid;
-  gap: 14px;
-  padding-bottom: 18px;
-}
-
 .openActivityButton {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   min-height: 42px;
-  border: 1px solid #dfe6f1;
-  border-radius: 17px;
-  background: #f1f5fc;
-  color: #24478b;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 14px;
+  background: #dceafa;
+  color: #155e9d;
   font: inherit;
   font-size: .87rem;
   font-weight: 800;
+  overflow-wrap: anywhere;
   cursor: pointer;
+  transition: background-color 160ms ease;
 }
 
-.openActivityButton:hover { background: #e8effd; }
-.openActivityButton:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+.openActivityButton:hover { background: #d0e4fa; }
+.openActivityButton:active { background: #c5dcf4; }
+.openActivityButton svg { flex: none; }
 
-.publicationControl {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  padding: 6px;
-  border-radius: 22px;
-  border: 1px solid rgba(148, 163, 184, 0.16);
-  background: rgba(241, 245, 249, 0.78);
-}
-
-.publicationSegment {
-  min-width: 0;
-  min-height: 44px;
-  border: 0;
-  border-radius: 17px;
-  background: transparent;
-  color: rgba(71, 85, 105, 0.82);
-  font: inherit;
-  font-size: 0.88rem;
-  font-weight: 850;
-  cursor: pointer;
-  transition:
-    background-color 160ms ease,
-    color 160ms ease,
-    box-shadow 160ms ease,
-    transform 160ms ease;
-}
-
-.publicationSegment:hover {
-  color: #0f172a;
-  background: rgba(255, 255, 255, 0.58);
-}
-
-.publicationSegmentActive {
-  color: #1d4ed8;
-  background: rgba(255, 255, 255, 0.94);
-  box-shadow:
-    0 10px 22px rgba(15, 23, 42, 0.08),
-    0 0 0 1px rgba(37, 99, 235, 0.12) inset;
+.openActivityButton:focus-visible,
+.swapPermissionSwitch:focus-visible {
+  outline: 2px solid #0876c9;
+  outline-offset: 2px;
 }
 
 .generateButton {
@@ -630,21 +598,55 @@
 
 .swapPermission {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 150px;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 12px;
-  padding: 12px;
-  border: 1px solid rgba(148, 163, 184, 0.14);
-  border-radius: 20px;
-  background: rgba(248, 250, 252, 0.76);
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: var(--publication-panel-background);
 }
 
-.swapPermissionCopy { min-width: 0; display: grid; gap: 3px; }
-.swapPermissionCopy strong { color: #0f172a; font-size: 0.86rem; font-weight: 900; }
-.swapPermissionCopy span { color: #64748b; font-size: 0.75rem; line-height: 1.4; }
-.swapPermissionControl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; padding: 4px; border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 18px; background: rgba(241, 245, 249, 0.82); }
+.swapPermissionCopy {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
 
-@media (max-width: 520px) { .swapPermission { grid-template-columns: 1fr; } }
+.swapPermissionCopy strong { color: #172033; font-size: .86rem; font-weight: 800; }
+.swapPermissionCopy span { color: #515c6d; font-size: .75rem; line-height: 1.4; }
+
+.swapPermissionSwitch {
+  display: inline-flex;
+  align-items: center;
+  width: 44px;
+  height: 28px;
+  padding: 3px;
+  border: 0;
+  border-radius: 999px;
+  background: #798291;
+  cursor: pointer;
+  transition: background-color 160ms ease;
+}
+
+.swapPermissionSwitch::before {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px #0003;
+  content: "";
+  transition: transform 160ms ease;
+}
+
+.swapPermissionSwitch[aria-checked="true"] { background: #248b49; }
+.swapPermissionSwitch[aria-checked="true"]::before { transform: translateX(16px); }
+
+@media (prefers-reduced-motion: reduce) {
+  .openActivityButton,
+  .swapPermissionSwitch,
+  .swapPermissionSwitch::before { transition: none; }
+}
 
 .removeEmployeeButton {
   width: 30px;
@@ -1211,7 +1213,7 @@
     flex: 0 0 368px;
     width: 368px;
     min-width: 0;
-    max-width: 368px;
+    max-width: min(368px, 100%);
     margin-top: calc(-1 * var(--schedule-edit-header-underlap, 0px));
     padding: calc(2px + var(--schedule-edit-header-underlap, 0px)) 8px 0 6px;
     overflow-y: auto;

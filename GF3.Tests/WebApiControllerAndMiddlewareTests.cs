@@ -62,7 +62,7 @@ public sealed class WebApiControllerAndMiddlewareTests
         Assert.Equal(56, result.GeneratedSlotsCount);
         Assert.Equal(0, result.WrittenSlotsCount);
         Assert.Equal(56, result.Slots!.Count());
-        var preview = await controller.GenerateGraphPreview(containerId, new()
+        var previewRequest = new WebApi.Contracts.Containers.Graphs.GenerateGraphPreviewRequest
         {
             GraphId = graphId,
             Graph = new()
@@ -72,10 +72,20 @@ public sealed class WebApiControllerAndMiddlewareTests
                 MaxHoursPerEmpMonth = 400, MaxConsecutiveDays = 31, MaxConsecutiveFull = 31, MaxFullPerMonth = 31
             },
             Employees = [new() { EmployeeId = employeeId }]
-        }, default);
-        Assert.Equal(0, Assert.IsType<WebApi.Contracts.Containers.Graphs.GenerateGraphResponse>(Assert.IsType<OkObjectResult>(preview.Result).Value).WrittenSlotsCount);
+        };
+        // Preview of an existing graph belongs to the editor that owns its edit lock.
+        // The separate, non-writing GenerateGraph dry-run above remains available.
+        var blockedPreview = await controller.GenerateGraphPreview(containerId, previewRequest, default);
+        Assert.Equal(409, Assert.IsType<ConflictObjectResult>(blockedPreview.Result).StatusCode);
         Assert.Equal(before, await ContainerServiceTests.GenerationSnapshotAsync(database));
+
         locks.ReleaseConnection("other");
+        locks.SetLocks("self", 1, "synthetic owner", [WebApi.Realtime.ManagerEditLockTargets.Schedule(containerId, graphId)]);
+        var preview = await controller.GenerateGraphPreview(containerId, previewRequest, default);
+        var previewResult = Assert.IsType<WebApi.Contracts.Containers.Graphs.GenerateGraphResponse>(Assert.IsType<OkObjectResult>(preview.Result).Value);
+        Assert.Equal(56, previewResult.GeneratedSlotsCount);
+        Assert.Equal(0, previewResult.WrittenSlotsCount);
+        Assert.Equal(before, await ContainerServiceTests.GenerationSnapshotAsync(database));
         var saved = await controller.GenerateGraph(containerId, graphId, new() { ReturnSlots = false }, default);
         var savedResult = Assert.IsType<WebApi.Contracts.Containers.Graphs.GenerateGraphResponse>(Assert.IsType<OkObjectResult>(saved.Result).Value);
         Assert.Null(savedResult.Slots);

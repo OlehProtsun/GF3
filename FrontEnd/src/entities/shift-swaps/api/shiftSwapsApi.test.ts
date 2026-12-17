@@ -54,6 +54,7 @@ describe("shift swaps api", () => {
     shiftSwapsApi.createEmployee(payload);
     shiftSwapsApi.acceptEmployee({ id: 5 });
     shiftSwapsApi.cancelEmployee(6);
+    shiftSwapsApi.rejectEmployee(7);
 
     expect(requestMock).toHaveBeenNthCalledWith(1, "employee-shift-swaps", {
       method: "POST",
@@ -61,6 +62,7 @@ describe("shift swaps api", () => {
     });
     expect(requestMock).toHaveBeenNthCalledWith(2, "employee-shift-swaps/5/accept", { method: "POST" });
     expect(requestMock).toHaveBeenNthCalledWith(3, "employee-shift-swaps/6/cancel", { method: "POST" });
+    expect(requestMock).toHaveBeenNthCalledWith(4, "employee-shift-swaps/7/reject", { method: "POST" });
   });
 
   test("uses container graph endpoints for manager manual swaps and graph logs", () => {

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@shared/api/queryKeys";
 import { graphEditorSaveMutationKey, isGraphSaveTrafficActive } from "@shared/api/graphSaveTraffic";
-import type { AcceptShiftSwapInput, CreateManagerShiftSwapInput, CreateShiftSwapInput } from "../model/types";
+import type { AcceptShiftSwapInput, CreateManagerShiftSwapInput, CreateShiftSwapInput, ShiftSwap } from "../model/types";
 import { shiftSwapsApi } from "./shiftSwapsApi";
 import type { ShiftSwapCandidateParams, SwapWizardRequest } from "../model/types";
 
@@ -190,6 +190,25 @@ export function useAcceptEmployeeShiftSwapMutation() {
       queryClient.invalidateQueries({ queryKey: queryKeys.employeeSchedules.all });
       queryClient.invalidateQueries({ queryKey: queryKeys.containers.all });
     },
+  });
+}
+
+export function useRejectEmployeeShiftSwapMutation() {
+  const queryClient = useQueryClient();
+  const employeeSwapsKey = queryKeys.shiftSwaps.employee();
+
+  return useMutation({
+    mutationFn: (id: number) => shiftSwapsApi.rejectEmployee(id),
+    onSuccess: (_swap, id) => {
+      const current = queryClient.getQueryState<ShiftSwap[]>(employeeSwapsKey).data;
+      if (current) queryClient.setQueryData(employeeSwapsKey, current.filter(swap => swap.id !== id));
+      void queryClient.invalidateQueries({ queryKey: employeeSwapsKey });
+      void queryClient.invalidateQueries({ queryKey: ["shiftSwaps", "returnCandidates"] });
+      void queryClient.invalidateQueries({ queryKey: ["shiftSwaps", "preview"], refetchType: "none" });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.shiftSwaps.employeeApprovals() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.home.navBadges() });
+    },
+    onError: () => { void queryClient.invalidateQueries({ queryKey: employeeSwapsKey }); },
   });
 }
 

@@ -43,7 +43,15 @@ beforeEach(() => {
   else if (path === "/api/containers") data = [container];
   else if (path === "/api/containers/1") data = container;
   else if (path === "/api/containers/1/graphs") data = [graph, { ...graph, id: 6, name: "Public schedule", publicationStatus: "public" }];
-  else if (path === "/api/containers/1/graphs/3") data = graph;
+  else if (path === "/api/containers/1/graphs/3") data = {
+   ...graph, lockedCells: [{ employeeId: 2, dayOfMonth: 1 }, { employeeId: 2, dayOfMonth: 2 }],
+  };
+  else if (path === "/api/containers/1/graphs/3/shift-corrections") data = [
+   { id: 21, containerId: 1, scheduleId: 3, employeeId: 2, dayOfMonth: 2, status: "pending" },
+   { id: 22, containerId: 1, scheduleId: 3, employeeId: 2, dayOfMonth: 3, status: "pending" },
+   { id: 23, containerId: 1, scheduleId: 3, employeeId: 2, dayOfMonth: 4, status: "approved" },
+   { id: 24, containerId: 1, scheduleId: 6, employeeId: 2, dayOfMonth: 6, status: "pending" },
+  ];
   else if (path.endsWith("/employees") && path.includes("graphs")) data = [{ id: 7, scheduleId: 3, employeeId: 2, displayOrder: 1 }];
   else if (path.endsWith("/slots") && path.includes("graphs")) data = [{ id: 8, scheduleId: 3, employeeId: 2, dayOfMonth: 1, slotNo: 1, fromTime: "08:00", toTime: "16:00", status: "Working" }];
   else if (path === "/api/employees/2") data = employee;
@@ -79,6 +87,13 @@ test("container detail includes private and public graphs and full manager worke
 });
 test("graph uses manager matrix and summaries with no write or export actions", async () => {
  mount(<ManagerPhoneGraphPage />, "/container/1/graphs/3"); await screen.findByText("Schedule Summary"); expect(screen.getAllByText("Other Worker").length).toBeGreaterThan(0);
+ expect(await screen.findByRole("button", { name: /Locked cell Pending correction Other Worker day 2 / })).toBeVisible();
+ expect(screen.getByRole("button", { name: /Locked cell Other Worker day 1 / })).toBeVisible();
+ expect(screen.getByRole("button", { name: /Pending correction Other Worker day 3 / })).toBeVisible();
+ await userEvent.click(screen.getByRole("button", { name: /Pending correction Other Worker day 3 / }));
+ expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+ expect(screen.getByRole("button", { name: "Other Worker day 4" })).toBeVisible();
+ expect(screen.getByRole("button", { name: "Other Worker day 6" })).toBeVisible();
  expect(screen.queryByRole("button", { name: /Edit|Delete|Publish|Export/ })).not.toBeInTheDocument(); expect(calls.every(call => call.method === "GET")).toBe(true);
 });
 test("availability preserves read-only day codes and manager columns", async () => {

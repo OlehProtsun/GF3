@@ -1,4 +1,7 @@
 using System.Text.Json;
+using BusinessLogicLayer.Contracts.Employees;
+using BusinessLogicLayer.Services;
+using BusinessLogicLayer.Services.Abstractions;
 using DataAccessLayer.Models;
 using DataAccessLayer.Models.DataBaseContext;
 using DataAccessLayer.Models.Enums;
@@ -9,7 +12,10 @@ using WebApi.Controllers;
 
 namespace WebApi.Services;
 
-public sealed record EmployeePushCandidate(string NotificationId, DateTimeOffset OccurredAtUtc, string Title, string Body, string Url, string Tone);
+public sealed record EmployeePushCandidate(string NotificationId, DateTimeOffset OccurredAtUtc, string Title, string Body, string Url, string Tone)
+{
+    public DateTimeOffset? ExpiresAtUtc { get; init; }
+}
 
 public interface IEmployeePushNotificationSource
 {
@@ -17,7 +23,8 @@ public interface IEmployeePushNotificationSource
 }
 
 public sealed class EmployeePushNotificationSource(AppDbContext db, IOptions<Microsoft.AspNetCore.Mvc.JsonOptions> jsonOptions,
-    ILogger<EmployeePushNotificationSource>? logger = null) : IEmployeePushNotificationSource
+    ILogger<EmployeePushNotificationSource>? logger = null,
+    IEmploymentContractPolicyService? contractPolicy = null) : IEmployeePushNotificationSource
 {
     private string Timestamp(DateTimeOffset value) => JsonSerializer.Serialize(value, jsonOptions.Value.JsonSerializerOptions).Trim('"');
 
@@ -66,12 +73,19 @@ public sealed class EmployeePushNotificationSource(AppDbContext db, IOptions<Mic
                 result.Add(new($"schedule-public:{schedule.Id}:{Timestamp(published)}", published, message.Title, message.Body, "/schedule", "schedule"));
             }
 
-        var groups = await db.AvailabilityGroups.AsNoTracking()
-            .Where(x => x.PublicationStatus == AvailabilityPublicationStatus.Public && x.Members.Any(m => m.EmployeeId == employeeId))
-            .Include(x => x.Members.Where(m => m.EmployeeId == employeeId)).ToListAsync(ct);
-        foreach (var group in groups)
+        var memberships = await db.AvailabilityGroupMembers.AsNoTracking()
+            .Where(m => m.EmployeeId == employeeId && m.AvailabilityGroup.PublicationStatus == AvailabilityPublicationStatus.Public)
+            .Select(m => new
+            {
+                Member = m, Group = m.AvailabilityGroup,
+                HasFilledDay = m.Days.Any(d => d.Kind != AvailabilityKind.NONE ||
+                    d.IntervalStr != null && d.IntervalStr.Trim() != "" && d.IntervalStr.Trim() != "-"),
+            }).ToListAsync(ct);
+        bool? automatic = null;
+        foreach (var membership in memberships)
         {
-            var member = group.Members.Single();
+            var member = membership.Member;
+            var group = membership.Group;
             if (group.VisibleFromUtc > nowUtc)
             {
                 logger?.LogDebug("Employee push availability {GroupId} for {EmployeeId} skipped: not yet visible.", group.Id, employeeId);
@@ -85,7 +99,79 @@ public sealed class EmployeePushNotificationSource(AppDbContext db, IOptions<Mic
             }
             var message = messages.Format(EmployeePushMessageKind.Availability, group.Name, group.Year, group.Month,
                 group.VisibleToUtc, group.VisibleToUtc < nowUtc);
-            result.Add(new(AvailabilityNotificationTiming.Id(group), occurred, message.Title, message.Body, "/availability", "availability"));
+            var publicationId = AvailabilityNotificationTiming.Id(group);
+            result.Add(new(publicationId, occurred, message.Title, message.Body, "/availability", "availability"));
+
+            if (group.VisibleToUtc is not { } deadline || deadline <= nowUtc || deadline - nowUtc > TimeSpan.FromHours(24))
+                continue;
+            var reminder = AvailabilityReminderSchedule.Build(publicationId, occurred, group.VisibleFromUtc, deadline,
+                member.EmployeeLastModifiedAtUtc, membership.HasFilledDay)
+                .FirstOrDefault(r => r.OccurredAtUtc <= nowUtc && nowUtc < r.ExpiresAtUtc);
+            if (reminder is null) continue;
+            automatic ??= await (contractPolicy ?? new EmploymentContractPolicyService(db))
+                .IsRuleActiveAsync(employeeId, EmploymentContractRule.AutomaticWeekdayAvailability, ct);
+            if (automatic.Value) continue;
+            var alert = messages.FormatAvailabilityReminder(group.Name, group.Year, group.Month, deadline, reminder.Hours);
+            result.Add(new(reminder.NotificationId, reminder.OccurredAtUtc, alert.Title, alert.Body, "/availability", "availability")
+            {
+                ExpiresAtUtc = reminder.ExpiresAtUtc,
+            });
+        }
+
+        var inboxOnly = new List<(string NotificationId, DateTimeOffset OccurredAtUtc, EmployeePushCandidate? Candidate)>();
+        var overdueOffers = await db.ShiftSwapRequests.AsNoTracking()
+            .Where(swap => swap.FromEmployeeId == employeeId && swap.Visibility == ShiftSwapVisibility.Public && !swap.IsManagerCreated &&
+                (swap.Schedule.PublicationStatus == SchedulePublicationStatus.Public ||
+                    swap.Status != ShiftSwapStatus.Open && swap.ScheduleSlotId == null && swap.ArchivedViewsJson != null) &&
+                (swap.Status != ShiftSwapStatus.Open || swap.ScheduleSlot != null && swap.ScheduleSlot.ScheduleId == swap.ScheduleId) &&
+                swap.OverdueNotifiedAtUtc > cutoff.UtcDateTime && swap.OverdueNotifiedAtUtc <= nowUtc.UtcDateTime)
+            .Select(swap => new
+            {
+                swap.Id, swap.Status, swap.Schedule.Year, swap.Schedule.Month,
+                Day = swap.ScheduleSlot == null ? (int?)null : swap.ScheduleSlot.DayOfMonth,
+                Occurred = swap.OverdueNotifiedAtUtc!.Value, RolloutDeadline = swap.AutoCancelAtUtc,
+            })
+            .ToListAsync(ct);
+        foreach (var offer in overdueOffers)
+        {
+            var id = $"swap-overdue:{offer.Id}";
+            var occurred = new DateTimeOffset(offer.Occurred, TimeSpan.Zero);
+            if (offer.Status != ShiftSwapStatus.Open)
+            {
+                inboxOnly.Add((id, occurred, null));
+                continue;
+            }
+
+            if (offer.Day is not { } day ||
+                !EmployeeSwapDeadlines.TryGet(offer.Year, offer.Month, day, out var overdueAt, out var ordinaryDeadline) ||
+                overdueAt > nowUtc.UtcDateTime) continue;
+            var deadline = new DateTimeOffset(EmployeeSwapDeadlines.EffectiveDeadline(ordinaryDeadline, offer.RolloutDeadline));
+            if (deadline <= nowUtc)
+            {
+                inboxOnly.Add((id, occurred, null));
+                continue;
+            }
+            var message = messages.FormatOverdueSwap(new DateOnly(offer.Year, offer.Month, day), deadline);
+            result.Add(new(id, occurred, message.Title, message.Body, $"/swap?swapId={offer.Id}", "swap")
+            {
+                ExpiresAtUtc = deadline,
+            });
+        }
+
+        var rejectedOffers = await db.ShiftSwapRequests.AsNoTracking()
+            .Where(swap => swap.Status == ShiftSwapStatus.Rejected && swap.Visibility == ShiftSwapVisibility.Private &&
+                !swap.IsManagerCreated && swap.FromEmployeeId == employeeId && swap.ArchivedViewsJson != null &&
+                swap.RejectedAtUtc > cutoff.UtcDateTime && swap.RejectedAtUtc <= nowUtc.UtcDateTime)
+            .Select(swap => new { swap.Id, swap.ArchivedViewsJson, Occurred = swap.RejectedAtUtc!.Value })
+            .ToListAsync(ct);
+        foreach (var offer in rejectedOffers)
+        {
+            var swap = ShiftSwapArchive.ReadView(offer.ArchivedViewsJson!, employeeId);
+            var message = messages.Format(EmployeePushMessageKind.RejectedPrivateSwap,
+                swap.TargetEmployeeName ?? string.Empty, swap.Year, swap.Month, day: swap.DayOfMonth,
+                from: swap.FromTime, to: swap.ToTime);
+            result.Add(new($"swap-rejected:{offer.Id}", new DateTimeOffset(offer.Occurred, TimeSpan.Zero),
+                message.Title, message.Body, $"/swap?swapId={offer.Id}", "swap"));
         }
 
         var sharedContainers = db.Schedules.Where(x => x.PublicationStatus == SchedulePublicationStatus.Public && x.Employees.Any(e => e.EmployeeId == employeeId)).Select(x => x.ContainerId);
@@ -143,8 +229,11 @@ public sealed class EmployeePushNotificationSource(AppDbContext db, IOptions<Mic
         }
         logger?.LogDebug("Employee push source {EmployeeId}: {Expired} expired and {Future} future events excluded.",
             employeeId, result.Count(x => x.OccurredAtUtc <= cutoff), result.Count(x => x.OccurredAtUtc > nowUtc));
-        return result.Where(x => x.OccurredAtUtc > cutoff && x.OccurredAtUtc <= nowUtc)
+        return result.Select(candidate => (candidate.NotificationId, candidate.OccurredAtUtc, Candidate: (EmployeePushCandidate?)candidate))
+            .Concat(inboxOnly)
+            .Where(x => x.OccurredAtUtc > cutoff && x.OccurredAtUtc <= nowUtc)
             .DistinctBy(x => x.NotificationId).OrderByDescending(x => x.OccurredAtUtc).ThenBy(x => x.NotificationId, StringComparer.Ordinal).Take(80)
-            .Where(x => !legacyWithoutKnownEvent.Contains(x.NotificationId)).ToArray();
+            .Where(x => !legacyWithoutKnownEvent.Contains(x.NotificationId))
+            .Select(x => x.Candidate).OfType<EmployeePushCandidate>().ToArray();
     }
 }

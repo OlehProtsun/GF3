@@ -6,6 +6,7 @@ import {
   AccountSettingsIcon, ArrowRightIcon, AvailabilityIcon, ChevronRightIcon, ClockIcon, EmployeeIcon, ScheduleIcon,
   SmartphoneIcon, SwapOffersIcon,
 } from "@shared/ui/icons";
+import { isAndroidDevice } from "@shared/lib/pwaInstall";
 import { guideTopics, platformSteps, type GuideStep, type GuideTopic } from "../model/guideContent";
 import { guideInstructions } from "../model/guideInstructions";
 import { GuideLanguageContext, readGuideLanguage, rememberGuideLanguage, useGuideTranslation } from "../model/guideLanguage";
@@ -86,7 +87,7 @@ function SwapScenarios() {
 
 function Installation() {
   const t = useGuideTranslation();
-  const [platform, setPlatform] = useState<"ios" | "android">("ios");
+  const [platform, setPlatform] = useState<"ios" | "android">(() => isAndroidDevice() ? "android" : "ios");
   return (
     <section className={styles.section}>
       <h1 tabIndex={-1} data-guide-heading>{t("Install on your phone")}</h1>

@@ -4,7 +4,16 @@ test("employee guide remembers language and navigates phone instructions, swaps 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript(() => {
     localStorage.setItem("gf3.auth.access-token", "guide-fixture-only");
-    sessionStorage.setItem("gf3.pwa.install.dismissed", "1");
+    window.addEventListener("DOMContentLoaded", () => {
+      const offer = Object.assign(new Event("beforeinstallprompt", { cancelable: true }), {
+        prompt: () => {
+          sessionStorage.setItem("unexpected-install-prompt", "1");
+          return Promise.resolve({ outcome: "dismissed", platform: "" });
+        },
+        userChoice: new Promise(() => {}),
+      });
+      window.dispatchEvent(offer);
+    });
   });
   const missingImages: string[] = [];
   page.on("response", response => {
@@ -22,7 +31,9 @@ test("employee guide remembers language and navigates phone instructions, swaps 
     return route.fulfill({ json: body });
   });
 
-  await page.goto("/install");
+  await page.goto("/profile");
+  await page.getByRole("dialog", { name: "Add GF to your home screen" }).getByRole("button", { name: "Not now" }).click();
+  await page.getByRole("link", { name: /App Guide/ }).click();
   const chooser = page.getByRole("dialog", { name: "Choose your language" });
   await chooser.getByRole("radio", { name: /English/ }).check();
   await chooser.getByRole("button", { name: "Continue" }).click();
@@ -34,6 +45,15 @@ test("employee guide remembers language and navigates phone instructions, swaps 
     await link.click();
     const article = page.getByRole("article", { name: title });
     await expect(article).toBeVisible();
+    if (topic === "getting-started") {
+      const defaultPlatform = await page.evaluate(() => /Android/i.test(navigator.userAgent)) ? "Android" : "iPhone / iOS";
+      const otherPlatform = defaultPlatform === "Android" ? "iPhone / iOS" : "Android";
+      await expect(article.getByRole("button", { name: defaultPlatform, exact: true })).toHaveAttribute("aria-pressed", "true");
+      const other = article.getByRole("button", { name: otherPlatform, exact: true });
+      await other.click();
+      await expect(other).toHaveAttribute("aria-pressed", "true");
+      await expect(page.getByRole("dialog", { name: "Add GF to your home screen" })).toHaveCount(0);
+    }
     const capture = article.locator('img[src^="/guide/"]').first();
     await capture.scrollIntoViewIfNeeded();
     await expect.poll(() => capture.evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
@@ -47,5 +67,13 @@ test("employee guide remembers language and navigates phone instructions, swaps 
   await expect(page.locator('article[lang="uk"]')).toBeVisible();
   await page.reload();
   await expect(chooser.getByRole("radio", { name: /Українська/ })).toBeChecked();
+  await page.evaluate(() => sessionStorage.removeItem("gf3.pwa.install.dismissed"));
+  await page.goto("/install?topic=getting-started");
+  await expect(chooser.getByRole("radio", { name: /Українська/ })).toBeChecked();
+  await chooser.getByRole("radio", { name: /English/ }).check();
+  await chooser.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("article", { name: "Getting Started" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Add GF to your home screen" })).toHaveCount(0);
+  expect(await page.evaluate(() => sessionStorage.getItem("unexpected-install-prompt"))).toBeNull();
   expect(missingImages).toEqual([]);
 });

@@ -19,6 +19,10 @@ public sealed class DatabaseMigrationStartupTests
     private const string ExpandManagerNotepad = "20261126170000_ExpandManagerNotepad";
     private const string AddManagerNoteEditSessions = "20261126180000_AddManagerNoteEditSessions";
     private const string AddShiftCorrectionCancelledAtUtc = "20261208122529_AddShiftCorrectionCancelledAtUtc";
+    private const string AddPrivateSwapRejection = "20261210200321_AddPrivateSwapRejection";
+    private const string AddEmployeeSwapOverdueLifecycle = "20261210200320_AddEmployeeSwapOverdueLifecycle";
+    private const string AddScheduleCellLocks = "20261215120000_AddScheduleCellLocks";
+    private const string AddWorkflowActivityAnalytics = "20261217120000_AddWorkflowActivityAnalytics";
     private static readonly string[] NotepadTables =
         ["manager_note", "manager_note_folder", "manager_note_share", "manager_note_tag", "manager_note_tag_link", "manager_note_version"];
 
@@ -99,8 +103,7 @@ public sealed class DatabaseMigrationStartupTests
                 var seeded = await EmployeePushNotificationSourceTests.Seed(source);
                 owner = seeded.Owner;
                 slotId = seeded.Slot.Id;
-                source.ShiftSwapRequests.Add(EmployeePushNotificationSourceTests.Offer(owner, seeded.Schedule, seeded.Slot));
-                await source.SaveChangesAsync();
+                await SeedLegacySwapAsync(source, EmployeePushNotificationSourceTests.Offer(owner, seeded.Schedule, seeded.Slot));
                 var created = DateTimeOffset.Parse("2026-11-20T09:00:00Z");
                 await source.Database.ExecuteSqlInterpolatedAsync($"""
                     INSERT INTO employee_account (employee_id, username, password_hash, password_updated_at_utc, session_version)
@@ -159,7 +162,9 @@ public sealed class DatabaseMigrationStartupTests
             {
                 var result = await DatabaseMigrationStartup.ApplyAsync(clone, cloneWorkspace,
                     requireExistingDatabase: true, backupBeforeMigrate: true, NullLogger.Instance);
-                Assert.Equal(expectedMigrations.Append(ExpandManagerNotepad).Append(AddManagerNoteEditSessions).Append(AddShiftCorrectionCancelledAtUtc), result.AppliedMigrations);
+                Assert.Equal(expectedMigrations.Append(ExpandManagerNotepad).Append(AddManagerNoteEditSessions)
+                    .Append(AddShiftCorrectionCancelledAtUtc).Append(AddEmployeeSwapOverdueLifecycle).Append(AddPrivateSwapRejection)
+                    .Append(AddScheduleCellLocks).Append(AddWorkflowActivityAnalytics), result.AppliedMigrations);
                 var correction = await clone.ShiftCorrectionRequests.SingleAsync();
                 Assert.Equal(ShiftCorrectionOperation.ChangeTimes, correction.Operation);
                 Assert.Null(correction.RemovalSnapshotJson);
@@ -167,7 +172,14 @@ public sealed class DatabaseMigrationStartupTests
                 Assert.Equal(("08:00", "16:00", "08:00", "16:30"),
                     (correction.OriginalFromTime, correction.OriginalToTime,
                      correction.RequestedFromTime, correction.RequestedToTime));
-                Assert.Equal(owner, (await clone.ShiftSwapRequests.SingleAsync()).FromEmployeeId);
+                var offer = await clone.ShiftSwapRequests.SingleAsync();
+                Assert.Equal(owner, offer.FromEmployeeId);
+                Assert.Equal(slotId, offer.ScheduleSlotId);
+                Assert.Equal(ShiftSwapStatus.Open, offer.Status);
+                Assert.Null(offer.AutoCancelAtUtc);
+                Assert.Null(offer.OverdueNotifiedAtUtc);
+                Assert.Null(offer.CancellationReason);
+                Assert.Null((await clone.EmploymentContractSettings.SingleAsync()).SwapLifecycleActivatedAtUtc);
                 var account = await clone.EmployeeAccounts.SingleAsync();
                 Assert.Null(account.LastBrowserLaunchAtUtc);
                 Assert.Null(account.LastPwaLaunchAtUtc);
@@ -305,7 +317,9 @@ public sealed class DatabaseMigrationStartupTests
                             SELECT id FROM manager_note WHERE edit_session_id IS NOT NULL OR edit_manager_id IS NOT NULL
                             OR edit_started_at_ms IS NOT NULL OR edit_expires_at_ms IS NOT NULL
                             """));
-                        Assert.Equal(new[] { AddShiftCorrectionCancelledAtUtc }, await copy.Database.GetPendingMigrationsAsync());
+                        Assert.Equal(new[] { AddShiftCorrectionCancelledAtUtc, AddEmployeeSwapOverdueLifecycle, AddPrivateSwapRejection,
+                            AddScheduleCellLocks, AddWorkflowActivityAnalytics },
+                            await copy.Database.GetPendingMigrationsAsync());
                         Assert.False(copy.Database.HasPendingModelChanges());
                     }
                     await copy.Database.CloseConnectionAsync();
@@ -345,6 +359,14 @@ public sealed class DatabaseMigrationStartupTests
         }
     }
 
+    private static Task SeedLegacySwapAsync(AppDbContext db, ShiftSwapRequestModel offer)
+        => db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO shift_swap_request
+                (schedule_id, schedule_slot_id, from_employee_id, is_manager_created, visibility, status, created_at_utc)
+            VALUES ({offer.ScheduleId}, {offer.ScheduleSlotId}, {offer.FromEmployeeId}, 0, {offer.Visibility.ToString()},
+                {offer.Status.ToString()}, {offer.CreatedAtUtc})
+            """);
+
     private static async Task SeedNotepadReleaseBaseline(AppDbContext db, Guid mediaKey, int mediaSize)
     {
         var now = new DateTimeOffset(2026, 11, 26, 9, 0, 0, TimeSpan.Zero);
@@ -355,7 +377,7 @@ public sealed class DatabaseMigrationStartupTests
         }).ToArray();
         db.ManagerAccounts.AddRange(managers);
         var (owner, _, schedule, slot) = await EmployeePushNotificationSourceTests.Seed(db);
-        db.ShiftSwapRequests.Add(EmployeePushNotificationSourceTests.Offer(owner, schedule, slot));
+        await SeedLegacySwapAsync(db, EmployeePushNotificationSourceTests.Offer(owner, schedule, slot));
         db.EmployeeAccounts.Add(new EmployeeAccountModel
         {
             EmployeeId = owner, Username = "legacy-employee", PasswordHash = "synthetic-hash", PasswordUpdatedAtUtc = now,
@@ -555,7 +577,9 @@ public sealed class DatabaseMigrationStartupTests
             {
                 var result = await DatabaseMigrationStartup.ApplyAsync(clone, cloneWorkspace, true, true,
                     NullLogger.Instance);
-                Assert.Equal(new[] { correction, refresh, disjointSwaps, launchModes, launchLog, removal, gif, photo, contentBlocks, ExpandManagerNotepad, AddManagerNoteEditSessions, AddShiftCorrectionCancelledAtUtc },
+                Assert.Equal(new[] { correction, refresh, disjointSwaps, launchModes, launchLog, removal, gif, photo,
+                    contentBlocks, ExpandManagerNotepad, AddManagerNoteEditSessions, AddShiftCorrectionCancelledAtUtc, AddEmployeeSwapOverdueLifecycle,
+                    AddPrivateSwapRejection, AddScheduleCellLocks, AddWorkflowActivityAnalytics },
                     result.AppliedMigrations);
                 Assert.Empty(await clone.Database.GetPendingMigrationsAsync());
                 Assert.Equal(new[] { "Owner", "Recipient" }, await clone.Employees.OrderBy(employee => employee.Id).Select(employee => employee.FirstName).ToArrayAsync());
@@ -620,6 +644,117 @@ public sealed class DatabaseMigrationStartupTests
             return (await command.ExecuteScalarAsync())?.ToString();
         }
 
+    }
+
+    [Fact]
+    public async Task ProductionBaselineThroughDevMigrations_PreservesWorkflowsAndExportsRehearsalPrefixes()
+    {
+        string[] migrations = [AddEmployeeSwapOverdueLifecycle, AddPrivateSwapRejection, AddScheduleCellLocks, AddWorkflowActivityAnalytics];
+        var root = CreateTempRoot();
+        var sourcePath = Path.Combine(root, "SQLite.db");
+        var targetPath = Path.Combine(root, "candidate.db");
+        var sourceWorkspace = new SqliteDatabaseWorkspace(sourcePath);
+        var targetWorkspace = new SqliteDatabaseWorkspace(targetPath);
+        try
+        {
+            var when = DateTimeOffset.Parse("2026-12-10T09:00:00Z");
+            int employeeId, slotId;
+            await using (var source = CreateContext(sourceWorkspace.ConnectionString))
+            {
+                await source.GetService<IMigrator>().MigrateAsync(AddShiftCorrectionCancelledAtUtc);
+                var (owner, _, schedule, slot) = await EmployeePushNotificationSourceTests.Seed(source);
+                employeeId = owner;
+                slotId = slot.Id;
+                await SeedLegacySwapAsync(source, EmployeePushNotificationSourceTests.Offer(owner, schedule, slot));
+                await source.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO workflow_log_entry (occurred_at_utc, actor_role, actor_employee_id, actor_name, action, launch_mode)
+                    VALUES ({when}, 'employee', {owner}, 'Synthetic employee', 'Opened platform', 'pwa');
+                    INSERT INTO workflow_log_entry (occurred_at_utc, actor_role, actor_name, action, launch_mode)
+                    VALUES ({when}, 'manager', 'Synthetic manager', 'Opened platform via browser', 'browser');
+                    INSERT INTO shift_correction_request
+                        (schedule_id, employee_id, schedule_slot_id, day_of_month, original_from_time, original_to_time,
+                         requested_from_time, requested_to_time, status, created_at_utc)
+                    VALUES ({schedule.Id}, {owner}, {slot.Id}, 1, '08:00', '16:00', '08:00', '16:30', 'Pending', {when});
+                    INSERT INTO communication_message (title, body, deadline_at_utc, created_at_utc, created_by_manager_name)
+                    VALUES ('Synthetic notice', 'Unchanged legacy notice', {when.AddDays(1)}, {when}, 'Synthetic manager');
+                    """);
+            }
+            var backup = await sourceWorkspace.CreateAutomaticBackupAsync(default);
+            Assert.Equal("0", await ReadPragmaAsync(sourceWorkspace.ConnectionString, "PRAGMA wal_checkpoint(TRUNCATE)"));
+            SqliteConnection.ClearAllPools();
+            var sourceHash = await HashAsync(sourcePath);
+            var backupHash = await HashAsync(backup.Path);
+            File.Copy(backup.Path, targetPath);
+            var artifact = Environment.GetEnvironmentVariable("GF3_EXPORT_RELEASE_BASELINE_DIRECTORY");
+            string? prefixes = null;
+            if (!string.IsNullOrWhiteSpace(artifact))
+            {
+                var artifactDirectory = Path.Combine(Path.GetFullPath(artifact), "workflow-activity");
+                prefixes = Path.Combine(artifactDirectory, "prefixes");
+                Directory.CreateDirectory(prefixes);
+                var mediaDirectory = Path.Combine(artifactDirectory, "communication-gifs");
+                Directory.CreateDirectory(mediaDirectory);
+                await File.WriteAllBytesAsync(Path.Combine(mediaDirectory, "aabbccddeeff00112233445566778899.gif"),
+                    Convert.FromBase64String("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"));
+                File.Copy(backup.Path, Path.Combine(artifactDirectory, "SQLite.db"), overwrite: true);
+                File.Copy(backup.Path, Path.Combine(prefixes, "prefix-0.db"), overwrite: true);
+            }
+
+            for (var index = 0; index < migrations.Length; index++)
+            {
+                await using (var prefix = CreateContext(targetWorkspace.ConnectionString))
+                {
+                    await prefix.GetService<IMigrator>().MigrateAsync(migrations[index]);
+                    Assert.Equal(migrations[index], (await prefix.Database.GetAppliedMigrationsAsync()).Last());
+                    Assert.Equal(migrations.Skip(index + 1), await prefix.Database.GetPendingMigrationsAsync());
+                }
+                Assert.Equal("ok", await ReadPragmaAsync(targetWorkspace.ConnectionString, "PRAGMA integrity_check"));
+                Assert.Null(await ReadPragmaAsync(targetWorkspace.ConnectionString, "PRAGMA foreign_key_check"));
+                Assert.Equal("0", await ReadPragmaAsync(targetWorkspace.ConnectionString, "PRAGMA wal_checkpoint(TRUNCATE)"));
+                SqliteConnection.ClearAllPools();
+                if (prefixes is not null)
+                    File.Copy(targetPath, Path.Combine(prefixes, $"prefix-{index + 1}.db"), overwrite: true);
+            }
+
+            await using (var candidate = CreateContext(targetWorkspace.ConnectionString))
+            {
+                Assert.False(candidate.Database.HasPendingModelChanges());
+                var swap = await candidate.ShiftSwapRequests.AsNoTracking().SingleAsync();
+                Assert.Equal((slotId, employeeId, ShiftSwapStatus.Open), (swap.ScheduleSlotId, swap.FromEmployeeId, swap.Status));
+                Assert.Null(swap.OverdueNotifiedAtUtc);
+                Assert.Null(swap.AutoCancelAtUtc);
+                var correction = await candidate.ShiftCorrectionRequests.AsNoTracking().SingleAsync();
+                Assert.Equal((slotId, "16:30", ShiftCorrectionStatus.Pending), (correction.ScheduleSlotId, correction.RequestedToTime, correction.Status));
+                Assert.Equal("16:00", (await candidate.ScheduleSlots.AsNoTracking().SingleAsync()).ToTime);
+                Assert.Equal("Unchanged legacy notice", (await candidate.Set<CommunicationMessageModel>().AsNoTracking().SingleAsync()).Body);
+                var log = await candidate.WorkflowLogEntries.AsNoTracking().OrderBy(row => row.Id).ToListAsync();
+                Assert.Equal(["Opened platform", "Opened platform via browser"], log.Select(row => row.Action));
+                Assert.All(log, row => Assert.Null(row.ActorManagerId));
+                Assert.Empty(await candidate.ScheduleCellLocks.ToListAsync());
+                Assert.Empty(await candidate.ForegroundActivitySessions.ToListAsync());
+            }
+            // Exercise the new Down path on the disposable clone only. Older migration tests
+            // also need to reach their starting schemas without losing existing workflow history.
+            await using (var roundtrip = CreateContext(targetWorkspace.ConnectionString))
+            {
+                var migrator = roundtrip.GetService<IMigrator>();
+                await migrator.MigrateAsync(AddScheduleCellLocks);
+                Assert.Equal(new[] { AddWorkflowActivityAnalytics }, await roundtrip.Database.GetPendingMigrationsAsync());
+                Assert.Equal("2", await ReadPragmaAsync(targetWorkspace.ConnectionString, "SELECT COUNT(*) FROM workflow_log_entry"));
+                await migrator.MigrateAsync(AddWorkflowActivityAnalytics);
+                Assert.Empty(await roundtrip.Database.GetPendingMigrationsAsync());
+                Assert.Equal(2, await roundtrip.WorkflowLogEntries.CountAsync());
+            }
+            Assert.Equal("ok", await ReadPragmaAsync(targetWorkspace.ConnectionString, "PRAGMA integrity_check"));
+            Assert.Null(await ReadPragmaAsync(targetWorkspace.ConnectionString, "PRAGMA foreign_key_check"));
+            Assert.Equal(sourceHash, await HashAsync(sourcePath));
+            Assert.Equal(backupHash, await HashAsync(backup.Path));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     [Fact]

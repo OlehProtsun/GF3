@@ -7,7 +7,10 @@ export type Container = {
   note?: string | null;
 };
 
+export type GraphCellLock = { employeeId: number; dayOfMonth: number };
+
 export type Graph = {
+  lockedCells?: GraphCellLock[];
   id: number;
   containerId: number;
   shopId: number;

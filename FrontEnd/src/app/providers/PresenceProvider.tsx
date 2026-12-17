@@ -34,6 +34,7 @@ import {
 } from "@shared/lib/employeeNotificationReadState";
 import { isDev } from "@shared/lib/isDev";
 import { getPwaLaunchMode } from "@shared/lib/pwaDisplayMode";
+import { createForegroundActivitySender, foregroundPulseIntervalMs } from "./foregroundActivity";
 
 const presenceHubMethodName = "PresenceChanged";
 const scheduleChangedMethodName = "ScheduleChanged";
@@ -45,6 +46,8 @@ const managerEditLockChangedMethodName = "ManagerEditLockChanged";
 const sessionRevokedMethodName = "SessionRevoked";
 const setManagerEditLocksMethodName = "SetManagerEditLocks";
 const getActiveScheduleEditLocksMethodName = "GetActiveScheduleEditLocks";
+const recordAppVisitMethodName = "RecordAppVisit";
+const recordForegroundActivityMethodName = "RecordForegroundActivity";
 const managerEditLockCheckTimeoutMs = 8000;
 
 type ScheduleChangedUpdate = {
@@ -391,6 +394,7 @@ export function PresenceProvider({ children }: PropsWithChildren) {
   const managerPcMode = session?.role === "manager" && (session.workspaceMode ?? "pc") === "pc";
   const managerPhoneMode = session?.role === "manager" && session.workspaceMode === "phone";
   const connectionRef = useRef<HubConnection | null>(null);
+  const recordedVisit = useRef<{ actor: string; done: boolean; pending: boolean } | null>(null);
   const [lockConnectionGeneration, setLockConnectionGeneration] = useState(0);
   const lockRequestVersion = useRef(0);
   const desiredManagerEditLocksRef = useRef<ManagerEditLockTarget[]>([]);
@@ -477,6 +481,12 @@ export function PresenceProvider({ children }: PropsWithChildren) {
   const applyManagerDataChanged = useEffectEvent((update: ManagerDataChangedUpdate) => {
     if (update.resourceType === "manager-notepad") {
       if (managerPcMode) invalidateRealtimeQuery(queryClient, queryKeys.managerNotepad.current());
+      return;
+    }
+    if (update.resourceType === "workflow-logs") {
+      if (session?.isSystemManager === true && managerPcMode) {
+        invalidateRealtimeQuery(queryClient, queryKeys.workflowLogs.all);
+      }
       return;
     }
     if (update.resourceType === "employee-launches") {
@@ -594,7 +604,7 @@ export function PresenceProvider({ children }: PropsWithChildren) {
       queueScheduleRefresh(update.containerId, update.graphId);
     } else {
       invalidateRealtimeQuery(queryClient, queryKeys.shiftSwaps.all);
-      invalidateRealtimeQuery(queryClient, queryKeys.employeeSchedules.all);
+      if (update.reason !== "employee-swap-rejected") invalidateRealtimeQuery(queryClient, queryKeys.employeeSchedules.all);
     }
 
     if (update.reason === "manager-manual-shift-offer-created" || update.reason === "employee-swap-created") {
@@ -644,6 +654,8 @@ export function PresenceProvider({ children }: PropsWithChildren) {
     } else {
       queryClient.invalidateQueries({ queryKey: logsQueryKey, exact: true });
     }
+    if (session?.isSystemManager === true && managerPcMode)
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workflowLogs.analyticsAll, refetchType: "none" });
   });
 
   const applySessionRevoked = useEffectEvent((update: EmployeeSessionRevokedUpdate) => {
@@ -808,10 +820,15 @@ export function PresenceProvider({ children }: PropsWithChildren) {
   }), [clearNotifications, lockConnectionGeneration, lockResponse, managerEditLocks, notifications, scheduleLocks, setManagerEditLocks, setScheduleEditLocks]);
 
   useEffect(() => {
-    if (status !== "authenticated" || !session || !getAuthAccessToken() ||
-      (session.role === "manager" && !managerPcMode && !managerPhoneMode)) {
+    if (status !== "authenticated" || !session || !getAuthAccessToken()) {
+      recordedVisit.current = null;
       return;
     }
+    if (session.role === "manager" && !managerPcMode && !managerPhoneMode) return;
+
+    const actor = `${session.role}:${session.employeeId ?? session.managerId ?? session.userName}`;
+    const visit = recordedVisit.current?.actor === actor ? recordedVisit.current : { actor, done: false, pending: false };
+    recordedVisit.current = visit;
 
     const connection = new HubConnectionBuilder()
       .withUrl(buildApiUrl("realtime/presence", { launchMode: getPwaLaunchMode() }), {
@@ -825,6 +842,32 @@ export function PresenceProvider({ children }: PropsWithChildren) {
     let snapshotRequest: symbol | null = null;
     let snapshotTimer: number | undefined;
     let startTimer: number | undefined;
+    const visibleAndConnected = () =>
+      !isDisposed && document.visibilityState === "visible" && connection.state === HubConnectionState.Connected;
+    const foreground = createForegroundActivitySender({
+      canSend: visibleAndConnected,
+      send: () => { void connection.invoke(recordForegroundActivityMethodName).catch(() => undefined); },
+    });
+    function recordVisibleVisit() {
+      if (!visibleAndConnected() || visit.done || visit.pending) return;
+      visit.pending = true;
+      void connection.invoke(recordAppVisitMethodName).then(() => { visit.done = true; })
+        .catch(() => undefined).finally(() => { visit.pending = false; });
+    }
+    function onInteraction(event: Event) {
+      if (document.visibilityState === "visible") foreground.interact(event);
+    }
+    function onVisibilityChange() {
+      if (document.visibilityState !== "visible") foreground.clearInteraction();
+      else recordVisibleVisit();
+    }
+    const interactions = ["pointerdown", "keydown", "wheel"] as const;
+    for (const type of interactions) window.addEventListener(type, onInteraction, { capture: true, passive: true });
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    const activityTimer = window.setInterval(() => {
+      recordVisibleVisit();
+      foreground.check();
+    }, foregroundPulseIntervalMs);
 
     function clearSnapshot() {
       window.clearTimeout(snapshotTimer);
@@ -914,6 +957,8 @@ export function PresenceProvider({ children }: PropsWithChildren) {
     }
     if (!managerPhoneMode) connection.onreconnected(() => {
       if (isDisposed) return;
+      recordVisibleVisit();
+      foreground.check();
       if (session?.role === "manager") invalidateRealtimeQuery(queryClient, queryKeys.managerNotepad.current());
       invalidateRealtimeBaselineQueries(queryClient);
       refreshPresenceLists();
@@ -924,6 +969,8 @@ export function PresenceProvider({ children }: PropsWithChildren) {
     async function startConnection() {
       try {
         await connection.start();
+        recordVisibleVisit();
+        foreground.check();
         if (!isDisposed && !managerPhoneMode) {
           refreshManagerEditLocks();
           refreshPresenceLists();
@@ -942,6 +989,9 @@ export function PresenceProvider({ children }: PropsWithChildren) {
     return () => {
       isDisposed = true;
       window.clearTimeout(startTimer);
+      window.clearInterval(activityTimer);
+      for (const type of interactions) window.removeEventListener(type, onInteraction, true);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       if (managerPcMode) clearConnectionLocks();
       connection.off(presenceHubMethodName);
       connection.off(scheduleChangedMethodName);

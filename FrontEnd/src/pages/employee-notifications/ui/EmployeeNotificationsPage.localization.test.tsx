@@ -7,6 +7,7 @@ import { readEmployeeNotificationIdsForAccount } from "@shared/lib/employeeNotif
 
 const mocks = vi.hoisted(() => ({
   schedules: [] as unknown[],
+  availability: [] as unknown[],
   empty: [] as unknown[],
   sync: vi.fn(), refetch: vi.fn(),
   ui: { data: { readNotificationIds: [] as string[] }, refetch: vi.fn() },
@@ -16,7 +17,7 @@ vi.mock("@app/providers/PresenceProvider", () => ({useRealtime: () => ({notifica
 vi.mock("@entities/employee-schedule", () => ({useEmployeeScheduleListQuery: () => ({data: mocks.schedules})}));
 vi.mock("@entities/shift-corrections", () => ({useEmployeeCorrectionDecisionsQuery: () => ({data: mocks.empty})}));
 vi.mock("@entities/shift-swaps", () => ({useEmployeeShiftSwapsQuery: () => ({data: mocks.empty})}));
-vi.mock("@entities/employee-availability", () => ({useEmployeeAvailabilityListQuery: () => ({data: mocks.empty})}));
+vi.mock("@entities/employee-availability", () => ({useEmployeeAvailabilityListQuery: () => ({data: mocks.availability})}));
 vi.mock("@entities/employee-ui-state", () => ({useEmployeeUiStateQuery: () => mocks.ui, employeeUiStateApi: {markNotificationsRead: (...args: unknown[]) => mocks.sync(...args)}}));
 vi.mock("@entities/system-news", () => ({useSystemNewsQuery: () => ({data: mocks.empty}), useMarkSystemNewsReadMutation: () => ({mutate: vi.fn()}), useMarkAllSystemNewsReadMutation: () => ({mutate: vi.fn()})}));
 vi.mock("@entities/communications/ui", () => ({EmployeeCommunicationDialog: () => null}));
@@ -28,9 +29,36 @@ beforeEach(() => {
   setLanguage("en");
   mocks.sync.mockReset().mockResolvedValue(undefined);
   mocks.ui.data = { readNotificationIds: [] };
+  mocks.availability = [];
   mocks.schedules = [{ id: 21, name: "September", year: 2026, month: 9, publishedAtUtc: published }];
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); setLanguage("pl"); });
+it("shows a reminder on the clock tick and syncs its own ID across language changes", async () => {
+  mocks.schedules = [];
+  const reminder = "availability-reminder:8:1";
+  mocks.availability = [{
+    id: 8, name: "Central", year: 2026, month: 9, slots: [],
+    visibleFromUtc: new Date(now - 7 * 86_400_000).toISOString(),
+    visibleToUtc: new Date(now + 3_630_000).toISOString(),
+    reminders: [{ notificationId: reminder, hours: 1, occurredAtUtc: new Date(now + 30_000).toISOString(),
+      expiresAtUtc: new Date(now + 3_630_000).toISOString() }],
+  }];
+  render(<BrowserRouter><EmployeeNotificationsPage /></BrowserRouter>);
+  expect(screen.queryByText("Availability reminder · 1h")).toBeNull();
+  act(() => vi.advanceTimersByTime(30_000));
+  const card = screen.getByText("Availability reminder · 1h").closest("article");
+  expect(screen.getByRole("link", { name: "Open availability" })).toHaveAttribute("href", "/availability");
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Mark as read" })));
+  expect(mocks.sync).toHaveBeenCalledWith([reminder]);
+  act(() => setLanguage("pl"));
+  expect(screen.getByText("Przypomnienie o dostępności · 1 godz.").closest("article")).toBe(card);
+  act(() => setLanguage("uk"));
+  expect(screen.getByText("Нагадування про доступність · 1 год").closest("article")).toBe(card);
+  expect(readEmployeeNotificationIdsForAccount("worker", 12)).toEqual(new Set([reminder]));
+  act(() => vi.advanceTimersByTime(3_600_000));
+  expect(screen.queryByText("Нагадування про доступність · 1 год")).toBeNull();
+});
+
 it("updates fixed notification data immediately in both directions without losing read identity", async () => {
   render(<BrowserRouter><EmployeeNotificationsPage /></BrowserRouter>);
   const card = screen.getByText("New schedule").closest("article");
