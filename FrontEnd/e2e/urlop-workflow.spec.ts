@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
+import { mockManagerPresence } from "./fixtures/managerPresence";
 import type { EmployeeAvailabilityGroup } from "../src/entities/employee-availability/model/types";
 import type { UrlopRequest } from "../src/entities/urlop/model/types";
 
@@ -33,7 +34,6 @@ async function fixture(page: Page, language = "en") {
     const url = new URL(route.request().url()); const path = url.pathname; const method = route.request().method();
     if (!path.startsWith("/api/")) return route.continue();
     let body: unknown = []; let status = 200;
-    if (path.includes("negotiate")) return route.fulfill({ status: 503 });
     if (path.includes("notepad")) return route.fulfill({ json: { notes: [], state: { isExpanded: false, isPinned: false, height: 700 } } });
     if (path === "/api/auth/session") body = { role: state.role, workspaceMode: state.mode, employeeId: state.role === "employee" ? 7 : null, managerId: 1, userName: "ada", displayName: "Ada Worker" };
     else if (path === "/api/account-language") body = { language };
@@ -94,6 +94,8 @@ async function fixture(page: Page, language = "en") {
     if (path === "/api/manager-urlop" && state.monthDelay) await new Promise(resolve => setTimeout(resolve, state.monthDelay));
     await route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
   });
+  // Install after the catch-all so the unrelated presence handshake has a healthy fixture across reload/Back.
+  await mockManagerPresence(page, 1);
   return { state, shops, puts, errors, open: async (role: string, path: string) => {
     await page.waitForLoadState("networkidle");
     state.role = role; await page.goto(path);
