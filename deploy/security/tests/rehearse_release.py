@@ -56,6 +56,7 @@ NOTEPAD_BASELINE_IMAGE = "gf3-web:prod2-notepad-baseline"
 CORRECTION_BASELINE = "b392451c32fa990cc86391cee53f57577b17ea28"
 CORRECTION_BASELINE_IMAGE = "gf3-web:prod2-correction-baseline"
 WORKFLOW_BASELINE_IMAGE = "gf3-web:prod2-workflow-baseline"
+ACTIVITY_BASELINE_IMAGE = "gf3-web:prod2-app-activity-baseline"
 CANDIDATE_IMAGE = "gf3-web:ci"
 ONE_BUNDLE_SCENARIOS = ("full-chain", "final-backup-failure", "final-backup-fence-lost")
 
@@ -984,6 +985,7 @@ def prepare_rehearsal_images(repo):
     build_rehearsal_image(repo, maintenance.NOTEPAD_RELEASE_BASELINE, NOTEPAD_BASELINE_IMAGE)
     build_rehearsal_image(repo, CORRECTION_BASELINE, CORRECTION_BASELINE_IMAGE)
     build_rehearsal_image(repo, maintenance.WORKFLOW_RELEASE_BASELINE, WORKFLOW_BASELINE_IMAGE)
+    build_rehearsal_image(repo, maintenance.ACTIVITY_BASELINE, ACTIVITY_BASELINE_IMAGE)
 
 
 def verify_rehearsal_images(repo):
@@ -991,6 +993,7 @@ def verify_rehearsal_images(repo):
     for tag, revision in (
         (CANDIDATE_IMAGE, candidate), (CORRECTION_BASELINE_IMAGE, CORRECTION_BASELINE),
         (WORKFLOW_BASELINE_IMAGE, maintenance.WORKFLOW_RELEASE_BASELINE),
+        (ACTIVITY_BASELINE_IMAGE, maintenance.ACTIVITY_BASELINE),
         ("gf3-web:maintenance-prior", HISTORICAL_PRIOR),
         (HISTORICAL_TARGET_IMAGE, HISTORICAL_TARGET), (NOTEPAD_BASELINE_IMAGE, maintenance.NOTEPAD_RELEASE_BASELINE),
     ):
@@ -1031,7 +1034,8 @@ def rehearse_workflow_release(repo, root, fixture, baseline):
     def git(*args):
         return release.git(*args, root=repo)
 
-    revision = git("rev-parse", "HEAD").strip()
+    # The historical routes were qualified through this exact revision, not an ever-moving HEAD.
+    revision = maintenance.ACTIVITY_BASELINE
     direct = baseline == CORRECTION_BASELINE
     assert baseline in (CORRECTION_BASELINE, maintenance.WORKFLOW_RELEASE_BASELINE)
     # CI qualifies these paths, not authorizes them. On the host the operator
@@ -1055,12 +1059,40 @@ def rehearse_workflow_release(repo, root, fixture, baseline):
     shutil.copytree(fixture / maintenance.MEDIA_DIRECTORY, media)
     original = maintenance.digest_file(frozen), maintenance.media_stamp(media)
     assert original[1], "Expected nonempty synthetic media"
-    candidate, = release.docker_json("image", "inspect", CANDIDATE_IMAGE)
-    maintenance.rehearse(release.command, release.docker_json, candidate["Id"], root,
+    historical, = release.docker_json("image", "inspect", ACTIVITY_BASELINE_IMAGE)
+    assert historical["Config"]["Labels"]["org.opencontainers.image.revision"] == revision
+    maintenance.rehearse(release.command, release.docker_json, historical["Id"], root,
                          frozen, before, target, plan, verify_modes=True)
     assert (maintenance.digest_file(frozen), maintenance.media_stamp(media)) == original
     print(f"Workflow maintenance rehearsal {baseline[:7]} passed: {len(expected)} pinned migrations, "
           f"{len(expected) + 1} EF prefixes, old rows and media unchanged")
+
+
+def rehearse_app_activity(repo, root, fixture):
+    def git(*args):
+        return release.git(*args, root=repo)
+    revision = git("rev-parse", "HEAD").strip()
+    allowed = maintenance.BOOTSTRAP_PATHS | maintenance.ACTIVITY_INPUTS
+    _, before, target = maintenance.classify(git, maintenance.ACTIVITY_BASELINE, revision,
+        lambda path: path in allowed or not prepare.critical_path(path, build_inputs=True))
+    assert target == before + (maintenance.ACTIVITY_MIGRATION,)
+    plan = maintenance.migration_plan(git, maintenance.ACTIVITY_BASELINE, revision, target[len(before):])
+    frozen = fixture / "SQLite.db"
+    staged = fixture / "prefixes" / "prefix-1.db"
+    assert maintenance.verify_no_data_drift(frozen, fixture / "prefixes" / "prefix-0.db", plan, target) == 0
+    window = json.loads((fixture / "migration-window.json").read_text())
+    witness = maintenance.verify_migration(frozen, staged, before, target, plan, migration_window=window)
+    assert witness and maintenance.verify_no_data_drift(frozen, staged, plan, target, witnessed=witness) == 1
+    original = maintenance.digest_file(frozen), maintenance.media_stamp(fixture / maintenance.MEDIA_DIRECTORY)
+    assert original[1], "Expected nonempty synthetic media"
+    root.mkdir()
+    candidate, = release.docker_json("image", "inspect", CANDIDATE_IMAGE)
+    assert candidate["Config"]["Labels"]["org.opencontainers.image.revision"] == revision
+    maintenance.rehearse(release.command, release.docker_json, candidate["Id"], root,
+                         frozen, before, target, plan, verify_modes=True)
+    assert (maintenance.digest_file(frozen), maintenance.media_stamp(fixture / maintenance.MEDIA_DIRECTORY)) == original
+    print(f"App Activity maintenance rehearsal {maintenance.ACTIVITY_BASELINE[:8]} -> {revision}: "
+          "one pinned migration, independently generated EF prefixes, old rows and media unchanged")
 
 
 def run_full_rehearsal(scenarios, reviewed_scenarios, *, images_prepared=False):
@@ -1068,7 +1100,7 @@ def run_full_rehearsal(scenarios, reviewed_scenarios, *, images_prepared=False):
     repo = HERE.parents[1]
     fixtures = repo / "GF3.Tests/TestResults/release-baseline"
     for source, count in ((fixtures, 8), (fixtures / "notepad", 3),
-                          (fixtures / "workflow-activity", 5), (fixtures / "workflow-direct", 6)):
+                          (fixtures / "workflow-activity", 5), (fixtures / "workflow-direct", 6), (fixtures / "app-activity", 2)):
         assert (source / "SQLite.db").is_file() and (source / "communication-gifs").is_dir(), f"Missing fixture {source}"
         assert all((source / "prefixes" / f"prefix-{i}.db").is_file() for i in range(count)), f"Missing EF prefix in {source}"
     privileged = ["sudo", "-n"] if os.geteuid() != 0 else []
@@ -1104,6 +1136,7 @@ def run_full_rehearsal(scenarios, reviewed_scenarios, *, images_prepared=False):
                              before, target, columns, verify_modes=True)
         rehearse_workflow_release(repo, root / "workflow-activity", fixtures / "workflow-activity", baseline_revision)
         rehearse_workflow_release(repo, root / "workflow-direct", fixtures / "workflow-direct", CORRECTION_BASELINE)
+        rehearse_app_activity(repo, root / "app-activity", fixtures / "app-activity")
     main()
     runner = [*privileged, "env", "GF3_DISPOSABLE_CI_RUNNER=true", "/usr/bin/python3", "-u", str(Path(__file__).resolve())]
     for chain in ("seven", "notepad"):

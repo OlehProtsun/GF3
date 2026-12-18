@@ -1,3 +1,4 @@
+import { sample } from "../model/activityTestFixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -8,6 +9,8 @@ import { setLanguage } from "@shared/i18n";
 import { InformationPage } from "./InformationPage";
 import { informationAnalyticsApi } from "../api/informationAnalyticsApi";
 
+const auth=vi.hoisted(()=>({ refreshSession:vi.fn(async()=>{}), session:{role:"manager",userName:"synthetic",isSystemManager:true,workspaceMode:"pc"} }));
+vi.mock("@app/providers/AuthProvider",()=>({useAuth:()=>auth}));
 const mocks = vi.hoisted(() => ({ list: vi.fn(), settings: vi.fn(), employees: vi.fn(), managers: vi.fn() }));
 vi.mock("@entities/workflow-logs/api/workflowLogsApi", () => ({ workflowLogsApi: {
   list: mocks.list, settings: mocks.settings,
@@ -26,12 +29,8 @@ function mount() {
 
 beforeEach(() => {
   setLanguage("en");
-  vi.spyOn(informationAnalyticsApi, "read").mockImplementation(async period => ({
-    period, timeZone: "Europe/Warsaw", fromUtc: null, toUtc: "2026-12-17T14:00:00Z", recordedDataFromUtc: null,
-    isLoggingEnabled: true, loggingAudience: "all", totalVisits: 0, people: [], visitsSeries: [],
-    workflowCounts: { swaps: 0, corrections: 0, manualShifts: 0, vacations: 0, availability: 0, other: 0 },
-    sessions: { medianSeconds: null, measuredCount: 0, coverageFromUtc: null },
-  }));
+  auth.refreshSession.mockClear(); auth.session.isSystemManager=true; auth.session.workspaceMode="pc";
+  vi.spyOn(informationAnalyticsApi,"read").mockImplementation(async range=>({...sample,period:range.period}));
   mocks.list.mockReset().mockResolvedValue([event]);
   mocks.settings.mockReset().mockResolvedValue({ isEnabled: true, audience: "all" });
   mocks.employees.mockReset().mockResolvedValue([]);
@@ -84,7 +83,7 @@ test("keeps presence separate from logs and uses server presence for both roles"
   mocks.managers.mockResolvedValue([{ id: 1, displayName: "", userName: "ada", isOnline: true },
     { id: 2, displayName: "Current offline", isCurrent: true, isOnline: false }]);
   mount();
-  const section = within(screen.getByRole("region", { name: "Online users" }));
+  const section = within(await screen.findByRole("region", { name: "Online users" }));
   const rows = within(await section.findByRole("table")).getAllByRole("row");
   expect(rows.map(row => row.textContent)).toEqual(["NameRoleStatus", "adaManagerOnline", "Zoe WorkerEmployeeOnline"]);
   expect(section.getByLabelText("2 online users")).toBeVisible();
@@ -96,7 +95,7 @@ test("keeps successful rows while another source loads and reports a failed sour
   mocks.employees.mockResolvedValue([{ id: 1, firstName: "Ada", lastName: "Online", isOnline: true }]);
   mocks.managers.mockReturnValueOnce(new Promise((_, reject) => { failManagers = reject; })).mockResolvedValue([]);
   mount();
-  const section = within(screen.getByRole("region", { name: "Online users" }));
+  const section = within(await screen.findByRole("region", { name: "Online users" }));
   expect(await section.findByText("Ada Online")).toBeVisible();
   expect(section.getByText("Loading online users...")).toBeVisible();
   expect(section.queryByLabelText(/\d+ online users/)).toBeNull();
@@ -111,8 +110,29 @@ test("keeps successful rows while another source loads and reports a failed sour
 test("one failed source and one empty source do not imply an empty online population", async () => {
   mocks.employees.mockRejectedValue(new Error("Employee list failed"));
   mount();
-  const section = within(screen.getByRole("region", { name: "Online users" }));
+  const section = within(await screen.findByRole("region", { name: "Online users" }));
   expect(await section.findByRole("alert")).toHaveTextContent("Employee list failed");
   expect(section.queryByText("No users online.")).toBeNull();
   expect(section.queryByLabelText("0 online users")).toBeNull();
+});
+
+test("ordinary manager sees aggregate view without any presence, audit or settings query", async () => {
+  auth.session.isSystemManager=false; mount();
+  expect(await screen.findByText("Total active time")).toBeVisible();
+  expect(screen.queryByText("Online users")).toBeNull(); expect(screen.queryByText("History")).toBeNull();
+  expect(screen.queryByText("Alex Morgan")).toBeNull();
+  for(const hook of [mocks.list,mocks.settings,mocks.employees,mocks.managers]) expect(hook).not.toHaveBeenCalled();
+});
+test("phone system manager can read history but cannot mutate it",async()=>{
+  auth.session.workspaceMode="phone"; mount(); await screen.findByText("Ada Worker");
+  expect(screen.getByRole("button",{name:"Delete day"})).toBeDisabled();
+  expect(screen.getByRole("button",{name:"Logging on"})).toBeDisabled();
+});
+
+test("a stale system claim is not enough to fetch audit data",async()=>{
+  vi.mocked(informationAnalyticsApi.read).mockResolvedValue({...sample,mostVisits:undefined});
+  mount(); await screen.findByText("Total active time");
+  expect(auth.refreshSession).toHaveBeenCalledOnce();
+  expect(screen.queryByText("Most visits")).toBeNull(); expect(screen.queryByText("History")).toBeNull();
+  for(const hook of [mocks.list,mocks.settings,mocks.employees,mocks.managers])expect(hook).not.toHaveBeenCalled();
 });

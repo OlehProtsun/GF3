@@ -235,7 +235,7 @@ test("defers save-related events and keeps confirmed cache data on gate exit", a
   expect(client.getQueryState(key)).toEqual({ data: "confirmed", updatedAt: 0 });
 });
 
-test("keeps workflow logs and manual-offer notifications current without refetching during a save", async () => {
+test("employees receive manual-offer notifications but never subscribe to workflow logs, even during a save", async () => {
   session.role = "employee";
   session.employeeId = 1;
   function Notifications() {
@@ -246,15 +246,15 @@ test("keeps workflow logs and manual-offer notifications current without refetch
   const invalidate = vi.spyOn(client, "invalidateQueries");
   client.setQueryData(queryKeys.workflowLogs.list(), []);
   render(<QueryClientProvider client={client}><PresenceProvider><Notifications /></PresenceProvider></QueryClientProvider>);
-  await waitFor(() => expect(realtime.handlers.has("WorkflowLogCreated")).toBe(true));
+  await waitFor(() => expect(realtime.handlers.has("ShiftSwapsChanged")).toBe(true));
+  expect(realtime.handlers.has("WorkflowLogCreated")).toBe(false);
   beginGraphSaveTraffic(client, 7);
   const entry = { id: 5, occurredAtUtc: "2026-11-09T10:00:00Z", actorRole: "manager", actorName: "Manager", action: "Edited schedule" };
   act(() => {
-    realtime.handlers.get("WorkflowLogCreated")!(entry);
     realtime.handlers.get("ShiftSwapsChanged")!({ containerId: 7, graphId: 34, shiftSwapId: 10,
       reason: "manager-manual-shift-offer-created", changedAtUtc: entry.occurredAtUtc });
   });
-  expect(client.getQueryState(queryKeys.workflowLogs.list()).data).toEqual([entry]);
+  expect(client.getQueryState(queryKeys.workflowLogs.list()).data).toEqual([]);
   expect(screen.getByText("manager-manual-shift-offer-created")).toBeVisible();
   expect(invalidate.mock.calls.map(([value]) => value.queryKey)).toEqual([queryKeys.home.navBadges()]);
   await finishGraphSaveTraffic(client, 7, []);

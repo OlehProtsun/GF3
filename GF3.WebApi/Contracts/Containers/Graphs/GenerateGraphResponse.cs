@@ -8,6 +8,7 @@ namespace WebApi.Contracts.Containers.Graphs;
 /// </summary>
 public sealed class GenerateGraphResponse
 {
+    public string? GenerationReceipt { get; set; }
     /// <summary>
     /// Container that owns the graph.
     /// </summary>

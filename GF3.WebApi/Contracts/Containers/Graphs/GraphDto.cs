@@ -5,6 +5,7 @@ namespace WebApi.Contracts.Containers.Graphs;
 /// </summary>
 public sealed class GraphDto
 {
+    public string? GenerationReceipt { get; set; }
     /// <summary>
     /// Persistent graph identifier.
     /// </summary>

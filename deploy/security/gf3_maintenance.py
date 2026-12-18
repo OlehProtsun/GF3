@@ -112,6 +112,20 @@ WORKFLOW_DIRECT_SCHEMA_PREFIX_HASHES = (
     "cd17f2bb35de9bdc973a4d57526e7d712db2c597bd18b665b04cf15d3ee9085d",
     "48bf6d7761f1bb45dfb40b7e0808e6446ba92d2da4329de61ab6c25623b9f0f5",
 )
+# The only new production entry point is the verified, exact 18 December baseline.
+ACTIVITY_BASELINE = "0cb2cdee99af11f1a6aca56ec7bfc8539b779d7f"
+ACTIVITY_MIGRATION = "20261218190000_AddScheduleModificationEvents"
+ACTIVITY_BLOB = "617e9ba1ae275c917a0880b5166214cabbb0fb57"
+ACTIVITY_TABLES = ("schedule_modification_coverage", "schedule_modification_event")
+ACTIVITY_INPUTS = {
+    "DataAccessLayer/Administration/ScheduleModificationAudit.cs",
+    "GF3.WebApi/Infrastructure/WebApiServiceCollectionExtensions.cs",
+    "GF3.Tests/DatabaseMigrationStartupTests.cs", "deploy/security/tests/rehearse_release.py",
+}
+ACTIVITY_PREFIX_HASHES = (
+    "0cec9f6ff270514db3a1f5ca03b7c68f4321b4c48eb18692359fe506d7790a8a",
+    "47f001ae60bfab1db130ed01ab119d64bbef55bebb967e7a888f71440811107a",
+)
 REVIEWED_SCHEMA_TABLES = (
     "communication_message", "employee_account", "shift_correction_request", "shift_swap_request", "workflow_log_entry",
 )
@@ -229,6 +243,7 @@ class ReviewedReleaseTransition:
     schema_tables: tuple = REVIEWED_SCHEMA_TABLES
     empty_new_tables: tuple = ()
     correction_rebuild_prefix: int | None = 4
+    activity_seeded: bool = False
 
 
 class MaintenanceError(Exception):
@@ -293,6 +308,11 @@ def classify(git, before, target, ordinary=None):
                 and all(parts == {False} for parts in pairs.values()),
                 "Reviewed notepad transition requires exactly the two standalone migrations and pinned PROD2 baseline")
         notepad_migration_blobs(git, target)
+    elif before == ACTIVITY_BASELINE or ACTIVITY_MIGRATION in pending:
+        require(before == ACTIVITY_BASELINE and before_ids[-1] == WORKFLOW_RELEASE_MIGRATIONS[-1]
+                and pending == (ACTIVITY_MIGRATION,) and pairs[ACTIVITY_MIGRATION] == {False},
+                "Reviewed App Activity transition requires its exact PROD2 baseline and one standalone migration")
+        workflow_migration_blobs(git, target, pending, ((ACTIVITY_BLOB, None),))
     elif (set(pending).intersection(WORKFLOW_RELEASE_MIGRATIONS)
           or (before == WORKFLOW_DIRECT_BASELINE and target != WORKFLOW_RELEASE_BASELINE)):
         predecessor, blobs, _, _ = workflow_route(before, pending)
@@ -335,8 +355,10 @@ def review_plan(raw, before, target):
 
 def bootstrap_paths(git, before, target, raw):
     direct = before == WORKFLOW_DIRECT_BASELINE and target != WORKFLOW_RELEASE_BASELINE
-    exact_review = direct or before in {NOTEPAD_RELEASE_BASELINE, WORKFLOW_RELEASE_BASELINE}
-    if direct:
+    exact_review = direct or before in {NOTEPAD_RELEASE_BASELINE, WORKFLOW_RELEASE_BASELINE, ACTIVITY_BASELINE}
+    if before == ACTIVITY_BASELINE:
+        allowed_build_inputs = ACTIVITY_INPUTS
+    elif direct:
         allowed_build_inputs = WORKFLOW_RELEASE_BUILD_INPUTS | WORKFLOW_DIRECT_PRIOR_INPUTS
     else:
         allowed_build_inputs = WORKFLOW_RELEASE_BUILD_INPUTS if before == WORKFLOW_RELEASE_BASELINE else REVIEWED_BUILD_INPUTS
@@ -545,6 +567,15 @@ def workflow_migration_blobs(git, target, migrations, reviewed_blobs):
 
 def migration_plan(git, before, target, pending):
     pending = tuple(pending)
+    if before == ACTIVITY_BASELINE or ACTIVITY_MIGRATION in pending:
+        require(before == ACTIVITY_BASELINE and pending == (ACTIVITY_MIGRATION,),
+                "Reviewed App Activity transition requires its exact PROD2 baseline and one standalone migration")
+        blobs = workflow_migration_blobs(git, target, pending, ((ACTIVITY_BLOB, None),))
+        contracts = tuple({"migrationId": migration, "sha256": digest} for migration, digest in zip(
+            (WORKFLOW_RELEASE_MIGRATIONS[-1], ACTIVITY_MIGRATION), ACTIVITY_PREFIX_HASHES, strict=True))
+        return ReviewedReleaseTransition(before, target, pending, blobs, (), contracts, (), schema_tables=ACTIVITY_TABLES,
+                                         empty_new_tables=((1, "schedule_modification_event"),),
+                                         correction_rebuild_prefix=None, activity_seeded=True)
     if (set(pending).intersection(WORKFLOW_RELEASE_MIGRATIONS)
           or (before == WORKFLOW_DIRECT_BASELINE and target != WORKFLOW_RELEASE_BASELINE)):
         predecessor, blobs, tables, fingerprints = workflow_route(before, pending)
@@ -1274,6 +1305,25 @@ def verify_reviewed_new_values(db, transition, prefix):
                     f"Reviewed new table {table} is not empty")
 
 
+def activity_seed(original, migrated, *, window=None, witnessed=None):
+    """The migration seeds one row from the prior policy, never from existing activity."""
+    full, = original.execute("SELECT NOT EXISTS(SELECT 1 FROM workflow_log_settings WHERE id=1 "
+                             "AND (is_enabled=0 OR audience <> 'all'))").fetchone()
+    rows = migrated.execute("SELECT id,started_unix,receipt_epoch,workflow_complete_from_unix "
+                            "FROM schedule_modification_coverage LIMIT 2").fetchall()
+    require(len(rows) == 1, "Expected exactly one App Activity coverage seed")
+    ident, started, epoch, floor = rows[0]
+    require(ident == 1 and type(started) is int and started > 0 and epoch == 0
+            and floor == (started if full else None), "Unexpected App Activity coverage seed or policy")
+    if window is not None:
+        require(window[0] <= started <= window[1], "App Activity coverage timestamp outside fenced migration")
+    else:
+        # A plausible-looking timestamp alone proves nothing about subsequent writes.
+        require(witnessed is not None and tuple(rows[0]) == witnessed,
+                "App Activity coverage has no matching fenced migration witness; refuse automatic restore")
+    return tuple(rows[0])
+
+
 def sequence_values(db):
     if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sqlite_sequence'").fetchone():
         return {}
@@ -1337,7 +1387,8 @@ def row_digest(db, table, fields):
     return digest.digest()
 
 
-def verify_migration(snapshot_path, clone, before_ids, target_ids, columns):
+def verify_migration(snapshot_path, clone, before_ids, target_ids, columns, *, migration_window=None):
+    witnessed = None
     transition = columns if isinstance(columns, ReviewedReleaseTransition) else None
     if transition:
         require(len(transition.schema_prefix_contracts) == len(transition.migrations) + 1,
@@ -1364,6 +1415,8 @@ def verify_migration(snapshot_path, clone, before_ids, target_ids, columns):
             require(unaffected_schema(before, transition.schema_tables) == unaffected_schema(after, transition.schema_tables),
                     "An unaffected SQLite schema object changed during migration")
             verify_reviewed_new_values(after, transition, len(transition.migrations))
+            if transition.activity_seeded:
+                witnessed = activity_seed(before, after, window=migration_window)
             require(not before.execute("PRAGMA foreign_key_check").fetchall()
                     and not after.execute("PRAGMA foreign_key_check").fetchall(),
                     "Foreign-key validation failed during reviewed migration")
@@ -1393,6 +1446,7 @@ def verify_migration(snapshot_path, clone, before_ids, target_ids, columns):
                     if transition else None)
     if sequence is not None:
         preserve_reviewed_correction_sequence(clone, *sequence)
+    return witnessed
 
 
 def verify_reviewed_sequences(before, after, transition, prefix):
@@ -1402,7 +1456,7 @@ def verify_reviewed_sequences(before, after, transition, prefix):
     return reviewed_correction_sequence(before, after, prefix, transition.correction_rebuild_prefix)
 
 
-def verify_no_data_drift(backup, database, columns=(), target_ids=None):
+def verify_no_data_drift(backup, database, columns=(), target_ids=None, *, witnessed=None):
     """Refuse automatic restore if rows might have changed outside the migration."""
     transition = columns if isinstance(columns, ReviewedReleaseTransition) else None
     with closing(open_db(backup, "ro")) as before, closing(open_db(database, "ro")) as after:
@@ -1433,6 +1487,8 @@ def verify_no_data_drift(backup, database, columns=(), target_ids=None):
             require(unaffected_schema(before, transition.schema_tables) == unaffected_schema(after, transition.schema_tables),
                     "An unaffected SQLite schema object changed after the recovery checkpoint")
             verify_reviewed_new_values(after, transition, prefix)
+            if transition.activity_seeded and prefix == 1:
+                activity_seed(before, after, witnessed=witnessed)
             require(not before.execute("PRAGMA foreign_key_check").fetchall()
                     and not after.execute("PRAGMA foreign_key_check").fetchall(),
                     "Foreign-key validation failed during recovery preflight")
@@ -1554,6 +1610,7 @@ def rehearse(command, inspect, image, bundle, snapshot_path, before_ids, target_
         else:
             (data / MEDIA_DIRECTORY).mkdir(mode=0o700)
         before_media = media_stamp(data / MEDIA_DIRECTORY)
+        migration_started = int(time.time())
         if verify_modes:
             start_clone(command, inspect, name, image, data, mode="migrate")
             remove_clone(command, name)
@@ -1566,7 +1623,8 @@ def rehearse(command, inspect, image, bundle, snapshot_path, before_ids, target_
         else:
             start_clone(command, inspect, name, image, data)
         command("docker", "stop", "--time", "15", name, timeout=25)
-        verify_migration(snapshot_path, clone, before_ids, target_ids, columns)
+        verify_migration(snapshot_path, clone, before_ids, target_ids, columns,
+                         migration_window=(migration_started, int(time.time())))
         require(media_stamp(data / MEDIA_DIRECTORY) == before_media, "Migration rehearsal changed committed media")
     finally:
         # If Docker cannot prove removal, retain its private bind source for diagnosis.

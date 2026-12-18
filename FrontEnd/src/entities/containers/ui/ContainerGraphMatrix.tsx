@@ -524,7 +524,9 @@ const MatrixValueCell = memo(function MatrixValueCell({
       <span className={styles.mutedSuffix}>{trimmedMutedSuffix}</span>
     </>
   ) : renderedPrefix;
-  const cellTitle = error ?? urlopLabel ?? (hasVisualHint ? t("Also works in: {0}", trimmedVisualHint) : value);
+  const cellTitle = error ?? urlopLabel ?? (hasVisualHint
+    ? joinClassNames(!isEmpty && value, t("Also works in: {0}", trimmedVisualHint))
+    : value);
   const interactiveCellTitle =
     hasVisualHint && onVisualHintClick
       ? t("{0}. Click for details.", cellTitle)
@@ -612,7 +614,7 @@ const MatrixValueCell = memo(function MatrixValueCell({
   const inlineStyle = {
     ...(cellFill ? { backgroundColor: cellFill, "--matrix-cell-fill": cellFill } :
       visibleApproval ? { "--matrix-cell-fill": "#dbeafe" } : {}),
-    ...(!isLocked && textColor ? { color: textColor } : {}),
+    ...(textColor ? { color: textColor } : {}),
   } as CSSProperties;
   const hasReviewAction = !statusReadOnly && !isLocked && hasPendingCorrection;
   const cellStatusLabel = joinClassNames(
@@ -661,30 +663,23 @@ const MatrixValueCell = memo(function MatrixValueCell({
     clearVisualHintClickTimeout();
   };
 
-  const renderVisualHintContent = () => (
-    <>
-      {!isEmpty ? (
-        <span className={joinClassNames(styles.visualHintCurrentValue, isTextValue && styles.textValue)}>
-          {renderedContent},{"\u00a0"}
-        </span>
-      ) : null}
-      <button
-        type="button"
-        ref={onFocusTargetRef}
-        className={joinClassNames(
-          styles.visualHintButton,
-          !isEmpty && styles.visualHintValue,
-        )}
-        aria-label={t("{0} day {1}", columnLabel, dayOfMonth)}
-        aria-invalid={Boolean(error)}
-        title={interactiveCellTitle}
-        onClick={handleVisualHintButtonClick}
-        onDoubleClick={handleVisualHintButtonDoubleClick}
-      >
-        {isEmpty ? renderedContent : trimmedVisualHint}
-      </button>
-    </>
-  );
+  const renderRelatedValue = (interactive=false, primary=renderedContent) => {
+    const hintClasses=joinClassNames(styles.relatedShopValue,!isEmpty&&styles.visualHintValue,
+      interactive&&styles.visualHintButton);
+    const hintText=isEmpty?renderedContent:trimmedVisualHint;
+    return (
+      <span className={styles.relatedCellValues}>
+        {!isEmpty&&<span className={joinClassNames(styles.visualHintCurrentValue,isTextValue&&styles.textValue)}
+          data-matrix-shift-label>{primary},{"\u00a0"}</span>}
+        {interactive ? <button type="button" ref={onFocusTargetRef} className={hintClasses}
+          data-matrix-related-schedules aria-label={t("{0} day {1}",columnLabel,dayOfMonth)}
+          aria-invalid={Boolean(error)} title={interactiveCellTitle}
+          onClick={handleVisualHintButtonClick} onDoubleClick={handleVisualHintButtonDoubleClick}>
+          {hintText}
+        </button> : <span className={hintClasses} data-matrix-related-schedules>{hintText}</span>}
+      </span>
+    );
+  };
 
   const handleEditorFocus = (event: FocusEvent<HTMLInputElement>) => {
     if (editorSelectionBehavior === "caret-end") {
@@ -700,7 +695,7 @@ const MatrixValueCell = memo(function MatrixValueCell({
     <input
       autoFocus={!isInlineEditing}
       ref={onFocusTargetRef}
-      className={joinClassNames(styles.cellEditor, hasStatuses && styles.statusEditor, isTextValue && styles.textValue,
+      className={joinClassNames(styles.cellEditor, isTextValue && styles.textValue,
         isEmpty && styles.cellValueEmpty, isDangerEmpty && styles.dangerEmptyValue)}
       value={isInlineEditing ? value : editorValue ?? value}
       onChange={event => {
@@ -718,6 +713,12 @@ const MatrixValueCell = memo(function MatrixValueCell({
       data-matrix-editor="true"
     />
   ) : null;
+  const showRelatedStatus = hasStatuses && hasVisualHint && !editor;
+  const statusContent = statusReadOnly || (!isLocked && !hasPendingCorrection)
+    ? renderedContent
+    : isLocked && !hasPendingCorrection && urlopLabel
+      ? "UR"
+      : formatGraphCellValueForDisplay(value);
 
   return (
     <td
@@ -788,10 +789,13 @@ const MatrixValueCell = memo(function MatrixValueCell({
                   onDoubleClick={event => event.stopPropagation()} />}
               </div>
             )}
-          {editor ?? <button type="button" ref={onFocusTargetRef} className={joinClassNames(styles.cellButton, styles.statusValue,
-            hasReviewAction && styles.correctionReviewValue)}
-            aria-label={joinClassNames(cellStatusLabel, t("{0} day {1}", columnLabel, dayOfMonth), cellStatusLabel && value)}
-            title={hasReviewAction && !isLocked ? pendingLabel :
+          {editor ?? <button type="button" ref={onFocusTargetRef} className={joinClassNames(styles.cellButton,styles.statusValue,statusReadOnly&&styles.readonlyValue,
+            !showRelatedStatus&&isTextValue&&styles.textValue,
+            showRelatedStatus&&isEmpty&&styles.visualHintValue,hasReviewAction&&styles.correctionReviewValue)}
+            aria-label={joinClassNames(cellStatusLabel, t("{0} day {1}", columnLabel, dayOfMonth),
+              (cellStatusLabel || (showRelatedStatus && !isEmpty)) && value,
+              showRelatedStatus && t("Also works in: {0}", trimmedVisualHint))}
+            title={hasReviewAction && !isLocked ? joinClassNames(pendingLabel, showRelatedStatus && cellTitle) :
               joinClassNames(cellStatusLabel, isLocked && !statusReadOnly ? cellTitle : interactiveCellTitle)}
             aria-invalid={Boolean(error)} aria-disabled={hasReviewAction && pendingCorrectionId === null}
             onKeyDown={event => {
@@ -813,10 +817,7 @@ const MatrixValueCell = memo(function MatrixValueCell({
                 handleVisualHintButtonClick(event);
               }
             }}>
-            <span>
-              {statusReadOnly || (!isLocked && !hasPendingCorrection) ? renderedContent : isLocked && !hasPendingCorrection && urlopLabel ? "UR" : formatGraphCellValueForDisplay(value)}
-              {statusReadOnly && isInteractiveVisualHint && !isEmpty && <>{",\u00a0"}{trimmedVisualHint}</>}
-            </span>
+            {showRelatedStatus ? renderRelatedValue(false,statusContent) : <span className={joinClassNames(styles.plainCellValue,isTextValue&&styles.textValue)}>{statusContent}</span>}
           </button>}
           </div>
         ) : preview && !readOnlyAdornment ? (
@@ -874,14 +875,13 @@ const MatrixValueCell = memo(function MatrixValueCell({
               className={joinClassNames(
                 styles.visualHintShell,
                 styles.readonlyValue,
-                isTextValue && styles.textValue,
                 isEmpty && styles.cellValueEmpty,
                 isDangerEmpty && styles.dangerEmptyValue,
                 isEmpty && hasVisualHint && styles.visualHintValue,
               )}
               title={interactiveCellTitle}
             >
-              {renderVisualHintContent()}
+              {renderRelatedValue(true)}
             </div>
           ) : (
             <span
@@ -894,7 +894,7 @@ const MatrixValueCell = memo(function MatrixValueCell({
               )}
               title={interactiveCellTitle}
             >
-              {renderedContent}
+              {hasVisualHint?renderRelatedValue():<span className={joinClassNames(styles.plainCellValue,isTextValue&&styles.textValue)}>{renderedContent}</span>}
             </span>
           )
         ) : isInteractiveVisualHint ? (
@@ -907,7 +907,7 @@ const MatrixValueCell = memo(function MatrixValueCell({
             )}
             title={interactiveCellTitle}
           >
-            {renderVisualHintContent()}
+            {renderRelatedValue(true)}
           </div>
         ) : (
           <button
@@ -925,7 +925,7 @@ const MatrixValueCell = memo(function MatrixValueCell({
             aria-invalid={Boolean(error)}
             title={interactiveCellTitle}
           >
-            {renderedContent}
+            {hasVisualHint?renderRelatedValue():<span className={joinClassNames(styles.plainCellValue,isTextValue&&styles.textValue)}>{renderedContent}</span>}
           </button>
         )}
         {readOnlyAdornment && <span className={styles.readOnlyAdornment}>{readOnlyAdornment.content}</span>}

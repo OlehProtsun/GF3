@@ -7,6 +7,7 @@ import type { Graph, GraphEmployee, GraphSlot } from "../model/types";
 import { buildGraphNoteContent } from "../model/graphNote";
 import type { Employee } from "@entities/employees/model/types";
 import type { ShiftSwap } from "@entities/shift-swaps";
+import type { ShiftCorrectionRequest } from "@entities/shift-corrections/model/types";
 import { ContainerGraphProfileWorkspace } from "./ContainerGraphProfileWorkspace";
 
 vi.mock("@app/providers/PublicHolidayVisibilityProvider", () => ({ usePublicHolidayVisibility: vi.fn(() => true) }));
@@ -51,6 +52,75 @@ test("the schedule profile shows only current swap cells and opens their compari
   await user.click(comparison);
   rerender(<ContainerGraphProfileWorkspace {...props} slots={slots.slice(1)} shiftSwapLog={[swap]} />);
   expect(screen.getByRole("button", { name: "Swap", exact: true }).closest("td")?.dataset.cellKey).toBe("2:3");
+});
+
+const approvedCorrection: ShiftCorrectionRequest = {
+  id: 41, containerId: 1, scheduleId: 3, scheduleSlotId: 1, scheduleName: graph.name, shopName: "Central",
+  employeeId: 2, employeeName: "Anna Kowalska", year: 2026, month: 7, dayOfMonth: 1, status: "approved",
+  requestType: "adjustShift", isDayOffRequest: false, originalFromTime: "07:00", originalToTime: "11:00",
+  requestedFromTime: "08:00", requestedToTime: "12:00", createdAtUtc: "2026-06-30T12:00:00Z",
+  reviewedAtUtc: "2026-06-30T14:00:00Z", reviewedByManagerName: "Approval Manager",
+  comment: "Correct request: start one hour later", activeGraphCellValue: "08:00 - 12:00, 14:00 - 18:00",
+};
+
+test.each([["PC", false], ["Phone", true]])("%s profile opens exact active approval details without review actions", async (_mode, phone) => {
+  const unrelatedHistory: ShiftCorrectionRequest = {
+    ...approvedCorrection, id: 43, dayOfMonth: 2, comment: "Wrong correction", activeGraphCellValue: null,
+  };
+  const oldSameShift: ShiftCorrectionRequest = {
+    ...approvedCorrection, id: 30, comment: "Old matching time", activeGraphCellValue: null,
+  };
+  const wrongSchedule: ShiftCorrectionRequest = {
+    ...approvedCorrection, id: 60, scheduleId: 99, dayOfMonth: 3, activeGraphCellValue: "",
+  };
+  const wrongMonth: ShiftCorrectionRequest = {
+    ...approvedCorrection, id: 61, month: 8, dayOfMonth: 4, activeGraphCellValue: "",
+  };
+  const observations = [unrelatedHistory, approvedCorrection, oldSameShift, wrongSchedule, wrongMonth];
+  const options = { ...props, compactSize: phone, showManagementActions: !phone,
+    graph: { ...graph, lockedCells: [{ employeeId: 2, dayOfMonth: 1 }] }, corrections: observations };
+  const { rerender } = render(<ContainerGraphProfileWorkspace {...options} />);
+  const button = screen.getByRole("button", { name: "Correction approved", exact: true });
+  expect(button.closest("td")).toHaveAttribute("data-cell-key", "2:1");
+  const user = userEvent.setup();
+  await user.click(button);
+  const popover = screen.getByRole("dialog", { name: "Correction approved" });
+  expect(within(popover).getByText("Anna Kowalska")).toBeVisible();
+  await user.click(within(popover).getByRole("button", { name: "Details" }));
+  const detail = screen.getByRole("dialog", { name: "Shift correction" });
+  expect(within(detail).getByText("Correct request: start one hour later")).toBeVisible();
+  expect(within(detail).getByText("Reviewed by Approval Manager")).toBeVisible();
+  expect(within(detail).queryByText(/Wrong correction|Old matching time/)).not.toBeInTheDocument();
+  expect(within(detail).queryByRole("button", { name: /Approve|Reject|Edit|Delete/ })).not.toBeInTheDocument();
+  await user.click(within(detail).getByRole("button", { name: "Close", exact: true }));
+  expect(button).toHaveFocus();
+
+  await user.click(button);
+  await user.click(within(screen.getByRole("dialog", { name: "Correction approved" })).getByRole("button", { name: "Details" }));
+  // A changed visible cell must hide a previously observed marker immediately, before the next lineage response.
+  rerender(<ContainerGraphProfileWorkspace {...options} slots={slots.slice(1)} />);
+  expect(screen.queryByRole("dialog", { name: "Shift correction" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Correction approved", exact: true })).not.toBeInTheDocument();
+  // Matching times alone must not resurrect an approval after the backend clears its version lineage.
+  rerender(<ContainerGraphProfileWorkspace {...options} corrections={observations.map(item =>
+    item.id === approvedCorrection.id ? { ...item, activeGraphCellValue: null } : item)} />);
+  expect(screen.queryByRole("button", { name: "Correction approved", exact: true })).not.toBeInTheDocument();
+  rerender(<ContainerGraphProfileWorkspace {...options} />);
+  expect(screen.getByRole("button", { name: "Correction approved", exact: true })).toBeVisible();
+  expect(screen.queryByRole("dialog", { name: "Shift correction" })).not.toBeInTheDocument();
+});
+
+test("profile keeps the accepted day-off badge for an empty cell with an actual cross-shop assignment", () => {
+  const removal: ShiftCorrectionRequest = { ...approvedCorrection, id: 42, dayOfMonth: 3,
+    requestType: "removeShift", activeGraphCellValue: "", originalShifts: [{ slotId: 7, fromTime: "08:00", toTime: "12:00" }] };
+  render(<ContainerGraphProfileWorkspace {...props} corrections={[removal]}
+    relatedGraphs={[{ ...graph, id: 7, shopId: 9, name: "South Shop" }]}
+    relatedGraphSlotsById={{ 7: [{ id: 31, scheduleId: 7, employeeId: 2, dayOfMonth: 3, slotNo: 1,
+      fromTime: "15:00", toTime: "18:00", status: "Working" }] }} />);
+  const marked = screen.getByRole("button", { name: "Correction approved", exact: true });
+  const cell = marked.closest("td");
+  expect(cell).toHaveAttribute("data-cell-key", "2:3");
+  expect(cell?.querySelector("[data-matrix-related-schedules]")).toHaveTextContent("South Shop");
 });
 
 test("legacy order pins a tagged empty generated column and displays accepted manual color", () => {

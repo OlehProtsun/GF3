@@ -643,6 +643,7 @@ export function PresenceProvider({ children }: PropsWithChildren) {
   });
 
   const applyWorkflowLogCreated = useEffectEvent((entry: WorkflowLog) => {
+    if (session?.role !== "manager" || session.isSystemManager !== true) return;
     const logsQueryKey = queryKeys.workflowLogs.list();
     const current = queryClient.getQueryState<WorkflowLog[]>(logsQueryKey).data;
 
@@ -925,7 +926,8 @@ export function PresenceProvider({ children }: PropsWithChildren) {
       connection.on(scheduleChangedMethodName, applyScheduleChanged);
       connection.on(managerDataChangedMethodName, applyManagerDataChanged);
       connection.on(shiftSwapsChangedMethodName, applyShiftSwapsChanged);
-      connection.on(workflowLogCreatedMethodName, applyWorkflowLogCreated);
+      if (session?.role === "manager" && session.isSystemManager === true)
+        connection.on(workflowLogCreatedMethodName, applyWorkflowLogCreated);
       connection.on(scheduleEditLockChangedMethodName, applyScheduleEditLockChanged);
       connection.on(managerEditLockChangedMethodName, (update: ManagerEditLockState) => {
         if (isDisposed) return;

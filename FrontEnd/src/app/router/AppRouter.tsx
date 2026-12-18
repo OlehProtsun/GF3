@@ -122,6 +122,7 @@ const managerRoutes = [
 ] as const;
 
 const managerPhoneRoutes = [
+  { path: "/information", element: <InformationPage /> },
   { path: "/container/:containerId/graphs/:graphId", element: <ManagerPhoneGraphPage /> },
   { path: "/container/:containerId", element: <ManagerPhoneContainerDetailPage /> },
   { path: "/container", element: <ManagerPhoneContainersPage /> },
@@ -185,7 +186,7 @@ function useRoutedContent() {
   }
 
   if (session?.role === "manager" &&
-      (pathname === "/information" || pathname === "/database") &&
+      pathname === "/database" &&
       session.isSystemManager !== true) {
     return <Navigate to="/" replace />;
   }

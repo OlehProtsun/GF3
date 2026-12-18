@@ -334,6 +334,80 @@ class MaintenanceTests(unittest.TestCase):
             with self.assertRaisesRegex(maintenance.MaintenanceError, "complete ordered chain"):
                 maintenance.migration_plan(git, baseline, target, invalid)
 
+    def test_app_activity_route_refuses_wrong_baseline_source_designer_and_extra_migrations(self):
+        migration = maintenance.ACTIVITY_MIGRATION
+        base = maintenance.ACTIVITY_BASELINE
+        target = "a" * 40
+        git = Mock(return_value=maintenance.ACTIVITY_BLOB)
+        plan = maintenance.migration_plan(git, base, target, (migration,))
+        self.assertTrue(plan.activity_seeded)
+        self.assertEqual(plan.schema_tables, maintenance.ACTIVITY_TABLES)
+        self.assertEqual(tuple(c["sha256"] for c in plan.schema_prefix_contracts), maintenance.ACTIVITY_PREFIX_HASHES)
+        for before, pending in ((base, ()), (base, (migration, "20261219000000_Extra")),
+                                (maintenance.WORKFLOW_DIRECT_BASELINE, (migration,)), ("c" * 40, (migration,))):
+            with self.subTest(before=before, pending=pending), self.assertRaises(maintenance.MaintenanceError):
+                maintenance.migration_plan(git, before, target, pending)
+        git.return_value = "0" * 40
+        with self.assertRaises(maintenance.MaintenanceError):
+            maintenance.migration_plan(git, base, target, (migration,))
+        with self.assertRaisesRegex(maintenance.MaintenanceError, "protected tooling review"):
+            maintenance.bootstrap_paths(git, base, target, "")
+        prior = maintenance.WORKFLOW_RELEASE_MIGRATIONS[-1]
+        def file_record(suffix):
+            return f":000000 100644 {'0' * 40} {maintenance.ACTIVITY_BLOB} A\0{maintenance.MIGRATIONS}/{migration}{suffix}\0"
+        def history(command, *args):
+            if command == "diff":
+                return file_record(".cs") + file_record(".Designer.cs")
+            if command == "grep":
+                return "".join(f'[Migration("{name}")]\n' for name in ((prior, migration) if args[-3] == target else (prior,)))
+            return ""
+        with self.assertRaisesRegex(maintenance.MaintenanceError, "one standalone"):
+            maintenance.classify(history, base, target)
+
+    def test_app_activity_recovery_requires_exact_witness_and_pristine_policy_seed(self):
+        src = Path(__file__).resolve().parents[3] / maintenance.MIGRATIONS / (maintenance.ACTIVITY_MIGRATION + ".cs")
+        sql = src.read_text(encoding="utf-8").split('migrationBuilder.Sql("""')[1].split('"""')[0]
+        before = (maintenance.WORKFLOW_RELEASE_MIGRATIONS[-1],)
+        target = before + (maintenance.ACTIVITY_MIGRATION,)
+        plan = maintenance.migration_plan(Mock(return_value=maintenance.ACTIVITY_BLOB), maintenance.ACTIVITY_BASELINE,
+                                          "a" * 40, (maintenance.ACTIVITY_MIGRATION,))
+        with closing(sqlite3.connect(self.live)) as db, db:
+            db.execute("UPDATE __EFMigrationsHistory SET MigrationId=?", before)
+            db.execute("CREATE TABLE workflow_log_settings(id INTEGER PRIMARY KEY,is_enabled INTEGER,audience TEXT)")
+            db.execute("INSERT INTO workflow_log_settings VALUES(1,1,'employees')")
+        shutil.copyfile(self.live, self.snapshot)
+        with closing(sqlite3.connect(self.snapshot)) as db, db:
+            db.executescript(sql)
+            db.execute("INSERT INTO __EFMigrationsHistory VALUES(?, '10.0.0')", target[-1:])
+            started, = db.execute("SELECT started_unix FROM schedule_modification_coverage").fetchone()
+        window = (started, started)
+        witness = maintenance.verify_migration(self.live, self.snapshot, before, target, plan, migration_window=window)
+        self.assertEqual(witness, (1, started, 0, None))
+        self.assertEqual(0, maintenance.verify_no_data_drift(self.live, self.live, plan, target))
+        self.assertEqual(1, maintenance.verify_no_data_drift(self.live, self.snapshot, plan, target, witnessed=witness))
+        with self.assertRaisesRegex(maintenance.MaintenanceError, "witness"):
+            maintenance.verify_no_data_drift(self.live, self.snapshot, plan, target)
+        with self.assertRaisesRegex(maintenance.MaintenanceError, "timestamp outside"):
+            maintenance.verify_migration(self.live, self.snapshot, before, target, plan, migration_window=(0, started - 1))
+        for statement in (
+            "UPDATE schedule_modification_coverage SET started_unix=started_unix+1",
+            "UPDATE schedule_modification_coverage SET workflow_complete_from_unix=started_unix",
+            "UPDATE schedule_modification_coverage SET receipt_epoch=1",
+            "INSERT INTO schedule_modification_coverage(id,started_unix) VALUES(2,1)",
+            "DELETE FROM schedule_modification_coverage",
+            "INSERT INTO schedule_modification_event VALUES('synthetic',1,1,0)",
+            "UPDATE employee SET name='changed'",
+            "DROP INDEX ix_schedule_modification_time",
+        ):
+            shutil.copyfile(self.snapshot, self.clone)
+            with closing(sqlite3.connect(self.clone)) as changed, changed:
+                changed.execute(statement)
+            with self.subTest(statement=statement):
+                with self.assertRaises(maintenance.MaintenanceError):
+                    maintenance.verify_migration(self.live, self.clone, before, target, plan, migration_window=window)
+                with self.assertRaises(maintenance.MaintenanceError):
+                    maintenance.verify_no_data_drift(self.live, self.clone, plan, target, witnessed=witness)
+
     def test_schema_prefix_fingerprint_rejects_changed_index_and_default(self):
         with closing(sqlite3.connect(":memory:")) as db:
             db.executescript("CREATE TABLE a (id INTEGER PRIMARY KEY, actor_id INTEGER); CREATE INDEX ix_a_actor ON a(actor_id);")

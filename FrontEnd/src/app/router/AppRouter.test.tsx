@@ -165,7 +165,7 @@ describe("AppRouter system access", () => {
     window.history.replaceState({}, "", "/");
   });
 
-  for (const [path, page] of [["/information", "InformationPage"], ["/database", "DataBasePage"]]) {
+  for (const [path, page] of [["/database", "DataBasePage"]]) {
     it(`allows a system manager at ${path}`, async () => {
       auth.session = manager(true);
       mount(path);
@@ -236,6 +236,18 @@ describe("AppRouter system access", () => {
     });
   }
 
+  it.each([true, false, undefined])("allows all manager privileges on Information (%s)", async privilege => {
+    auth.session = manager(privilege); mount("/information");
+    expect(await screen.findByText("InformationPage")).toBeInTheDocument();
+  });
+  it("denies employee and then unauthenticated direct Information views", async () => {
+    auth.session = employee;
+    const view = mount("/information");
+    await screen.findByText("EmployeeNotificationsPage");
+    auth.session = null; auth.status = "unauthenticated"; view.unmount(); mount("/information");
+    await screen.findByText("LoginPage");
+    expect(auth.protectedMount).not.toHaveBeenCalled();
+  });
   it.each([["/communications", "CommunicationsPage"], ["/shop", "ShopListPage"], ["/manager-profile", "ManagerAccountPage"]])("keeps regular manager route %s", async (path, page) => {
     mount(path);
     expect(await screen.findByText(page)).toBeInTheDocument();

@@ -83,6 +83,31 @@ test.each(["create", "update"])("the optional Save adapter wraps every %s HTTP o
   expect(httpCalls).toBeGreaterThan(2);
 });
 
+test.each(["existing", "new", "new-without-rebinding"] as const)("sends only graph-bound preview evidence with the final slots: %s", async mode => {
+  const client = new QueryClient();
+  const { result } = renderHook(() => useSaveGraphWorkspaceMutation(), {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  const input = mode === "existing" ? updateWorkspaceInput() : createWorkspaceInput();
+  if (mode === "new") apiMocks.createGraph.mockResolvedValue({ id: 66, generationReceipt: "bound-to-66" });
+
+  await act(async () => new Promise<void>((resolve, reject) => result.current.mutate({
+    ...input, generationReceipt: "opaque-preview", verifySourceAssignments: true,
+  }, { onSuccess: () => resolve(), onError: reject })));
+
+  const sentSlots = apiMocks.replaceGraphSlots.mock.calls[0][2];
+  expect(sentSlots.slots.length).toBeGreaterThan(0);
+  expect(sentSlots.expectedAssignments).toBeDefined();
+  if (mode === "existing") {
+    expect(apiMocks.updateGraph.mock.calls[0][2]).not.toHaveProperty("generationReceipt");
+    expect(sentSlots.generationReceipt).toBe("opaque-preview");
+  } else {
+    expect(apiMocks.createGraph.mock.calls[0][1].generationReceipt).toBe("opaque-preview");
+    if (mode === "new") expect(sentSlots.generationReceipt).toBe("bound-to-66");
+    else expect(sentSlots).not.toHaveProperty("generationReceipt");
+  }
+});
+
 test("exact graph list refresh leaves active graph detail, slot and version observers alone", async () => {
   const client = new QueryClient();
   const reads = [vi.fn(), vi.fn(), vi.fn(), vi.fn()].map(read => read.mockResolvedValue([]));
@@ -531,7 +556,7 @@ test.each([
   const saved = vi.fn();
   act(() => {
     result.current.mutate({
-      ...input, existingGraph, existingEmployees,
+      ...input, existingGraph, existingEmployees, generationReceipt: "preview-before-edit",
       payload: { ...input.payload, note: edit === "note" ? undefined : input.payload.note },
       existingSlots: [
         { ...input.existingSlots[0], toTime: "11:00" },
@@ -547,4 +572,6 @@ test.each([
   expect(apiMocks.replaceGraphSlots).toHaveBeenCalledTimes(slots);
   expect(apiMocks.updateGraphEmployee).toHaveBeenCalledTimes(employees);
   if (edit === "none") expect(invalidate).not.toHaveBeenCalled();
+  if (graph) expect(apiMocks.updateGraph.mock.calls[0][2]).not.toHaveProperty("generationReceipt");
+  if (slots) expect(apiMocks.replaceGraphSlots.mock.calls[0][2].generationReceipt).toBe("preview-before-edit");
 });

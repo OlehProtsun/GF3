@@ -150,6 +150,8 @@ type GraphEditIntent = {
   removedEmployees: ReadonlySet<number>;
   editedCells: ReadonlySet<string>;
   generated: boolean;
+  // Ephemeral: follows this graph's accepted preview, including its undo snapshots, never its note or cache.
+  generationReceipt?: string | null;
 };
 const initialGraphEditIntent: GraphEditIntent = { removedEmployees: new Set(), editedCells: new Set(), generated: false };
 
@@ -2890,6 +2892,8 @@ function ContainerGraphEditSession() {
       if (buildGraphDraftSnapshot(draft) === buildGraphDraftSnapshot(checkpoint.draft)) return null;
       const completedPublishes = new Set(checkpoint.draft.pendingManualShiftPublishes.map(row => row.clientId));
       const remaining = { ...draft,
+        editIntent: draft.editIntent.generationReceipt === checkpoint.draft.editIntent.generationReceipt
+          ? { ...draft.editIntent, generationReceipt: undefined } : draft.editIntent,
         graphEmployeeRows: draft.graphEmployeeRows.map(row => ({ ...row, id: confirmed.employees.find(employee => employee.employeeId === row.employeeId)?.id ?? null })),
         pendingManualShiftPublishes: draft.pendingManualShiftPublishes.filter(row => !completedPublishes.has(row.clientId)),
       };
@@ -3048,7 +3052,7 @@ function ContainerGraphEditSession() {
           await runMutation(saveWorkspaceMutation.mutate, {
             containerId, graphId: id, payload, employeeAssignments, cellMap: draft.cellMap, lockedCells: draft.lockedCells, signal, runSaveRequest: writeRequest,
             existingGraph: remote.graph, existingEmployees: remote.employees, existingSlots: remote.slots,
-            verifySourceAssignments: true,
+            verifySourceAssignments: true, generationReceipt: draft.editIntent.generationReceipt,
           });
           signal.throwIfAborted();
           batchWithoutEarlierWrites = fingerprintPersistedGraph({ ...expected, styles: remote.styles }) === fingerprintPersistedGraph(remote);
@@ -3242,6 +3246,7 @@ function ContainerGraphEditSession() {
           signal, runSaveRequest,
           containerId,
           graphId,
+          generationReceipt: editIntentRef.current.generationReceipt,
           payload: toPayload(
             form,
             graphEmployeeRows,
@@ -3517,10 +3522,6 @@ function ContainerGraphEditSession() {
           return;
         }
         const generatedIds = new Set(generationRows.map(row => row.employeeId));
-        editIntentRef.current = { ...editIntentRef.current, generated: true, removedEmployees: new Set([
-          ...editIntentRef.current.removedEmployees,
-          ...graphEmployeeRows.filter(row => !generatedIds.has(row.employeeId)).map(row => row.employeeId),
-        ]) };
         if (!graphEmployeeRowsEqual(graphEmployeeRows, generationRows)) setGraphEmployeeRows(generationRows);
         const latest = generationEditorRef.current;
         const reservations = (latest.offers ?? [])
@@ -3537,6 +3538,11 @@ function ContainerGraphEditSession() {
             latest.manualColumns.some(column => column.columnId === -style.employeeId && column.source === "generated-unfilled"))
             .map(style => -style.employeeId)),
         });
+        editIntentRef.current = {
+          ...editIntentRef.current, generated: true, generationReceipt: generated.generationReceipt,
+          removedEmployees: new Set([...editIntentRef.current.removedEmployees,
+            ...graphEmployeeRows.filter(row => !generatedIds.has(row.employeeId)).map(row => row.employeeId)]),
+        };
         setManualColumns(reconciled.columns);
         setScheduleColumnOrder(reconciled.columnOrder);
         const removedEmployeeIds = new Set(reconciled.removedColumnIds.map(id => -id));

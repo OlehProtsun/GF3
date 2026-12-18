@@ -485,7 +485,8 @@ def maintenance_rehearse(target, deploy=False):
 
     with release.lock(DEPLOY_LOCK):
         tool = release.maintenance_tool(target, Path(__file__).absolute())
-        reviewed_baselines = (tool.RELEASE_BASELINE, tool.NOTEPAD_RELEASE_BASELINE, tool.WORKFLOW_RELEASE_BASELINE)
+        reviewed_baselines = (tool.RELEASE_BASELINE, tool.NOTEPAD_RELEASE_BASELINE,
+                              tool.WORKFLOW_RELEASE_BASELINE, tool.ACTIVITY_BASELINE)
         # Keep the older, single-migration b392 -> e50 route unchanged.
         if target != tool.WORKFLOW_RELEASE_BASELINE:
             reviewed_baselines += (tool.WORKFLOW_DIRECT_BASELINE,)

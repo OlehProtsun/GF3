@@ -87,6 +87,7 @@ export type SaveGraphWorkspaceInput = {
   existingEmployees?: GraphEmployee[];
   existingSlots?: GraphSlot[];
   verifySourceAssignments?: boolean;
+  generationReceipt?: string | null;
   signal?: AbortSignal;
   runSaveRequest?: <T>(send: () => Promise<T>) => Promise<T>;
 };
@@ -121,11 +122,13 @@ async function syncGraphWorkspace({
   existingEmployees = [],
   existingSlots = [],
   verifySourceAssignments,
+  generationReceipt,
   signal,
   runSaveRequest = send => send(),
 }: SaveGraphWorkspaceInput): Promise<SaveGraphWorkspaceResult & { changed: boolean }> {
   signal?.throwIfAborted();
   let resolvedGraphId = graphId;
+  let slotReceipt = generationReceipt;
   const previousLocks = normalizeGraphCellLocks(existingGraph?.lockedCells);
   const locksChanged = lockedCells !== undefined &&
     stableSerialize(normalizeGraphCellLocks(lockedCells)) !== stableSerialize(previousLocks);
@@ -139,8 +142,11 @@ async function syncGraphWorkspace({
     stableSerialize(graphSaveFields(existingGraph));
 
   if (resolvedGraphId === null) {
-    const createdGraph = await runSaveRequest(() => containersApi.createGraph(containerId, payload));
+    const createdGraph = await runSaveRequest(() => containersApi.createGraph(containerId,
+      generationReceipt ? { ...payload, generationReceipt } : payload));
     resolvedGraphId = createdGraph.id;
+    // The preview for a new draft is unbound. Never use it to classify a persisted graph directly.
+    slotReceipt = generationReceipt ? createdGraph.generationReceipt : undefined;
   } else if (graphChanged) {
     await runSaveRequest(() => containersApi.updateGraph(containerId, resolvedGraphId as number, graphPayload));
   }
@@ -231,6 +237,7 @@ async function syncGraphWorkspace({
       .map(slot => [slot.dayOfMonth, slot.employeeId, slot.fromTime, slot.toTime].join(",")).sort().join(";") : undefined;
     await runSaveRequest(() => containersApi.replaceGraphSlots(containerId, resolvedGraphId as number, {
       ...(expectedAssignments === undefined ? {} : { expectedAssignments }),
+      ...(slotsChanged && slotReceipt ? { generationReceipt: slotReceipt } : {}),
       ...(locksChanged ? { expectedLockedCells: previousLocks, lockedCells, ...(notePatch ? { notePatch } : {}) } : {}),
       ...(slotsChanged ? { slots: draft.slots.map(slot => ({
         ...((locksChanged || previousLocks.length > 0) && !slot.employeeId && slot.id > 0 ? { existingSlotId: slot.id } : {}),

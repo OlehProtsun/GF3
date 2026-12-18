@@ -1,4 +1,5 @@
 using static WebApi.ShiftSwaps.ShiftSwapRules;
+using DataAccessLayer.Administration;
 using BusinessLogicLayer.Contracts.Employees;
 using BusinessLogicLayer.Services;
 using BusinessLogicLayer.Services.Abstractions;
@@ -311,6 +312,7 @@ public sealed class ShiftSwapExecutionService(
             employeeId,
             acceptingEmployeeName);
 
+        var beforeAssignments = await ScheduleModificationAudit.ReadAsync(db, [swap.ScheduleId], cancellationToken);
         var residualOffers = new List<ShiftSwapRequestModel>();
         var acceptedAtUtc = swap.IsManagerCreated ? DateTimeOffset.UtcNow : clock.GetUtcNow();
         var writingVersion = false;
@@ -442,6 +444,8 @@ public sealed class ShiftSwapExecutionService(
             if (acceptedVersion is null)
                 throw new InvalidOperationException("The accepted swap did not create a schedule version.");
             writingVersion = false;
+            await ScheduleModificationAudit.RecordAsync(db, [swap.ScheduleId], beforeAssignments, true,
+                review is null ? AuthRoles.Employee : AuthRoles.Manager, cancellationToken, $"swap:{swap.Id}");
             if (review is null) await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (DbUpdateException exception) when (writingVersion && exception.InnerException is SqliteException { SqliteExtendedErrorCode: 2067 })
@@ -1087,6 +1091,8 @@ public sealed class ShiftSwapExecutionService(
             throw EmploymentSwapRules.GiveApprovalRequired();
         var name = GetEmployeeName(swap.TargetEmployee, employeeId);
         var schedules = new[] { source.Schedule, back.Schedule }.DistinctBy(s => s.Id).OrderBy(s => s.Id).ToList();
+        var affectedSchedules = schedules.Select(s => s.Id).ToArray();
+        var beforeAssignments = await ScheduleModificationAudit.ReadAsync(db, affectedSchedules, ct);
         var before = ShiftSwapHistorySnapshotBuilder.BuildExchangeJson(schedules, schedules.SelectMany(s => s.Slots), swap, employeeId, name);
         var acceptedAt = clock.GetUtcNow();
         var originalSource = ShiftSwapOpenOfferRebinder.Capture(source);
@@ -1161,6 +1167,8 @@ public sealed class ShiftSwapExecutionService(
                 if (await versionCommitService.CommitAsync(schedule.Id, null, $"Exchange accepted: {name}", ct, swap.Id) is null)
                     throw new InvalidOperationException("The accepted exchange did not create a schedule version.");
             await ShiftSwapArchive.PreserveCompletedAsync(db, swap.ScheduleId, ct, swap.Id);
+            await ScheduleModificationAudit.RecordAsync(db, affectedSchedules, beforeAssignments, true,
+                review is null ? AuthRoles.Employee : AuthRoles.Manager, ct, $"swap:{swap.Id}");
             if (review is null) await transaction.CommitAsync(ct);
         }
         catch (Exception exception) when (IsSqliteWriterConflict(exception) ||

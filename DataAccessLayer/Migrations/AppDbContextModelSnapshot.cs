@@ -17,6 +17,27 @@ namespace DataAccessLayer.Migrations
 #pragma warning disable 612, 618
             modelBuilder.HasAnnotation("ProductVersion", "10.0.9");
 
+            modelBuilder.Entity("DataAccessLayer.Models.ScheduleModificationCoverage", b =>
+                {
+                    b.Property<int>("Id").HasColumnType("INTEGER").HasColumnName("id");
+                    b.Property<long>("StartedUnix").HasColumnType("INTEGER").HasColumnName("started_unix");
+                    b.Property<long>("ReceiptEpoch").ValueGeneratedOnAdd().HasColumnType("INTEGER").HasDefaultValue(0L).HasColumnName("receipt_epoch");
+                    b.Property<long?>("WorkflowCompleteFromUnix").HasColumnType("INTEGER").HasColumnName("workflow_complete_from_unix");
+                    b.HasKey("Id");
+                    b.ToTable("schedule_modification_coverage");
+                });
+
+            modelBuilder.Entity("DataAccessLayer.Models.ScheduleModificationEvent", b =>
+                {
+                    b.Property<string>("OperationId").HasColumnType("TEXT").HasColumnName("operation_id");
+                    b.Property<long>("OccurredUnix").HasColumnType("INTEGER").HasColumnName("occurred_unix");
+                    b.Property<int>("AutomaticCount").HasColumnType("INTEGER").HasColumnName("automatic_count");
+                    b.Property<int>("ManualCount").HasColumnType("INTEGER").HasColumnName("manual_count");
+                    b.HasKey("OperationId");
+                    b.HasIndex("OccurredUnix").HasDatabaseName("ix_schedule_modification_time");
+                    b.ToTable("schedule_modification_event");
+                });
+
             modelBuilder.Entity("DataAccessLayer.Models.AvailabilityGroupDayModel", b =>
                 {
                     b.Property<int>("Id")

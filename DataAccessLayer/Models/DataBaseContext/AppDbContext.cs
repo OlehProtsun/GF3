@@ -11,6 +11,9 @@ namespace DataAccessLayer.Models.DataBaseContext;
 /// </summary>
 public class AppDbContext(DbContextOptions<AppDbContext> options, TimeProvider? timeProvider = null) : DbContext(options)
 {
+    public long AnalyticsUnixNow => (timeProvider ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds();
+    public DbSet<ScheduleModificationEvent> ScheduleModificationEvents => Set<ScheduleModificationEvent>();
+    public DbSet<ScheduleModificationCoverage> ScheduleModificationCoverage => Set<ScheduleModificationCoverage>();
     public DbSet<UrlopMonthModel> UrlopMonths => Set<UrlopMonthModel>();
     public DbSet<UrlopDayModel> UrlopDays => Set<UrlopDayModel>();
     public DbSet<ContainerModel> Containers => Set<ContainerModel>();
@@ -129,6 +132,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options, TimeProvider? 
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<ScheduleModificationCoverage>().Property(row => row.ReceiptEpoch).HasDefaultValue(0L);
         ConfigureUrlopMonth(modelBuilder);
         ConfigureUrlopDay(modelBuilder);
         modelBuilder.Entity<EmployeePushSubscriptionModel>(entity =>

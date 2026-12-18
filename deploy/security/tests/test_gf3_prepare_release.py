@@ -493,10 +493,20 @@ class ManagedDeploymentTests(unittest.TestCase):
     def test_direct_workflow_preflight_and_clone_share_protected_exact_plan(self):
         self.check_workflow_entry_points(direct=True)
 
-    def check_workflow_entry_points(self, direct):
-        predecessor = maintenance.WORKFLOW_DIRECT_PREDECESSOR if direct else maintenance.WORKFLOW_RELEASE_BASELINE_MIGRATION
-        migrations = ((maintenance.WORKFLOW_RELEASE_BASELINE_MIGRATION,) if direct else ()) + maintenance.WORKFLOW_RELEASE_MIGRATIONS
-        pins = ((maintenance.WORKFLOW_CORRECTION_BLOBS,) if direct else ()) + maintenance.WORKFLOW_RELEASE_BLOBS
+    def test_app_activity_preflight_and_clone_share_protected_exact_plan(self):
+        self.check_workflow_entry_points(direct=False, activity=True)
+
+    def check_workflow_entry_points(self, direct, activity=False):
+        if activity:
+            predecessor = maintenance.WORKFLOW_RELEASE_MIGRATIONS[-1]
+            migrations = (maintenance.ACTIVITY_MIGRATION,)
+            pins = ((maintenance.ACTIVITY_BLOB, None),)
+            baseline_field = "ACTIVITY_BASELINE"
+        else:
+            predecessor = maintenance.WORKFLOW_DIRECT_PREDECESSOR if direct else maintenance.WORKFLOW_RELEASE_BASELINE_MIGRATION
+            migrations = ((maintenance.WORKFLOW_RELEASE_BASELINE_MIGRATION,) if direct else ()) + maintenance.WORKFLOW_RELEASE_MIGRATIONS
+            pins = ((maintenance.WORKFLOW_CORRECTION_BLOBS,) if direct else ()) + maintenance.WORKFLOW_RELEASE_BLOBS
+            baseline_field = "WORKFLOW_DIRECT_BASELINE" if direct else "WORKFLOW_RELEASE_BASELINE"
         self.current = self.commit_file(f"{maintenance.MIGRATIONS}/{predecessor}.cs", f'[Migration("{predecessor}")]\n')
         release.store(self.previous / "release.json", {"sha": self.current, "baseline": BASELINE})
         self.git("push", "origin", "PROD2")
@@ -510,7 +520,8 @@ class ManagedDeploymentTests(unittest.TestCase):
                 self.push(path, (source_root / path).read_text(encoding="utf-8"))
         helper = prepare.HELPER_PATH
         self.push(helper, "synthetic reviewed helper")
-        host = "GF3.WebApi/Infrastructure/EmployeeSwapOverdueHostedService.cs"
+        host = ("DataAccessLayer/Administration/ScheduleModificationAudit.cs" if activity
+                else "GF3.WebApi/Infrastructure/EmployeeSwapOverdueHostedService.cs")
         self.push(host, "synthetic reviewed infrastructure")
         target = self.target
 
@@ -523,7 +534,7 @@ class ManagedDeploymentTests(unittest.TestCase):
         review.write_text(json.dumps(contents), encoding="utf-8")
         review.chmod(0o600)
         self.stub_preflight_host_checks()
-        with (patch.object(maintenance, "WORKFLOW_DIRECT_BASELINE" if direct else "WORKFLOW_RELEASE_BASELINE", self.current),
+        with (patch.object(maintenance, baseline_field, self.current),
               patch.object(prepare, "MAINTENANCE_TOOLING_REVIEW", review),
               patch.object(release, "maintenance_tool", return_value=maintenance),
               patch.object(release, "fence_rules", return_value="disposable rules"),

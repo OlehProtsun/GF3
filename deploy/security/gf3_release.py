@@ -1131,6 +1131,7 @@ def maintenance_cutover(tool, transaction, candidate, previous, current, target,
     transaction.advance("FENCING")
     fence = install_fence(baseline)
     pre_backup_database = None
+    witnessed_seed = None
 
     def quiet():
         verify_fence(fence)
@@ -1196,9 +1197,12 @@ def maintenance_cutover(tool, transaction, candidate, previous, current, target,
 
         assert_unchanged()
         transaction.advance("MIGRATING")
+        migration_started = int(time.time())
         migrate_fenced(migration, database, baseline, quiet, assert_unchanged)
+        migration_finished = int(time.time())
         transaction.advance("VERIFYING")
-        tool.verify_migration(transaction.bundle / "final.db", database, before_ids, target_ids, columns)
+        witnessed_seed = tool.verify_migration(transaction.bundle / "final.db", database, before_ids, target_ids,
+                                              columns, migration_window=(migration_started, migration_finished))
         quiet()
         tool.checkpoint_for_read_only_health(database)
         stable_database = tool.database_stamp(database)
@@ -1251,7 +1255,8 @@ def maintenance_cutover(tool, transaction, candidate, previous, current, target,
                         transaction.advance("RECOVERY_READY", failed_in=state["phase"], failure=detail)
                         recovered = "Maintenance failed. The prior release was recovered using the existing SQLite database"
                     else:
-                        tool.verify_no_data_drift(transaction.bundle / "final.db", database, columns, target_ids)
+                        tool.verify_no_data_drift(transaction.bundle / "final.db", database, columns, target_ids,
+                                                  witnessed=witnessed_seed)
                         tool.restore_database(database, transaction.bundle, state["backup"], quiet,
                                               lambda: transaction.advance("RESTORING"), stable_database,
                                               lambda progress: transaction.write({**transaction.read(), "restore_progress": progress}))

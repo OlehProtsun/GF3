@@ -1,4 +1,4 @@
-import { dateTimeFormat, getLocale, t } from "@shared/i18n";
+import { dateTimeFormat, t } from "@shared/i18n";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { formatHoursMinutes } from "@entities/containers/model/statistics";
@@ -12,6 +12,7 @@ import {
 } from "@entities/shift-corrections";
 import {
   formatShiftCorrectionDelta as formatDelta,
+  formatShiftCorrectionOriginalShifts,
   shiftCorrectionOriginalMinutes,
   shiftCorrectionTimeMinutes as toMinutes,
 } from "@entities/shift-corrections/model/presentation";
@@ -20,11 +21,10 @@ import { queryKeys } from "@shared/api/queryKeys";
 import { ErrorBanner } from "@shared/ui/components/ErrorBanner";
 import { IosButton } from "@shared/ui/components/IosButton";
 import { ArrowRightIcon, CheckIcon, ChevronRightIcon, ClockIcon, CloseIcon, GroupIcon, LockIcon, ScheduleDetailsIcon, ScheduleIcon, StatisticsIcon } from "@shared/ui/icons";
-import { createIcon } from "@shared/ui/icons/createIcon";
 import { CardSection } from "@shared/ui/sections/CardSection";
 import activity from "./ContainerGraphActivity.module.css";
 import { ContainerGraphHighlightColorDialog } from "./ContainerGraphHighlightColorDialog";
-import { ActivityDateLocation, ActivityDetailHeading, ActivityPerson } from "./ScheduleActivityDetail";
+import { ScheduleCorrectionActivityDetail } from "./ScheduleCorrectionActivityDetail";
 import detail from "./ContainerGraphScheduleActivityDialog.module.css";
 import styles from "./ContainerGraphShiftCorrectionsCard.module.css";
 
@@ -46,22 +46,9 @@ type ContainerGraphShiftCorrectionsCardProps = {
   activitySelection?: { request: ShiftCorrectionRequest | null; timestamp?: number | null; highlightColor: string };
 };
 
-const ActivityCommentIcon = createIcon("M5 4h14a2.5 2.5 0 0 1 2.5 2.5V15a2.5 2.5 0 0 1-2.5 2.5h-7L7 21v-3.5H5A2.5 2.5 0 0 1 2.5 15V6.5A2.5 2.5 0 0 1 5 4Z");
-const shiftDateFormatter = dateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" });
-function formatActivityShiftDay(request: ShiftCorrectionRequest) {
-  const formatted = shiftDateFormatter.format(new Date(Date.UTC(request.year, request.month - 1, request.dayOfMonth)));
-  return formatted[0].toLocaleUpperCase(getLocale()) + formatted.slice(1);
-}
-const fullDuration = (minutes: number) => minutes % 60 === 0 ? t("{0}h", minutes / 60) : formatHoursMinutes(minutes);
 const createdAtFormatter = dateTimeFormat("en-GB", {
   day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit",
 });
-
-function formatOriginalShifts(request: ShiftCorrectionRequest) {
-  if (request.requestType === "removeShift")
-    return request.originalShifts?.map(shift => `${shift.fromTime} – ${shift.toTime}`).join(", ") || "–";
-  return request.isDayOffRequest ? t("Day off") : `${request.originalFromTime} – ${request.originalToTime}`;
-}
 
 function statusLabel(status: ShiftCorrectionRequest["status"]) {
   if (status === "cancelled") return t("Cancelled");
@@ -227,42 +214,16 @@ export function ContainerGraphShiftCorrectionsCard({
   const durationDelta = requestedDuration - originalDuration;
   if (activitySelection) return <>
     {actionError && <ErrorBanner dismissible={false}>{actionError}</ErrorBanner>}
-    {selected && <article className={detail.detailContent}>
-      <ActivityDetailHeading title={selected.requestType === "removeShift" ? t("Day off requested") : t("Shift correction")} status={selected.status}
-        timestamp={activitySelection.timestamp} />
-      <div className={detail.correctionIdentity}>
-        <ActivityPerson name={selected.employeeName} details={
-          <ActivityDateLocation date={formatActivityShiftDay(selected)}
-            location={selected.shopName || selected.scheduleName} outline />
-        } />
+    {selected && <ScheduleCorrectionActivityDetail request={selected} timestamp={activitySelection.timestamp} pendingActions={<>
+      {cellLocked ? <p className={detail.muted}>{t("Unlock the affected schedule cells first.")}</p>
+        : hasUnsavedChanges && <p className={detail.muted}>{t("Save your current schedule edits before approving.")}</p>}
+      <div className={detail.actions}>
+        <button type="button" disabled={isBusy} onClick={handleReject}><CloseIcon size={20} />{t(rejectMutation.isPending ? "Rejecting..." : "Reject")}</button>
+        <button type="button" disabled={isBusy || hasUnsavedChanges} onClick={handleApprove}><CheckIcon size={20} />{t(approveMutation.isPending ? "Applying..." : "Approve")}</button>
       </div>
-      <div className={detail.correctionCard}>
-        <div className={detail.correctionComparison}>
-          <div><span>{t("Activity current shift")}</span><strong>{removesShift || originalShift ? formatOriginalShifts(selected)
-            : selected.isDayOffRequest || selected.requestType === "addShift" ? t("Day off") : "–"}</strong>
-            {(removesShift || originalShift || selected.isDayOffRequest || selected.requestType === "addShift") && <small>{fullDuration(originalDuration)}</small>}
-          </div>
-          <span className={detail.comparisonArrow} aria-hidden="true"><ArrowRightIcon size={22} /></span>
-          <div><span>{t("Activity requested shift")}</span><strong>{requestedShift ? `${requestedShift.fromTime} – ${requestedShift.toTime}` : removesShift ? t("Day off") : "–"}</strong>
-            {(requestedShift || removesShift) && <small>{fullDuration(requestedDuration)}</small>}
-          </div>
-        </div>
-        {durationDelta !== 0 && <div className={detail.delta}><ClockIcon size={18} />{t("Duration change")} {formatDelta(durationDelta)}</div>}
-      </div>
-      {selected.comment?.trim() && <div className={detail.comment}>
-        <ActivityCommentIcon size={29} fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" />
-        <div><strong>{t("Comment")}</strong><p>{selected.comment}</p></div>
-      </div>}
-      {selected.status === "pending" ? <>
-        {cellLocked ? <p className={detail.muted}>{t("Unlock the affected schedule cells first.")}</p>
-          : hasUnsavedChanges && <p className={detail.muted}>{t("Save your current schedule edits before approving.")}</p>}
-        <div className={detail.actions}>
-          <button type="button" disabled={isBusy} onClick={handleReject}><CloseIcon size={20} />{t(rejectMutation.isPending ? "Rejecting..." : "Reject")}</button>
-          <button type="button" disabled={isBusy || hasUnsavedChanges} onClick={handleApprove}><CheckIcon size={20} />{t(approveMutation.isPending ? "Applying..." : "Approve")}</button>
-        </div>
-      </> : <p className={detail.muted}>{selected.reviewedByManagerName ? t("Reviewed by {0}", selected.reviewedByManagerName) : t("Reviewed")}</p>}
-    </article>}
+    </>} />}
   </>;
+
   const selectedStatus = selected && <em className={`${styles.status} ${styles[`status${selected.status}`]}`}
     data-review-pending={focused && selected.status === "pending" ? "" : undefined}>
     {statusIcon(selected.status)}{focused && selected.status === "pending" ? t("Pending review") : statusLabel(selected.status)}
@@ -286,7 +247,7 @@ export function ContainerGraphShiftCorrectionsCard({
         <div><dt><span className={styles.metadataIcon}><GroupIcon size={16} /></span>{t("Schedule")}</dt><dd>{selected.scheduleName} · {selected.shopName}</dd></div>
       </dl>
       <div className={styles.comparison} data-review-part={focused ? "comparison" : undefined}>
-        <div><span>{t("Current shift")}</span><strong>{focused && !removesShift && !originalShift && !selected.isDayOffRequest ? "–" : formatOriginalShifts(selected)}</strong>
+        <div><span>{t("Current shift")}</span><strong>{focused && !removesShift && !originalShift && !selected.isDayOffRequest ? "–" : formatShiftCorrectionOriginalShifts(selected)}</strong>
           {focused && originalDuration > 0 && <span>{formatHoursMinutes(originalDuration)}</span>}
         </div>
         <span className={styles.comparisonArrow} aria-hidden="true"><ArrowRightIcon size={17} /></span>
@@ -388,7 +349,7 @@ export function ContainerGraphShiftCorrectionsCard({
                   <span className={styles.requestCopy}>
                     <strong>{request.employeeName}</strong>
                     <small>{request.requestType === "removeShift"
-                      ? `${t("Day off requested")} · ${t("Day")} ${request.dayOfMonth} · ${formatOriginalShifts(request)} → –`
+                      ? `${t("Day off requested")} · ${t("Day")} ${request.dayOfMonth} · ${formatShiftCorrectionOriginalShifts(request)} → –`
                       : request.isDayOffRequest
                       ? `${String(request.dayOfMonth).padStart(2, "0")}.${String(request.month).padStart(2, "0")}.${request.year} · ${t("Day off")} → ${request.requestedFromTime}–${request.requestedToTime} · ${request.scheduleName} · ${request.shopName}`
                       : `${t("Day")} ${request.dayOfMonth} · ${request.originalFromTime}–${request.originalToTime}`}</small>

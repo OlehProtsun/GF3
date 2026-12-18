@@ -10,6 +10,7 @@ import type { AvailabilitySlot } from "@entities/availability-groups/model/types
 import type { ShiftSwap } from "@entities/shift-swaps/model/types";
 import { buildGraphNoteContent, parseGraphNoteContent } from "@entities/containers/model/graphNote";
 import { buildGraphDraftSlots } from "@entities/containers/model/graphWorkspace";
+import * as savePacer from "@shared/api/graphSavePacer";
 import { setLanguage, t } from "@shared/i18n";
 import { ApiError, RequestCanceledError } from "@shared/api/httpClient";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -174,6 +175,46 @@ test("preview displays generated matrix cell, repeats stably, saves provenance a
   expect(parseGraphNoteContent(savedNote).manualColumns[0].source).toBe("generated-unfilled");
   view.unmount(); mocks.graphs = [{ ...graph, note: savedNote }];
   render(<ContainerGraphEditPage />); expect(columns()).toEqual(original);
+});
+
+test("a linked save sends the preview receipt only for its originating graph and preserves manual overrides", async () => {
+  // Keep the 2-graph fixture deterministic: the real HTTP pacer deliberately sleeps after request 12.
+  vi.spyOn(savePacer, "createGraphSavePacer").mockImplementationOnce(() => ({ run: send => send(), noteRateLimit: () => {} }));
+  mocks.savedEmployees.set(2, mocks.graphEmployees.map(row => ({ ...row, scheduleId: 2 })));
+  mocks.generate.mockImplementation((_variables, callbacks) => callbacks.onSuccess({ slots: preview(), generationReceipt: "from-graph-1" }));
+  const view = render(<ContainerGraphEditPage />);
+  await generate();
+  act(() => mocks.editor!.onCellChange(1, 2, "09:00 - 10:00"));
+  fireEvent.click(screen.getByRole("tab", { name: "Graph two" }));
+  mocks.params = { containerId: "1", graphId: "2" }; view.rerender(<ContainerGraphEditPage />);
+  act(() => mocks.editor!.onCellChange(1, 1, "10:00 - 11:00"));
+  fireEvent.click(screen.getByText("Save editor")); fireEvent.click(screen.getByText("Confirm save"));
+  await waitFor(() => expect(mocks.navigate).toHaveBeenLastCalledWith(expect.stringMatching(/^\/container\/1\/graphs\/2(?:\?|$)/)));
+  expect(mocks.save).toHaveBeenCalledTimes(2);
+  const saved = mocks.save.mock.calls.map(([input]) => input);
+  const generated = saved.find(input => input.graphId === 1);
+  expect(generated.generationReceipt).toBe("from-graph-1");
+  expect(generated.cellMap["1:2"]).toBe("09:00 - 10:00");
+  expect(JSON.stringify(generated.payload)).not.toContain("from-graph-1");
+  expect(saved.find(input => input.graphId === 2).generationReceipt).toBeUndefined();
+});
+
+test.each(["undo", "regenerate", "empty", "no-receipt"] as const)("preview evidence follows the applied draft after %s", async action => {
+  mocks.generate.mockImplementationOnce((_p, cb) => cb.onSuccess({ slots: preview(), generationReceipt: "first" }));
+  render(<ContainerGraphEditPage />);
+  await generate();
+  if (action === "undo") fireEvent.click(screen.getByText("Undo"));
+  else {
+    mocks.generate.mockImplementationOnce((_p, cb) => cb.onSuccess({
+      slots: action === "empty" ? [] : preview(), generationReceipt: action === "no-receipt" ? null : "second",
+    }));
+    await generate();
+  }
+  act(() => mocks.editor!.onCellChange(1, 1, "10:00 - 11:00"));
+  fireEvent.click(screen.getByText("Save editor")); fireEvent.click(screen.getByText("Confirm save"));
+  await waitFor(() => expect(mocks.save).toHaveBeenCalledOnce());
+  const receipt = mocks.save.mock.calls[0][0].generationReceipt;
+  expect(receipt ?? null).toBe(action === "empty" ? "first" : action === "regenerate" ? "second" : null);
 });
 
 test("externally accepted shift refreshes a clean editor and timestamp-only noise allows a dirty save", async () => {

@@ -18,7 +18,8 @@ import type {
   GraphMatrixStyleMap,
   GraphTotals,
 } from "@entities/containers/model/graphWorkspace";
-import { getGraphCellKey, normalizeGraphCellValue, normalizeGraphSwapCellValue } from "@entities/containers/model/graphWorkspace";
+import { getGraphCellKey, normalizeGraphCellValue } from "@entities/containers/model/graphWorkspace";
+import { getActiveGraphApprovalsByCell } from "../model/graphCorrectionActivity";
 import type {
   ManagerGraphFillColorBindDto,
   ManagerGraphTextColorBindDto,
@@ -653,18 +654,9 @@ export function ContainerGraphEditor({
     ),
     [acceptedShiftSwapLog, cellMap, protectedCorrectionValues, persistedGraphId, form.year, form.month],
   );
-  const approvedCorrectionsByCell = useMemo(() => {
-    const active = new Map<string, ShiftCorrectionRequest>();
-    for (const request of corrections) {
-      if (request.status !== "approved" || request.activeGraphCellValue == null ||
-          request.scheduleId !== persistedGraphId || request.containerId !== graphContainerId ||
-          request.year !== Number(form.year) || request.month !== Number(form.month)) continue;
-      const key = getGraphCellKey(request.employeeId, request.dayOfMonth);
-      if (normalizeGraphSwapCellValue(protectedCorrectionValues?.get(key) ?? cellMap[key] ?? "") ===
-          normalizeGraphSwapCellValue(request.activeGraphCellValue)) active.set(key, request);
-    }
-    return active;
-  }, [corrections, cellMap, protectedCorrectionValues, persistedGraphId, graphContainerId, form.year, form.month]);
+  const approvedCorrectionsByCell = useMemo(() => getActiveGraphApprovalsByCell(corrections, {
+    id: persistedGraphId, containerId: graphContainerId, year: Number(form.year), month: Number(form.month),
+  }, cellMap, protectedCorrectionValues), [corrections, cellMap, protectedCorrectionValues, persistedGraphId, graphContainerId, form.year, form.month]);
   const activityCorrections = useMemo(() => corrections.map(request =>
     request.status === "pending" && lockedCellKeys?.has(getGraphCellKey(request.employeeId, request.dayOfMonth))
       ? { ...request, isCellLocked: true } : request), [corrections, lockedCellKeys]);

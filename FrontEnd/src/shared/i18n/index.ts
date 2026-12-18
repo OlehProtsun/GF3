@@ -5,6 +5,8 @@ export type Language = "en" | "pl" | "uk";
 export const languageNames: Record<Language, string> = { pl: "Polski", en: "English", uk: "Українська" };
 const dictionaries: Record<Exclude<Language, "en">, Record<string, string>> = { pl, uk };
 const englishLabels: Record<string, string> = {
+  "App activity": "App Activity",
+  "Automatic modifications label": "Automatic",
   "Activity corrections tab": "Shift Corrections", "Activity swaps tab": "Swap log",
   "Activity current shift": "Current shift", "Activity requested shift": "Requested shift",
   "Holiday short": "Hol.", "Open status": "Open", "Rejected swap": "Rejected", "Back from swap rejection": "Back",

@@ -1,3 +1,4 @@
+import { MatrixRelatedStatusFixture } from "./matrix-related-status";
 import { stressCases } from "./viewport-stress";
 import { IosButton } from "../../src/shared/ui/components/IosButton";
 import { RecordTile } from "../../src/shared/ui/components/RecordTile";
@@ -30,6 +31,7 @@ const cases = {
     <ProfileSummaryCard sectionTitle="Profile" name={"LongEmployeeName".repeat(20)} subtitle={"longusername".repeat(20)} details={[{ label: "Email", value: "longemail".repeat(20) + "@example.com" }]} />
   </div>,
   ...stressCases,
+  matrixRelatedStatus: <MatrixRelatedStatusFixture/>,
   confirm: <ConfirmDialog {...common} title="Confirm changes" message={"A detailed explanation of the changes and their consequences. ".repeat(35)} onConfirm={noop} />,
   group: <AvailabilityGroupFormDialog {...common} mode="create" isSubmitting={false} submitError={"Please review the availability group settings. ".repeat(15)} />,
   transfer: <AvailabilityTransferDialog {...common} employeeId={1} employeeName="Test Employee" year={2026} month={9} sources={[]} isLoading={false} isPending={false} onConfirm={noop} />,

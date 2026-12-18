@@ -8,6 +8,7 @@ namespace WebApi.Contracts.Containers.Graphs;
 /// </summary>
 public sealed class CreateGraphRequest
 {
+    public string? GenerationReceipt { get; set; }
     /// <summary>
     /// Shop that the graph belongs to.
     /// </summary>
