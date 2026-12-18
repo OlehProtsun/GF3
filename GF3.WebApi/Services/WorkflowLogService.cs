@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using DataAccessLayer.Administration;
 using DataAccessLayer.Models;
 using DataAccessLayer.Models.DataBaseContext;
 using Microsoft.EntityFrameworkCore;
@@ -143,18 +144,21 @@ public sealed class WorkflowLogService(
             .SingleOrDefaultAsync(item => item.Id == WorkflowLogSettingsModel.SingletonId, cancellationToken)
             .ConfigureAwait(false);
 
+        // No policy row means visits and foreground activity could not be collected.
+        // Recreating it is a coverage change even when its values equal the defaults.
+        var changed = settings is null || settings.IsEnabled != isEnabled || settings.Audience != normalizedAudience;
         if (settings is null)
         {
             settings = new WorkflowLogSettingsModel();
             db.WorkflowLogSettings.Add(settings);
         }
-
-        var changed = settings.IsEnabled != isEnabled || settings.Audience != normalizedAudience;
         settings.IsEnabled = isEnabled;
         settings.Audience = normalizedAudience;
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         if (changed)
         {
+            await ScheduleModificationAudit.InvalidateCoverageAsync(db, (timeProvider ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds(),
+                isEnabled && normalizedAudience == WorkflowLogSettingsModel.AllAudience, cancellationToken);
             // Do not stitch observations across a logging-policy change, even if it is undone quickly.
             var cutoff = (timeProvider ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds() - WorkflowAnalyticsService.MaximumGapSeconds;
             await db.ForegroundActivitySessions.Where(session => !session.IsClosed && session.LastUnix >= cutoff)
@@ -173,10 +177,11 @@ public sealed class WorkflowLogService(
             return false;
         }
 
-        return await db.WorkflowLogEntries
-            .Where(entry => entry.Id == id)
-            .ExecuteDeleteAsync(cancellationToken)
-            .ConfigureAwait(false) > 0;
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var deleted = await db.WorkflowLogEntries.Where(entry => entry.Id == id).ExecuteDeleteAsync(cancellationToken);
+        if (deleted > 0) await ScheduleModificationAudit.InvalidateCoverageAsync(db, (timeProvider ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds(), null, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return deleted > 0;
     }
 
     public async Task<int> DeleteRangeAsync(
@@ -196,6 +201,9 @@ public sealed class WorkflowLogService(
         await db.ForegroundActivitySessions
             .Where(session => session.StartedUnix < toUnix && session.LastUnix >= fromUnix)
             .ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
+        var eventFrom = fromUnix + (fromUtc.Ticks % TimeSpan.TicksPerSecond == 0 ? 0 : 1);
+        var deletedEvents = await db.ScheduleModificationEvents.Where(e => e.OccurredUnix >= eventFrom && e.OccurredUnix < toUnix).ExecuteDeleteAsync(cancellationToken);
+        await ScheduleModificationAudit.InvalidateCoverageAsync(db, Math.Min(toUnix, (timeProvider ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds()), null, cancellationToken, purgeProofs: deletedEvents > 0);
         var count = await db.Database.ExecuteSqlInterpolatedAsync(
             $"DELETE FROM workflow_log_entry WHERE occurred_at_utc >= {fromUtc.ToUniversalTime()} AND occurred_at_utc < {toUtc.ToUniversalTime()}",
             cancellationToken).ConfigureAwait(false);
@@ -207,6 +215,8 @@ public sealed class WorkflowLogService(
     {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         await db.ForegroundActivitySessions.ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
+        var deletedEvents = await db.ScheduleModificationEvents.ExecuteDeleteAsync(cancellationToken);
+        await ScheduleModificationAudit.InvalidateCoverageAsync(db, (timeProvider ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds(), null, cancellationToken, purgeProofs: deletedEvents > 0);
         var count = await db.WorkflowLogEntries.ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         return count;

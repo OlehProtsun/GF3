@@ -23,6 +23,7 @@ public sealed class DatabaseMigrationStartupTests
     private const string AddEmployeeSwapOverdueLifecycle = "20261210200320_AddEmployeeSwapOverdueLifecycle";
     private const string AddScheduleCellLocks = "20261215120000_AddScheduleCellLocks";
     private const string AddWorkflowActivityAnalytics = "20261217120000_AddWorkflowActivityAnalytics";
+    private const string AddScheduleModificationEvents = "20261218190000_AddScheduleModificationEvents";
     private static readonly string[] NotepadTables =
         ["manager_note", "manager_note_folder", "manager_note_share", "manager_note_tag", "manager_note_tag_link", "manager_note_version"];
 
@@ -164,7 +165,7 @@ public sealed class DatabaseMigrationStartupTests
                     requireExistingDatabase: true, backupBeforeMigrate: true, NullLogger.Instance);
                 Assert.Equal(expectedMigrations.Append(ExpandManagerNotepad).Append(AddManagerNoteEditSessions)
                     .Append(AddShiftCorrectionCancelledAtUtc).Append(AddEmployeeSwapOverdueLifecycle).Append(AddPrivateSwapRejection)
-                    .Append(AddScheduleCellLocks).Append(AddWorkflowActivityAnalytics), result.AppliedMigrations);
+                    .Append(AddScheduleCellLocks).Append(AddWorkflowActivityAnalytics).Append(AddScheduleModificationEvents), result.AppliedMigrations);
                 var correction = await clone.ShiftCorrectionRequests.SingleAsync();
                 Assert.Equal(ShiftCorrectionOperation.ChangeTimes, correction.Operation);
                 Assert.Null(correction.RemovalSnapshotJson);
@@ -318,7 +319,7 @@ public sealed class DatabaseMigrationStartupTests
                             OR edit_started_at_ms IS NOT NULL OR edit_expires_at_ms IS NOT NULL
                             """));
                         Assert.Equal(new[] { AddShiftCorrectionCancelledAtUtc, AddEmployeeSwapOverdueLifecycle, AddPrivateSwapRejection,
-                            AddScheduleCellLocks, AddWorkflowActivityAnalytics },
+                            AddScheduleCellLocks, AddWorkflowActivityAnalytics, AddScheduleModificationEvents },
                             await copy.Database.GetPendingMigrationsAsync());
                         Assert.False(copy.Database.HasPendingModelChanges());
                     }
@@ -579,7 +580,7 @@ public sealed class DatabaseMigrationStartupTests
                     NullLogger.Instance);
                 Assert.Equal(new[] { correction, refresh, disjointSwaps, launchModes, launchLog, removal, gif, photo,
                     contentBlocks, ExpandManagerNotepad, AddManagerNoteEditSessions, AddShiftCorrectionCancelledAtUtc, AddEmployeeSwapOverdueLifecycle,
-                    AddPrivateSwapRejection, AddScheduleCellLocks, AddWorkflowActivityAnalytics },
+                    AddPrivateSwapRejection, AddScheduleCellLocks, AddWorkflowActivityAnalytics, AddScheduleModificationEvents },
                     result.AppliedMigrations);
                 Assert.Empty(await clone.Database.GetPendingMigrationsAsync());
                 Assert.Equal(new[] { "Owner", "Recipient" }, await clone.Employees.OrderBy(employee => employee.Id).Select(employee => employee.FirstName).ToArrayAsync());
@@ -647,6 +648,98 @@ public sealed class DatabaseMigrationStartupTests
     }
 
     [Theory]
+    [InlineData(null, null, true)]
+    [InlineData(true, "all", true)]
+    [InlineData(false, "all", false)]
+    [InlineData(true, "managers", false)]
+    [InlineData(true, "employees", false)]
+    public async Task AppActivityMigration_FromProd2_PreservesExistingAssignmentsAndForegroundRowsWithoutBackfill(
+        bool? enabled, string? audience, bool complete)
+    {
+        await using var database = await GF3.Tests.Infrastructure.SqliteTestDatabase.CreateAsync();
+        await using var db = database.CreateContext();
+        var migrator = db.GetService<IMigrator>();
+        await migrator.MigrateAsync(AddWorkflowActivityAnalytics);
+        var (owner, _, _, slot) = await EmployeePushNotificationSourceTests.Seed(db);
+        // Run against a disposable EF-migrated database; do not infer coverage across an excluded audience.
+        await db.Database.ExecuteSqlRawAsync("DELETE FROM workflow_log_settings WHERE id = 1");
+        if (enabled is not null)
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"INSERT INTO workflow_log_settings(id,is_enabled,audience) VALUES (1,{enabled.Value},{audience})");
+        var stamp = new DateTimeOffset(2026, 12, 1, 10, 5, 0, TimeSpan.Zero);
+        db.WorkflowLogEntries.Add(new() { OccurredAtUtc = stamp, ActorRole = "employee", ActorEmployeeId = owner,
+            ActorName = "Synthetic", Action = "Opened platform" });
+        db.ForegroundActivitySessions.Add(new() { ActorRole = "employee", ActorId = owner,
+            StartedUnix = stamp.ToUnixTimeSeconds(), LastUnix = stamp.ToUnixTimeSeconds() + 42, IsClosed = true });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var oldHistory = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
+        Assert.Equal([AddScheduleModificationEvents], await db.Database.GetPendingMigrationsAsync());
+        // Only one synthetic case exports fixtures for Docker CI. Back up through SQLite so WAL is included.
+        var exportRoot = Environment.GetEnvironmentVariable("GF3_EXPORT_RELEASE_BASELINE_DIRECTORY");
+        var artifact = enabled is null && !string.IsNullOrWhiteSpace(exportRoot)
+            ? Path.Combine(Path.GetFullPath(exportRoot), "app-activity") : null;
+        if (artifact is not null)
+        {
+            Directory.CreateDirectory(Path.Combine(artifact, "prefixes"));
+            Directory.CreateDirectory(Path.Combine(artifact, "communication-gifs"));
+            await File.WriteAllBytesAsync(Path.Combine(artifact, "communication-gifs", "aabbccddeeff00112233445566778899.gif"),
+                Convert.FromBase64String("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"));
+            await ExportDatabase(Path.Combine(artifact, "SQLite.db"));
+            File.Copy(Path.Combine(artifact, "SQLite.db"), Path.Combine(artifact, "prefixes", "prefix-0.db"), overwrite: true);
+        }
+        var before = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        await migrator.MigrateAsync(AddScheduleModificationEvents);
+        var after = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (artifact is not null)
+        {
+            await ExportDatabase(Path.Combine(artifact, "prefixes", "prefix-1.db"));
+            await File.WriteAllTextAsync(Path.Combine(artifact, "migration-window.json"), JsonSerializer.Serialize(new[] { before, after }));
+        }
+        await migrator.MigrateAsync(AddScheduleModificationEvents); // idempotent on an already-upgraded clone
+        Assert.Equal(oldHistory.Append(AddScheduleModificationEvents), await db.Database.GetAppliedMigrationsAsync());
+        Assert.False(db.Database.HasPendingModelChanges());
+        Assert.Empty(await db.ScheduleModificationEvents.AsNoTracking().ToListAsync());
+        var coverage = await db.Set<ScheduleModificationCoverage>().AsNoTracking().SingleAsync();
+        Assert.InRange(coverage.StartedUnix, before, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        Assert.Equal(1, coverage.Id);
+        Assert.Equal(complete ? coverage.StartedUnix : (long?)null, coverage.WorkflowCompleteFromUnix);
+        Assert.Equal(0L, coverage.ReceiptEpoch);
+        var persistedPolicy = await db.WorkflowLogSettings.AsNoTracking().SingleOrDefaultAsync();
+        Assert.Equal(enabled, persistedPolicy?.IsEnabled);
+        Assert.Equal(audience, persistedPolicy?.Audience);
+        await AssertOldData();
+        await migrator.MigrateAsync(AddWorkflowActivityAnalytics);
+        Assert.Equal(oldHistory, await db.Database.GetAppliedMigrationsAsync());
+        Assert.Equal("0", await ReadPragmaAsync(database.ConnectionString,
+            "SELECT count(*) FROM sqlite_schema WHERE name IN ('schedule_modification_event','schedule_modification_coverage','ix_schedule_modification_time')"));
+        await AssertOldData();
+
+        async Task ExportDatabase(string outputPath)
+        {
+            await using var source = new SqliteConnection(database.ConnectionString);
+            await using var destination = new SqliteConnection(new SqliteConnectionStringBuilder
+                { DataSource = outputPath, Pooling = false }.ToString());
+            await source.OpenAsync();
+            await destination.OpenAsync();
+            source.BackupDatabase(destination);
+        }
+
+        async Task AssertOldData()
+        {
+            var assignment = await db.ScheduleSlots.AsNoTracking().SingleAsync();
+            Assert.Equal((slot.Id, slot.EmployeeId, slot.DayOfMonth, slot.FromTime, slot.ToTime),
+                (assignment.Id, assignment.EmployeeId, assignment.DayOfMonth, assignment.FromTime, assignment.ToTime));
+            var log = await db.WorkflowLogEntries.AsNoTracking().SingleAsync();
+            Assert.Equal(("Opened platform", owner), (log.Action, log.ActorEmployeeId));
+            var span = await db.ForegroundActivitySessions.AsNoTracking().SingleAsync();
+            Assert.Equal((owner, stamp.ToUnixTimeSeconds(), true, 42L), (span.ActorId, span.StartedUnix, span.IsClosed, span.LastUnix - span.StartedUnix));
+            Assert.Equal("ok", await ReadPragmaAsync(database.ConnectionString, "PRAGMA integrity_check"));
+            Assert.Null(await ReadPragmaAsync(database.ConnectionString, "PRAGMA foreign_key_check"));
+        }
+    }
+
+    [Theory]
     [InlineData(AddShiftCorrectionCancelledAtUtc, "workflow-activity")]
     [InlineData(AddManagerNoteEditSessions, "workflow-direct")]
     public async Task ProductionBaselineThroughDevMigrations_PreservesWorkflowsAndExportsRehearsalPrefixes(string baseline, string fixture)
@@ -666,7 +759,8 @@ public sealed class DatabaseMigrationStartupTests
             await using (var source = CreateContext(sourceWorkspace.ConnectionString))
             {
                 await source.GetService<IMigrator>().MigrateAsync(baseline);
-                Assert.Equal(migrations, await source.Database.GetPendingMigrationsAsync());
+                // This rehearsal still exports only the original reviewed historical migration prefixes.
+                Assert.Equal(migrations.Append(AddScheduleModificationEvents), await source.Database.GetPendingMigrationsAsync());
                 var (owner, _, schedule, slot) = await EmployeePushNotificationSourceTests.Seed(source);
                 employeeId = owner;
                 slotId = slot.Id;
@@ -711,7 +805,7 @@ public sealed class DatabaseMigrationStartupTests
                 {
                     await prefix.GetService<IMigrator>().MigrateAsync(migrations[index]);
                     Assert.Equal(migrations[index], (await prefix.Database.GetAppliedMigrationsAsync()).Last());
-                    Assert.Equal(migrations.Skip(index + 1), await prefix.Database.GetPendingMigrationsAsync());
+                    Assert.Equal(migrations.Skip(index + 1).Append(AddScheduleModificationEvents), await prefix.Database.GetPendingMigrationsAsync());
                 }
                 Assert.Equal("ok", await ReadPragmaAsync(targetWorkspace.ConnectionString, "PRAGMA integrity_check"));
                 Assert.Null(await ReadPragmaAsync(targetWorkspace.ConnectionString, "PRAGMA foreign_key_check"));
@@ -745,10 +839,10 @@ public sealed class DatabaseMigrationStartupTests
             {
                 var migrator = roundtrip.GetService<IMigrator>();
                 await migrator.MigrateAsync(AddScheduleCellLocks);
-                Assert.Equal(new[] { AddWorkflowActivityAnalytics }, await roundtrip.Database.GetPendingMigrationsAsync());
+                Assert.Equal(new[] { AddWorkflowActivityAnalytics, AddScheduleModificationEvents }, await roundtrip.Database.GetPendingMigrationsAsync());
                 Assert.Equal("2", await ReadPragmaAsync(targetWorkspace.ConnectionString, "SELECT COUNT(*) FROM workflow_log_entry"));
                 await migrator.MigrateAsync(AddWorkflowActivityAnalytics);
-                Assert.Empty(await roundtrip.Database.GetPendingMigrationsAsync());
+                Assert.Equal([AddScheduleModificationEvents], await roundtrip.Database.GetPendingMigrationsAsync());
                 Assert.Equal(2, await roundtrip.WorkflowLogEntries.CountAsync());
             }
             Assert.Equal("ok", await ReadPragmaAsync(targetWorkspace.ConnectionString, "PRAGMA integrity_check"));

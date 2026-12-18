@@ -157,6 +157,7 @@ export function AvailabilityDateTimeField({
   error,
   defaultTime,
   dateOnly = false,
+  inlineDatePicker = false,
   onChange,
 }: {
   id: string;
@@ -165,12 +166,13 @@ export function AvailabilityDateTimeField({
   error?: string;
   defaultTime: string;
   dateOnly?: boolean;
+  inlineDatePicker?: boolean;
   onChange: (value: string) => void;
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
-  const dropdownStyle = useDropdownPosition(isOpen && dateOnly, triggerRef, dropdownRef, "down", 320);
+  const dropdownStyle = useDropdownPosition(isOpen && dateOnly && !inlineDatePicker, triggerRef, dropdownRef, "down", 320);
   const [viewDate, setViewDate] = useState(() => getPickerBaseDate(value));
   const pickerParts = useMemo(() => getPickerParts(value, defaultTime), [defaultTime, value]);
   const calendarCells = useMemo(
@@ -202,6 +204,18 @@ export function AvailabilityDateTimeField({
     });
   };
 
+  const closePicker = () => {
+    setIsOpen(false);
+    if(inlineDatePicker) triggerRef.current?.focus();
+  };
+  useEffect(() => {
+    if(isOpen && inlineDatePicker) {
+      // Move into the calendar when it opens inside a modal; otherwise preserve the existing field behavior.
+      const current=dropdownRef.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');
+      (current??dropdownRef.current?.querySelector<HTMLButtonElement>('button'))?.focus({preventScroll:true});
+    }
+  },[inlineDatePicker,isOpen]);
+
   const commitDateTime = (date: string, hour = pickerParts.hour, minute = pickerParts.minute) => {
     onChange(dateOnly ? date : toLocalDateTimeValue(date, hour, minute));
   };
@@ -221,8 +235,15 @@ export function AvailabilityDateTimeField({
 
   const picker = isOpen ? (
     <div
-      className={joinClassNames(styles.dateDialog, dateOnly && styles.dateDialogDateOnly)}
+      ref={inlineDatePicker ? dropdownRef : undefined}
+      className={joinClassNames(styles.dateDialog, dateOnly && styles.dateDialogDateOnly, inlineDatePicker && styles.dateDialogInline)}
       role="dialog"
+      onKeyDown={inlineDatePicker ? event=>{
+        if(event.key!=="Escape")return;
+        event.preventDefault();
+        event.stopPropagation();
+        closePicker();
+      } : undefined}
       aria-label={t("{0} picker", label)}
     >
       <div className={styles.calendarHeader}>
@@ -263,6 +284,7 @@ export function AvailabilityDateTimeField({
               cell.value === pickerParts.date && styles.calendarDaySelected,
             )}
             aria-pressed={cell.value === pickerParts.date}
+            aria-label={inlineDatePicker ? dateTimeFormat("en-GB",{dateStyle:"full"}).format(getPickerBaseDate(cell.value)) : undefined}
             onClick={() => commitDateTime(cell.value)}
           >
             {cell.day}
@@ -319,11 +341,11 @@ export function AvailabilityDateTimeField({
           className={styles.dateDialogAction}
           onClick={() => {
             onChange("");
-            setIsOpen(false);
+            closePicker();
           }}
         >
           {t("Clear")}</button>
-        <button type="button" className={styles.dateDialogActionPrimary} onClick={() => setIsOpen(false)}>
+        <button type="button" className={styles.dateDialogActionPrimary} onClick={closePicker}>
           {t("Done")}</button>
       </div>
     </div>
@@ -337,6 +359,7 @@ export function AvailabilityDateTimeField({
         ref={triggerRef}
         className={joinClassNames(styles.dateButton, isOpen && styles.dateButtonOpen, Boolean(error) && styles.dateButtonInvalid)}
         aria-expanded={isOpen}
+        aria-label={inlineDatePicker ? label : undefined}
         aria-invalid={Boolean(error)}
         aria-describedby={errorId}
         onClick={openPicker}
@@ -345,7 +368,7 @@ export function AvailabilityDateTimeField({
         <span className={styles.dateButtonHint}>{t("Edit")}</span>
       </button>
 
-      {isOpen && dateOnly ? createPortal(
+      {isOpen && dateOnly && !inlineDatePicker ? createPortal(
         <div ref={dropdownRef} className={styles.datePortal} style={dropdownStyle}>{picker}</div>,
         document.body,
       ) : picker}

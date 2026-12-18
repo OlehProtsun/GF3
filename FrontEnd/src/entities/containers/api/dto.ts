@@ -58,6 +58,8 @@ export type SaveGraphDto = {
   availabilityGroupId?: number | null;
 };
 
+// Only the create response can rebind a preview receipt from a new draft to its assigned graph id.
+export type GenerationReceiptDto = { generationReceipt?: string | null };
 export type GenerateGraphRequestDto = { overwrite?: boolean; dryRun?: boolean; returnSlots?: boolean };
 export type GenerateGraphPreviewEmployeeDto = {
   isPriority?: boolean;
@@ -72,7 +74,7 @@ export type GenerateGraphPreviewRequestDto = {
   expectedLockedCells?: GraphCellLock[];
   fixedCells?: Array<GraphCellLock & { intervals: Array<{ fromTime: string; toTime: string }> }>;
 };
-export type GenerateGraphResponseDto = {
+export type GenerateGraphResponseDto = GenerationReceiptDto & {
   containerId: number;
   graphId: number;
   generatedSlotsCount: number;
@@ -90,7 +92,7 @@ export type SaveGraphSlotDto = {
   status: number | string;
 };
 
-export type ReplaceGraphSlotsDto = {
+export type ReplaceGraphSlotsDto = GenerationReceiptDto & {
   expectedAssignments?: string;
   expectedLockedCells?: GraphCellLock[];
   lockedCells?: GraphCellLock[];

@@ -1,33 +1,41 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { request } from "@shared/api/httpClient";
+import { getAuthGeneration, request, requestFile } from "@shared/api/httpClient";
+import { getLanguage } from "@shared/i18n";
 import { queryKeys } from "@shared/api/queryKeys";
-import type { AnalyticsPeriod, InformationAnalyticsSummary } from "../model/informationAnalytics";
+import type { ActivityRange, ChartField, InformationAnalyticsSummary } from "../model/informationAnalytics";
 
+function queryFor(range: ActivityRange) {
+  return range.period === "custom" ? { period: range.period, from: range.from, to: range.to } : { period: range.period };
+}
 export const informationAnalyticsApi = {
-  async read(period: AnalyticsPeriod, signal?: AbortSignal) {
-    const summary = await request<InformationAnalyticsSummary>("workflow-logs/analytics", { query: { period }, signal });
-    if (summary?.period !== period || !summary.sessions || !summary.workflowCounts ||
-      !Array.isArray(summary.people) || !Array.isArray(summary.visitsSeries)) throw new Error("Invalid activity summary.");
-    return summary;
+  async read(range: ActivityRange, signal?: AbortSignal) {
+    const data = await request<InformationAnalyticsSummary>("app-activity/summary", { query: queryFor(range), signal });
+    if (data?.period !== range.period || !data.metrics || !data.changePercent || !data.coverage || !Array.isArray(data.series))
+      throw new Error("Invalid activity summary.");
+    return data;
+  },
+  async pdf(range: ActivityRange, signal?: AbortSignal, series?: readonly ChartField[]) {
+    return requestFile("app-activity/export/pdf", {
+      query: { ...queryFor(range), locale: getLanguage(), ...(series&&{series:series.length?series.join(","):"none"}) },
+      signal,
+    });
   },
 };
-
-export function useInformationAnalyticsQuery(period: AnalyticsPeriod) {
+export function useInformationAnalyticsQuery(range: ActivityRange, identity: string) {
+  // Include role, principal and auth generation. Never show an earlier role's data while switching.
   const client = useQueryClient();
-  const refresh = () => client.invalidateQueries({ queryKey: queryKeys.workflowLogs.analytics(period), exact: true });
+  const gen = getAuthGeneration();
+  const key = useMemo(() => [...queryKeys.workflowLogs.analyticsAll, gen, identity, range.period, range.from ?? "", range.to ?? ""],
+    [gen, identity, range.period, range.from, range.to]);
   const query = useQuery<InformationAnalyticsSummary>({
-    queryKey: queryKeys.workflowLogs.analytics(period),
-    queryFn: ({ signal }) => informationAnalyticsApi.read(period, signal),
-    staleTime: 30_000,
+    queryKey: key, queryFn: ({ signal }) => informationAnalyticsApi.read(range, signal), staleTime: 30_000,
   });
-  // Session estimates can change without another workflow log. Only refresh a visible Information page.
   useEffect(() => {
-    const interval = window.setInterval(() => {
-      if (document.visibilityState === "visible")
-        void client.invalidateQueries({ queryKey: queryKeys.workflowLogs.analytics(period), exact: true });
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") client.invalidateQueries({ queryKey: key, exact: true });
     }, 60_000);
-    return () => window.clearInterval(interval);
-  }, [client, period]);
-  return { ...query, refresh };
+    return () => window.clearInterval(timer);
+  }, [client, key]);
+  return { ...query, refresh: () => client.invalidateQueries({ queryKey: key, exact: true }) };
 }

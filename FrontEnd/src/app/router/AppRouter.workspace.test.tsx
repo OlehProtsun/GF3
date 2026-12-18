@@ -80,8 +80,12 @@ describe("workspace routing", () => {
   it.each([["/", "Home"], ["/container/1", "ContainerDetail"], ["/container/1/graphs/2", "Graph"], ["/availability/1", "AvailabilityDetail"], ["/employee/1", "EmployeeDetail"], ["/shop/1", "ShopDetail"]])("phone direct route %s mounts only read-only page", async (path, page) => {
     mount(path); expect(await screen.findByText(`Phone${page}`)).toBeInTheDocument(); expect(screen.getByTestId("phone-shell")).toBeInTheDocument(); expect(screen.getByText("LegalGate")).toBeInTheDocument();
   });
-  it.each(["/employee/new", "/container/1/graphs/2/edit", "/database", "/information", "/manager-profile", "/settings"])('phone refuses desktop URL %s', async path => {
+  it.each(["/employee/new", "/container/1/graphs/2/edit", "/database", "/manager-profile", "/settings"])('phone refuses desktop URL %s', async path => {
     mount(path); await screen.findByText("PhoneHome"); expect(window.location.pathname).toBe("/"); expect(auth.protectedMount).not.toHaveBeenCalled();
+  });
+  it.each([false,true])("Information in phone shell with system flag %s", async system => {
+    auth.session={...manager(system),workspaceMode:"phone"}; mount("/information");
+    await screen.findByText("InformationPage"); expect(screen.getByTestId("phone-shell")).toBeInTheDocument();
   });
   it("choose shows picker with legal gate irrespective of business URL", async () => {
     auth.session = { ...manager(true), workspaceMode: "choose" }; mount("/employee/1/edit"); await screen.findByText("ModePicker"); expect(screen.queryByTestId("phone-shell")).not.toBeInTheDocument(); expect(screen.getByText("LegalGate")).toBeInTheDocument();

@@ -384,3 +384,45 @@ pre-write restore. It does not accept a generic create-table or SQL recipe.
    reopen the old image, run an EF downgrade, or automatically restore an
    earlier snapshot. Keep the evidence and prefer forward repair; any
    controlled restore must explicitly account for writes since the backup.
+
+## App Activity, 18 December: exact one-migration transition
+
+This is a new route **only** from the active PROD2 commit
+`0cb2cdee99af11f1a6aca56ec7bfc8539b779d7f`, ending in
+`20261217120000_AddWorkflowActivityAnalytics` (88 EF entries). It does not
+extend the historical b392451 or e50daba routes. Their four/five-migration
+rehearsals use their own immutable target and image at 0cb2cdee; a separate
+rehearsal tests the incoming image against the one-migration fixture.
+
+* Exactly one EF migration is allowed: `20261218190000_AddScheduleModificationEvents`,
+  standalone source Git blob `617e9ba1ae275c917a0880b5166214cabbb0fb57`, no
+  Designer or additional migrations. The two new tables, their columns and index
+  must match the pinned SQLite fingerprints. Existing tables, rows, foreign
+  keys, sequences, media and EF history stay unchanged. No activity is backfilled.
+* The event table must be empty and coverage must contain only id 1, epoch 0,
+  whose start timestamp falls inside the actual isolated migration window.
+  The workflow floor equals that timestamp **only** for enabled/all or a missing
+  settings row; it must be NULL for disabled or restricted audiences.
+* Before handoff, check that active Git, active manifest/image and approval
+  agree on the baseline, the host is healthy, and a fresh verified SQLite and
+  referenced-media backup exists. Require full successful CI including Docker on
+  the **exact PROD2 push SHA**, not merely on the development PR or another SHA.
+  Retain the protected review format: exact before and target, every changed
+  approved helper blob and actual before/after blobs for all changed reviewed
+  inputs. Unexpected paths are not approved.
+* Stage and verify **all three** matching helpers (`gf3_release.py`,
+  `gf3_prepare_release.py`, `gf3_maintenance.py`) in a separately authorized
+  protected tooling window. The engine now witnesses the exact coverage row
+  while traffic and writers are fenced. Preserve prior helpers and the
+  operator approval. Do not edit the live checkout to make the check pass.
+  Run staged and installed preflight and the host-private clone-only [13]
+  for the exact target. All must report **one** migration; the prior checkout,
+  active image, Guard, healthy endpoints and original DB must remain unchanged.
+* The operator runs `sudo /usr/local/bin/gfctl` → **[11]** only after these
+  checks; inspect the target and confirm the full SHA. Verify 89 EF entries,
+  health, Guard and the retained backup after activation. During fenced
+  recovery, a completed migration requires the exact witnessed coverage row,
+  zero events and no legacy data drift. If the witness is unavailable or
+  different, leave the guard closed for manual recovery; never manufacture a
+  timestamp or delete events to enable rollback. Once writes may resume,
+  prefer forward repair; no old-image-only rollback or automatic restore.

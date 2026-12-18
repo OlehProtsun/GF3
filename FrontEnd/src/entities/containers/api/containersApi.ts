@@ -6,6 +6,7 @@ import type {
   GenerateGraphRequestDto,
   GenerateGraphPreviewRequestDto,
   GenerateGraphResponseDto,
+  GenerationReceiptDto,
   GraphCellStyleDto,
   ManagerGraphFillColorBindDto,
   ManagerGraphTextColorBindDto,
@@ -37,7 +38,7 @@ export const containersApi = {
 
   listGraphs: (containerId: number, signal?: AbortSignal) => request<GraphDto[]>(`${endpoint}/${containerId}/graphs`, { signal }),
   graphById: (containerId: number, graphId: number, signal?: AbortSignal) => request<GraphDto>(`${endpoint}/${containerId}/graphs/${graphId}`, { signal }),
-  createGraph: (containerId: number, payload: SaveGraphDto) => request<GraphDto>(`${endpoint}/${containerId}/graphs`, { method: "POST", body: payload }),
+  createGraph: (containerId: number, payload: SaveGraphDto & GenerationReceiptDto) => request<GraphDto & GenerationReceiptDto>(`${endpoint}/${containerId}/graphs`, { method: "POST", body: payload }),
   updateGraph: (containerId: number, graphId: number, payload: SaveGraphDto) =>
     request<void>(`${endpoint}/${containerId}/graphs/${graphId}`, { method: "PUT", body: payload }),
   updateGraphsPublication: (containerId: number, payload: UpdateGraphsPublicationDto) =>

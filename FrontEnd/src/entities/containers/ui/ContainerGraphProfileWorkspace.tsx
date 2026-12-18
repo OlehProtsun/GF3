@@ -1,6 +1,7 @@
 import { usePublicHolidayVisibility } from "@app/providers/PublicHolidayVisibilityProvider";
 import { dateTimeFormat, t } from "@shared/i18n";
 import { pinGeneratedColumnsFirst } from "../model/graphColumnOrder";
+import { getActiveGraphApprovalsByCell } from "../model/graphCorrectionActivity";
 import { Fragment, useEffect, useId, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import type { AvailabilityGroup } from "@entities/availability-groups/model/types";
@@ -33,6 +34,7 @@ import { InformationIcon, ScheduleDetailsIcon, SearchIcon, StatisticsIcon, NoteI
 import { formatScheduleLastUpdate } from "@shared/lib/scheduleLastUpdate";
 import { CardSection } from "@shared/ui/sections/CardSection";
 import { ContainerGraphMatrix } from "./ContainerGraphMatrix";
+import { ContainerGraphApprovedCorrectionDialog } from "./ContainerGraphApprovedCorrectionDialog";
 import { ContainerGraphRelatedHintDialog } from "./ContainerGraphRelatedHintDialog";
 import { ShiftSwapHistoryDialog } from "./ShiftSwapHistoryDialog";
 import { DEFAULT_MANUAL_SWAP_HIGHLIGHT_COLOR, DEFAULT_SWAP_HIGHLIGHT_COLOR, getActiveGraphSwapEventsByCell } from "./shiftSwapHistoryPresentation";
@@ -190,6 +192,7 @@ export function ContainerGraphProfileWorkspace({
   const editUnavailable = editLockedByOther || isCheckingEditAccess;
   const [activeRelatedHintCellKey, setActiveRelatedHintCellKey] = useState<string | null>(null);
   const [swapDetails, setSwapDetails] = useState<{ graphId: number; swapId: number } | null>(null);
+  const [correctionDetails, setCorrectionDetails] = useState<{ graphId: number; correctionId: number } | null>(null);
   const [selectedCellKeys, setSelectedCellKeys] = useState<string[]>([]);
   const [summarySearchQuery, setSummarySearchQuery] = useState("");
   const [phoneInformationExpanded, setPhoneInformationExpanded] = useState(false);
@@ -260,6 +263,14 @@ export function ContainerGraphProfileWorkspace({
     ...rehydrateGraphNoteTextCells(parsedGraphNote.textCells),
     ...manualCellMap,
   };
+  const approvedCorrectionsByCell = getActiveGraphApprovalsByCell(corrections, graph, cellMap);
+  const selectedCorrection = correctionDetails?.graphId === graph.id
+    ? Array.from(approvedCorrectionsByCell.values()).find(request => request.id === correctionDetails.correctionId) ?? null
+    : null;
+  if (correctionDetails && !selectedCorrection) {
+    // Drop selection when the saved cell or its approval lineage changes.
+    setCorrectionDetails(null);
+  }
   const swapEventsByCell = getActiveGraphSwapEventsByCell(shiftSwapLog, graph.id, graph.year, graph.month, cellMap);
   const selectedSwap = swapDetails?.graphId === graph.id
     ? shiftSwapLog.find(swap => swap.id === swapDetails.swapId) ?? null
@@ -382,6 +393,8 @@ export function ContainerGraphProfileWorkspace({
       urlopCellKeys={urlopCellKeys}
       lockedCellKeys={lockedCellKeys}
       pendingCorrectionIds={pendingCorrectionIds}
+      approvedCorrectionsByCell={approvedCorrectionsByCell}
+      onCorrectionDetails={correctionId => setCorrectionDetails({ graphId: graph.id, correctionId })}
       swapEventsByCell={swapEventsByCell}
       swapHighlightColor={DEFAULT_SWAP_HIGHLIGHT_COLOR}
       manualSwapHighlightColor={DEFAULT_MANUAL_SWAP_HIGHLIGHT_COLOR}
@@ -742,6 +755,8 @@ export function ContainerGraphProfileWorkspace({
         onCancel={() => setActiveRelatedHintCellKey(null)}
       />
       <ShiftSwapHistoryDialog open={selectedSwap !== null} swap={selectedSwap} onCancel={() => setSwapDetails(null)} />
+      {selectedCorrection && <ContainerGraphApprovedCorrectionDialog
+        key={selectedCorrection.id} request={selectedCorrection} onClose={() => setCorrectionDetails(null)} />}
     </>
   );
 }

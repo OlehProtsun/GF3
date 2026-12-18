@@ -1,4 +1,5 @@
 using System.Globalization;
+using DataAccessLayer.Administration;
 using System.Security.Claims;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -479,6 +480,7 @@ public sealed class ManagerShiftCorrectionsController(
         if (await IsCellLockedAsync(correction, cancellationToken))
             return Conflict(new ProblemDetails { Status = 409, Title = "Unlock the affected schedule cells first." });
 
+        var beforeAssignments = await ScheduleModificationAudit.ReadAsync(db, [graphId], cancellationToken);
         var removal = ShiftCorrectionRules.ReadRemoval(correction);
         var isDayOff = removal is null && correction.OriginalFromTime is null && correction.OriginalToTime is null;
         var requestedFrom = removal is null ? ShiftCorrectionRules.NormalizeTime(correction.RequestedFromTime, nameof(correction.RequestedFromTime)) : null;
@@ -632,6 +634,7 @@ public sealed class ManagerShiftCorrectionsController(
         var managerName = User.FindFirstValue("display_name") ?? User.Identity?.Name ?? "Manager";
         await (versionCommitService ?? new ScheduleVersionCommitService(db))
             .CommitAsync(graphId, managerId, managerName, cancellationToken, approvedCorrectionId: correction.Id).ConfigureAwait(false);
+        await ScheduleModificationAudit.RecordAsync(db, [graphId], beforeAssignments, true, AuthRoles.Manager, cancellationToken, $"correction:{id}");
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 
         var change = removal is null

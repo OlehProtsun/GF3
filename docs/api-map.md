@@ -72,6 +72,17 @@ The correction catalog contains every public schedule across containers and mont
 
 Both focused review routes check the request, graph and container together. The focused routes and catalog send `Cache-Control: no-store`. Existing review POST paths and payloads remain compatible. Activity items use `requestId` for correction and contract sources and retain `id` as the event identifier.
 
+## Information: App Activity
+
+| Method | Route | Access | Output |
+| --- | --- | --- | --- |
+| GET | `/api/app-activity/summary` | Manager in PC or Phone Mode | Aggregate metrics, time buckets, coverage, previous period and deltas. Only SystemManager receives the optional `mostVisits` names. |
+| GET | `/api/app-activity/export/pdf` | Same | PDF attachment (`GF-App-Activity-*.pdf`). Aggregates only, including for SystemManager. |
+
+Both endpoints are read-only and use `Cache-Control: no-store`. Use `period=day|week|month|year|all|custom`; for custom only, supply inclusive Warsaw calendar dates `from` and `to` in YYYY-MM-DD format (maximum 366 days, no future dates). PDF accepts `locale=en|pl|uk` and an optional `series` list (`visits,medianSeconds,swaps,corrections` or `none`; omitted selects all). This changes the chart, not the underlying full data table or export access. Current and previous UTC ranges are half-open. An unknown value or incomparable percentage is null, not zero. The optional `comparison` contains both exact bounds, current-window metrics, and the per-metric change and quality: `complete` where coverage is proven, `recorded` where both windows have positive observations but coverage is incomplete. Year uses Warsaw calendar months; All time has a separate comparison between the last 30 completed Warsaw days and the preceding 30, never a percentage applied to lifetime totals. The deployment is the access boundary; these metrics have no store assignment. Existing workflow-log endpoints retain their SystemManager policy.
+
+A session is a qualified completed/stale foreground fragment assigned to its start bucket, not online presence or paid work. A visit is a recorded platform opening, not a login. Swap/correction values count workflow actions; modification values count affected employee/day assignments once per committed operation. Total, automatic and manual modification deltas use the same matched calendar bounds as the other comparisons but their own ledger coverage. A zero denominator remains unavailable. The additive `20261218190000_AddScheduleModificationEvents` migration starts forward-only observation; it does not invent historical changes or imply release qualification.
+
 ## Integration status
 
 - Already integrated before this iteration: employees, shops (partial UI).

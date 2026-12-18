@@ -1,5 +1,7 @@
+import { ManagerPhonePage } from "@pages/manager-phone/ui/ManagerPhonePage";
+import { useAuth } from "@app/providers/AuthProvider";
 import { getLocale, t, translateServerMessage } from "@shared/i18n";
-import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEmployeesListQuery } from "@entities/employees/api/queries";
 import { useManagerListQuery } from "@features/manager-profile/api/queries";
@@ -42,6 +44,37 @@ type DeleteIntent =
   | { kind: "bulk"; payload: WorkflowLogBulkDeleteRequest; title: string; message: string; confirmText: string };
 
 export function InformationPage() {
+  const { session } = useAuth();
+  if (session?.role !== "manager") return null;
+  const system = session.isSystemManager === true;
+  const identity = JSON.stringify([session.userName, system, session.workspaceMode]);
+  return <ManagerInformation key={identity} identity={identity} system={system} readOnly={session.workspaceMode==="phone"}/>;
+}
+
+function ManagerInformation({identity,system,readOnly}:{identity:string;system:boolean;readOnly:boolean}) {
+  const [serverAllowsAudit,setServerAllowsAudit]=useState(false);
+  const {refreshSession}=useAuth();
+  const checkedStaleClaim=useRef(false);
+  const onAuditAccess=useCallback((granted:boolean,staleClaim=false)=>{
+    setServerAllowsAudit(granted);
+    if(granted) checkedStaleClaim.current=false;
+    if(staleClaim && !checkedStaleClaim.current) {
+      checkedStaleClaim.current=true;
+      void refreshSession().catch(()=>{ /* Still fail closed if offline. */ });
+    }
+  },[refreshSession]);
+  const panels=<div className={styles.informationWorkspace}>
+    <InformationAnalytics identity={identity} system={system} onAuditAccess={onAuditAccess} />
+    {system && serverAllowsAudit && <AdminInformationPanels key={identity} readOnly={readOnly}/>}
+  </div>;
+  if(readOnly)return <ManagerPhonePage title={t("Information")} backTo="/more">{panels}</ManagerPhonePage>;
+  return <div className={styles.page}>
+    <PageHeader title={t("Information")} subtitle={t("Employee and manager workflow activity")} backTo={-1} maxWidth="1450px"/>
+    {panels}
+  </div>;
+}
+
+function AdminInformationPanels({ readOnly }: { readOnly: boolean }) {
   const onlineTitleId = useId();
   const historyTitleId = useId();
   const selectedDayTitleId = useId();
@@ -92,6 +125,7 @@ export function InformationPage() {
   const deletePending = deleteLogMutation.isPending || bulkDeleteMutation.isPending;
 
   const updateSettings = (isEnabled: boolean, audience: WorkflowLogAudience) => {
+    if (readOnly) return;
     setActionError(null);
     updateSettingsMutation.mutate(
       { isEnabled, audience },
@@ -138,7 +172,7 @@ export function InformationPage() {
   };
 
   const confirmDelete = () => {
-    if (!deleteIntent) {
+    if (readOnly || !deleteIntent) {
       return;
     }
 
@@ -160,10 +194,7 @@ export function InformationPage() {
   };
 
   return (
-    <div className={styles.page}>
-      <PageHeader title={t("Information")} subtitle={t("Employee and manager workflow activity")} backTo={-1} maxWidth="1450px" />
-      <div className={styles.informationWorkspace}>
-        <InformationAnalytics />
+    <>
         <div className={styles.informationPanels}>
           <section className={`${styles.panel} ${styles.onlinePanel}`} aria-labelledby={onlineTitleId}>
             <div className={styles.panelHeader}>
@@ -268,7 +299,7 @@ export function InformationPage() {
                     </div>
                     <div className={styles.timelineHeaderActions}>
                       <span className={styles.countPill}>{filteredSelectedDayLogs.length}</span>
-                      <button type="button" className={styles.dangerButton} disabled={!selectedDay || deletePending} onClick={requestDeleteDay}>
+                      <button type="button" className={styles.dangerButton} disabled={readOnly || !selectedDay || deletePending} onClick={requestDeleteDay}>
                         {t("Delete day")}</button>
                     </div>
                   </div>
@@ -309,7 +340,7 @@ export function InformationPage() {
                           <button
                             type="button"
                             className={styles.logDeleteButton}
-                            disabled={deletePending}
+                            disabled={readOnly || deletePending}
                             aria-label={t("Delete log from {0} at {1}", log.actorName, formatWorkflowLogTime(log.occurredAtUtc))}
                             onClick={() => {
                               setActionError(null);
@@ -334,6 +365,7 @@ export function InformationPage() {
                 </div>
               </div>
             )}
+            {readOnly && <p className={styles.managementHint}>{t("Switch to PC mode to manage history and logging.")}</p>}
             <div className={styles.managementGrid}>
               <div className={styles.managementCard}>
                 <div className={styles.managementHeading}>
@@ -345,7 +377,7 @@ export function InformationPage() {
                     type="button"
                     className={[styles.toggleButton, settings?.isEnabled ? styles.toggleButtonActive : ""].filter(Boolean).join(" ")}
                     aria-pressed={settings?.isEnabled ?? false}
-                    disabled={!settings || updateSettingsMutation.isPending}
+                    disabled={readOnly || !settings || updateSettingsMutation.isPending}
                     onClick={() => settings && updateSettings(!settings.isEnabled, settings.audience)}
                   >
                     {settings?.isEnabled ? t("Logging on") : t("Logging off")}
@@ -359,7 +391,7 @@ export function InformationPage() {
                       type="button"
                       className={settings?.audience === option.value ? styles.audienceButtonActive : styles.audienceButton}
                       aria-pressed={settings?.audience === option.value}
-                      disabled={!settings || updateSettingsMutation.isPending}
+                      disabled={readOnly || !settings || updateSettingsMutation.isPending}
                       onClick={() => settings && updateSettings(settings.isEnabled, option.value)}
                     >
                       {option.label}
@@ -379,7 +411,7 @@ export function InformationPage() {
                   <button
                     type="button"
                     className={styles.dangerButton}
-                    disabled={logs.length === 0 || deletePending}
+                    disabled={readOnly || logs.length === 0 || deletePending}
                     onClick={() => {
                       setActionError(null);
                       setDeleteIntent({
@@ -411,7 +443,7 @@ export function InformationPage() {
                     dateOnly
                     onChange={setRangeTo}
                   />
-                  <button type="button" className={styles.rangeDeleteButton} disabled={deletePending} onClick={requestDeleteRange}>
+                  <button type="button" className={styles.rangeDeleteButton} disabled={readOnly || deletePending} onClick={requestDeleteRange}>
                     {t("Delete range")}</button>
                 </div>
                 <p className={styles.managementHint}>{t("Dates use your local timezone and include the entire Through day.")}</p>
@@ -419,7 +451,6 @@ export function InformationPage() {
             </div>
           </section>
         </div>
-      </div>
 
       <ConfirmDialog
         open={deleteIntent !== null}
@@ -431,7 +462,7 @@ export function InformationPage() {
         onCancel={() => setDeleteIntent(null)}
         onConfirm={confirmDelete}
       />
-    </div>
+    </>
   );
 }
 

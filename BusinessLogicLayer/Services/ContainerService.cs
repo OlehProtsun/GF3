@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using DataAccessLayer.Administration;
 using BusinessLogicLayer.Common;
 using BusinessLogicLayer.Availability;
 using BusinessLogicLayer.Contracts.Enums;
@@ -409,7 +410,10 @@ public class ContainerService : IContainerService
 
         await EnsureNoCellLocksAsync(graphId, ct, model.EmployeeId, model.DayOfMonth);
         model.ScheduleId = graphId;
+        var beforeAssignments = _db is null ? null : await ScheduleModificationAudit.ReadAsync(_db, [graphId], ct);
         var result = await CreateGraphSlotCoreAsync(model, ct).ConfigureAwait(false);
+        if (beforeAssignments is not null)
+            await ScheduleModificationAudit.RecordAsync(_db!, [graphId], beforeAssignments, false, "manager", ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
         return result;
     }
@@ -426,7 +430,10 @@ public class ContainerService : IContainerService
 
         model.Id = slotId;
         model.ScheduleId = graphId;
+        var beforeAssignments = _db is null ? null : await ScheduleModificationAudit.ReadAsync(_db, [graphId], ct);
         await UpdateGraphSlotCoreAsync(model, ct).ConfigureAwait(false);
+        if (beforeAssignments is not null)
+            await ScheduleModificationAudit.RecordAsync(_db!, [graphId], beforeAssignments, false, "manager", ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
     }
 
@@ -436,7 +443,10 @@ public class ContainerService : IContainerService
         await using var transaction = await BeginAssignmentTransactionAsync(ct);
         await EnsureSlotBelongsToGraphAsync(graphId, slotId, ct).ConfigureAwait(false);
         await EnsureSlotCorrectionIsNotPendingAsync(graphId, slotId, ct);
+        var beforeAssignments = _db is null ? null : await ScheduleModificationAudit.ReadAsync(_db, [graphId], ct);
         await _slotRepo.DeleteAsync(slotId, ct).ConfigureAwait(false);
+        if (beforeAssignments is not null)
+            await ScheduleModificationAudit.RecordAsync(_db!, [graphId], beforeAssignments, false, "manager", ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
     }
 
@@ -491,7 +501,10 @@ public class ContainerService : IContainerService
             await EnsureNoPendingCorrectionsAsync(graphId, ct, employee.EmployeeId);
             await EnsureNoCellLocksAsync(graphId, ct, employee.EmployeeId);
         }
+        var beforeAssignments = _db is null ? null : await ScheduleModificationAudit.ReadAsync(_db, [graphId], ct);
         await _employeeRepo.DeleteAsync(graphEmployeeId, ct).ConfigureAwait(false);
+        if (beforeAssignments is not null)
+            await ScheduleModificationAudit.RecordAsync(_db!, [graphId], beforeAssignments, false, "manager", ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
     }
 
@@ -844,9 +857,12 @@ public class ContainerService : IContainerService
         await EnsureUrlopAssignmentsAsync(graph.ShopId, graph.Year, graph.Month, slots, ct);
         try
         {
+            var beforeAssignments = _db is null ? null : await ScheduleModificationAudit.ReadAsync(_db, [graphId], ct);
             var written = await _slotRepo
                 .ReplaceForScheduleAsync(graphId, slots.Select(x => x.ToDal()), overwrite, ct)
                 .ConfigureAwait(false);
+            if (beforeAssignments is not null)
+                await ScheduleModificationAudit.RecordAsync(_db!, [graphId], beforeAssignments, true, "manager", ct);
             if (transaction is not null) await transaction.CommitAsync(ct);
             return written;
         }

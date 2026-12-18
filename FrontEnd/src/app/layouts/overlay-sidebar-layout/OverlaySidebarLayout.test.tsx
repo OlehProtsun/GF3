@@ -75,7 +75,7 @@ describe("OverlaySidebarLayout", () => {
     expect(screen.getAllByRole("button", { name: "Collapse sidebar" })[0]).toHaveAttribute("aria-expanded", "true");
     expect(screen.queryByRole("button", { name: "Open sidebar" })).not.toBeInTheDocument();
     expect(container.querySelector('[class*="backdrop"]')?.className).toContain("backdropVisible");
-    expect(screen.getByRole("navigation", { name: "Manager navigation" }).querySelectorAll("a")).toHaveLength(9);
+    expect(screen.getByRole("navigation", { name: "Manager navigation" }).querySelectorAll("a")).toHaveLength(10);
     expect(screen.getByText("Home")).toBeInTheDocument();
     expect(screen.getByText("Manager")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Switch to Phone" })).not.toBeInTheDocument();
@@ -150,7 +150,7 @@ describe("OverlaySidebarLayout", () => {
     authMock.session.isSystemManager = privilege;
     const user = userEvent.setup();
     renderManagerLayout();
-    expect(screen.queryByRole("link", { name: "Information" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Information" })).toHaveAttribute("href", "/information");
     expect(screen.queryByRole("link", { name: "DataBase" })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("href", "/settings");
     for (const name of ["Home", "Employee", "Shop", "Availability", "Urlop", "Container", "Message", "Open manager profile"]) {

@@ -72,7 +72,7 @@ export function QueryProvider({ children }: PropsWithChildren) {
   const accountKey = session ? `${session.role}:${session.managerId ?? session.employeeId}` : "guest";
 
   const holidaySettingsEnabled = Boolean(session) && !(session?.role === "manager" && session.workspaceMode === "choose");
-  return <AccountQueryProvider key={accountKey} accountKey={accountKey} enabled={holidaySettingsEnabled}>{children}</AccountQueryProvider>;
+  return <AccountQueryProvider key={accountKey + ":" + (session?.role === "manager" && session.isSystemManager === true ? "system" : "ordinary")} accountKey={accountKey} enabled={holidaySettingsEnabled}>{children}</AccountQueryProvider>;
 }
 
 function AccountQueryProvider({ children, accountKey, enabled }: PropsWithChildren<{ accountKey: string; enabled: boolean }>) {

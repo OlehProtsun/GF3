@@ -338,3 +338,11 @@
   display: grid;
   grid-template-rows: minmax(0, 1fr);
 }
+
+.dateDialogInline {
+  z-index:auto;
+  width:100%;
+  min-width:0;
+  box-shadow:none;
+  padding:10px;
+}

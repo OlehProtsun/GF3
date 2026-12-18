@@ -1,3 +1,5 @@
+using DataAccessLayer.Administration;
+using Microsoft.AspNetCore.DataProtection;
 using BusinessLogicLayer.Services.Abstractions;
 using BusinessLogicLayer.Contracts.Enums;
 using BusinessLogicLayer.Contracts.Models;
@@ -34,8 +36,10 @@ public class ContainersController(
     IRealtimeNotifier realtimeNotifier,
     IManagerEditLockService? editLockService = null,
     IScheduleLastUpdateService? scheduleLastUpdateService = null,
-    AppDbContext? db = null) : ControllerBase
+    AppDbContext? db = null,
+    IDataProtectionProvider? receiptProtection = null) : ControllerBase
 {
+    private int ReceiptManager => int.TryParse(User?.FindFirst("manager_id")?.Value, out var id) ? id : 0;
     [HttpGet]
     [ProducesResponseType(typeof(IEnumerable<ContainerDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status500InternalServerError)]
@@ -200,6 +204,12 @@ public class ContainersController(
     {
         var created = await containerService.CreateGraphAsync(containerId, request.ToCreateModel(containerId), cancellationToken).ConfigureAwait(false);
         var dto = created.ToGraphDto();
+        if (db is not null && ScheduleGenerationReceipt.Read(receiptProtection, request.GenerationReceipt, ReceiptManager,
+                containerId, 0, db.AnalyticsUnixNow) is { } draftProof &&
+            draftProof.Epoch == await ScheduleModificationAudit.ReceiptEpochAsync(db, cancellationToken) &&
+            !await db.ScheduleModificationEvents.AnyAsync(e => e.OperationId == "preview:" + draftProof.Id, cancellationToken))
+            dto.GenerationReceipt = ScheduleGenerationReceipt.Rebind(receiptProtection, request.GenerationReceipt, ReceiptManager,
+                containerId, dto.Id, dto.ShopId, dto.Year, dto.Month, db.AnalyticsUnixNow);
         var isPublished = created.PublicationStatus == SchedulePublicationStatus.Public;
         await LogManagerActionAsync(
             $"{(isPublished ? "Published" : "Created")} {DescribeSchedule(created)}.",
@@ -261,7 +271,9 @@ public class ContainersController(
             return Conflict(new ProblemDetails { Status = 409, Title = "Deletion is blocked",
                 Detail = "Resolve open exchanges referencing this schedule before deleting it." });
         if (db is not null) await ShiftSwapArchive.PreserveCompletedAsync(db, graphId, cancellationToken);
+        var beforeAssignments = db is null ? null : await ScheduleModificationAudit.ReadAsync(db, [graphId], cancellationToken);
         await containerService.DeleteGraphAsync(containerId, graphId, cancellationToken).ConfigureAwait(false);
+        if (beforeAssignments is not null) await ScheduleModificationAudit.RecordAsync(db!, [graphId], beforeAssignments, false, AuthRoles.Manager, cancellationToken);
         if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         await LogManagerActionAsync(
             $"Deleted {(existing is null ? "schedule" : DescribeSchedule(existing))}.",
@@ -288,7 +300,11 @@ public class ContainersController(
             request.ExpectedLockedCells?.Any(cell => cell is null) == true)
             return BadRequest(new ProblemDetails { Status = 400, Title = "Cell locks must identify distinct employee cells in this schedule." });
 
+        var receiptEpoch = db is null ? 0 : await ScheduleModificationAudit.ReceiptEpochAsync(db, cancellationToken);
         var model = request.ToPreviewModel(containerId);
+        var previewId = request.GraphId ?? 0;
+        var beforePreview = db is not null && previewId > 0
+            ? await ScheduleModificationAudit.ReadAsync(db, [previewId], cancellationToken) : [];
         model.ExpectedLockCoordinates = request.ExpectedLockedCells?.Select(cell => (cell.EmployeeId, cell.DayOfMonth)).ToList();
         model.FixedCells = request.FixedCells?.Select(cell => new FixedScheduleCell(cell.EmployeeId, cell.DayOfMonth,
             cell.Intervals.Select((interval, index) => new ScheduleSlotModel
@@ -311,6 +327,11 @@ public class ContainersController(
             GraphId = result.GraphId,
             GeneratedSlotsCount = result.GeneratedSlotsCount,
             WrittenSlotsCount = result.WrittenSlotsCount,
+            GenerationReceipt = ScheduleGenerationReceipt.Issue(receiptProtection, ReceiptManager, containerId, previewId,
+                request.Graph.ShopId, request.Graph.Year, request.Graph.Month, db?.AnalyticsUnixNow ?? 0, beforePreview,
+                ScheduleModificationAudit.Cells(result.Slots.Where(x => x.EmployeeId.HasValue).Select(x =>
+                    new ScheduleModificationAudit.Assignment(previewId, x.EmployeeId!.Value, x.DayOfMonth, x.FromTime, x.ToTime))),
+                request.FixedCells?.Select(c => (c.EmployeeId, c.DayOfMonth)).ToHashSet() ?? [], receiptEpoch),
             Slots = result.Slots.Select(x => x.ToGraphSlotDto())
         });
     }
@@ -386,9 +407,9 @@ public class ContainersController(
              (db is null || request.ExpectedLockedCells is null || request.ExpectedAssignments is null)))
             return BadRequest(new ProblemDetails { Status = 400, Title = "Cell lock updates require the current locks and assignments." });
 
-        await using var transaction = db is not null && request.ExpectedAssignments is not null
-            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
-        if (transaction is not null)
+        await using var transaction = db is not null ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        var beforeSave = db is not null && request.Slots is not null ? await ScheduleModificationAudit.ReadAsync(db, [graphId], cancellationToken) : null;
+        if (transaction is not null && request.ExpectedAssignments is not null)
         {
             var current = await containerService.GetGraphSlotsAsync(containerId, graphId, cancellationToken);
             if (current is not null)
@@ -447,6 +468,17 @@ public class ContainersController(
         else
         {
             await containerService.ReplaceGraphSlotsAsync(containerId, graphId, request.ToReplaceModels(graphId), cancellationToken);
+        }
+        if (beforeSave is not null && db is not null)
+        {
+            var proof = ScheduleGenerationReceipt.Read(receiptProtection, request.GenerationReceipt, ReceiptManager, containerId, graphId, db.AnalyticsUnixNow);
+            if (proof is not null && proof.Epoch != await ScheduleModificationAudit.ReceiptEpochAsync(db, cancellationToken)) proof = null;
+            if (proof is not null && !await db.Schedules.AsNoTracking().AnyAsync(s => s.Id == graphId && s.ContainerId == containerId &&
+                s.ShopId == proof.Shop && s.Year == proof.Year && s.Month == proof.Month, cancellationToken)) proof = null;
+            var generated = proof?.Changes.ToDictionary(c => (c.Employee, c.Day));
+            await ScheduleModificationAudit.RecordAsync(db, [graphId], beforeSave, false, AuthRoles.Manager, cancellationToken,
+                proof is null ? null : $"preview:{proof.Id}", generated is null ? null : (cell, oldValue, newValue) =>
+                    generated.TryGetValue((cell.EmployeeId, cell.Day), out var change) && change.Before == oldValue && change.After == newValue);
         }
         if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         var graph = await containerService.GetGraphByIdAsync(containerId, graphId, cancellationToken).ConfigureAwait(false);

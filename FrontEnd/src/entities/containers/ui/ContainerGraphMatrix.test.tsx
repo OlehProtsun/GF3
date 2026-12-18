@@ -1,6 +1,6 @@
 import { beforeEach as beforeEnglishTest } from "vitest";
 import { setLanguage as setTestLanguage, t } from "@shared/i18n";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, test, vi } from "vitest";
 import type { GraphRelatedScheduleHintDetail } from "@entities/containers/model/graphWorkspace";
@@ -859,4 +859,70 @@ test("updates memoized matrix cells and weekdays without remounting user content
   act(() => setTestLanguage("en"));
   expect(screen.getByRole("button", { name: "Ada day 1", exact: true })).toBe(cell);
   expect(screen.getByText("th./01.01")).toBeInTheDocument();
+});
+
+describe("related shop labels with schedule badges", () => {
+  const columns = [{ employeeId:7, kind:"employee" as const, manualColumnId:null, graphEmployeeId:70,
+    label:"Ada", minHoursMonth:null, totalMinutes:0, totalText:"" }];
+  const swap = {id:21,status:"accepted",scheduleId:1,year:2026,month:12,dayOfMonth:1,
+    fromTime:"09:00",toTime:"15:00",fromEmployeeName:"Ada",acceptedByEmployeeName:"Grace"} as ShiftSwap;
+  const approved = {
+    id:17,status:"approved",scheduleId:1,containerId:1,year:2026,month:12,dayOfMonth:3,employeeId:7,employeeName:"Ada",
+    scheduleSlotId:1,requestType:"adjustShift",scheduleName:"First graph",shopName:"Main Store", isDayOffRequest:false,
+    requestedFromTime:"09:00",requestedToTime:"15:00",originalFromTime:"08:00",originalToTime:"14:00",
+    activeGraphCellValue:"09:00 - 15:00",comment:null,createdAtUtc:"2026-10-01T10:00:00Z",
+  } as const;
+
+  test.each([false,true])("keeps all related shop names and exact status actions (readOnly=%s)", async readOnly => {
+    const user=userEvent.setup();
+    const onPendingCorrectionClick=vi.fn(), onCellChange=vi.fn(), onVisualHintCellClick=vi.fn();
+    const onSwapDetails=vi.fn(),onCorrectionDetails=vi.fn();
+    const values=Object.fromEntries([1,2,3,4,5].map(day=>[`7:${day}`,"09:00 - 15:00"]));
+    render(<ContainerGraphMatrix graph={{year:2026,month:12}} columns={columns} cellMap={values}
+      readOnly={readOnly} visualHintMap={{"7:1":"F31","7:2":"F31, F32","7:3":"West warehouse","7:4":"F31, F32, F44","7:6":"F40"}}
+      swapEventsByCell={new Map([["7:1",[swap]],["7:4",[{...swap,id:22,dayOfMonth:4}]]])}
+      approvedCorrectionsByCell={new Map([["7:3",approved]])}
+      lockedCellKeys={new Set(["7:4","7:6"])} pendingCorrectionIds={new Map([["7:2",12],["7:4",13]])}
+      protectedCorrectionValues={new Map([["7:2","15:00 - 20:00"]])}
+      swapHighlightColor="#a7f3d0" onPendingCorrectionClick={onPendingCorrectionClick}
+      onCellChange={onCellChange} onSwapDetails={onSwapDetails} onCorrectionDetails={onCorrectionDetails}
+      onVisualHintCellClick={onVisualHintCellClick} />);
+
+    const swapValue=screen.getByRole("button",{name:/Ada day 1.*Also works in: F31/});
+    expect(within(swapValue).getByText(/09:00 - 15:00/)).toBeVisible();
+    expect(within(swapValue).getByText("F31")).toBeVisible();
+    await user.click(within(swapValue.closest("td")!).getByRole("button",{name:"Swap",exact:true}));
+    await user.click(within(screen.getByRole("dialog",{name:"Swap"})).getByRole("button",{name:"Details"}));
+    expect(onSwapDetails).toHaveBeenCalledWith(21);
+    await user.click(swapValue);
+    await waitFor(()=>expect(onVisualHintCellClick).toHaveBeenCalledWith(7,1));
+
+    const pending=screen.getByRole("button",{name:/Ada day 2.*Also works in: F31, F32/});
+    expect(within(pending).getByText(/15:00 - 20:00/)).toBeVisible();
+    expect(within(pending).getByText("F31, F32")).toBeVisible();
+    if(readOnly)expect(within(pending.closest("td")!).queryByRole("button",{name:"Review request",exact:true})).toBeNull();
+    else {
+      await user.click(within(pending.closest("td")!).getByRole("button",{name:"Review request",exact:true}));
+      expect(onPendingCorrectionClick).toHaveBeenCalledWith(12,expect.any(HTMLButtonElement));
+    }
+
+    const accepted=screen.getByRole("button",{name:/Ada day 3.*West warehouse/});
+    expect(within(accepted).getByText("West warehouse")).toBeVisible();
+    await user.click(within(accepted.closest("td")!).getByRole("button",{name:"Correction approved"}));
+    await user.click(within(screen.getByRole("dialog",{name:"Correction approved"})).getByRole("button",{name:"Details"}));
+    expect(onCorrectionDetails).toHaveBeenCalledWith(17);
+
+    const locked=screen.getByRole("button",{name:/Locked cell Pending correction Ada day 4.*F31, F32, F44/});
+    expect(within(locked).getByText("F31, F32, F44")).toBeVisible();
+    expect(locked.parentElement!.querySelectorAll("[data-matrix-status-control]")).toHaveLength(3);
+    expect(within(locked.closest("td")!).queryByRole("button",{name:"Review request",exact:true})).toBeNull();
+    fireEvent.doubleClick(locked);
+    fireEvent.keyDown(locked,{key:"F2"});
+    expect(onCellChange).not.toHaveBeenCalled();
+    expect(screen.queryByRole("textbox",{name:"Ada day 4"})).toBeNull();
+    const sameShop=readOnly ? within(screen.getByRole("table")).getByText("09:00 - 15:00",{exact:true}) : screen.getByRole("button",{name:"Ada day 5",exact:true});
+    expect(sameShop.closest("td")?.querySelector("[data-matrix-related-schedules]")).toBeNull();
+    const emptyWithHint=screen.getByRole("button",{name:/Locked cell Ada day 6.*F40/});
+    expect(emptyWithHint).toHaveTextContent(/^F40$/);
+  });
 });

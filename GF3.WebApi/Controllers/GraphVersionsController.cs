@@ -1,4 +1,5 @@
 using WebApi.ShiftSwaps;
+using DataAccessLayer.Administration;
 using System.Security.Claims;
 using DataAccessLayer.Models;
 using DataAccessLayer.Models.DataBaseContext;
@@ -114,6 +115,7 @@ public sealed class GraphVersionsController(
         }
 
         var snapshot = ScheduleVersionCommitService.DeserializeSnapshot(version.SnapshotJson);
+        var beforeAssignments = await ScheduleModificationAudit.ReadAsync(db, [graphId], cancellationToken);
         var restoreConflict = await ValidateRestoreAsync(snapshot, cancellationToken).ConfigureAwait(false);
         if (restoreConflict is not null)
         {
@@ -175,6 +177,7 @@ public sealed class GraphVersionsController(
 
         state.CurrentVersionId = versionId;
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await ScheduleModificationAudit.RecordAsync(db, [graphId], beforeAssignments, false, AuthRoles.Manager, cancellationToken);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         db.ChangeTracker.Clear();
 

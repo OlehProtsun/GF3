@@ -107,6 +107,8 @@ public static class WebApiServiceCollectionExtensions
         services.AddHttpContextAccessor();
         services.AddScoped<IWorkflowLogService, WorkflowLogService>();
         services.AddScoped<WorkflowAnalyticsService>();
+        services.AddScoped<AppActivitySummaryService>();
+        services.AddSingleton<AppActivityPdfRenderer>();
         services.AddScoped<CommunicationGifStorage>();
         services.AddScoped<EmployeeLaunchService>();
         services.AddScoped<ScheduleVersionCommitService>();

@@ -17,7 +17,7 @@ public sealed class WorkflowAnalyticsService(
     internal const int MaximumGapSeconds = 45;
     private const int MinimumPulseSpacingSeconds = 10;
     private const int NearDuplicateVisitSeconds = 5;
-    private const string Visits = "'Opened platform', 'Opened platform via PWA', 'Opened platform via browser'";
+    internal const string Visits = "'Opened platform', 'Opened platform via PWA', 'Opened platform via browser'";
     private const string TimeZone = "Europe/Warsaw";
     private static readonly TimeZoneInfo Warsaw = TimeZoneInfo.FindSystemTimeZoneById(TimeZone);
 
@@ -247,18 +247,33 @@ public sealed class WorkflowAnalyticsService(
         public double? MedianSeconds { get; set; }
     }
 
-    private const string ActionCountsSql = """
+    // ShiftSwapExecutionService emits the same "from schedule" prefix on overdue expiry, but
+    // uses the system actor for expiry and the employee actor for an actual owner withdrawal.
+    internal const string OwnerWithdrawal = "actor_role = 'employee' AND action LIKE 'Cancelled the shift swap from schedule %'";
+    internal const string SwapActionPredicate = $"""
+        action LIKE 'Published a shift swap from %'
+        OR action LIKE 'Accepted exchange #%'
+        OR action LIKE 'Accepted %''s shift from schedule %'
+        OR action LIKE 'Rejected private shift swap #%'
+        OR ({OwnerWithdrawal})
+        OR action LIKE 'Cancelled the shift swap in %'
+        OR action LIKE 'Deleted a % shift swap from %'
+        OR action LIKE 'Deleted an accepted shift swap record from %'
+        """;
+    internal const string CorrectionActionPredicate = """
+        action LIKE 'Requested a shift correction in %'
+        OR action LIKE 'Approved %''s shift correction in %'
+        OR action LIKE 'Rejected %''s shift correction in %'
+        OR action LIKE 'Cancelled shift correction #%'
+        """;
+
+    private const string ActionCountsSql = $"""
         WITH classified AS (
           SELECT CASE
               WHEN action LIKE 'Published an open shift from %' OR action LIKE 'Cancelled the open shift in %'
                 OR action LIKE 'Accepted an open shift from %' THEN 'manual'
-              WHEN action LIKE 'Published a shift swap from %' OR action LIKE 'Accepted exchange #%'
-                OR action LIKE 'Accepted %''s shift from schedule %' OR action LIKE 'Rejected private shift swap #%'
-                OR action LIKE 'Cancelled the shift swap in %' OR action LIKE 'Deleted a % shift swap from %'
-                OR action LIKE 'Deleted an accepted shift swap record from %' THEN 'swaps'
-              WHEN action LIKE 'Requested a shift correction in %' OR action LIKE 'Approved %''s shift correction in %'
-                OR action LIKE 'Rejected %''s shift correction in %' OR action LIKE 'Cancelled shift correction #%'
-                THEN 'corrections'
+              WHEN {SwapActionPredicate} THEN 'swaps'
+              WHEN {CorrectionActionPredicate} THEN 'corrections'
               WHEN action LIKE 'Submitted vacation request %' OR action LIKE 'Approved vacation request %'
                 OR action LIKE 'Rejected vacation request %' OR action LIKE 'Deleted vacation request %' THEN 'vacations'
               WHEN action LIKE 'Updated availability for %' OR action LIKE 'Created availability group %'

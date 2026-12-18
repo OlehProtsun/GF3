@@ -88,7 +88,7 @@ export function ManagerDockNav({ isSystemManager, accountPath, displayName, user
     { to: "/availability", label: t("Availability"), tone: "availability", icon: <AvailabilityIcon size={24} /> },
     { to: "/urlop", label: t("Urlop"), tone: "urlop", icon: <ScheduleIcon size={24} />, count: data && countValue(data.urlopPending) },
     { to: "/container", label: t("Container"), tone: "container", icon: <ContainerIcon size={25} />, count: data && countValue(data.graphPending) },
-    ...(isSystemManager ? [{ to: "/information", label: t("Information"), tone: "information", icon: <InfoIcon size={26} /> }] : []),
+    { to: "/information", label: t("Information"), tone: "information", icon: <InfoIcon size={26} /> },
     { to: "/communications", label: t("Message"), tone: "message", icon: <NoteIcon size={24} /> },
     { to: "/settings", label: t("Settings"), tone: "settings", icon: <SettingsIcon size={24} /> },
     ...(isSystemManager ? [{ to: "/database", label: t("DataBase"), tone: "database", icon: <DatabaseIcon size={26} /> }] : []),

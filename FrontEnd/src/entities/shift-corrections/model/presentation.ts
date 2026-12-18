@@ -1,4 +1,5 @@
 import { t } from "@shared/i18n";
+import type { ShiftCorrectionRequest } from "./types";
 
 export function shiftCorrectionTimeMinutes(value: string) {
   const [hours, minutes] = value.split(":").map(Number);
@@ -19,4 +20,10 @@ export function formatShiftCorrectionDelta(minutes: number) {
   const hours = Math.floor(absolute / 60);
   const remainder = absolute % 60;
   return `${sign}${hours ? t("{0}h", hours) : ""}${hours && remainder ? " " : ""}${remainder ? t("{0}m", remainder) : ""}`;
+}
+
+export function formatShiftCorrectionOriginalShifts(request: ShiftCorrectionRequest) {
+  if (request.requestType === "removeShift")
+    return request.originalShifts?.map(shift => `${shift.fromTime} – ${shift.toTime}`).join(", ") || "-";
+  return request.isDayOffRequest ? t("Day off") : `${request.originalFromTime} – ${request.originalToTime}`;
 }
