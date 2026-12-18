@@ -488,14 +488,22 @@ class ManagedDeploymentTests(unittest.TestCase):
         self.assertEqual(list(self.state.glob("maintenance-*/capability.json")), [])
 
     def test_workflow_transition_check_only_and_clone_only_share_protected_exact_plan(self):
-        predecessor = maintenance.WORKFLOW_RELEASE_BASELINE_MIGRATION
+        self.check_workflow_entry_points(direct=False)
+
+    def test_direct_workflow_preflight_and_clone_share_protected_exact_plan(self):
+        self.check_workflow_entry_points(direct=True)
+
+    def check_workflow_entry_points(self, direct):
+        predecessor = maintenance.WORKFLOW_DIRECT_PREDECESSOR if direct else maintenance.WORKFLOW_RELEASE_BASELINE_MIGRATION
+        migrations = ((maintenance.WORKFLOW_RELEASE_BASELINE_MIGRATION,) if direct else ()) + maintenance.WORKFLOW_RELEASE_MIGRATIONS
+        pins = ((maintenance.WORKFLOW_CORRECTION_BLOBS,) if direct else ()) + maintenance.WORKFLOW_RELEASE_BLOBS
         self.current = self.commit_file(f"{maintenance.MIGRATIONS}/{predecessor}.cs", f'[Migration("{predecessor}")]\n')
         release.store(self.previous / "release.json", {"sha": self.current, "baseline": BASELINE})
         self.git("push", "origin", "PROD2")
         self.git("pull", "--ff-only", root=self.writer)
         source_root = Path(__file__).resolve().parents[3]
         paths = []
-        for name, (_, designer) in zip(maintenance.WORKFLOW_RELEASE_MIGRATIONS, maintenance.WORKFLOW_RELEASE_BLOBS, strict=True):
+        for name, (_, designer) in zip(migrations, pins, strict=True):
             for suffix in ((".cs", ".Designer.cs") if designer else (".cs",)):
                 path = f"{maintenance.MIGRATIONS}/{name}{suffix}"
                 paths.append(path)
@@ -515,7 +523,7 @@ class ManagedDeploymentTests(unittest.TestCase):
         review.write_text(json.dumps(contents), encoding="utf-8")
         review.chmod(0o600)
         self.stub_preflight_host_checks()
-        with (patch.object(maintenance, "WORKFLOW_RELEASE_BASELINE", self.current),
+        with (patch.object(maintenance, "WORKFLOW_DIRECT_BASELINE" if direct else "WORKFLOW_RELEASE_BASELINE", self.current),
               patch.object(prepare, "MAINTENANCE_TOOLING_REVIEW", review),
               patch.object(release, "maintenance_tool", return_value=maintenance),
               patch.object(release, "fence_rules", return_value="disposable rules"),
@@ -527,11 +535,11 @@ class ManagedDeploymentTests(unittest.TestCase):
               patch("builtins.input", side_effect=["yes", target])):
             self.assertEqual(prepare.prepare(True), 0)
             rehearse.assert_not_called()
-            self.assertIn("Pending migrations (4)", self.output.getvalue())
+            self.assertIn(f"Pending migrations ({len(migrations)})", self.output.getvalue())
             self.assertEqual(prepare.maintenance_rehearse(target), 0)
             rehearse.assert_called_once()
             self.assertEqual(rehearse.call_args.kwargs, {"verify_modes": True})
-            self.assertEqual(rehearse.call_args.args[-1].migrations, maintenance.WORKFLOW_RELEASE_MIGRATIONS)
+            self.assertEqual(rehearse.call_args.args[-1].migrations, migrations)
             review.write_text(json.dumps({**contents, "reviewed_build_inputs": {}}), encoding="utf-8")
             with self.assertRaisesRegex(release.ReleaseError, "must cover exactly"):
                 prepare.prepare(True)
