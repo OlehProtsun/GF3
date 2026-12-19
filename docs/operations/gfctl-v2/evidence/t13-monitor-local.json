@@ -1,0 +1,232 @@
+{
+  "scope": "Windows local synthetic readers; production, SSH and disposable Linux not tested",
+  "projection_20s": {
+    "scope": "local synthetic projections, no SSH/Textual/TLS work",
+    "runtime": "Windows Python 3.11.3",
+    "profiles": [
+      {
+        "sessions": 0,
+        "seconds": 20,
+        "collector_ticks": 2,
+        "collector_cpu_percent_one_core": 0.078,
+        "viewers": [],
+        "history_store_bytes": 45056,
+        "surviving_viewers": 0,
+        "ssh_kib_s": null,
+        "full_tui_render_cpu": null
+      },
+      {
+        "sessions": 1,
+        "seconds": 20,
+        "collector_ticks": 10,
+        "collector_cpu_percent_one_core": 0.469,
+        "viewers": [
+          {
+            "views": 10,
+            "cpu_percent_one_core": 0.391,
+            "peak_rss_mib": 21.46,
+            "projection_kib_s_not_ssh": 2.338
+          }
+        ],
+        "history_store_bytes": 49152,
+        "surviving_viewers": 0,
+        "ssh_kib_s": null,
+        "full_tui_render_cpu": null
+      },
+      {
+        "sessions": 3,
+        "seconds": 20,
+        "collector_ticks": 10,
+        "collector_cpu_percent_one_core": 0.703,
+        "viewers": [
+          {
+            "views": 10,
+            "cpu_percent_one_core": 0.469,
+            "peak_rss_mib": 21.14,
+            "projection_kib_s_not_ssh": 2.338
+          },
+          {
+            "views": 10,
+            "cpu_percent_one_core": 0.625,
+            "peak_rss_mib": 21.71,
+            "projection_kib_s_not_ssh": 2.338
+          },
+          {
+            "views": 10,
+            "cpu_percent_one_core": 0.547,
+            "peak_rss_mib": 21.36,
+            "projection_kib_s_not_ssh": 2.338
+          }
+        ],
+        "history_store_bytes": 49152,
+        "surviving_viewers": 0,
+        "ssh_kib_s": null,
+        "full_tui_render_cpu": null
+      }
+    ],
+    "log_pressure": {
+      "offered_codes": 50000,
+      "accepted_codes": 6400,
+      "bounded_newest": 512,
+      "wall_s": 0.45,
+      "cpu_s": 0.344,
+      "store_bytes": 65536
+    }
+  },
+  "textual_headless_baseline_40s": {
+    "scope": "Textual headless 120x36, no SSH/PTY",
+    "runtime": "Windows Python 3.11.3",
+    "profiles": [
+      {
+        "sessions": 0,
+        "seconds": 40,
+        "collector_ticks": 3,
+        "collector_cpu_percent_one_core": 0.039,
+        "viewers": [],
+        "history_store_bytes": 45056,
+        "surviving_viewers": 0,
+        "ssh_kib_s": null,
+        "full_tui_render_cpu": null
+      },
+      {
+        "sessions": 1,
+        "seconds": 40,
+        "collector_ticks": 20,
+        "collector_cpu_percent_one_core": 0.352,
+        "viewers": [
+          {
+            "views": 40,
+            "cpu_percent_one_core": 1.718,
+            "peak_rss_mib": 40.06,
+            "projection_kib_s_not_ssh": null
+          }
+        ],
+        "history_store_bytes": 49152,
+        "surviving_viewers": 0,
+        "ssh_kib_s": null,
+        "full_tui_render_cpu": null
+      },
+      {
+        "sessions": 3,
+        "seconds": 40,
+        "collector_ticks": 20,
+        "collector_cpu_percent_one_core": 0.508,
+        "viewers": [
+          {
+            "views": 40,
+            "cpu_percent_one_core": 1.796,
+            "peak_rss_mib": 40.01,
+            "projection_kib_s_not_ssh": null
+          },
+          {
+            "views": 40,
+            "cpu_percent_one_core": 2.109,
+            "peak_rss_mib": 40,
+            "projection_kib_s_not_ssh": null
+          },
+          {
+            "views": 40,
+            "cpu_percent_one_core": 2.5,
+            "peak_rss_mib": 39.89,
+            "projection_kib_s_not_ssh": null
+          }
+        ],
+        "history_store_bytes": 49152,
+        "surviving_viewers": 0,
+        "ssh_kib_s": null,
+        "full_tui_render_cpu": null
+      }
+    ],
+    "log_pressure": {
+      "offered_codes": 50000,
+      "accepted_codes": 6400,
+      "bounded_newest": 512,
+      "wall_s": 0.58,
+      "cpu_s": 0.469,
+      "store_bytes": 65536
+    }
+  },
+  "textual_headless_optimized_40s": {
+    "scope": "Textual headless 120x36, no SSH/PTY",
+    "runtime": "Windows Python 3.11.3",
+    "profiles": [
+      {
+        "sessions": 0,
+        "seconds": 40,
+        "collector_ticks": 3,
+        "collector_cpu_percent_one_core": 0.039,
+        "viewers": [],
+        "history_store_bytes": 45056,
+        "surviving_viewers": 0,
+        "ssh_kib_s": null,
+        "full_tui_render_cpu": null
+      },
+      {
+        "sessions": 1,
+        "seconds": 40,
+        "collector_ticks": 20,
+        "collector_cpu_percent_one_core": 0.469,
+        "viewers": [
+          {
+            "views": 20,
+            "cpu_percent_one_core": 1.172,
+            "peak_rss_mib": 40.17,
+            "projection_kib_s_not_ssh": null
+          }
+        ],
+        "history_store_bytes": 49152,
+        "surviving_viewers": 0,
+        "ssh_kib_s": null,
+        "full_tui_render_cpu": null
+      },
+      {
+        "sessions": 3,
+        "seconds": 40,
+        "collector_ticks": 19,
+        "collector_cpu_percent_one_core": 0.43,
+        "viewers": [
+          {
+            "views": 20,
+            "cpu_percent_one_core": 1.133,
+            "peak_rss_mib": 40.26,
+            "projection_kib_s_not_ssh": null
+          },
+          {
+            "views": 20,
+            "cpu_percent_one_core": 1.133,
+            "peak_rss_mib": 40.23,
+            "projection_kib_s_not_ssh": null
+          },
+          {
+            "views": 20,
+            "cpu_percent_one_core": 1.25,
+            "peak_rss_mib": 40.32,
+            "projection_kib_s_not_ssh": null
+          }
+        ],
+        "history_store_bytes": 49152,
+        "surviving_viewers": 0,
+        "ssh_kib_s": null,
+        "full_tui_render_cpu": null
+      }
+    ],
+    "log_pressure": {
+      "offered_codes": 50000,
+      "accepted_codes": 6400,
+      "bounded_newest": 512,
+      "wall_s": 0.337,
+      "cpu_s": 0.312,
+      "store_bytes": 65536
+    }
+  },
+  "tests": {
+    "command": "python -B -m unittest discover -s tests -p test_monitoring*.py -v",
+    "result": "25 passed",
+    "seconds": 3.977
+  },
+  "unmeasured": [
+    "real SSH transport bytes",
+    "real disposable VM loss",
+    "Linux actual host metrics on qualified disposable VM"
+  ]
+}
