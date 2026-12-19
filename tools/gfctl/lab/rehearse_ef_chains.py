@@ -103,9 +103,11 @@ def run(fixture, base_json, hero_json, scratch_root):
         env=dict(os.environ,GFCTL_GENERATED_LAB_DIRECTORY=str(work))
         def execute(args,**kw):
             return subprocess.run(args,cwd=work,check=True,env=env,timeout=240,**kw)
-        execute(["dotnet","restore","--source",str(cache),"-p:NuGetAudit=false","-v:q"])
-        execute(["dotnet","build","--no-restore","-c","Release","-p:SkipFrontendBuild=true","-v:q"])
-        program=["dotnet",str(work/"bin/Release/net10.0/GfctlGeneratedLab.dll")]
+        # Do not contend with another local testhost's bin/obj or overwrite its build.
+        artifacts=work/"isolated-artifacts"
+        execute(["dotnet","restore","--artifacts-path",str(artifacts),"--source",str(cache),"-p:NuGetAudit=false","-v:q"])
+        execute(["dotnet","build","--no-restore","--artifacts-path",str(artifacts),"-c","Release","-p:SkipFrontendBuild=true","-v:q"])
+        program=["dotnet",str(artifacts/"bin/GfctlGeneratedLab/release/GfctlGeneratedLab.dll")]
         c=json.loads(execute([*program,"describe"],stdout=subprocess.PIPE).stdout)
         if [x["id"] for x in c["migrations"]]!=[mid(i) for i in range(1,101)]: raise ValueError("Bad generated assembly")
         def cat(n):

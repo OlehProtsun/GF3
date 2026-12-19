@@ -1,0 +1,106 @@
+{
+  "format": "gfctl-native-ef-evidence/v1",
+  "verifiedAt": "2026-12-19T20:07:14.699898+00:00",
+  "environment": "isolated synthetic SQLite; Windows native EF + independent Python validator",
+  "baseCommit": "465a2d840563583e237436472259354bd13bdf13",
+  "heroCommit": "610ba19eab2b342cd24775ee5290d70e1a39be00",
+  "provider": "Microsoft.EntityFrameworkCore.Sqlite",
+  "providerVersion": "10.0.9.0",
+  "efVersion": "10.0.9.0",
+  "nativeSqlite": "3.50.4",
+  "catalogReceiptSha256": "4027c4fb15555a6c8c532c2e0b77da8c29eca30e697fb0682ea7ad37c5589c58",
+  "baselineSchema": "214ac6a99df1a3fcb3f7356486cda2146819ac73600a3285d45ff0ff7d4f9c37",
+  "heroSchema": "409025dbfc4154af603c0966cc9f5f390b5cf0ee4560695dab43deab6a002263",
+  "validations": [
+    "compiled old and hero source independently",
+    "compared previous typed operation/provider-SQL identities",
+    "complete typed row multisets and database metadata",
+    "independent before/after media inventories",
+    "orphan/cascade synthetic probes",
+    "no production migration added"
+  ],
+  "transitions": [
+    {
+      "risk": "A*",
+      "checkedTables": 54,
+      "checkedRows": 14,
+      "fkProbes": 1,
+      "from": 89,
+      "to": 90,
+      "pending": 1,
+      "productionAuthorized": false
+    },
+    {
+      "risk": "A",
+      "checkedTables": 55,
+      "checkedRows": 14,
+      "fkProbes": 0,
+      "from": 90,
+      "to": 91,
+      "pending": 1,
+      "productionAuthorized": false
+    },
+    {
+      "risk": "A",
+      "checkedTables": 55,
+      "checkedRows": 14,
+      "fkProbes": 0,
+      "from": 91,
+      "to": 92,
+      "pending": 1,
+      "productionAuthorized": false
+    },
+    {
+      "risk": "A*",
+      "checkedTables": 54,
+      "checkedRows": 14,
+      "fkProbes": 1,
+      "from": 89,
+      "to": 92,
+      "pending": 3,
+      "productionAuthorized": false
+    },
+    {
+      "risk": "A",
+      "checkedTables": 56,
+      "checkedRows": 14,
+      "fkProbes": 0,
+      "from": 92,
+      "to": 102,
+      "pending": 10,
+      "productionAuthorized": false
+    },
+    {
+      "risk": "A",
+      "checkedTables": 59,
+      "checkedRows": 14,
+      "fkProbes": 0,
+      "from": 102,
+      "to": 152,
+      "pending": 50,
+      "productionAuthorized": false
+    },
+    {
+      "risk": "A",
+      "checkedTables": 55,
+      "checkedRows": 14,
+      "fkProbes": 0,
+      "from": 90,
+      "to": 190,
+      "pending": 100,
+      "productionAuthorized": false
+    },
+    {
+      "risk": "N",
+      "checkedTables": 88,
+      "checkedRows": 14,
+      "fkProbes": 0,
+      "from": 190,
+      "to": 190,
+      "pending": 0,
+      "productionAuthorized": false
+    }
+  ],
+  "dockerFullReleaseRun": false,
+  "production": false
+}
