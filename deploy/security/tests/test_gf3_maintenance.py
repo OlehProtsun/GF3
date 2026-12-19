@@ -22,6 +22,64 @@ COLUMNS = (("employee", "comment", "TEXT"),)
 
 
 class MaintenanceTests(unittest.TestCase):
+    def test_employee_hero_plan_accepts_only_the_reviewed_migration_source(self):
+        baseline = "465a2d840563583e237436472259354bd13bdf13"
+        target = "a" * 40
+        migration = "20261219160000_AddEmployeeHeroThemes"
+        source = f"{maintenance.MIGRATIONS}/{migration}.cs"
+        root = Path(__file__).resolve().parents[3]
+
+        def git(command, revision):
+            self.assertEqual(revision, f"{target}:{source}")
+            return subprocess.check_output(["git", command, f"HEAD:{source}"], cwd=root, text=True)
+
+        plan = maintenance.migration_plan(git, baseline, target, (migration,))
+        self.assertEqual(plan.migrations, (migration,))
+        self.assertEqual(plan.empty_new_tables, ((1, "employee_hero_theme"),))
+        for before, pending in (("b" * 40, (migration,)), (baseline, (migration, AFTER[-1]))):
+            with self.subTest(before=before, pending=pending), self.assertRaises(maintenance.MaintenanceError):
+                maintenance.migration_plan(git, before, target, pending)
+        with self.assertRaisesRegex(maintenance.MaintenanceError, "blob changed"):
+            maintenance.migration_plan(Mock(return_value="0" * 40), baseline, target, (migration,))
+
+    def test_employee_hero_rehearsal_checks_schema_history_and_unchanged_data(self):
+        baseline = (BEFORE[0], maintenance.ACTIVITY_MIGRATION)
+        target = baseline + (maintenance.HERO_MIGRATION,)
+        plan = maintenance.migration_plan(Mock(return_value=maintenance.HERO_BLOB),
+                                          maintenance.HERO_BASELINE, "a" * 40, target[-1:])
+        with closing(sqlite3.connect(self.live)) as db, db:
+            db.execute('CREATE TABLE "employee_account" ("id" INTEGER PRIMARY KEY)')
+            db.execute("INSERT INTO employee_account VALUES (1)")
+            db.execute("INSERT INTO __EFMigrationsHistory VALUES (?, '10.0.0')", baseline[-1:])
+        maintenance.snapshot(self.live, self.snapshot, baseline)
+
+        schema = """
+            CREATE TABLE "employee_hero_theme" (
+                "account_id" INTEGER NOT NULL CONSTRAINT "PK_employee_hero_theme" PRIMARY KEY,
+                "theme_id" TEXT NOT NULL,
+                CONSTRAINT "FK_employee_hero_theme_employee_account_account_id" FOREIGN KEY ("account_id")
+                    REFERENCES "employee_account" ("id") ON DELETE CASCADE
+            )
+        """
+        for case, sql, mutation, error in (
+            ("valid", schema, "", None),
+            ("wrong FK", schema.replace("ON DELETE CASCADE", "ON DELETE RESTRICT"), "", "schema prefix"),
+            ("seeded", schema, "INSERT INTO employee_hero_theme VALUES (1, 'ink')", "is not empty"),
+            ("changed data", schema, "UPDATE employee SET name = 'changed'", "rows changed"),
+            ("wrong history", schema, "DELETE FROM __EFMigrationsHistory WHERE ProductVersion = '10.0.0'",
+             "history"),
+        ):
+            with self.subTest(case=case):
+                clone = self.root / f"{case}.db"
+                maintenance.snapshot(self.snapshot, clone, baseline)
+                with closing(sqlite3.connect(clone)) as db, db:
+                    db.execute(sql)
+                    db.execute("INSERT INTO __EFMigrationsHistory VALUES (?, '10.0.1')", target[-1:])
+                    if mutation:
+                        db.execute(mutation)
+                with self.assertRaisesRegex(maintenance.MaintenanceError, error) if error else nullcontext():
+                    maintenance.verify_migration(self.snapshot, clone, baseline, target, plan)
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

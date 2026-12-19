@@ -115,6 +115,25 @@ WORKFLOW_DIRECT_SCHEMA_PREFIX_HASHES = (
 # The only new production entry point is the verified, exact 18 December baseline.
 ACTIVITY_BASELINE = "0cb2cdee99af11f1a6aca56ec7bfc8539b779d7f"
 ACTIVITY_MIGRATION = "20261218190000_AddScheduleModificationEvents"
+HERO_BASELINE = "465a2d840563583e237436472259354bd13bdf13"
+HERO_MIGRATION = "20261219160000_AddEmployeeHeroThemes"
+HERO_BLOB = "2d432f0bdcd90cf3277b771230661794b7f09b03"
+HERO_TABLE = "employee_hero_theme"
+HERO_SCHEMA_PREFIXES = (
+    "546204a5b2139b198f08c34cc2f3a72ca31c55128df11cebd2bf7c5bf7b10a2d",
+    "3dc5bfb5fcc36a7da0440c22b20d4e3afdbc9b703cac926063bafbc3a3b958e7",
+)
+HERO_INPUTS = {
+    ".github/workflows/ci.yml",
+    f"{MIGRATIONS}/AppDbContextModelSnapshot.cs",
+    "DataAccessLayer/Models/DataBaseContext/AppDbContext.cs",
+    "GF3.Tests/DatabaseMigrationStartupTests.cs",
+    "scripts/agent/check.py",
+    "scripts/agent/ci.py",
+    "scripts/agent/release_fixtures.py",
+    "scripts/agent/test_check.py",
+    "scripts/agent/test_release_fixtures.py",
+}
 ACTIVITY_BLOB = "617e9ba1ae275c917a0880b5166214cabbb0fb57"
 ACTIVITY_TABLES = ("schedule_modification_coverage", "schedule_modification_event")
 ACTIVITY_INPUTS = {
@@ -286,6 +305,7 @@ def classify(git, before, target, ordinary=None):
         old, new, _, _, status = header.removeprefix(":").split()
         if path in RELATED:
             require((status, old, new) == ("M", "100644", "100644"), "Invalid related file change")
+            require(before != HERO_BASELINE or path in HERO_INPUTS, f"Hero rehearsal refuses path {ascii(path)}")
         else:
             name = path.removeprefix(MIGRATIONS + "/")
             match = PAIR.fullmatch(name) if name != path else None
@@ -308,6 +328,11 @@ def classify(git, before, target, ordinary=None):
                 and all(parts == {False} for parts in pairs.values()),
                 "Reviewed notepad transition requires exactly the two standalone migrations and pinned PROD2 baseline")
         notepad_migration_blobs(git, target)
+    elif before == HERO_BASELINE or HERO_MIGRATION in pending:
+        require(before == HERO_BASELINE and before_ids[-1] == ACTIVITY_MIGRATION
+                and pending == (HERO_MIGRATION,) and pairs[HERO_MIGRATION] == {False},
+                "Reviewed Hero transition requires its exact PROD2 baseline and one standalone migration")
+        workflow_migration_blobs(git, target, pending, ((HERO_BLOB, None),))
     elif before == ACTIVITY_BASELINE or ACTIVITY_MIGRATION in pending:
         require(before == ACTIVITY_BASELINE and before_ids[-1] == WORKFLOW_RELEASE_MIGRATIONS[-1]
                 and pending == (ACTIVITY_MIGRATION,) and pairs[ACTIVITY_MIGRATION] == {False},
@@ -355,8 +380,11 @@ def review_plan(raw, before, target):
 
 def bootstrap_paths(git, before, target, raw):
     direct = before == WORKFLOW_DIRECT_BASELINE and target != WORKFLOW_RELEASE_BASELINE
-    exact_review = direct or before in {NOTEPAD_RELEASE_BASELINE, WORKFLOW_RELEASE_BASELINE, ACTIVITY_BASELINE}
-    if before == ACTIVITY_BASELINE:
+    exact_review = direct or before in {NOTEPAD_RELEASE_BASELINE, WORKFLOW_RELEASE_BASELINE, ACTIVITY_BASELINE,
+                                       HERO_BASELINE}
+    if before == HERO_BASELINE:
+        allowed_build_inputs = HERO_INPUTS
+    elif before == ACTIVITY_BASELINE:
         allowed_build_inputs = ACTIVITY_INPUTS
     elif direct:
         allowed_build_inputs = WORKFLOW_RELEASE_BUILD_INPUTS | WORKFLOW_DIRECT_PRIOR_INPUTS
@@ -377,6 +405,9 @@ def bootstrap_paths(git, before, target, raw):
             and isinstance(record["blobs"], dict), "Tool installation review does not match this transition")
     blobs = record["blobs"]
     require(set(blobs) <= BOOTSTRAP_PATHS, "Tool installation review contains an unsupported path")
+    if before == HERO_BASELINE:
+        require(set(blobs) <= {"deploy/security/gf3_prepare_release.py", "deploy/security/gf3_maintenance.py"},
+                "Hero tooling review contains an unsupported path")
     for path, blob in blobs.items():
         require(isinstance(blob, str) and re.fullmatch(r"[0-9a-f]{40}", blob) and git("rev-parse", f"{target}:{path}").strip() == blob,
                 "Reviewed installation blob differs from the candidate")
@@ -567,6 +598,15 @@ def workflow_migration_blobs(git, target, migrations, reviewed_blobs):
 
 def migration_plan(git, before, target, pending):
     pending = tuple(pending)
+    if before == HERO_BASELINE or HERO_MIGRATION in pending:
+        require(before == HERO_BASELINE and pending == (HERO_MIGRATION,),
+                "Reviewed Hero transition requires its exact PROD2 baseline and one standalone migration")
+        blobs = workflow_migration_blobs(git, target, pending, ((HERO_BLOB, None),))
+        contracts = tuple({"migrationId": migration, "sha256": digest} for migration, digest in zip(
+            (ACTIVITY_MIGRATION, HERO_MIGRATION), HERO_SCHEMA_PREFIXES, strict=True))
+        return ReviewedReleaseTransition(before, target, pending, blobs, (), contracts, (),
+                                         schema_tables=(HERO_TABLE,), empty_new_tables=((1, HERO_TABLE),),
+                                         correction_rebuild_prefix=None)
     if before == ACTIVITY_BASELINE or ACTIVITY_MIGRATION in pending:
         require(before == ACTIVITY_BASELINE and pending == (ACTIVITY_MIGRATION,),
                 "Reviewed App Activity transition requires its exact PROD2 baseline and one standalone migration")
