@@ -1,0 +1,50 @@
+{
+  "scope": "Ubuntu 24.04.5 LTS disposable VirtualBox guest, native systemd service and synthetic persistent gfctl Engine; not a Docker/application/Ansible control rehearsal",
+  "date_utc": "2026-12-19",
+  "source": "Canonical Noble OVA, SHA-256 verified against official index before import",
+  "host_changes": "One new lab guest only; no Windows settings, no existing guest, no production access. Guest, disk, OVA and seed removed after test; serial evidence retained.",
+  "isolation": {
+    "nics_disabled": 8,
+    "mounted_host_shares": 0,
+    "guest_interfaces": [
+      "lo"
+    ],
+    "external_calls": false
+  },
+  "runs": [
+    {
+      "stage": "initial boot",
+      "result": "stalled with 2 vCPU in shared-host VirtualBox Hyper-V/NEM; retried with 1 vCPU, host settings unchanged"
+    },
+    {
+      "stage": "pre-reboot",
+      "result": "PASS",
+      "observations": [
+        "owned private state readable by owner but denied to unrelated UID",
+        "synthetic completed request committed",
+        "synthetic interrupted request durable before effect"
+      ]
+    },
+    {
+      "stage": "after real guest reboot",
+      "result": "PASS",
+      "observations": [
+        "boot ID changed",
+        "completed request returned same operation ID, generation did not increase",
+        "ambiguous pre-reboot intent stayed blocked and did not generate a second effect"
+      ]
+    }
+  ],
+  "serial_markers": [
+    "GFCTL_VM_FIRST_PASS nic=loopback-only acl_negative=passed journal_intent=durable",
+    "GFCTL_VM_REBOOT_PASS boot_changed=yes completed_not_duplicated=yes unresolved_intent_held=yes"
+  ],
+  "payload_sha256": "6563cbaf050fc78ce5511258d7514d6a71aa69f6fca4b70f0f91ab562867f2a0",
+  "not_proven": [
+    "installed synthetic systemd socket/Polkit over SSH",
+    "real Docker/GF ingress/writer",
+    "three-principal backup vault policy",
+    "Ansible guest apply",
+    "time to recover live GF"
+  ]
+}

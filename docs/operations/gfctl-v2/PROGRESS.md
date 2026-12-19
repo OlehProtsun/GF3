@@ -1,24 +1,21 @@
 # gfctl v2 implementation progress
 
-- Branch: `gfctl-v2` (local only).
+- Branch: `gfctl-v2` (local only; no upstream configured for this branch).
 - Baseline: `610ba19eab2b342cd24775ee5290d70e1a39be00` (verified GitHub PROD2 tip at creation).
 - Clean isolated Git worktree. The user's dirty development checkout is not the work area.
-- Scope: synthetic and local only, no production connectivity, publication, workflow dispatch, provider calls, global Docker changes, or legacy removal. No stale evidence is a PASS.
-- Existing GF3 orchestration: inspect planned commands before execution. Never use a plan entry that reaches an unverified Docker daemon, live host, external delivery service or writable real data source.
+- Scope: synthetic and local only, no production connectivity, publication, workflow dispatch, provider calls, global Docker changes, or legacy removal. Stale or skipped evidence is not a PASS.
 
-| Package | Owner / dependency | Status / next evidence |
-|---|---|---|
-| 01. Private backup permissions | Backup and bootstrap; isolated paths first | In progress; validate creation and failure paths. A real foreign-UID proof requires an isolated Linux target. |
-| 02. Backup, offsite, DR | Backup package plus isolation | In progress; synthetic SQLite/GIF and independent restore. |
-| 03. Versioned tool | Core packaging | In progress; check compatibility and rescue. |
-| 04. Core, CLI, journal and worker | Core; before cross-module proof | In progress; verify CLI and durable write boundary on synthetic records. |
-| 05. EF policy and startup roles | Migration and app seam | In progress; EF inventory and data/suffix invariants. |
-| 06. Release and one image | Release verifier; Core + EF + Backup | In progress; local fixture proof, no registry writes. |
-| 07. Monitoring/doctor | Monitor; shared readers | In progress; sanitized local telemetry and synthetic alerts. |
-| 08. Textual TUI | TUI; CLI adapter | In progress; DEMO, 16+3, keyboard and fallback. |
-| 09. Bootstrap and move | Backup/bootstrap; verified manifest | In progress; require isolated VM before system effects. |
-| 10. Regression/evidence | Root; all modules | In progress; add local profile, inventory and real/simulated/blocked evidence. |
+| Package | Result and still-required evidence |
+|---|---|
+| 01. Private backup permissions | Private capture, restore identity and synthetic permission inventory built. A native offline Ubuntu guest denied a foreign UID access to a private fixture journal/state. Full existing-backup and three-principal Ansible installation proof deferred. |
+| 02. Backup, offsite, DR | Real local Restic roundtrip with exact EF90 and a referenced GIF verified by the native GF private restore verifier. Same disk, no external backup provider and no real-host RPO/RTO claim. |
+| 03. Versioned tool | Core wheel, optional Textual lock, clean offline install, independently restored package slot and standalone rescue. |
+| 04. Core, CLI, journal and worker | Durable-intent and duplicate-request logic built. Native Ubuntu systemd-powered reboot of a fixture Engine verified; actual installed channel, Polkit and remote SSH not claimed. |
+| 05. EF policy and startup roles | Immutable Hero plus independent current candidate extraction. Real EF transitions qualify from 89 to 90 and through an independently compiled 100-migration synthetic chain. Full disposable Docker qualification deferred. |
+| 06. Release and one image | CLI-staged, exact same offline synthetic OCI digest used without rebuilding; post-write public-health fault retains new record. Future protected pipeline templates inert, no remote publish capability executed. Real GF Docker cutover deferred. |
+| 07. Monitoring/doctor | Synthetic monitoring, drift and local alerts; short Windows measured 0/1/3 headless viewers. Matched 15-minute profiles launched separately, final results pending. |
+| 08. Textual TUI | Windows TTY demonstration and 19 render variants; 19 focused tests. No real SSH/TLS performance claim. |
+| 09. Bootstrap and move | Offline controller and Ansible role validation, synthetic restore/move scenarios; no actual guest Ansible play or two-host handover. |
+| 10. Regression/evidence | Dedicated local Python profile, frontline coverage from component suites; exact combined run and .NET full run pending. Frontend full unit/lint/build and loopback smoke complete. |
 
-Initial environment: Windows development checkout, Python/.NET/Node/Docker clients present. A dedicated disposable VM with its own Docker daemon has not been verified. No system-changing test may run until such an environment is verified and disposable. The workstation's Docker context list alone is not isolation evidence.
-
-Resume: inspect only this worktree's branch/diff, then check active scoped test processes and the evidence matrix before restarting verification.
+The large benchmark and the test runner evidence are ignored runtime outputs, not Git artifacts. Before resuming, inspect the branch and active check IDs; do not start a duplicate test. Baseline push CI #276 is a result for the merged PROD2 base, not qualification of this branch. See [verification](verification.md) and [transition plan](transition.md).
