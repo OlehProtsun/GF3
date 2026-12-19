@@ -1,0 +1,40 @@
+# Candidate qualification ONLY on GitHub's disposable hosted Linux runner with its own local daemon.
+      - name: Import the exact qualified OCI platform digest (no image rebuild)
+        id: gfctl_qualified_image
+        shell: bash
+        env:
+          GFCTL_REGISTRY_IMAGE: ${{ vars.GFCTL_V2_LAB_REGISTRY_IMAGE }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$GITHUB_REPOSITORY" = OlehProtsun/GF3
+          [[ "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+:[0-9]+$ ]]
+          test -z "${DOCKER_HOST:-}" && test -z "${DOCKER_CONTEXT:-}"
+          test "$(docker context inspect --format '{{.Endpoints.docker.Host}}')" = unix:///var/run/docker.sock
+          # Bootstrap requires an explicitly pinned upstream registry dependency. No mutable fallback.
+          [[ "$GFCTL_REGISTRY_IMAGE" =~ ^registry@sha256:[0-9a-f]{64}$ ]]
+          command -v skopeo
+          docker pull "$GFCTL_REGISTRY_IMAGE"
+          python3 tools/gfctl/pipeline/inspect_oci.py "$RUNNER_TEMP/gfctl-candidate.oci.tar" \
+            --sha "$GITHUB_SHA" > "$RUNNER_TEMP/gfctl-platform.json"
+          DIGEST="$(jq -er '.platform_digest' "$RUNNER_TEMP/gfctl-platform.json")"
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          NAME="gfctl-registry-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          NET="gfctl-registry-net-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker network create --internal --label "gfctl.test=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$NET"
+          CID="$(docker run -d --pull=never --restart=no --name "$NAME" --network "$NET" \
+            --label "gfctl.test=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --security-opt=no-new-privileges \
+            -p 127.0.0.1::5000 "$GFCTL_REGISTRY_IMAGE")"
+          PORT="$(docker inspect -f '{{(index (index .NetworkSettings.Ports "5000/tcp") 0).HostPort}}' "$CID")"
+          [[ "$PORT" =~ ^[0-9]{4,5}$ ]] && ((PORT > 1023 && PORT <= 65535))
+          for attempt in {1..15}; do curl --noproxy '*' -fsS "http://127.0.0.1:$PORT/v2/" >/dev/null && break; sleep 1; done
+          # No default credential files. Only a loopback destination is ever composed here.
+          printf '{"auths":{}}\n' > "$RUNNER_TEMP/gfctl-empty-auth.json"
+          DEST="127.0.0.1:$PORT/lab/gf3"
+          skopeo copy --all --preserve-digests --authfile "$RUNNER_TEMP/gfctl-empty-auth.json" --dest-tls-verify=false \
+            "oci-archive:$RUNNER_TEMP/gfctl-candidate.oci.tar" "docker://$DEST:candidate"
+          docker pull --platform=linux/amd64 "$DEST@$DIGEST"
+          docker tag "$DEST@$DIGEST" gf3-web:ci
+          test "$(docker image inspect -f '{{.Id}}' gf3-web:ci)" = "$(jq -er '.config_digest' "$RUNNER_TEMP/gfctl-platform.json")"
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"

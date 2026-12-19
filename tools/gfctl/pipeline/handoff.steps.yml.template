@@ -1,0 +1,24 @@
+# Only after every existing Docker qualification step succeeds; never publish an image or deploy.
+      - name: Retain the exact already-tested image and checkable handoff
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/PROD2' && github.ref_protected }}
+        env:
+          SUBJECT: ${{ steps.gfctl_qualified_image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          test "$(python3 tools/gfctl/pipeline/inspect_oci.py "$RUNNER_TEMP/gfctl-candidate.oci.tar" --sha "$GITHUB_SHA" | jq -er .platform_digest)" = "$SUBJECT"
+          jq -n --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" --arg ref "$GITHUB_REF" \
+            --arg workflow "$GITHUB_WORKFLOW_REF" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg subject "$SUBJECT" '{repository:$repo,sha:$sha,ref:$ref,workflow:$workflow,run:($run|tonumber),attempt:($attempt|tonumber),platform:"linux/amd64",platform_digest:$subject,authority:"qualification-only"}' \
+            > "$RUNNER_TEMP/gfctl-image-handoff.json"
+      - name: Store protected CI handoff (not a release publication)
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/PROD2' && github.ref_protected }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: gfctl-oci-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/gfctl-candidate.oci.tar
+            ${{ runner.temp }}/gfctl-platform.json
+            ${{ runner.temp }}/gfctl-image-handoff.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

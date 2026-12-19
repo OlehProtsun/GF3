@@ -1,0 +1,169 @@
+{
+  "attribution": "Synthetic SQLite data / OCI HTTP byte counts; simulated service state; no Docker, VM or GitHub.",
+  "bounds": "CPU is this process, peak is Python allocations only, network counts response bodies only; missing intervals are null.",
+  "measurements": [
+    {
+      "checks": {
+        "allowed": true,
+        "artifact": "2c53a6c5dff557bb79d041f0e93bffffac7b053f48f2f24f4fabc6e7478b0669",
+        "beforeHistory": "a191b589b84e36d691e54cadfb64f9ea5a760436e1ee6abdd71243f1229a3e26",
+        "beforeSchema": "11a898911777826e140969fdd4ef589941b6824e2c53e1940b61830aa06e1040",
+        "checkedRows": 1,
+        "checkedTables": 1,
+        "ddl": [
+          "CREATE TABLE \"lab_notes\" (\n    \"id\" INTEGER NOT NULL CONSTRAINT \"PK_lab_notes\" PRIMARY KEY,\n    \"message\" TEXT NULL\n);"
+        ],
+        "decision": "qualified-for-review",
+        "eligible": true,
+        "fkProbes": 0,
+        "media": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "normalization": "gfctl-sqlite-catalog-v1",
+        "pending": [
+          "20200201000000_LabNote"
+        ],
+        "policy": "gfctl-migrations/1",
+        "productionAuthorized": false,
+        "reasons": [],
+        "risk": "A",
+        "targetHistory": "2231259b62be3484f4c160b8890ea7cea25ae29316b097b341156aef994da791",
+        "targetSchema": "2ea009c78e780a52d3aa1835c12d9926e5431bcf1c2e1c19379df4abaf35a7d2"
+      },
+      "cpu_process_seconds": 1.703125,
+      "durable_order": [
+        "intent:prepared",
+        "prepared",
+        "intent:approved",
+        "approved",
+        "intent:maintenance",
+        "maintenance",
+        "intent:drained",
+        "drained",
+        "intent:fenced",
+        "fenced",
+        "intent:final_backup",
+        "final_backup",
+        "intent:migrated",
+        "single-runner",
+        "migrated",
+        "intent:private_healthy",
+        "private_healthy",
+        "intent:WRITES_MAY_RESUME",
+        "WRITES_MAY_RESUME",
+        "intent:activated",
+        "activated",
+        "intent:ingress_open",
+        "ingress_open",
+        "intent:healthy",
+        "healthy",
+        "intent:completed",
+        "completed"
+      ],
+      "fault": null,
+      "new_user_write_preserved": true,
+      "old_rows": 1,
+      "one_target_build": true,
+      "outcome": "COMPLETE",
+      "platform_digest": "sha256:dfd2cdbc1502ba589f03aa234373eed2a73ab97b3524e9fa72f0e672924b42ee",
+      "python_traced_peak_bytes": 8635134,
+      "registry_loopback": {
+        "requests": 6,
+        "response_body_bytes": 1571
+      },
+      "timings_seconds": {
+        "ci": null,
+        "ingress_unavailable": 1.062999999994645,
+        "rehearsal": 0.5159999999959837,
+        "total": 2.3280000000013388,
+        "wait_for_approval": 0.031000000002677552,
+        "write_freeze": 0.8439999999973224
+      },
+      "writer_count_at_observation": 1
+    },
+    {
+      "checks": {
+        "allowed": true,
+        "artifact": "2c53a6c5dff557bb79d041f0e93bffffac7b053f48f2f24f4fabc6e7478b0669",
+        "beforeHistory": "a191b589b84e36d691e54cadfb64f9ea5a760436e1ee6abdd71243f1229a3e26",
+        "beforeSchema": "11a898911777826e140969fdd4ef589941b6824e2c53e1940b61830aa06e1040",
+        "checkedRows": 1,
+        "checkedTables": 1,
+        "ddl": [
+          "CREATE TABLE \"lab_notes\" (\n    \"id\" INTEGER NOT NULL CONSTRAINT \"PK_lab_notes\" PRIMARY KEY,\n    \"message\" TEXT NULL\n);"
+        ],
+        "decision": "qualified-for-review",
+        "eligible": true,
+        "fkProbes": 0,
+        "media": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "normalization": "gfctl-sqlite-catalog-v1",
+        "pending": [
+          "20200201000000_LabNote"
+        ],
+        "policy": "gfctl-migrations/1",
+        "productionAuthorized": false,
+        "reasons": [],
+        "risk": "A",
+        "targetHistory": "2231259b62be3484f4c160b8890ea7cea25ae29316b097b341156aef994da791",
+        "targetSchema": "2ea009c78e780a52d3aa1835c12d9926e5431bcf1c2e1c19379df4abaf35a7d2"
+      },
+      "cpu_process_seconds": 0.90625,
+      "durable_order": [
+        "intent:prepared",
+        "prepared",
+        "intent:approved",
+        "approved",
+        "intent:maintenance",
+        "maintenance",
+        "intent:drained",
+        "drained",
+        "intent:fenced",
+        "fenced",
+        "intent:final_backup",
+        "final_backup",
+        "intent:migrated",
+        "single-runner",
+        "migrated",
+        "intent:private_healthy",
+        "private_healthy",
+        "intent:WRITES_MAY_RESUME",
+        "WRITES_MAY_RESUME",
+        "intent:activated",
+        "activated",
+        "intent:ingress_open",
+        "ingress_open",
+        "intent:healthy"
+      ],
+      "fault": "public-health-after-write",
+      "new_user_write_preserved": true,
+      "old_rows": 1,
+      "one_target_build": true,
+      "outcome": "RECOVERY_REQUIRED",
+      "platform_digest": "sha256:dfd2cdbc1502ba589f03aa234373eed2a73ab97b3524e9fa72f0e672924b42ee",
+      "python_traced_peak_bytes": 8459281,
+      "registry_loopback": {
+        "requests": 6,
+        "response_body_bytes": 1571
+      },
+      "timings_seconds": {
+        "ci": null,
+        "ingress_unavailable": null,
+        "rehearsal": 0.17199999999866122,
+        "total": 1.0780000000013388,
+        "wait_for_approval": 0.030999999995401595,
+        "write_freeze": 0.43800000000192085
+      },
+      "writer_count_at_observation": 0
+    }
+  ],
+  "python": "3.11.3",
+  "recorded_utc": "2026-12-19T19:58:48.766417Z",
+  "shadow_comparison": {
+    "case": "same standalone additive synthetic migration",
+    "new_decision": "needs-independent-rehearsal",
+    "new_normal_path_eligible": true,
+    "new_risk": "A",
+    "observers_with_write_authority": 0,
+    "old": "Expected complete, append-only EF migration pairs",
+    "production_authorized": false
+  },
+  "system": "Windows"
+}
