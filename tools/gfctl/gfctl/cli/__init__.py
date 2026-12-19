@@ -1,0 +1,279 @@
+"""Safe, one-shot CLI. Return statuses: 0 OK, 2 args, 3 policy, 4 dependency, 5 error, 6 recovery, 7 partial."""
+import argparse
+import importlib.util
+import json
+import os
+import sys
+import uuid
+from pathlib import Path
+
+from gfctl import PROTOCOL, READABLE_SCHEMAS, SCHEMA, __version__
+from gfctl.contracts import Invalid, digest, utcnow
+from gfctl.core.engine import Engine, unknown_snapshot
+from gfctl.core.lab import Blocked, Dependency, Recovery, create_lab, open_lab
+from gfctl.rescue import rescue
+
+GROUPS={
+ "lab":"init","server":"status reboot shutdown power-on","app":"status start stop restart","nginx":"status restart",
+ "container":"list show restart","db":"status migrations","deploy":"plan rehearse apply status history",
+ "ops":"list show attach","backup":"create list verify restore-plan restore rehearse","offsite":"status upload",
+ "rollback":"plan apply","cleanup":"plan apply","maintenance":"status on off","cert":"status","config":"validate",
+ "self":"check update rollback","legacy":"inventory compare",
+}
+SINGLES={"status","dashboard","demo","doctor","drift","rescue","version","help","storage","logs","monitor","history","bootstrap","migrate"}
+ACTIONS={"app start":"app-start","app stop":"app-stop","app restart":"app-restart","server reboot":"reboot",
+         "server shutdown":"shutdown","server power-on":"power-on","container restart":"container-restart","nginx restart":"nginx-restart",
+         "deploy plan":"deploy","deploy apply":"deploy","rollback plan":"rollback","rollback apply":"rollback",
+         "backup create":"backup","backup restore-plan":"restore","backup restore":"restore",
+         "cleanup plan":"cleanup","cleanup apply":"cleanup","maintenance on":"maintenance-on","maintenance off":"maintenance-off",
+         "offsite upload":"offsite-upload","self update":"self-update","self rollback":"self-rollback"}
+READS={"server status":"server","app status":"app","container list":"containers","container show":"containers",
+       "nginx status":"nginx","db status":"db","db migrations":"db","deploy status":"deploy","offsite status":"offsite",
+       "maintenance status":"maintenance","logs":"logs"}
+
+
+def emit(obj,j=False):
+    print(json.dumps(obj,ensure_ascii=True,allow_nan=False,sort_keys=True,indent=None if j else 2))
+
+
+def error(code,message,j):
+    print(message,file=sys.stderr)
+    if j:
+        emit({"schema_version":SCHEMA,"timestamp":utcnow(),"error":message,"code":code},True)
+    return code
+
+
+def parser():
+    p=argparse.ArgumentParser(prog="gfctl",allow_abbrev=False,description="GF isolated laboratory operations. No production host is installed.",
+        epilog="See 'gfctl help --json' for command groups. Mutations first return a plan; --confirm requires its exact digest.")
+    p.add_argument("group",nargs="?",default=None)
+    p.add_argument("command",nargs="?")
+    p.add_argument("identifier",nargs="?")
+    p.add_argument("--version",action="store_true")
+    p.add_argument("--json",action="store_true")
+    p.add_argument("--host",choices=("lab-a","lab-b","staging","production-example"))
+    p.add_argument("--lab",help="exact existing private synthetic lab directory (never a production path)")
+    p.add_argument("--parent",help="existing parent for lab init only")
+    p.add_argument("--service",action="store_true",help="explicit fixed Linux lab socket; no host discovery")
+    p.add_argument("--confirm",metavar="PLAN_SHA256",help="supply the reviewed plan on stdin; no implicit approval")
+    p.add_argument("--request-id",help="stable operator-chosen request ID for apply, attach or retry")
+    p.add_argument("--backup-id")
+    p.add_argument("--target-host",choices=("lab-a","lab-b","staging","production-example"))
+    p.add_argument("--scenario",choices=("new","existing","wipe"),default="new")
+    return p
+
+
+def small_stdin():
+    data=sys.stdin.buffer.read(32769) if hasattr(sys.stdin,"buffer") else sys.stdin.read(32769)
+    if len(data)>32768:
+        raise Blocked("plan or inventory is too large")
+    return json.loads(data)
+
+
+def service_call(verb,data=None):
+    from gfctl.adapters.channel import request
+    r=request(verb,data)
+    code=r.get("code",5)
+    if code==0:
+        return r["value"]
+    exc={3:Blocked,4:Dependency,6:Recovery}.get(code,RuntimeError)
+    raise exc(r.get("error","invalid service reply"))
+
+
+def execute(a):
+    if a.version:
+        a.group="version"
+    g,c=a.group,a.command
+    if g in SINGLES and (c or a.identifier):
+        raise Invalid("unexpected positional argument")
+    if g is not None and g not in GROUPS and g not in SINGLES:
+        raise Invalid("unknown command")
+    if g in GROUPS and c not in GROUPS[g].split():
+        raise Invalid("expected: " + g+" "+GROUPS[g])
+    if g=="demo" and (a.lab or a.service or a.host):
+        raise Invalid("demo never connects to a host or reads a laboratory")
+    if a.service and a.lab:
+        raise Invalid("select either a local fixture or the fixed Linux lab socket")
+    if a.identifier and not (g=="ops" and c in ("attach","show") or g=="backup" and c in ("verify","restore-plan","restore") or (g,c)==("container","show")):
+        raise Invalid("unexpected identifier")
+    k=(g or "")+(" "+c if c else "")
+    if a.parent and k!="lab init":
+        raise Invalid("--parent is only for lab init")
+    if a.confirm is not None and k not in ACTIONS:
+        raise Invalid("confirmation is not accepted for this command")
+    if g=="help":
+        return {"commands":sorted(SINGLES),"groups":GROUPS,"exit_codes":{"0":"ok","2":"arguments","3":"blocked","4":"dependency","5":"failure","6":"recovery","7":"partial"},
+                "mode":"lab only; no production profile"},0
+    if g=="version" or k=="self check":
+        if k=="self check":
+            from gfctl.core import journal, locks, slots
+            from gfctl.adapters import channel
+            from gfctl.contracts import validate
+            validate(unknown_snapshot())
+        return {"schema_version":SCHEMA,"timestamp":utcnow(),"package_version":__version__,"protocol":PROTOCOL,
+                "readable_schemas":list(READABLE_SCHEMAS),"app_version":None,"core":"stdlib","mode":"lab only"},0
+    if k=="legacy inventory" or k=="legacy compare":
+        from gfctl.core.inventory import LEGACY,TOOLS,compare_inventory
+        if c=="inventory":
+            return {"menu":LEGACY,"tools":TOOLS,"parity":"audited menu mappings; host files not fetched"},0
+        data=small_stdin()
+        return compare_inventory(data["expected"],data["actual"]),0
+    if a.host in ("staging","production-example") and g not in ("bootstrap","migrate"):
+        raise Blocked("inert profile; no live access or status probes")
+    root=Path(a.lab) if a.lab else None
+    if k=="lab init":
+        if root or a.service or not a.parent:
+            raise Invalid("lab init requires --parent (existing local directory) only")
+        path=create_lab(Path(a.parent).absolute(),host=a.host or "lab-a")
+        return {"lab":str(path),"origin":"fresh synthetic fixture","production":False},0
+    if g=="rescue":
+        doc=rescue(root)
+        return doc,{"observed":0,"unknown":7,"recovery-required":6}[doc["state"]]
+    if g=="bootstrap" or g=="migrate":
+        from gfctl.core.hosts import plan_bootstrap,plan_move
+        if not a.host or (g=="migrate" and not a.target_host):
+            raise Invalid("supply explicit --host and a second --target-host for migrate")
+        return (plan_bootstrap(a.host,scenario=a.scenario) if g=="bootstrap" else plan_move(a.host,a.target_host)),0
+    base=Engine(root) if root is not None else None
+    if base and a.host and base.marker["host_id"]!=a.host:
+        raise Blocked("selected host does not match the lab")
+    if a.service and a.host:
+        # Socket identity must also match a requested host rather than silently selecting it.
+        if service_call("snapshot").get("host_id")!=a.host:
+            raise Blocked("local channel host mismatch")
+    snap=lambda: base.snapshot() if base else service_call("snapshot") if a.service else unknown_snapshot()
+    if g is None or g in ("dashboard","demo","status"):
+        show=(g in {"dashboard","demo"} or (g is None and not a.json and sys.stdin.isatty() and sys.stdout.isatty()))
+        if show and importlib.util.find_spec("textual") is None:
+            if g in {"dashboard","demo"}:
+                raise Dependency("Optional Textual UI not installed. Use gfctl status --json or install gfctl[tui].")
+            show=False
+        if show:
+            if not (sys.stdin.isatty() and sys.stdout.isatty()) or a.json:
+                raise Invalid("a TTY is required for an explicit interactive UI; use status --json")
+            from gfctl.tui import run_dashboard,run_demo
+            return None,(run_demo() if g=="demo" else run_dashboard(snap,operations=base))
+        d=snap()
+        return d,0 if d["signals"] and all(v["quality"] in {"good","fresh","ok"} for v in d["signals"].values()) else 7
+    if k in {"monitor","doctor","drift","cert status","storage"}:
+        from gfctl.monitoring import cli_view
+        d=cli_view(k,snap(),lab_root=root)
+        return d,7 if d.get("state") in {"unknown","partial","unavailable","stale"} else 0
+    if k=="config validate":
+        if not base:
+            raise Blocked("an explicit local lab is required")
+        return {"profile":base.marker["host_id"],"schema_version":SCHEMA,"state":"valid synthetic profile"},0
+    if k=="rollback plan" or k=="rollback apply":
+        # v1 [12] was informational. The staged lab does NOT attest earlier-image compatibility with
+        # the migrated schema; a database restore after the write boundary is never a rollback action.
+        from datetime import datetime, timedelta, timezone
+        from gfctl.contracts import record
+        observations=base.history() if base else service_call("ops") if a.service else []
+        changes=[ev for ev in observations if (ev.get("result") or {}).get("action")=="deploy"]
+        boundary="may_resume" if changes and changes[-1].get("writes")=="may_resume" else "unknown"
+        recovery=record("RecoveryPlan",observed_state={"source":"durable journal","operation":changes[-1]["operation_id"] if changes else None},
+              write_boundary=boundary,allowed=["inspect journal","qualify forward fix on a new copy"],
+              blocked=["rollback current database","apply unqualified earlier image"],
+              reasons=["Earlier image compatibility with the current schema is unproven."],
+              expires_at=(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat())
+        if k=="rollback apply":raise Blocked(recovery["reasons"][0]+" No mutation or rollback was performed.")
+        return recovery,3
+    if k=="offsite status" and base:
+        from gfctl.adapters.offsite_lab import OffsiteLab
+        v=OffsiteLab(root).status()
+        return v,7 if v["stage"]=="unknown" else 0
+    if k=="deploy status" and base:
+        observations=base.history()
+        last=next((x for x in reversed(observations) if (x.get("result") or {}).get("action") in ("release-rehearse","deploy")),None)
+        return {"source":"last durable laboratory observation, not a live health probe","operation":last},0 if last else 7
+    if k in READS:
+        v={key:s for key,s in snap()["signals"].items() if key==READS[k] or key.startswith(READS[k]+"_") or key.startswith(READS[k]+".")}
+        if not v and base:
+            from gfctl.adapters.control_lab import ControlLab
+            if k=="container show" and a.identifier!="fixture-app":
+                raise Blocked("unknown synthetic container ID")
+            ctl=ControlLab(root).view(k)
+            if k=="app status":
+                ctl=base.adapter.observe()
+            if ctl is not None:
+                return {"schema_version":SCHEMA,"timestamp":utcnow(),"view":k,"source":"isolated fixture model, not an actual host observation","value":ctl},0
+        full=bool(v) and all(s["quality"] in {"fresh","good","ok"} for s in v.values())
+        return {"schema_version":SCHEMA,"timestamp":utcnow(),"view":k,"signals":v,"state":"observed" if full else "partial" if v else "unknown"},0 if full else 7
+    if k=="server power-on" and not base:
+        raise Dependency("No independently confirmed controller is installed; an offline VM cannot start itself.")
+    if not base and not a.service:
+        raise Blocked("a confirmed --lab directory or explicit --service is required; no target guessed")
+    if (g=="ops" or k in {"history","deploy history"}):
+        if k in {"ops attach","ops show"}:
+            identity=a.identifier or a.request_id
+            if not identity: raise Invalid("operation or request ID required")
+            events=base.events(identity) if base else service_call("attach",{"id":identity})
+            return {"events":events,"operation_id":events[-1]["operation_id"] if events else None,"detached":True},0 if events else 7
+        return {"operations":base.history() if base else service_call("ops")},0
+    from gfctl.adapters.operations_lab import LabDataAdapter
+    from gfctl.core.slots import SlotAdapter
+    data=LabDataAdapter(root,backup_id=a.backup_id or (a.identifier if g=="backup" else None)) if base else None
+    if g=="backup" and c in {"list","verify"}:
+        if not base: raise Dependency("no backup inspection adapter on this channel")
+        return ({"copies":data.observe()["copies"]} if c=="list" else data.verify_copy(a.backup_id or a.identifier)),0
+    if k in {"deploy rehearse","backup rehearse"}:
+        if not base: raise Blocked("rehearsal requires a fresh local synthetic lab")
+        # This command explicitly opts into disposable fixture creation; never into apply against any app host.
+        executor=Engine(root,adapter=data)
+        plan=executor.make_plan("release-rehearse" if g=="deploy" else "dr-rehearse")
+        return executor.apply(plan,request_id=a.request_id or uuid.uuid4().hex,consent_digest=digest(plan)),0
+    action=ACTIONS.get(k)
+    if not action:
+        raise Blocked("no verified local adapter for "+k)
+    if a.confirm is None and k in {"deploy apply","rollback apply","cleanup apply","backup restore"}:
+        raise Invalid("apply requires an existing approved plan on stdin, --confirm and --request-id")
+    original=None
+    if a.confirm is not None:
+        if not a.request_id:
+            raise Invalid("apply requires a stable --request-id")
+        original=small_stdin()
+        if isinstance(original,dict) and "plan" in original: original=original["plan"]
+        if not isinstance(original,dict) or original.get("action")!=action:
+            raise Blocked("command does not match approved action")
+    if base:
+        from gfctl.adapters.control_lab import ControlLab
+        if action=="deploy":
+            from gfctl.adapters.release_cli import ReleaseAdapter
+            executor=Engine(root,adapter=ReleaseAdapter(root))
+        elif action=="offsite-upload":
+            from gfctl.adapters.offsite_lab import OffsiteLab
+            executor=Engine(root,adapter=OffsiteLab(root,backup_id=original["target"].get("backup_id") if original else a.backup_id))
+        elif action in ControlLab.supported:
+            executor=Engine(root,adapter=ControlLab(root))
+        elif action in {"backup","restore"}:
+            data=LabDataAdapter(root,backup_id=(original["target"].get("backup_id") if original else a.backup_id or a.identifier))
+            executor=Engine(root,adapter=data)
+        elif action in {"self-update","self-rollback"}:
+            executor=Engine(root,adapter=SlotAdapter(root))
+        else:
+            executor=base
+    if original is not None:
+        doc=(executor.apply(original,request_id=a.request_id,consent_digest=a.confirm) if base else
+             service_call("apply",{"plan":original,"request_id":a.request_id,"confirm":a.confirm}))
+        return doc,0
+    p=executor.make_plan(action) if base else service_call("plan",{"action":action})
+    return {"plan":p,"digest":digest(p),"mode":"plan-only","apply":"supply this exact plan on stdin with --request-id and --confirm <digest>"},0
+
+
+def main(args=None):
+    argv=list(sys.argv[1:] if args is None else args)
+    try:
+        a=parser().parse_args(argv)
+    except SystemExit as exc:
+        if exc.code and "--json" in argv:
+            emit({"schema_version":SCHEMA,"timestamp":utcnow(),"error":"invalid arguments","code":2},True)
+        return int(exc.code or 0)
+    try:
+        doc,code=execute(a)
+        if doc is not None: emit(doc,a.json)
+        return code
+    except Recovery as exc: return error(6,str(exc),a.json)
+    except Dependency as exc: return error(4,str(exc),a.json)
+    except Blocked as exc: return error(3,str(exc),a.json)
+    except (Invalid,KeyError,TypeError,json.JSONDecodeError) as exc: return error(2,str(exc),a.json)
+    except (OSError,ValueError,RuntimeError) as exc: return error(5,str(exc),a.json)

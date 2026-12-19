@@ -1,0 +1,14 @@
+[Unit]
+Description=Harmless disposable lab unit; not the GF application
+ConditionVirtualization=vm
+ConditionPathExists=/etc/gfctl-v2/disposable-lab.json
+[Service]
+Type=oneshot
+DynamicUser=yes
+ExecStart=/usr/bin/true
+RemainAfterExit=true
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes

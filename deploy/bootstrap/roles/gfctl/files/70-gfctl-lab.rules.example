@@ -1,0 +1,9 @@
+// Inactive: no generic systemctl, reload, reboot or controller privileges.
+polkit.addRule(function(action, subject) {
+    var verbs = ["start", "stop", "restart"];
+    if (subject.user === "gfctl-runner"
+        && action.id === "org.freedesktop.systemd1.manage-units"
+        && action.lookup("unit") === "gfctl-synthetic-app.service"
+        && verbs.indexOf(action.lookup("verb")) !== -1)
+        return polkit.Result.YES;
+});

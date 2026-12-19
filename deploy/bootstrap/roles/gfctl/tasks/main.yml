@@ -1,0 +1,9 @@
+---
+# Inventory only. These templates are inert until an independent disposable VM review.
+- name: Display optional isolated GF service template inventory
+  ansible.builtin.debug:
+    msg:
+      environment: "offline design; no active production profile"
+      services: ["gfctl-lab.socket", "gfctl-lab@.service", "gfctl-synthetic-app.service"]
+      requires: ["root-owned disposable registry", "reviewed offline wheel", "fixed operator UID", "independent console"]
+  changed_when: false

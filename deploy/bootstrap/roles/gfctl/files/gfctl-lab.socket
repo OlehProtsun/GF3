@@ -1,0 +1,11 @@
+[Unit]
+Description=Local GF disposable lab operator channel (never enable on production)
+ConditionPathExists=/etc/gfctl-v2/disposable-lab.json
+[Socket]
+ListenStream=/run/gfctl-lab.sock
+Accept=yes
+SocketUser=root
+SocketGroup=gfctl-operators
+SocketMode=0660
+MaxConnections=8
+RemoveOnStop=yes

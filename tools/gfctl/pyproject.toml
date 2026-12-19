@@ -1,0 +1,18 @@
+[build-system]
+requires = []
+build-backend = "wheel_backend"
+backend-path = ["."]
+
+[project]
+name = "gfctl"
+version = "2.0.0"
+description = "Isolated laboratory GF operations console"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+tui = ["textual==8.2.8"]
+
+[project.scripts]
+gfctl = "gfctl.cli:main"
+gfctl-rescue = "gfctl.rescue:main"

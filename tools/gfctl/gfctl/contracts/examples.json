@@ -1,0 +1,134 @@
+{
+  "StatusSnapshot": {
+    "kind": "StatusSnapshot",
+    "schema_version": 2,
+    "timestamp": "2026-01-01T10:00:00Z",
+    "host_id": "lab-a",
+    "environment": "lab",
+    "signals": {
+      "cpu_percent": {
+        "source": "lab.fixture",
+        "value": null,
+        "unit": "percent",
+        "observed_at": null,
+        "quality": "unknown",
+        "error": "No sample."
+      }
+    }
+  },
+  "OperationPlan": {
+    "kind": "OperationPlan",
+    "schema_version": 2,
+    "timestamp": "2026-01-01T10:00:00Z",
+    "id": "example-plan",
+    "action": "app-start",
+    "environment": "lab",
+    "host_id": "lab-a",
+    "current": {
+      "generation": 0
+    },
+    "target": {
+      "host_id": "lab-a",
+      "component": "lab-app",
+      "state": "running"
+    },
+    "preconditions": {
+      "network": "none"
+    },
+    "risks": [
+      "Synthetic only"
+    ],
+    "policy": {
+      "protocol": 2
+    },
+    "consent": {
+      "actor": "example-operator",
+      "single_use": true
+    },
+    "expires_at": "2026-01-01T10:05:00Z"
+  },
+  "OperationEvent": {
+    "kind": "OperationEvent",
+    "schema_version": 2,
+    "timestamp": "2026-01-01T10:00:00Z",
+    "request_id": "example-request",
+    "operation_id": "example-operation",
+    "seq": 1,
+    "actor": "example-operator",
+    "boot_id": "fixture-example",
+    "phase": "intent",
+    "checkpoint": "before-effect",
+    "writes": "unchanged",
+    "result": null,
+    "next_action": "observe"
+  },
+  "ReleaseManifest": {
+    "kind": "ReleaseManifest",
+    "schema_version": 2,
+    "timestamp": "2026-01-01T10:00:00Z",
+    "repository": "example/gf-lab",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "workflow": "local-fixture",
+    "run": 1,
+    "attempt": 1,
+    "platform_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "provenance": {
+      "type": "fixture-only"
+    },
+    "protocol_range": [
+      1,
+      2
+    ],
+    "migration_plan": "example-migration"
+  },
+  "MigrationPlan": {
+    "kind": "MigrationPlan",
+    "schema_version": 2,
+    "timestamp": "2026-01-01T10:00:00Z",
+    "baseline_history": [],
+    "prior_identities": [],
+    "target_schema": "demo-2",
+    "operations": [],
+    "invariants": [
+      "existing rows unchanged"
+    ],
+    "risk": "unknown",
+    "decision": "blocked",
+    "evidence": []
+  },
+  "BackupManifest": {
+    "kind": "BackupManifest",
+    "schema_version": 2,
+    "timestamp": "2026-01-01T10:00:00Z",
+    "backup_type": "regular-dr",
+    "files": [],
+    "integrity": {
+      "state": "unknown"
+    },
+    "captured_at": "2026-01-01T10:00:00Z",
+    "compatibility": {
+      "scope": "example-only"
+    },
+    "restore_evidence": []
+  },
+  "RecoveryPlan": {
+    "kind": "RecoveryPlan",
+    "schema_version": 2,
+    "timestamp": "2026-01-01T10:00:00Z",
+    "observed_state": {
+      "source": "fixture",
+      "health": null
+    },
+    "write_boundary": "unknown",
+    "allowed": [
+      "inspect"
+    ],
+    "blocked": [
+      "restore-old-db"
+    ],
+    "reasons": [
+      "No write boundary evidence"
+    ],
+    "expires_at": "2026-01-01T10:05:00Z"
+  }
+}

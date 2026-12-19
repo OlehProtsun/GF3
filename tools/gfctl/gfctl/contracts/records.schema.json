@@ -1,0 +1,377 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GF lab wire records (validated by gfctl.contracts; no network resolution)",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "StatusSnapshot"
+        },
+        "schema_version": {
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "host_id": {
+          "type": "string"
+        },
+        "environment": {
+          "type": "string"
+        },
+        "signals": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "schema_version",
+        "timestamp",
+        "host_id",
+        "environment",
+        "signals"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "OperationPlan"
+        },
+        "schema_version": {
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "environment": {
+          "type": "string"
+        },
+        "host_id": {
+          "type": "string"
+        },
+        "current": {
+          "type": "object"
+        },
+        "target": {
+          "type": "object"
+        },
+        "preconditions": {
+          "type": "object"
+        },
+        "risks": {
+          "type": "array"
+        },
+        "policy": {
+          "type": "object"
+        },
+        "consent": {
+          "type": "object"
+        },
+        "expires_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "schema_version",
+        "timestamp",
+        "id",
+        "action",
+        "environment",
+        "host_id",
+        "current",
+        "target",
+        "preconditions",
+        "risks",
+        "policy",
+        "consent",
+        "expires_at"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "OperationEvent"
+        },
+        "schema_version": {
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "operation_id": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "actor": {
+          "type": "string"
+        },
+        "boot_id": {
+          "type": "string"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "checkpoint": {
+          "type": "string"
+        },
+        "writes": {
+          "type": "string"
+        },
+        "result": {},
+        "next_action": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "schema_version",
+        "timestamp",
+        "request_id",
+        "operation_id",
+        "seq",
+        "actor",
+        "boot_id",
+        "phase",
+        "checkpoint",
+        "writes",
+        "result",
+        "next_action"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "ReleaseManifest"
+        },
+        "schema_version": {
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "sha": {
+          "type": "string"
+        },
+        "workflow": {
+          "type": "string"
+        },
+        "run": {
+          "type": "integer"
+        },
+        "attempt": {
+          "type": "integer"
+        },
+        "platform_digest": {
+          "type": "string"
+        },
+        "provenance": {
+          "type": "object"
+        },
+        "protocol_range": {
+          "type": "array"
+        },
+        "migration_plan": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "schema_version",
+        "timestamp",
+        "repository",
+        "sha",
+        "workflow",
+        "run",
+        "attempt",
+        "platform_digest",
+        "provenance",
+        "protocol_range",
+        "migration_plan"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "MigrationPlan"
+        },
+        "schema_version": {
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "baseline_history": {
+          "type": "array"
+        },
+        "prior_identities": {
+          "type": "array"
+        },
+        "target_schema": {
+          "type": "string"
+        },
+        "operations": {
+          "type": "array"
+        },
+        "invariants": {
+          "type": "array"
+        },
+        "risk": {
+          "type": "string"
+        },
+        "decision": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "schema_version",
+        "timestamp",
+        "baseline_history",
+        "prior_identities",
+        "target_schema",
+        "operations",
+        "invariants",
+        "risk",
+        "decision",
+        "evidence"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "BackupManifest"
+        },
+        "schema_version": {
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "backup_type": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array"
+        },
+        "integrity": {
+          "type": "object"
+        },
+        "captured_at": {
+          "type": "string"
+        },
+        "compatibility": {
+          "type": "object"
+        },
+        "restore_evidence": {
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "schema_version",
+        "timestamp",
+        "backup_type",
+        "files",
+        "integrity",
+        "captured_at",
+        "compatibility",
+        "restore_evidence"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "RecoveryPlan"
+        },
+        "schema_version": {
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "observed_state": {
+          "type": "object"
+        },
+        "write_boundary": {
+          "type": "string"
+        },
+        "allowed": {
+          "type": "array"
+        },
+        "blocked": {
+          "type": "array"
+        },
+        "reasons": {
+          "type": "array"
+        },
+        "expires_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "schema_version",
+        "timestamp",
+        "observed_state",
+        "write_boundary",
+        "allowed",
+        "blocked",
+        "reasons",
+        "expires_at"
+      ]
+    }
+  ]
+}
