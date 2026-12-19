@@ -1,0 +1,689 @@
+"""Root-side guard for a disposable GF3 guest. The caller cannot supply a path/command/address.
+Only stdout of defined contracts is public; no external resolver, pull or inherited Docker context.
+"""
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import secrets
+import socket
+import ssl
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+
+ETC = Path("/etc/gfctl-v2")
+TRUST = Path("/etc/gfctl-lab-trust")
+MEDIA = Path("/mnt/gfctl-offline")
+RUN = Path("/run/gfctl-lab")
+BASE = Path("/var/lib/gfctl-lab-data")
+CONSOLE = Path("/etc/gfctl-disposable.json")
+MANIFEST = "installed-manifest.json"
+WHEEL = "gfctl-2.0.0-py3-none-any.whl"
+TLS = {"lab-tls.crt", "lab-tls.key"}
+HEX = r"[0-9a-f]{64}"
+D = "sha256:" + HEX
+ID = r"[0-9a-f]{32}"
+UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+FPR = r"(?:[A-F0-9]{40}|[A-F0-9]{64})"
+REPO = "localhost:5000/gfctl-disposable@"
+ENV = {"PATH":"/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL":"C", "HOME":"/nonexistent",
+       "DOCKER_CONFIG":"/etc/gfctl-v2/docker-cli"}
+FIXED = {"format","host_id","vm_uuid","machine_id","run_id","instance","installation_id","volume_id","release",
+         "image_digest","image_id","schema_sha256","volume_device","volume_inode","db_device","db_inode",
+         "backup_manifest_sha256","scenario","files","signer","isolation","generation","volume_type"}
+
+class Refused(ValueError):
+    pass
+
+def need(ok, reason):
+    if not ok:
+        raise Refused(reason)
+
+def match(val, pattern):
+    return type(val) is str and re.fullmatch(pattern, val) is not None
+
+def pairs(rows):
+    need(len(dict(rows)) == len(rows), "duplicate field")
+    return dict(rows)
+
+def trusted(p, *, directory=False, bounded=262144, private=False):
+    for ancestor in reversed(p.parents):
+        st=ancestor.lstat()
+        need(stat.S_ISDIR(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022, "untrusted parent")
+    st=p.lstat()
+    need(st.st_uid == 0 and not st.st_mode & (0o077 if private else 0o022), "untrusted owner or permissions")
+    if directory:
+        need(stat.S_ISDIR(st.st_mode), "ordinary directory required")
+    else:
+        need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and 0 <= st.st_size <= bounded, "ordinary bounded file required")
+    return st
+
+def doc(p):
+    trusted(p)
+    obj=json.loads(p.read_bytes(), object_pairs_hook=pairs)
+    need(type(obj) is dict, "malformed document")
+    return obj
+
+def execute(argv, timeout=30, check=True):
+    proc=subprocess.run(argv, env=ENV, cwd="/", stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=False)
+    if check:
+        need(proc.returncode==0, "fixed local tool returned failure: "+Path(argv[0]).name)
+    need(len(proc.stdout) <= 8*1024*1024 and len(proc.stderr)<=8*1024*1024, "oversize tool response")
+    return proc
+
+def dock(*argv, **kw):
+    return execute(["/usr/bin/docker","--host","unix:///run/docker.sock","--config",str(ETC/"docker-cli"),*argv], **kw)
+
+def djson(*argv):
+    return json.loads(dock(*argv).stdout, object_pairs_hook=pairs)
+
+def single(rows):
+    need(type(rows) is list and len(rows)==1 and type(rows[0]) is dict,"unique object required")
+    return rows[0]
+
+def emit(p, data, mode=0o644):
+    trusted(p.parent, directory=True)
+    if p.exists() or p.is_symlink():
+        trusted(p, bounded=4*1024*1024)
+        if p.read_bytes()==data and stat.S_IMODE(p.stat().st_mode)==mode:
+            return
+    fd, tmp=tempfile.mkstemp(dir=p.parent,prefix=".pending-")
+    try:
+        with os.fdopen(fd,"wb") as stream:
+            stream.write(data); os.fchmod(stream.fileno(),mode); stream.flush(); os.fsync(stream.fileno())
+        os.replace(tmp,p)
+        d=os.open(p.parent,os.O_DIRECTORY)
+        try: os.fsync(d)
+        finally: os.close(d)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def publish(p,d,mode=0o644):
+    emit(p,(json.dumps(d,sort_keys=True,separators=(",",":"))+"\n").encode(),mode)
+
+def verified_signature(status, pinned):
+    ok=[l.split() for l in status.splitlines() if l.startswith("[GNUPG:] VALIDSIG ")]
+    errors=("BADSIG","ERRSIG","EXPSIG","EXPKEYSIG","REVKEYSIG","KEYREVOKED","NO_PUBKEY","FAILURE")
+    need(len(ok)==1 and len(ok[0])>=12 and ok[0][9] in {"8","9","10"}
+         and (ok[0][-1]==pinned or ok[0][2]==pinned) and not any(
+             l.startswith("[GNUPG:] "+e+" ") for e in errors for l in status.splitlines()),"untrusted lab publisher")
+
+def validate(m,c):
+    need(set(m)==FIXED and type(m["format"]) is int and m["format"]==1 and m["generation"]=="v2","invalid manifest/generation")
+    need(m["volume_type"]=="preexisting-synthetic" and m["isolation"]=="internal-only-no-shares","unqualified mount or isolation")
+    for k,p in {"machine_id":ID,"run_id":ID,"instance":ID,"vm_uuid":UUID,"installation_id":UUID,"volume_id":"vol-"+ID,
+                "release":"[0-9a-f]{40}","image_id":D,"image_digest":D,"schema_sha256":HEX,"signer":FPR}.items():
+        need(match(m[k],p),"bad "+k)
+    need(m["host_id"] in {"lab-a","lab-b"} and m["scenario"] in {"new","disk-loss","planned-move"}, "inactive host/scenario")
+    need((m["scenario"]=="new" and m["backup_manifest_sha256"] is None) or
+         (m["scenario"]!="new" and match(m["backup_manifest_sha256"],HEX)),"missing or unexpected recovery provenance")
+    for k in ("volume_device","volume_inode","db_device","db_inode"):
+        need(type(m[k]) is int and m[k]>=(1 if k.endswith("inode") else 0),"invalid inode/device")
+    need(m["volume_device"]==m["db_device"],"cross-device database")
+    for k in ("installation_id","volume_id","instance","backup_manifest_sha256","signer"):
+        need(k in c and c[k]==m[k],"console enrollment mismatch: "+k)
+    need(c.get("kind")=="gfctl-disposable-vm" and c.get("host")==m["host_id"] and c.get("run")==m["run_id"]
+         and c.get("uuid")==m["vm_uuid"] and c.get("block_external_egress") is True
+         and c.get("independent_console") is True and c.get("delivery_sinks")=="loopback-only"
+         and c.get("v1_disabled") is True and c.get("image_digest")==m["image_digest"]
+         and c.get("qualified_guest")=={"distribution":"Ubuntu","version":"26.04","architecture":"amd64","qualification":"candidate-only"},
+         "console identity or isolated qualification missing")
+    files=m["files"]
+    need(type(files) is dict and WHEEL in files and TLS.issubset(files) and 3<=len(files)<=36,"missing offline artifact")
+    for name,val in files.items():
+        need(name in TLS or match(name,r"[A-Za-z0-9_][A-Za-z0-9._+-]{0,135}\.whl"),"unexpected artifact")
+        need(match(val,HEX),"artifact digest required")
+    return m
+
+def operator_keys(c):
+    keys=c.get("operator_keys")
+    need(type(keys) is dict and set(keys)=={"gfctl-operator","gfctl-viewer","gfctl-backup-operator","gfctl-restore-operator"}
+         and len(set(keys.values()))==4 and all(match(k,r"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{42,43}=?") for k in keys.values()),
+         "four distinct purpose-bound lab SSH keys required")
+    return keys
+
+def guest():
+    need(sys.platform=="linux" and os.geteuid()==0 and platform.machine()=="x86_64", "root in confirmed amd64 guest only")
+    need(platform.freedesktop_os_release().get("ID")=="ubuntu" and platform.freedesktop_os_release().get("VERSION_ID")=="26.04","unqualified guest release")
+    execute(["/usr/bin/systemd-detect-virt","--vm","--quiet"])
+    c=doc(CONSOLE)
+    needle=c.get("signer")
+    need(match(needle,FPR),"independently enrolled guest signer missing")
+    mid=Path("/etc/machine-id").read_text().strip(); uid=Path("/sys/class/dmi/id/product_uuid").read_text().strip().lower()
+    need(match(mid,ID) and uid==c.get("uuid"),"firmware identity mismatch")
+    # Proved physical isolation (internal-only NIC/no host mounts) is independently bound by VM controller.
+    # Do not treat this guest-side cross-check as independent network proof.
+    for family in ("-4","-6"):
+        routes=json.loads(execute(["/usr/sbin/ip","-j",family,"route","show","table","all"]).stdout)
+        need(not any(x.get("dst")=="default" for x in routes), "default route present")
+    mounts=Path("/proc/self/mountinfo").read_text().splitlines()
+    need(not any(x.split(" - ",1)[1].split()[0] in {"vboxsf","9p","virtiofs","cifs","nfs","nfs4","fuse.sshfs"} for x in mounts), "shared mount present")
+    media=[x for x in mounts if x.split()[4]==str(MEDIA)]
+    need(len(media)==1 and "ro" in media[0].split()[5].split(",") and media[0].split(" - ",1)[1].split()[0] in {"iso9660","udf"}, "offline CD must be independently read-only")
+    trusted(TRUST/"publisher.gpg", bounded=2**20)
+    trusted(MEDIA/MANIFEST);trusted(MEDIA/(MANIFEST+".sig"))
+    out=execute(["/usr/bin/gpgv","--homedir",str(TRUST),"--keyring",str(TRUST/"publisher.gpg"),"--status-fd","1",
+                 str(MEDIA/(MANIFEST+".sig")),str(MEDIA/MANIFEST)])
+    verified_signature(out.stdout.decode("utf-8"),needle)
+    m=validate(doc(MEDIA/MANIFEST),c)
+    need(m["machine_id"]==mid,"wrong machine")
+    return m
+
+def datadir(m):
+    return BASE/m["run_id"]/"primary"
+
+def volume(m):
+    p=datadir(m)
+    trusted(p.parent,directory=True)
+    flags=os.O_RDONLY|os.O_NOFOLLOW
+    df=os.open(p,flags|os.O_DIRECTORY)
+    try:
+        st=os.fstat(df)
+        need(st.st_uid==1654 and not st.st_mode & 0o022 and (st.st_dev,st.st_ino)==(m["volume_device"],m["volume_inode"]),"foreign data volume")
+        fd=os.open("SQLite.db",flags|os.O_NONBLOCK,dir_fd=df)
+        try:
+            s=os.fstat(fd)
+            need(stat.S_ISREG(s.st_mode) and s.st_nlink==1 and s.st_size>=100 and s.st_uid==1654 and not s.st_mode & 0o022
+                 and (s.st_dev,s.st_ino)==(m["db_device"],m["db_inode"]), "foreign or missing database")
+            need(os.read(fd,16)==b"SQLite format 3\x00","not SQLite")
+        finally: os.close(fd)
+    finally: os.close(df)
+    return st,s
+
+def name(m):
+    return "gfctl-lab-"+m["run_id"]
+
+def image(m):
+    ref=REPO+m["image_digest"]
+    obj=single(djson("image","inspect",ref))
+    cfg=obj.get("Config") or {}
+    need(not cfg.get("Volumes") and not cfg.get("OnBuild") and not cfg.get("Cmd"),"unexpected image side effects")
+    need(obj.get("Id")==m["image_id"] and ref in (obj.get("RepoDigests") or []) and obj.get("Os")=="linux" and obj.get("Architecture")=="amd64"
+         and obj.get("Config",{}).get("Entrypoint")==["dotnet","WebApi.dll"],"unknown local immutable GF3 image/entrypoint")
+    return ref
+
+def labels(m):
+    return {"gfctl.host":m["host_id"],"gfctl.owner":m["run_id"],"gfctl.volume":m["volume_id"],"gfctl.install":m["installation_id"]}
+
+def compose(m, key):
+    need(match(key,r"[0-9a-f]{96}"),"invalid guest-only runtime key")
+    name_=name(m)
+    def bind(src,dst,readonly):
+        return {"type":"bind","source":str(src),"target":dst,"read_only":readonly,"bind":{"create_host_path":False,"propagation":"rprivate"}}
+    return {"name":name_,"services":{"app":{"image":REPO+m["image_digest"],"pull_policy":"never","restart":"no",
+        "container_name":name_+"-app","entrypoint":["dotnet","WebApi.dll"],"command":[],"working_dir":"/app","user":"1654:1654",
+        "read_only":True,"privileged":False,"cap_drop":["ALL"],"security_opt":["no-new-privileges:true"],"pids_limit":192,
+        "tmpfs":["/tmp:rw,noexec,nosuid,nodev,size=48m"],"mem_limit":"1g","logging":{"driver":"local","options":{"max-size":"5m","max-file":"2"}},
+        "ports":["127.0.0.1:18080:8080/tcp"],"networks":["sealed"],"volumes":[bind(datadir(m),"/data",False),
+         bind(ETC/"enrolled-generation","/run/gfctl/enrolled-generation",True)],"labels":labels(m),
+        "environment":{"ASPNETCORE_ENVIRONMENT":"Production","DOTNET_ENVIRONMENT":"Production","ASPNETCORE_URLS":"http://+:8080",
+         "ConnectionStrings__Default":"Data Source=/data/SQLite.db","DatabaseStartup__Generation":"v2",
+         "DatabaseStartup__RequireExistingDatabase":"true","DatabaseStartup__BackupBeforeMigrate":"true","DatabaseStartup__ExpectedSchemaSha256":m["schema_sha256"],
+         "GF3_TRUSTED_PROXY_CIDR":"127.0.0.1/32","AllowedHosts":"localhost;127.0.0.1","Jwt__SigningKey":key,"Push__Enabled":"false",
+         "Smtp__Host":"127.0.0.1","Smtp__Port":"2525","Smtp__UserName":"","Smtp__Password":"","AdminTools__Enabled":"false"}}},
+        "networks":{"sealed":{"name":name_+"-sealed","driver":"bridge","internal":True,"labels":labels(m)}}}
+
+def compose_argv(m,*args):
+    return ["compose","--project-name",name(m),"--project-directory",str(ETC),"--env-file","/dev/null",
+            "--file",str(ETC/"installed-compose.json"),*args]
+
+def c_id(m):
+    p=ETC/"installed-container.json"
+    d=doc(p)
+    need(set(d)=={"container_id","run_id","installation_id","image_id"} and d["run_id"]==m["run_id"]
+         and d["installation_id"]==m["installation_id"] and d["image_id"]==m["image_id"] and match(d["container_id"],HEX),"unexpected container enrollment")
+    return d["container_id"]
+
+def validate_net(m,n):
+    need(n.get("Name")==name(m)+"-sealed" and n.get("Driver")=="bridge" and n.get("Internal") is True
+         and not n.get("Ingress") and not n.get("Attachable") and n.get("Scope")=="local"
+         and all((n.get("Labels") or {}).get(k)==v for k,v in labels(m).items()),"unexpected Docker network")
+    need(match(n.get("Id"),HEX),"invalid network ID")
+    return n
+
+def validate_runtime(m,row,net,exact=None):
+    """Check actual Docker admission AND execution properties, never labels alone."""
+    cfg=row["Config"]; host=row["HostConfig"]; state=row["State"]; rid=row["Id"]
+    need(match(rid,HEX) and (exact is None or rid==exact) and row["Name"]=="/"+name(m)+"-app"
+         and row["Image"]==m["image_id"] and cfg["Image"]==REPO+m["image_digest"]
+         and row["Path"]=="dotnet" and row["Args"]==["WebApi.dll"] and cfg["User"]=="1654:1654"
+         and cfg["WorkingDir"]=="/app","wrong container executable or identity")
+    need(all(cfg["Labels"].get(k)==v for k,v in labels(m).items()),"wrong container enrollment")
+    mode=host["NetworkMode"]; owned=name(m)+"-sealed"
+    need(mode==owned and set(row["NetworkSettings"]["Networks"])=={owned} and host["ReadonlyRootfs"] is True
+         and host["Privileged"] is False and host["PortBindings"]=={"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"18080"}]}
+         and host["RestartPolicy"]["Name"]=="no" and not host.get("PublishAllPorts") and not host.get("VolumesFrom")
+         and not host.get("ExtraHosts") and not host.get("CapAdd") and set(host["CapDrop"])=={"ALL"}
+         and not host.get("Devices") and not host.get("DeviceRequests") and not host.get("GroupAdd")
+         and not host.get("PidMode") and host.get("IpcMode") in {"private","",None} and not host.get("UTSMode")
+         and set(x.replace("=",":") for x in host["SecurityOpt"])=={"no-new-privileges:true"}
+         and set(host["Tmpfs"])=={"/tmp"} and not host.get("Binds"), "custom mounts, permissions, routing, or namespaces refused")
+    actual=set()
+    for x in row["Mounts"]:
+        if x["Type"]=="tmpfs" and x["Destination"]=="/tmp": continue
+        need(x["Type"]=="bind" and x.get("Propagation")=="rprivate","unexpected non-private mount")
+        actual.add((x["Source"],x["Destination"],x["RW"]))
+    need(actual=={(str(datadir(m)),"/data",True),(str(ETC/"enrolled-generation"),"/run/gfctl/enrolled-generation",False)},"unexpected binds")
+    need(set(net.get("Containers") or {}) <= {rid},"unrelated network endpoint")
+    connected=row["NetworkSettings"]["Networks"][owned].get("NetworkID")
+    need((not connected and state["Status"] in {"created","exited"}) or connected==net["Id"],"network identity changed")
+    need(state["Status"] in {"running","created","exited"} and not state.get("Restarting") and not state.get("Dead"),"unknown container state")
+    envlist=[k.split("=",1) for k in cfg.get("Env") or []]
+    need(all(len(x)==2 for x in envlist) and len({k.casefold() for k,v in envlist})==len(envlist),"ambiguous image environment")
+    env=dict(envlist)
+    expected=compose(m,env.get("Jwt__SigningKey",""))["services"]["app"]["environment"]
+    harmless={"PATH","APP_UID","ASPNETCORE_HTTP_PORTS","DOTNET_RUNNING_IN_CONTAINER","DOTNET_VERSION","ASPNET_VERSION",
+              "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT","LANG","LC_ALL","TZ","HOME","HOSTNAME"}
+    need(set(env)<=set(expected)|harmless and all(env.get(k)==v for k,v in expected.items()),"changed app configuration")
+    return row
+
+def observed_row(m, exact=None):
+    row=single(djson("container","inspect",name(m)+"-app"))
+    net=validate_net(m,single(djson("network","inspect",name(m)+"-sealed")))
+    return validate_runtime(m,row,net,exact)
+
+def local_health(secure):
+    conn=None
+    try:
+        if secure:
+            ctx=ssl.create_default_context(cafile=str(ETC/"lab-tls.crt"))
+            conn=http.client.HTTPSConnection("127.0.0.1",18443,timeout=1,context=ctx)
+        else:
+            conn=http.client.HTTPConnection("127.0.0.1",18080,timeout=1)
+        conn.request("GET","/api/health",headers={"Host":"localhost","Connection":"close"})
+        res=conn.getresponse(); body=res.read(4097)
+        if res.status!=200 or len(body)>4096 or res.getheader("Content-Type","").split(";",1)[0].strip().lower()!="application/json":
+            return False
+        obj=json.loads(body,object_pairs_hook=pairs)
+        return type(obj) is dict and set(obj)=={"status","canConnect"} and obj["status"]=="ok" and obj["canConnect"] is True
+    except (OSError,http.client.HTTPException,ValueError):
+        return False
+    finally:
+        if conn:conn.close()
+
+def observations(m):
+    st,db=volume(m)
+    row=observed_row(m,c_id(m))
+    s=row["State"]; cid=row["Id"]; running=s["Status"]=="running"
+    private_ok=local_health(False); proxy_ok=local_health(True)
+    boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    common={k:m[k] for k in ("host_id","run_id","instance","machine_id")}
+    common.update(format=1,boot_id=boot)
+    now=time.monotonic_ns
+    if not running:
+        need(not private_ok and not proxy_ok,"stopped unit still serves traffic")
+    app={"state":"running" if running else "stopped","container_id":cid,"image_id":m["image_id"],"started_at":s["StartedAt"],
+         "healthy":running and s.get("Health",{}).get("Status")=="healthy" and private_ok}
+    evidence={**common,"observed_monotonic_ns":now(),"app":app,"proxy_healthy":proxy_ok}
+    vp=RUN/"installed-volume.json"
+    if running:
+        pid=s.get("Pid"); need(type(pid) is int and pid>1,"container host PID missing")
+        proc=Path("/proc")/str(pid)
+        need((proc/"cmdline").read_bytes().split(b"\0")[:2]==[b"dotnet",b"WebApi.dll"],"PID no longer owns GF3")
+        ticks=int((proc/"stat").read_text().rsplit(")",1)[1].split()[19])
+        child=(proc/"root"/"data").stat()
+        need((child.st_dev,child.st_ino)==(st.st_dev,st.st_ino),"container namespace mount mismatch")
+        childdb=(proc/"root"/"data"/"SQLite.db").stat()
+        need((childdb.st_dev,childdb.st_ino)==(db.st_dev,db.st_ino),"container database mismatch")
+        publish(vp,{**common,"observed_monotonic_ns":now(),"volume":"primary","path":str(datadir(m)),"db":"SQLite.db",
+                "mount_device":st.st_dev,"mount_inode":st.st_ino,"db_device":db.st_dev,"db_inode":db.st_ino,
+                "container_id":cid,"image_id":m["image_id"],"image_digest":m["image_digest"],"release":m["release"],"pid":pid,"pid_start_ticks":ticks})
+    elif vp.exists():
+        trusted(vp);vp.unlink()
+    publish(RUN/"observation.json",evidence)
+    return evidence
+
+def core_wheel(p):
+    with zipfile.ZipFile(p) as wheel:
+        entries=wheel.infolist()
+        need(len(entries)<=2000 and len({e.filename for e in entries})==len(entries)
+             and sum(e.file_size for e in entries)<48*1024*1024,"unqualified gfctl wheel contents")
+        for e in entries:
+            parts=e.filename.split("/")
+            need(parts[0] in {"gfctl","gfctl-2.0.0.dist-info"} and len(parts)>=2 and all(z not in {"",".",".."} for z in parts)
+                 and "\\" not in e.filename and not stat.S_ISLNK(e.external_attr>>16) and not e.filename.endswith(".pth"),
+                 "unqualified paths or startup hooks in gfctl wheel")
+        need(wheel.testzip() is None,"damaged gfctl wheel")
+        meta=json.loads(wheel.read("gfctl/package-info.json"),object_pairs_hook=pairs)
+        need(meta.get("distribution")=="gfctl" and meta.get("package_version")=="2.0.0" and meta.get("origin")=="gfctl-reviewed-tools"
+             and meta.get("protocol_min")==1 and meta.get("protocol_max")==2 and meta.get("journal_write")==2 and meta.get("journal_read")==[1,2],
+             "unknown gfctl protocol, provenance, or journal")
+        for f in ("gfctl/__main__.py","gfctl/cli/__init__.py","gfctl/adapters/linux_lab.py","gfctl/core/engine.py"):
+            need(f in wheel.namelist(),"missing reviewed runtime modules")
+
+def manifest_artifacts(m):
+    # The bootstrapped external signer attests the code; also constrain the wheel set to our reviewed lock.
+    lock=Path(__file__).with_name("tui.lock")
+    trusted(lock)
+    known=set()
+    for ln in lock.read_text().splitlines():
+        if ln and not ln.startswith("#"):
+            x=re.fullmatch(r"([a-zA-Z0-9-]+)==([a-zA-Z0-9.]+) --hash=sha256:([a-f0-9]{64})",ln)
+            need(x is not None,"invalid reviewed wheel pin")
+            normalized=x[1].lower().replace("-","_")+"-"+x[2]+"-py3-none-any.whl"
+            matched=[n for n in m["files"] if n.lower() in {normalized, normalized.replace("-py3-none-any.whl","-py2.py3-none-any.whl")}]
+            need(len(matched)==1 and m["files"][matched[0]]==x[3],"missing or different locked dependency")
+            known.add(matched[0])
+    need(set(m["files"])==known|TLS|{WHEEL},"unknown offline artifacts")
+    for n,h in m["files"].items():
+        p=MEDIA/n
+        trusted(p,bounded=48*1024*1024)
+        with p.open("rb") as stream:
+            need(hashlib.file_digest(stream,"sha256").hexdigest()==h,"offline artifact hash mismatch")
+    core_wheel(MEDIA/WHEEL)
+    return sorted(known|{WHEEL})
+
+def dirs_checked(p,mode):
+    if not p.exists() and not p.is_symlink():
+        trusted(p.parent,directory=True);p.mkdir(mode=mode)
+    st=trusted(p,directory=True)
+    need(stat.S_IMODE(st.st_mode)==mode,"private directory has unexpected mode")
+
+def sealed(m):
+    snap=doc(ETC/"installed-enrollment.json")
+    need(snap==m, "candidate differs from enrolled manifest")
+    trusted(ETC/"enrolled-generation")
+    need((ETC/"enrolled-generation").read_bytes()==b"v2\n","missing independent generation")
+    token=ETC/"runtime.key";trusted(token,private=True)
+    cfg=ETC/"installed-compose.json";trusted(cfg,private=True)
+    need(doc(cfg)==compose(m,token.read_text().strip()),"unapproved Compose changes")
+    return snap
+
+def docker_local():
+    s=Path("/run/docker.sock").lstat()
+    need(stat.S_ISSOCK(s.st_mode) and s.st_uid==0 and not s.st_mode & 0o007,"untrusted Docker endpoint")
+    info=djson("system","info","--format","{{json .}}")
+    need(info.get("OSType")=="linux" and info.get("Swarm",{}).get("LocalNodeState")=="inactive","non-local or clustered Docker refused")
+    execute(["/usr/bin/systemctl","is-active","--quiet","docker.service"])
+    # No TCP daemon endpoints, insecure or foreign contexts on the guest.
+    lines=execute(["/usr/bin/ss","-H","-ltnp"]).stdout.decode()
+    need(not any("dockerd" in line for line in lines.splitlines()),"Docker TCP listener refused")
+
+def legacy():
+    for service in ("gf3-guard.service","gf3-guard.timer","gf3-backup.timer","gf3-maintenance.service","gf3-app.service","nginx.service"):
+        result=execute(["/usr/bin/systemctl","show",service,"--property=LoadState,ActiveState","--no-pager"],check=False)
+        need(result.returncode in {0,4},"legacy manager state unavailable")
+        val=dict(l.split("=",1) for l in result.stdout.decode().splitlines() if "=" in l)
+        need((val.get("LoadState") in {"not-found","masked"} or (service=="nginx.service" and val.get("LoadState")=="loaded" and
+             execute(["/usr/bin/systemctl","is-enabled",service],check=False).stdout.strip() in {b"disabled",b"masked"})) and
+             val.get("ActiveState")=="inactive","unknown v1/system proxy state: "+service)
+    for name_ in ("gf3-app","gf3-nginx"):
+        need(not dock("ps","--all","--quiet","--filter","name=^/"+name_+"$").stdout.strip(),"foreign managed container")
+
+def preflight(m):
+    volume(m);docker_local();image(m)
+    need(sys.version_info>=(3,11),"Python >=3.11 required")
+    for binary in ("/usr/sbin/nginx","/usr/bin/setfacl","/usr/bin/gpgv","/usr/bin/pkcheck","/usr/bin/openssl","/usr/bin/systemctl"):
+        trusted(Path(binary),bounded=40*1024*1024)
+    legacy()
+    return {k:m[k] for k in ("host_id","vm_uuid","run_id","instance","installation_id","volume_id","backup_manifest_sha256","scenario","image_digest","release")}
+
+def provision(m):
+    preflight(m)
+    operator_keys(doc(CONSOLE))
+    wheels=manifest_artifacts(m)
+    # Reject foreign fixed container/network even when labels look plausible. Never use Compose up to replace one.
+    a=dock("ps","--all","--quiet","--filter","name=^/"+name(m)+"-app$").stdout.strip()
+    n=dock("network","ls","--quiet","--filter","name=^"+name(m)+"-sealed$").stdout.strip()
+    pinned=(ETC/"installed-container.json").exists()
+    if pinned: sealed(m);observed_row(m,c_id(m))
+    else: need(not a and not n,"existing or interrupted Docker enrollment requires review; never adopt")
+    root=Path("/opt/gfctl-lab");dirs_checked(root,0o755)
+    venv=root/"verified"
+    if venv.exists():
+        trusted(venv,directory=True)
+        need(doc(root/"package-receipt.json")==m["files"],"existing or interrupted runtime needs review")
+    else:
+        execute(["/usr/bin/python3","-I","-m","venv","--copies",str(venv)],timeout=120)
+        execute([str(venv/"bin/python"),"-I","-m","pip","--isolated","--disable-pip-version-check","--no-cache-dir","install","--no-deps","--no-index",
+                 "--only-binary=:all:",*[str(MEDIA/x) for x in wheels]],timeout=180)
+        execute([str(venv/"bin/python"),"-I","-m","pip","--isolated","--disable-pip-version-check","check"])
+        execute([str(venv/"bin/python"),"-I","-B","-m","gfctl","--help"])
+        publish(root/"package-receipt.json",m["files"])
+    dirs_checked(RUN,0o755)
+    token=ETC/"runtime.key"
+    if not token.exists(): emit(token,(secrets.token_hex(48)+"\n").encode(),0o600)
+    trusted(token,private=True);key=token.read_text().strip()
+    emit(ETC/"enrolled-generation",b"v2\n")
+    publish(ETC/"installed-enrollment.json",m)
+    for n in TLS:
+        emit(ETC/n,(MEDIA/n).read_bytes(),0o600 if n.endswith(".key") else 0o644)
+    cfg=compose(m,key);publish(ETC/"installed-compose.json",cfg,0o600)
+    # Use one explicit sealed descriptor. Docker compose performs no automatic pull or network merge.
+    merged=djson(*compose_argv(m,"config","--format","json"))
+    need(set(merged["services"])=={"app"} and set(merged.get("networks") or {})=={"sealed"} and not merged.get("volumes")
+         and merged["services"]["app"].get("build") is None and merged["services"]["app"]["image"]==cfg["services"]["app"]["image"]
+         and len(merged["services"]["app"]["volumes"])==2 and all(x.get("type")=="bind" and
+          x.get("bind",{}).get("create_host_path",False) is False for x in merged["services"]["app"]["volumes"]), "unexpected Compose expansion")
+    if not pinned:
+        # Only a synthetic, idle volume may receive narrow read ACLs; never follow application symlinks.
+        # Directory traverse for the runner, files read-only, no docker/root/group membership.
+        def acl(path,spec,check_stat,folder=False):
+            # A pathname may be swapped by an app writer: act only on the opened, validated inode.
+            fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|(os.O_DIRECTORY if folder else 0))
+            try:
+                need(check_stat(os.fstat(fd)), "unrecognized inode for source read ACL")
+                cmd=["/usr/bin/setfacl","-m",spec,"--",f"/proc/self/fd/{fd}"]
+                sub=subprocess.run(cmd,env=ENV,cwd="/",stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL,pass_fds=(fd,),timeout=5,check=False)
+                need(sub.returncode==0,"unable to grant narrow tested source ACL")
+            finally: os.close(fd)
+        for parent in (BASE,datadir(m).parent):
+            expected=trusted(parent,directory=True)
+            acl(parent,"u:gfctl-runner:--x",lambda st:(st.st_dev,st.st_ino)==(expected.st_dev,expected.st_ino),True)
+        d=datadir(m); volume(m)
+        for folder in (d,d/"communication-gifs"):
+            if not folder.exists() and not folder.is_symlink(): continue
+            st=folder.lstat();need(stat.S_ISDIR(st.st_mode) and st.st_uid==1654 and st.st_dev==m["volume_device"],"foreign media directory")
+            acl(folder,"u:gfctl-runner:r-x,d:u:gfctl-runner:r-x",lambda fs:fs.st_uid==1654 and (fs.st_dev,fs.st_ino)==(st.st_dev,st.st_ino),True)
+            for pp in folder.iterdir():
+                if folder==d and pp.name not in {"SQLite.db","SQLite.db-wal","SQLite.db-shm"}: continue
+                need(folder==d or match(pp.name,r"[0-9a-f]{32}\.gif"),"unrecognized media file")
+                ss=pp.lstat()
+                need(stat.S_ISREG(ss.st_mode) and ss.st_nlink==1 and ss.st_dev==m["volume_device"] and ss.st_uid==1654,"unsafe application data file")
+                acl(pp,"u:gfctl-runner:r--",lambda fs:stat.S_ISREG(fs.st_mode) and fs.st_nlink==1 and fs.st_uid==1654
+                    and (fs.st_dev,fs.st_ino)==(ss.st_dev,ss.st_ino))
+        with socket.socket() as test: test.bind(("127.0.0.1",18080))
+        dock(*compose_argv(m,"create","--no-build","--pull","never","app"),timeout=90)
+        row=observed_row(m)
+        publish(ETC/"installed-container.json",{"container_id":row["Id"],"run_id":m["run_id"],"installation_id":m["installation_id"],"image_id":m["image_id"]})
+    return {"staged":True,"container_id":c_id(m),"installed":False}
+
+def writer_identity(m,boot,plan):
+    need(m["scenario"]=="new" and m["host_id"]=="lab-a","recovery/move needs external writer fence; destination remains stopped")
+    need(match(boot,UUID) and match(plan,HEX),"boot or approval is not exact")
+    return {"phase":"WRITES_MAY_RESUME","format":1,"boot_id":boot,"approved_plan_sha256":plan,
+            **{k:m[k] for k in ("host_id","vm_uuid","machine_id","run_id","instance","installation_id","volume_id","release","image_digest","schema_sha256")}}
+
+def creation(p,data):
+    # Exclusive: never overwrite an old, ambiguous, or half-written irreversible boundary.
+    trusted(p.parent,directory=True)
+    fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,"wb") as file:
+        file.write((json.dumps(data,sort_keys=True,separators=(",",":"))+"\n").encode())
+        file.flush();os.fsync(file.fileno())
+    d=os.open(p.parent,os.O_DIRECTORY)
+    try: os.fsync(d)
+    finally:os.close(d)
+
+def enrolled_writer(m,*,approve=None):
+    boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    durable=ETC/"writer-boundary.json";volatile=RUN/"writer-permit.json"
+    if approve is None:
+        plan=doc(durable).get("approved_plan_sha256")
+    else: plan=approve
+    expected=writer_identity(m,boot,plan)
+    if approve is not None and not durable.exists() and not durable.is_symlink():
+        need(not volatile.exists() and not volatile.is_symlink(),"orphan writer grant")
+        row=observed_row(m,c_id(m))
+        need(row["State"]["Status"] in {"created","exited"} and row["State"]["Running"] is False,
+             "initial bootstrap may not adopt an already-running writer")
+        creation(durable,expected)  # durable UTC-independent identity before a write-capable process exists
+        creation(volatile,expected) # no automatic renewal after reboot, interrupted issuance or journal ambiguity
+    need(doc(durable)==expected and doc(volatile)==expected,"old boot or ambiguous grant; external fencing required")
+    return {"writer_enrolled_for_current_boot":True,"phase":"WRITES_MAY_RESUME"}
+
+def control(m,verb):
+    sealed(m);docker_local();volume(m);image(m);rid=c_id(m);row=observed_row(m,rid)
+    if verb=="start":
+        legacy();enrolled_writer(m)
+        need(row["State"]["Status"] in {"created","exited","running"},"cannot start")
+        if not row["State"]["Running"]:dock("start",rid,timeout=40)
+    elif verb=="stop":
+        if row["State"]["Running"]:dock("stop","--time","20",rid,timeout=40)
+    return {"requested":verb,"container_id":rid}
+
+def admission(m):
+    # Fresh guest must not turn a preexisting privileged account/unit/key/home or directory into ours.
+    # An interrupted install is reviewed from the independent VM console; no blind ownership takeover.
+    import grp, pwd
+    here=ETC/"installed-enrollment.json"
+    fixed=[ETC,Path("/usr/libexec/gfctl-lab"), Path("/opt/gfctl-lab"),Path("/var/lib/gfctl-lab"),
+           Path("/usr/local/bin/gfctl"),Path("/etc/polkit-1/rules.d/60-gfctl-lab.rules"),
+           Path("/etc/tmpfiles.d/gfctl-lab.conf"),Path("/run/lock/gf3-prod-deploy.lock"),RUN]
+    units=["gfctl-lab.socket","gfctl-lab.service","gfctl-lab-app.service","gfctl-lab-nginx.service","gfctl-lab-observe.service","gfctl-lab-observe.timer"]
+    fixed += [Path("/etc/systemd/system")/x for x in units]
+    names=tuple(operator_keys(doc(CONSOLE)))+("gfctl-runner","gfctl-proxy")
+    if here.exists():
+        sealed(m);observed_row(m,c_id(m))
+        for pp in fixed:
+            if pp==Path("/run/lock/gf3-prod-deploy.lock"):continue
+            if pp in (RUN,ETC,Path("/usr/libexec/gfctl-lab"),Path("/opt/gfctl-lab"),Path("/var/lib/gfctl-lab")):
+                trusted(pp,directory=True)
+            else: trusted(pp,bounded=2**20)
+        verify_peers(m)
+        return {"admitted":"same-enrollment"}
+    need(not any(pp.exists() or pp.is_symlink() for pp in fixed),"occupied installation path; do not adopt")
+    for n in names:
+        try: pwd.getpwnam(n)
+        except KeyError: pass
+        else: raise Refused("reserved test account already exists")
+        need(not (Path("/home")/n).exists() and not (Path("/home")/n).is_symlink(),"reserved home already exists")
+    for n in ("gfctl-runner","gfctl-operators","gfctl-proxy"):
+        try: grp.getgrnam(n)
+        except KeyError: pass
+        else: raise Refused("reserved group already exists")
+    return {"admitted":"new-disposable"}
+
+def verify_peers(m):
+    import grp, pwd
+    allowed=operator_keys(doc(CONSOLE))
+    for n in (*allowed,"gfctl-runner","gfctl-proxy"):
+        record=pwd.getpwnam(n); groups=set(os.getgrouplist(n,record.pw_gid))
+        expected=grp.getgrnam("gfctl-operators" if n in allowed else n).gr_gid
+        need(record.pw_uid>0 and groups=={expected} and record.pw_gid==expected,"unexpected account privilege")
+        need(execute(["/usr/sbin/runuser","-u",n,"--","/usr/bin/test","-w","/run/docker.sock"],check=False).returncode==1,"direct Docker access")
+        if Path("/usr/bin/sudo").exists():
+            need(execute(["/usr/bin/sudo","-n","-l","-U",n],check=False).returncode==1,"effective sudo grant")
+    for path in (datadir(m),datadir(m)/"SQLite.db"):
+        for flag,rc in (("-r",0),("-w",1)):
+            need(execute(["/usr/sbin/runuser","-u","gfctl-runner","--","/usr/bin/test",flag,str(path)],check=False).returncode==rc,"unsafe source privilege")
+    lock=Path("/run/lock/gf3-prod-deploy.lock").lstat()
+    need(stat.S_ISREG(lock.st_mode) and lock.st_nlink==1 and lock.st_uid==0 and lock.st_gid==grp.getgrnam("gfctl-runner").gr_gid
+         and stat.S_IMODE(lock.st_mode)==0o640,"wrong legacy lock")
+    return {"peer_controls_verified":True}
+
+def receipt(m):
+    volume(m)
+    return {**{k:m[k] for k in ("host_id","vm_uuid","run_id","instance","installation_id","volume_id","backup_manifest_sha256","scenario","image_digest","release")},
+            "operator_keys":operator_keys(doc(CONSOLE)),"manifest_sha256":hashlib.sha256((MEDIA/MANIFEST).read_bytes()).hexdigest()}
+
+def package_plan(d,m,approved):
+    required={"format","purpose","run_id","host_id","vm_uuid","manifest_sha256","distribution","architecture","policy_rc_sha256","packages"}
+    need(type(d) is dict and set(d)==required and d["format"]==1 and d["purpose"]=="offline-disposable-packages"
+         and d["distribution"]=="ubuntu-26.04" and d["architecture"]=="amd64" and match(d["policy_rc_sha256"],HEX)
+         and all(d[k]==m[k] for k in ("run_id","host_id","vm_uuid")) and match(approved,HEX)
+         and d["manifest_sha256"]==approved,"unbound OS package transaction")
+    pkgs=d["packages"]
+    need(type(pkgs) is list and 1<=len(pkgs)<=256,"empty or excessive package list")
+    names=set()
+    for row in pkgs:
+        need(type(row) is dict and set(row)=={"name","version","architecture","file","sha256"} and
+             match(row["name"],r"[a-z0-9][a-z0-9+.-]{0,80}") and row["name"] not in names and
+             match(row["version"],r"[0-9][0-9A-Za-z.+:~_-]{0,96}") and row["architecture"] in {"amd64","all"}
+             and row["file"]==row["name"]+"_"+row["version"].replace(":","%3a")+"_"+row["architecture"]+".deb"
+             and match(row["sha256"],HEX),"invalid, duplicate or unpinned package")
+        names.add(row["name"])
+    return pkgs
+
+def packages(m, approved_digest):
+    # This optional pre-stage never initializes a daemon, imports a foreign image or sets up a network.
+    # apt downloads, arbitrary package names/commands and unsigned .debs are not an execution path.
+    need(match(approved_digest,HEX),"exact operator-reviewed package plan digest required")
+    c=doc(CONSOLE); path=MEDIA/"installed-debs.json";sig=MEDIA/"installed-debs.json.sig"
+    trusted(path);trusted(sig)
+    need(hashlib.sha256(path.read_bytes()).hexdigest()==approved_digest==c.get("debs_manifest_sha256"),"wrong signed dependency plan")
+    auth=execute(["/usr/bin/gpgv","--homedir",str(TRUST),"--keyring",str(TRUST/"publisher.gpg"),"--status-fd","1",str(sig),str(path)])
+    verified_signature(auth.stdout.decode(),m["signer"])
+    d=doc(path); rows=package_plan(d,m,hashlib.sha256((MEDIA/MANIFEST).read_bytes()).hexdigest())
+    policy=Path("/usr/sbin/policy-rc.d");trusted(policy)
+    need(hashlib.sha256(policy.read_bytes()).hexdigest()==d["policy_rc_sha256"],"missing independently qualified deny-start policy")
+    for unit in ("nginx","docker","containerd","ssh","polkit"):
+        need(execute([str(policy),unit,"start"],check=False).returncode==101,"package-start was not denied")
+    needed=[]
+    for row in rows:
+        a=MEDIA/row["file"];trusted(a,bounded=400*1024*1024)
+        with a.open("rb") as stream: need(hashlib.file_digest(stream,"sha256").hexdigest()==row["sha256"],"offline package hash mismatch")
+        for field in ("name","version","architecture"):
+            ctl={"name":"Package","version":"Version","architecture":"Architecture"}[field]
+            need(execute(["/usr/bin/dpkg-deb","-f",str(a),ctl]).stdout.decode().strip()==row[field],"bad package metadata")
+        installed=execute(["/usr/bin/dpkg-query","-W","-f="+chr(36)+"{Status} "+chr(36)+"{Version} "+chr(36)+"{Architecture}",row["name"]],check=False)
+        need(installed.returncode in {0,1},"unable to inspect package")
+        if installed.returncode==1 or installed.stdout.decode()!="install ok installed "+row["version"]+" "+row["architecture"]:
+            needed.append(str(a))
+    if needed:
+        # All archives were authenticated BEFORE the first package change.
+        execute(["/usr/bin/dpkg","--force-confold","--install",*needed],timeout=600)
+    need(not execute(["/usr/bin/dpkg","--audit"]).stdout.strip(),"offline package dependencies incomplete")
+    return {"offline_packages_checked":len(rows),"packages_applied":len(needed),"daemon_started":False}
+
+def main(argv):
+    if len(argv)==2 and argv[0]=="enroll-writer":
+        need(match(argv[1],HEX),"exact operator approval required")
+        m=guest();sealed(m);volume(m);docker_local();return enrolled_writer(m,approve=argv[1])
+    if len(argv)==2 and argv[0]=="provision":
+        need(match(argv[1],HEX),"exact installed manifest digest required")
+        m=guest();need(receipt(m)["manifest_sha256"]==argv[1],"newly approved candidate required")
+        return provision(m)
+    if len(argv)==2 and argv[0]=="packages":
+        need(match(argv[1],HEX),"invalid package plan digest")
+        m=guest();receipt(m);admission(m);return packages(m,argv[1])
+    need(len(argv)==1 and argv[0] in {"qualify","preflight","observe","ready","start","stop","admission","verify-peers"},"unknown installed action")
+    verb=argv[0];m=guest()
+    if verb=="qualify":return receipt(m)
+    if verb=="admission":return admission(m)
+    if verb=="verify-peers":return verify_peers(m)
+    if verb=="preflight":return {**preflight(m),"operator_keys":operator_keys(doc(CONSOLE)),"manifest_sha256":hashlib.sha256((MEDIA/MANIFEST).read_bytes()).hexdigest()}
+    if verb in {"start","stop"}:return control(m,verb)
+    sealed(m);docker_local()
+    try:
+        o=observations(m)
+    except Exception:
+        for p in (RUN/"observation.json",RUN/"installed-volume.json"):
+            if p.exists(): trusted(p);p.unlink()
+        raise
+    if verb=="observe":return o
+    need(o["app"]["healthy"] and o["proxy_healthy"],"real app and TLS proxy not ready")
+    for svc in ("gfctl-lab.socket","gfctl-lab-app.service","gfctl-lab-nginx.service","gfctl-lab-observe.timer","polkit.service"):
+        execute(["/usr/bin/systemctl","is-active","--quiet",svc])
+    sock=Path("/run/gfctl-lab.sock").stat()
+    import grp
+    need(stat.S_ISSOCK(sock.st_mode) and sock.st_uid==0 and sock.st_gid==grp.getgrnam("gfctl-operators").gr_gid
+         and stat.S_IMODE(sock.st_mode)==0o660,"wrong operator socket")
+    return {"status":"installed","host_id":m["host_id"],"run_id":m["run_id"],"installation_id":m["installation_id"],
+            "volume_id":m["volume_id"],"container_id":o["app"]["container_id"],"image_digest":m["image_digest"],
+            "service":"gfctl-lab.socket","generation":"v2","private_healthy":True,"proxy_healthy":True}
+
+if __name__=="__main__":
+    try:
+        print(json.dumps(main(sys.argv[1:]),sort_keys=True,separators=(",",":")))
+    except (OSError,ValueError,TypeError,KeyError,IndexError,subprocess.SubprocessError) as e:
+        print("BLOCKED: "+(str(e) if isinstance(e,Refused) else type(e).__name__),file=sys.stderr)
+        raise SystemExit(3)

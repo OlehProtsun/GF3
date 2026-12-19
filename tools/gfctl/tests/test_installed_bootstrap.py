@@ -1,0 +1,214 @@
+"""Installed path admission and real-config decoding. These pure tests do not claim a Linux installation."""
+from copy import deepcopy
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT=Path(__file__).resolve().parents[3]
+BOOT=ROOT/"deploy/bootstrap"
+ROLE=BOOT/"roles/gfctl_installed"
+s=importlib.util.spec_from_file_location("gfctl_installed_host",ROLE/"files/installed_host.py")
+host=importlib.util.module_from_spec(s)
+s.loader.exec_module(host)
+
+def fixture():
+    m={"format":1,"host_id":"lab-a","vm_uuid":"11111111-2222-4333-8444-555555555555","machine_id":"6"*32,
+       "run_id":"7"*32,"instance":"8"*32,"installation_id":"99999999-2222-4333-8444-555555555555","volume_id":"vol-"+"a"*32,
+       "release":"b"*40,"image_id":"sha256:"+"c"*64,"image_digest":"sha256:"+"d"*64,"schema_sha256":"e"*64,
+       "volume_device":23,"volume_inode":42,"db_device":23,"db_inode":4345,"backup_manifest_sha256":None,"scenario":"new",
+       "files":{host.WHEEL:"f"*64,"lab-tls.crt":"1"*64,"lab-tls.key":"2"*64},"signer":"A"*40,"generation":"v2",
+       "isolation":"internal-only-no-shares","volume_type":"preexisting-synthetic"}
+    c={k:m[k] for k in ("instance","volume_id","backup_manifest_sha256","installation_id","signer","image_digest")}
+    c.update(kind="gfctl-disposable-vm",host="lab-a",run=m["run_id"],uuid=m["vm_uuid"],block_external_egress=True,
+             independent_console=True,delivery_sinks="loopback-only",v1_disabled=True,
+             qualified_guest={"distribution":"Ubuntu","version":"26.04","architecture":"amd64","qualification":"candidate-only"})
+    return m,c
+
+def objects():
+    m,_=fixture(); nm=host.name(m);cfg=host.compose(m,"1"*96)["services"]["app"];rid="a9"*32
+    net={"Id":"b9"*32,"Name":nm+"-sealed","Driver":"bridge","Internal":True,"Scope":"local","Ingress":False,
+         "Attachable":False,"Labels":host.labels(m),"Containers":{rid:{}}}
+    row={"Id":rid,"Name":"/"+nm+"-app","Image":m["image_id"],"Path":"dotnet","Args":["WebApi.dll"],
+         "Config":{"Image":cfg["image"],"WorkingDir":"/app","User":"1654:1654","Labels":cfg["labels"],
+                   "Env":[k+"="+v for k,v in cfg["environment"].items()]},
+         "State":{"Status":"running","Running":True},
+         "HostConfig":{"NetworkMode":nm+"-sealed","ReadonlyRootfs":True,"Privileged":False,
+                       "PortBindings":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"18080"}]},
+                       "RestartPolicy":{"Name":"no"},"CapDrop":["ALL"],"SecurityOpt":["no-new-privileges:true"],
+                       "Tmpfs":{"/tmp":"rw,noexec,nosuid,nodev,size=48m"}},
+         "NetworkSettings":{"Networks":{nm+"-sealed":{"NetworkID":net["Id"]}}},
+         "Mounts":[{"Type":"bind","Source":b["source"],"Destination":b["target"],"RW":not b["read_only"],"Propagation":"rprivate"} for b in cfg["volumes"]]}
+    return m,row,net,rid
+
+class InstallTests(unittest.TestCase):
+    def test_exact_independent_guest_contract(self):
+        m,c=fixture();self.assertIs(host.validate(m,c),m)
+    def test_removed_hard_conditions(self):
+        m,c=fixture()
+        for k in ("independent_console","block_external_egress","v1_disabled"):
+            with self.subTest(k=k),self.assertRaises(host.Refused):host.validate(m,{**c,k:False})
+    def test_swapped_disk_instance_machine_signer(self):
+        m,c=fixture()
+        for k in ("host","run","uuid","installation_id","volume_id","signer","instance","image_digest","backup_manifest_sha256"):
+            with self.subTest(k=k),self.assertRaises(host.Refused):host.validate(m,{**c,k:"replacement"})
+    def test_not_promoted_to_supported_ubuntu(self):
+        m,c=fixture()
+        for q in ({},{"distribution":"Ubuntu","version":"24.04"},{"distribution":"Ubuntu","version":"26.04","architecture":"amd64","qualification":"supported"}):
+            with self.subTest(q=q),self.assertRaises(host.Refused):host.validate(m,{**c,"qualified_guest":q})
+        self.assertIn("['22.04', '24.04']",(BOOT/"site.yml").read_text())
+    def test_unknown_profile_or_untrusted_artifact_path(self):
+        m,c=fixture()
+        for change in ({"host_id":"production"},{"files":{**m["files"],"../x.whl":"1"*64}},{"volume_type":"create-if-missing"},
+                       {"db_device":False},{"db_inode":0},{"db_device":99},{"generation":"v1"},{"scope":"yes"}):
+            with self.subTest(change=list(change)),self.assertRaises(host.Refused):host.validate({**m,**change},c)
+    def test_backup_manifest_mandatory_for_recovery(self):
+        m,c=fixture()
+        for mode in ("planned-move","disk-loss"):
+            with self.assertRaises(host.Refused):host.validate({**m,"scenario":mode},c)
+            updated={**m,"scenario":mode,"backup_manifest_sha256":"1"*64}
+            self.assertIs(host.validate(updated,{**c,"backup_manifest_sha256":"1"*64}),updated)
+    def test_cannot_inject_or_merge_commands(self):
+        for arg in ([],["start;uname"],["start","extra"],["docker"],["/bin/sh"]):
+            with self.assertRaises(host.Refused),patch.object(host,"guest",side_effect=AssertionError):
+                host.main(arg)
+    def test_duplicate_json_fields(self):
+        with self.assertRaises(host.Refused):json.loads('{"x":1,"x":2}',object_pairs_hook=host.pairs)
+    def test_publisher_positive(self):
+        fp="C"*40
+        row=f"[GNUPG:] VALIDSIG {fp} 2026-01-10 1234567 0 4 0 1 10 00 {fp}"
+        host.verified_signature(row,fp)
+    def test_publisher_alternatives_and_weak_digest_refused(self):
+        fp="C"*40
+        row=f"[GNUPG:] VALIDSIG {fp} 2026-01-10 1234567 0 4 0 1 10 00 {fp}"
+        for mutated in (row.replace("C","D"),row+"\n"+row,row+"\n[GNUPG:] REVKEYSIG X",row.replace(" 10 "," 2 "),""):
+            with self.subTest(row=mutated[-7:]),self.assertRaises(host.Refused):host.verified_signature(mutated,fp)
+    def test_distinct_ssh_credentials(self):
+        names=("gfctl-operator","gfctl-viewer","gfctl-backup-operator","gfctl-restore-operator")
+        keys={n:"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI"+v*43 for n,v in zip(names,"ABCD")}
+        self.assertEqual(host.operator_keys({"operator_keys":keys}),keys)
+        for v in (keys[names[1]],"ssh-ed25519 short","comment ssh-ed25519 "+("x"*65)):
+            with self.assertRaises(host.Refused):host.operator_keys({"operator_keys":{**keys,names[0]:v}})
+    def test_real_compose_not_the_inspection_profile(self):
+        m,_=fixture(); cfg=host.compose(m,"1"*96);app=cfg["services"]["app"]
+        self.assertEqual(["dotnet","WebApi.dll"],app["entrypoint"]);self.assertEqual("never",app["pull_policy"])
+        self.assertEqual(host.REPO+m["image_digest"],app["image"]);self.assertNotIn("build",app)
+        self.assertEqual(["127.0.0.1:18080:8080/tcp"],app["ports"]);self.assertTrue(cfg["networks"]["sealed"]["internal"])
+        self.assertTrue(all(not v["bind"]["create_host_path"] for v in app["volumes"]))
+        marker=next(v for v in app["volumes"] if v["target"]=="/run/gfctl/enrolled-generation")
+        self.assertTrue(marker["read_only"]);self.assertEqual("/etc/gfctl-v2/enrolled-generation",marker["source"].replace("\\","/"))
+        self.assertEqual("false",app["environment"]["Push__Enabled"])
+        self.assertIn("/bin/false",(BOOT/"roles/gfctl_lab_runtime/templates/compose.yml.j2").read_text())
+    def test_merged_full_container_admitted(self):
+        m,row,n,r=objects();self.assertIs(n,host.validate_net(m,n));self.assertIs(row,host.validate_runtime(m,row,n,r))
+    def test_foreign_volume_docker_socket_extra_bind_or_generation_missing(self):
+        m,row,n,r=objects()
+        for replace in (lambda x: x.pop(),lambda x:x[0].update(Source="/unknown"),
+                        lambda x:x.append({"Type":"bind","Source":"/run/docker.sock","Destination":"/socket","RW":True,"Propagation":"rprivate"}),
+                        lambda x:x[1].update(RW=True),lambda x:x[0].update(Propagation="shared")):
+            b=deepcopy(row);replace(b["Mounts"])
+            with self.assertRaises(host.Refused):host.validate_runtime(m,b,n,r)
+    def test_unsafe_capabilities_port_or_namespace(self):
+        m,row,n,r=objects()
+        for k,v in (("Privileged",True),("PortBindings",{"8080/tcp":[{"HostIp":"0.0.0.0","HostPort":"18080"}]}),
+                    ("VolumesFrom",["x"]),("ExtraHosts",["x"]),("CapAdd",["SYS_ADMIN"]),("Devices",["x"]),("GroupAdd",["docker"]),
+                    ("PidMode","host"),("IpcMode","host"),("NetworkMode","host"),("UTSMode","host"),("PublishAllPorts",True),
+                    ("Binds",["/other"]),("SecurityOpt",["seccomp:unconfined"]),("Tmpfs",{"/run":"rw"})):
+            with self.subTest(k=k),self.assertRaises(host.Refused):
+                host.validate_runtime(m,{**row,"HostConfig":{**row["HostConfig"],k:v}},n,r)
+    def test_image_changes_or_altered_native_program_refused(self):
+        m,row,n,r=objects()
+        for vals in ({"Image":"another"},{"Path":"sh"},{"Args":["other"]},{"Id":"3"*64},{"Name":"other"}):
+            with self.subTest(v=vals),self.assertRaises(host.Refused):host.validate_runtime(m,{**row,**vals},n,r)
+    def test_disabled_generation_in_container_refused(self):
+        m,row,n,r=objects()
+        row["Config"]["Env"]=[s for s in row["Config"]["Env"] if not s.startswith("DatabaseStartup__Generation=")]
+        with self.assertRaises(host.Refused):host.validate_runtime(m,row,n,r)
+    def test_misbound_network_or_new_foreign_container(self):
+        m,row,n,r=objects()
+        for delta in ({"Internal":False},{"Driver":"host"},{"Labels":{}},{"Name":"other"},{"Attachable":True}):
+            with self.assertRaises(host.Refused):host.validate_net(m,{**n,**delta})
+        with self.assertRaises(host.Refused):host.validate_runtime(m,row,{**n,"Containers":{r:{}, "d"*64:{}}},r)
+    def test_missing_signed_data_never_created(self):
+        with tempfile.TemporaryDirectory() as t,patch.object(host,"BASE",Path(t)):
+            m,_=fixture()
+            with self.assertRaises((OSError,ValueError)):host.volume(m)
+            self.assertEqual(list(Path(t).iterdir()),[])
+    def test_fixed_privilege_subject_and_targets(self):
+        ps=(ROLE/"files/gfctl-lab.rules").read_text()
+        self.assertIn('subject.user !== "gfctl-runner"',ps);self.assertEqual(ps.count("polkit.Result.YES"),2)
+        for bad in ("sudo","docker","reboot","poweroff","reload-daemon","startTransientUnit"):
+            self.assertNotIn(bad,ps)
+        self.assertIn('verb === "start"',ps)
+        self.assertIn("runuser",(ROLE/"tasks/main.yml").read_text())
+    def test_install_uses_plan_and_actual_receipt_not_dummy(self):
+        task=(ROLE/"tasks/main.yml").read_text()
+        self.assertIn("gfctl_ready.rc == 0",task);self.assertLess(task.index("gfctl_ready.rc == 0"),task.index("GFCTL_INSTALL_RECEIPT="))
+        self.assertIn("gfctl_approved_plan_sha256",task);self.assertIn("nobody",task)
+        self.assertNotIn("host-control-fixture",task)
+        self.assertNotIn("gfctl_installed",(BOOT/"site.yml").read_text())
+    def test_signed_optional_distro_packages_are_run_and_arch_bound(self):
+        m,_=fixture();pin="e"*64
+        row={"name":"acl","version":"2.3.2-1","architecture":"amd64","file":"acl_2.3.2-1_amd64.deb","sha256":"1"*64}
+        d={"format":1,"purpose":"offline-disposable-packages","run_id":m["run_id"],"host_id":m["host_id"],"vm_uuid":m["vm_uuid"],
+           "manifest_sha256":pin,"distribution":"ubuntu-26.04","architecture":"amd64","policy_rc_sha256":"a"*64,"packages":[row]}
+        self.assertEqual(host.package_plan(d,m,pin),[row])
+        for r in ({**row,"name":"-option"},{**row,"file":"../pkg.deb"},{**row,"architecture":"arm64"},{**row,"sha256":"x"}):
+            with self.assertRaises(host.Refused):host.package_plan({**d,"packages":[r]},m,pin)
+        for delta in ({"host_id":"lab-b"},{"packages":[row,row]},{"architecture":"arm64"},{"run_id":"unrelated"}):
+            with self.assertRaises(host.Refused):host.package_plan({**d,**delta},m,pin)
+    def test_boot_bound_grant_is_not_a_two_host_transfer(self):
+        m,_=fixture();boot="12345678-2222-4333-8444-555555555555";pin="d"*64
+        original=host.writer_identity(m,boot,pin)
+        self.assertEqual(original["phase"],"WRITES_MAY_RESUME")
+        self.assertNotEqual(original,host.writer_identity(m,"22345678-2222-4333-8444-555555555555",pin))
+        self.assertNotEqual(original,host.writer_identity(m,boot,"c"*64))
+        for scenario,h in (("disk-loss","lab-b"),("planned-move","lab-b"),("new","lab-b"),("disk-loss","lab-a")):
+            with self.assertRaisesRegex(host.Refused,"external writer fence"):host.writer_identity({**m,"host_id":h,"scenario":scenario},boot,pin)
+    def test_no_unapproved_provision_or_writer_renewal(self):
+        for args in (["provision"],["enroll-writer"],["enroll-writer","not-a-digest"],["packages","-p"]):
+            with self.assertRaises(host.Refused),patch.object(host,"guest",side_effect=AssertionError):
+                host.main(args)
+        task=(ROLE/"tasks/main.yml").read_text()
+        self.assertLess(task.index("enroll-writer"),task.index("ansible.builtin.systemd_service"))
+        self.assertIn("item != 'gfctl-lab-app.service'",task)
+    def test_offline_manifest_approval_is_rechecked_before_provision(self):
+        task=(ROLE/"tasks/main.yml").read_text()
+        self.assertIn("verified.manifest_sha256",task)
+        self.assertIn("gfctl_pinned.manifest_sha256",task)
+    def test_preexisting_wrong_image_prevents_provision(self):
+        m,_=fixture()
+        base={"Id":m["image_id"],"RepoDigests":[host.REPO+m["image_digest"]],"Os":"linux","Architecture":"amd64","Config":{"Entrypoint":["dotnet","WebApi.dll"]}}
+        with patch.object(host,"djson",return_value=[base]):self.assertEqual(host.image(m),host.REPO+m["image_digest"])
+        for bad in ({"Id":"other"},{"RepoDigests":[]},{"Architecture":"arm64"},{"Config":{"Entrypoint":["/bin/false"]}}):
+            with patch.object(host,"djson",return_value=[{**base,**bad}]),self.assertRaises(host.Refused):host.image(m)
+    def test_real_built_core_wheel_is_accepted_offline(self):
+        builder_spec=importlib.util.spec_from_file_location("build_gfctl_for_install",ROOT/"tools/gfctl/wheel_backend.py")
+        builder=importlib.util.module_from_spec(builder_spec)
+        builder_spec.loader.exec_module(builder)
+        with tempfile.TemporaryDirectory() as tmp:
+            wheel=Path(tmp)/builder.build_wheel(tmp)
+            host.core_wheel(wheel)
+    def test_unknown_environment_or_app_connection_override_blocked(self):
+        m,row,n,r=objects()
+        for val in ("GF3_CONNECTION_STRING=Data Source=/tmp/other.db","SMTP__Host=other","LD_PRELOAD=/override",
+                    "DatabaseStartup__Generation=v1"):
+            with self.subTest(key=val.split("=")[0]),self.assertRaises(host.Refused):
+                host.validate_runtime(m,{**row,"Config":{**row["Config"],"Env":[*row["Config"]["Env"],val]}},n,r)
+    def test_ordinary_native_health_not_spa_or_maintenance_json(self):
+        from unittest.mock import MagicMock
+        for code,typ,body,ok in ((200,"application/json; charset=utf-8",b'{"status":"ok","canConnect":true}',True),
+                                 (200,"text/html",b"OK",False),(200,"application/json",b'{"status":"ok","canConnect":true,"schemaVerified":true}',False),
+                                 (503,"application/json",b'{"status":"ok","canConnect":true}',False),(200,"application/json",b"bad",False)):
+            conn=MagicMock()
+            resp=conn.getresponse.return_value;resp.status=code;resp.read.return_value=body;resp.getheader.return_value=typ
+            with self.subTest(code=code,typ=typ,body=body),patch.object(host.http.client,"HTTPConnection",return_value=conn):
+                self.assertIs(host.local_health(False),ok)
+                self.assertEqual(conn.request.call_args.args[:2],("GET","/api/health"))
+    def test_reviewed_tui_pin_copy(self):
+        self.assertEqual((ROLE/"files/tui.lock").read_text().splitlines(),(ROOT/"tools/gfctl/requirements-tui.lock").read_text().splitlines())
+
+if __name__=="__main__":
+    unittest.main()

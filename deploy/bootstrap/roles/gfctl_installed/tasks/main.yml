@@ -1,0 +1,234 @@
+---
+- name: Verify immutable ISO signature, native guest identity and mounted synthetic data before dependency installation
+  ansible.builtin.script:
+    cmd: "{{ role_path }}/files/installed_host.py qualify"
+    executable: /usr/bin/python3
+  changed_when: false
+  register: gfctl_local_check
+- name: Compare out-of-band enrollment with the controller-approved operation
+  vars:
+    verified: "{{ gfctl_local_check.stdout | trim | from_json }}"
+  ansible.builtin.assert:
+    that:
+      - verified.host_id == gfctl_host_id and verified.vm_uuid == gfctl_vm_uuid and verified.run_id == gfctl_run_id
+      - verified.installation_id == gfctl_installation_id and verified.volume_id == gfctl_volume_id
+      - verified.backup_manifest_sha256 == gfctl_backup_manifest_sha256 and verified.scenario == gfctl_scenario
+      - verified.image_digest == gfctl_image_digest
+      - gfctl_offline_artifacts | selectattr('name','equalto','installed-manifest.json') | map(attribute='sha256') | list == [verified.manifest_sha256]
+- name: Bind identities, not user-supplied paths or unit strings
+  ansible.builtin.set_fact:
+    gfctl_pinned: "{{ gfctl_local_check.stdout | trim | from_json }}"
+    gfctl_peers: [gfctl-operator, gfctl-viewer, gfctl-backup-operator, gfctl-restore-operator]
+- name: Require that first install cannot adopt foreign destinations or privileged users
+  ansible.builtin.script:
+    cmd: "{{ role_path }}/files/installed_host.py admission"
+    executable: /usr/bin/python3
+  changed_when: false
+- name: Bind optional exact offline Ubuntu package plan from approved artifacts
+  ansible.builtin.set_fact:
+    gfctl_deb_pins: "{{ gfctl_offline_artifacts | selectattr('name','equalto','installed-debs.json') | map(attribute='sha256') | list }}"
+- name: Refuse duplicated or ambiguous package transaction
+  ansible.builtin.assert:
+    that:
+      - gfctl_deb_pins | length <= 1
+      - gfctl_deb_pins | length == 0 or gfctl_deb_pins[0] is match('^[a-f0-9]{64}$')
+- name: Install only independent offline signed packages, suppressing service startup
+  ansible.builtin.script:
+    cmd: "{{ role_path }}/files/installed_host.py packages {{ gfctl_deb_pins[0] }}"
+    executable: /usr/bin/python3
+  when: gfctl_deb_pins | length == 1
+  changed_when: false
+- name: Verify the actual local Docker daemon, qualified image, binaries and legacy exclusion before installing accounts
+  ansible.builtin.script:
+    cmd: "{{ role_path }}/files/installed_host.py preflight"
+    executable: /usr/bin/python3
+  changed_when: false
+- name: Create isolated nonprivileged groups
+  ansible.builtin.group:
+    name: "{{ item }}"
+    system: true
+  loop: [gfctl-runner, gfctl-operators, gfctl-proxy]
+- name: Keep runner and TLS proxy non-login with no supplementary groups
+  ansible.builtin.user:
+    name: "{{ item }}"
+    group: "{{ item }}"
+    groups: ""
+    append: false
+    generate_ssh_key: false
+    create_home: false
+    password_lock: true
+    system: true
+    shell: /usr/sbin/nologin
+  loop: [gfctl-runner, gfctl-proxy]
+- name: Create purpose-specific test SSH clients isolated from general sudo and Docker
+  ansible.builtin.user:
+    name: "{{ item }}"
+    group: gfctl-operators
+    groups: ""
+    append: false
+    password_lock: true
+    create_home: true
+    home: "/home/{{ item }}"
+    shell: /bin/bash
+  loop: "{{ gfctl_peers }}"
+- name: Create private authorized-key directories for console-enrolled test accounts only
+  become_user: "{{ item }}"
+  ansible.builtin.file:
+    path: "/home/{{ item }}/.ssh"
+    state: directory
+    owner: "{{ item }}"
+    group: gfctl-operators
+    mode: '0700'
+  loop: "{{ gfctl_peers }}"
+- name: Install only per-role throwaway public keys, no ports, agents or forwarding
+  become_user: "{{ item }}"
+  ansible.builtin.copy:
+    content: "restrict,pty {{ gfctl_pinned.operator_keys[item] }}\n"
+    dest: "/home/{{ item }}/.ssh/authorized_keys"
+    owner: "{{ item }}"
+    group: gfctl-operators
+    mode: '0600'
+  loop: "{{ gfctl_peers }}"
+- name: Resolve actual operating-system peer IDs
+  ansible.builtin.command:
+    argv: [/usr/bin/id, -u, "{{ item }}"]
+  loop: "{{ gfctl_peers }}"
+  changed_when: false
+  register: gfctl_uids
+- name: Require unique nonroot peer identities before granting any socket role
+  ansible.builtin.assert:
+    that:
+      - gfctl_uids.results | map(attribute='stdout') | unique | length == 4
+      - item.stdout | int > 0
+  loop: "{{ gfctl_uids.results }}"
+- name: Create root-owned bounded service directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop: [/etc/gfctl-v2, /etc/gfctl-v2/docker-cli, /usr/libexec/gfctl-lab, /var/lib/gfctl-lab]
+- name: Store positive independently bound guest registration
+  vars:
+    role_map: "{{ dict([(gfctl_uids.results[0].stdout, ['view','operate']), (gfctl_uids.results[1].stdout, ['view']), (gfctl_uids.results[2].stdout, ['view','backup']), (gfctl_uids.results[3].stdout, ['view','restore'])]) }}"
+    reg:
+      host_id: "{{ gfctl_host_id }}"
+      vm_uuid: "{{ gfctl_vm_uuid }}"
+      run_id: "{{ gfctl_run_id }}"
+      instance: "{{ gfctl_pinned.instance }}"
+      root: "/var/lib/gfctl-lab/gfctl-lab-{{ gfctl_pinned.instance }}"
+      machine_id: "{{ ansible_facts.machine_id }}"
+      v1_disabled: true
+      isolated: true
+      operator_console: true
+      roles: "{{ role_map }}"
+  ansible.builtin.copy:
+    content: "{{ reg | to_json }}\n"
+    dest: /etc/gfctl-v2/disposable-lab.json
+    owner: root
+    group: root
+    mode: '0644'
+- name: Reserve private runner state without generating a fixture
+  ansible.builtin.file:
+    path: "/var/lib/gfctl-lab/gfctl-lab-{{ gfctl_pinned.instance }}"
+    owner: gfctl-runner
+    group: gfctl-runner
+    state: directory
+    mode: '0700'
+- name: Install sealed root-side noninteractive helper and frozen wheel lock
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/libexec/gfctl-lab/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [installed_host.py, tui.lock]
+- name: Stage TLS proxy configuration and fixed systemd units
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dst }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - {src: private-nginx.conf, dst: /etc/gfctl-v2/private-nginx.conf}
+    - {src: gfctl-lab-app.service, dst: /etc/systemd/system/gfctl-lab-app.service}
+    - {src: gfctl-lab-nginx.service, dst: /etc/systemd/system/gfctl-lab-nginx.service}
+    - {src: gfctl-lab-observe.service, dst: /etc/systemd/system/gfctl-lab-observe.service}
+    - {src: gfctl-lab-observe.timer, dst: /etc/systemd/system/gfctl-lab-observe.timer}
+    - {src: "{{ role_path }}/../gfctl/files/gfctl-lab.service", dst: /etc/systemd/system/gfctl-lab.service}
+    - {src: "{{ role_path }}/../gfctl/files/gfctl-lab.socket", dst: /etc/systemd/system/gfctl-lab.socket}
+    - {src: gfctl-lab-tmpfiles.conf, dst: /etc/tmpfiles.d/gfctl-lab.conf}
+    - {src: gfctl-lab.rules, dst: /etc/polkit-1/rules.d/60-gfctl-lab.rules}
+- name: Authenticate role and materialize an existing digest, never pull or synthesize the database
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, -B, /usr/libexec/gfctl-lab/installed_host.py, provision, "{{ gfctl_pinned.manifest_sha256 }}"]
+  register: gfctl_staged_candidate
+  changed_when: false
+- name: Apply exact proxy-only ACL for the synthetic TLS private key
+  ansible.builtin.command:
+    argv: [/usr/bin/setfacl, -m, "u:gfctl-proxy:r--", --, /etc/gfctl-v2/lab-tls.key]
+  changed_when: false
+- name: Create only designated host-lock and volatile observation directory
+  ansible.builtin.command:
+    argv: [/usr/bin/systemd-tmpfiles, --create, /etc/tmpfiles.d/gfctl-lab.conf]
+  changed_when: false
+- name: Bootstrap independent runner-owned durable state, never DB fixtures
+  ansible.builtin.command:
+    argv: [/usr/sbin/runuser, -u, gfctl-runner, --, /opt/gfctl-lab/verified/bin/python, -I, -B, -m, gfctl.adapters.linux_lab, init-state]
+  changed_when: false
+- name: Install operator CLI after enrolled package passes self-check
+  ansible.builtin.copy:
+    src: gfctl-installed
+    dest: /usr/local/bin/gfctl
+    owner: root
+    group: root
+    mode: '0755'
+- name: Refuse to start a recovery or replacement writer without external fencing and one-owner transfer
+  ansible.builtin.assert:
+    that: [ "gfctl_scenario == 'new' and gfctl_host_id == 'lab-a'" ]
+    fail_msg: "Target staged only. Source fencing, private restore verification and external cutover adapter are required; no destination writer or completion receipt."
+- name: Persist the exact write-resumption boundary before the first possible application write
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, -B, /usr/libexec/gfctl-lab/installed_host.py, enroll-writer, "{{ gfctl_approved_plan_sha256 }}"]
+  changed_when: false
+- name: Start admitted private services only, without invoking v1, public traffic, delivery or migration
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    daemon_reload: true
+    enabled: "{{ item != 'gfctl-lab-app.service' }}"
+    state: started
+  loop: [gfctl-lab-nginx.service, gfctl-lab-app.service, gfctl-lab.socket, gfctl-lab-observe.timer]
+- name: Positively verify status from the independent local TLS and Docker paths
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, -B, /usr/libexec/gfctl-lab/installed_host.py, ready]
+  register: gfctl_ready
+  retries: 20
+  delay: 4
+  until: gfctl_ready.rc == 0
+  changed_when: false
+- name: Exercise every real operator socket as its distinct SSH account identity
+  ansible.builtin.command:
+    argv: [/usr/sbin/runuser, -u, "{{ item }}", --, /usr/local/bin/gfctl, --json, ops, list]
+  loop: "{{ gfctl_peers }}"
+  changed_when: false
+- name: Prove viewer cannot even plan application mutations
+  ansible.builtin.command:
+    argv: [/usr/sbin/runuser, -u, gfctl-viewer, --, /usr/local/bin/gfctl, --json, app, restart]
+  register: gfctl_denied_role
+  failed_when: gfctl_denied_role.rc != 3
+  changed_when: false
+- name: Prove outsider cannot open the installed service at all
+  ansible.builtin.command:
+    argv: [/usr/sbin/runuser, -u, nobody, --, /usr/local/bin/gfctl, --json, ops, list]
+  register: gfctl_denied_outsider
+  failed_when: gfctl_denied_outsider.rc not in [3,4]
+  changed_when: false
+- name: Confirm peer isolation from effective sudo and Docker permissions
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, -B, /usr/libexec/gfctl-lab/installed_host.py, verify-peers]
+  changed_when: false
+- name: Return bounded, plan-bound observed install receipt, not a cutover or production approval
+  ansible.builtin.debug:
+    msg: "GFCTL_INSTALL_RECEIPT={{ ((gfctl_ready.stdout | from_json) | combine({'approved_plan_sha256': gfctl_approved_plan_sha256})) | to_json }}"

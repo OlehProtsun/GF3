@@ -1,0 +1,24 @@
+[Unit]
+Description=Private TLS proxy for the disposable GF3 service
+After=network.target
+ConditionVirtualization=vm
+ConditionPathExists=/etc/gfctl-v2/installed-enrollment.json
+[Service]
+Type=simple
+ExecStartPre=/usr/sbin/nginx -t -q -c /etc/gfctl-v2/private-nginx.conf
+ExecStart=/usr/sbin/nginx -c /etc/gfctl-v2/private-nginx.conf -g "daemon off;"
+KillSignal=SIGQUIT
+User=gfctl-proxy
+Group=gfctl-proxy
+RuntimeDirectory=gfctl-lab-nginx
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+[Install]
+WantedBy=multi-user.target

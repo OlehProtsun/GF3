@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh bounded disposable GF3 observer without an attached client
+ConditionVirtualization=vm
+[Timer]
+OnBootSec=8s
+OnUnitInactiveSec=6s
+AccuracySec=1s
+Unit=gfctl-lab-observe.service
+[Install]
+WantedBy=timers.target

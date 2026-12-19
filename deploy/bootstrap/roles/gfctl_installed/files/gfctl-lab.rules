@@ -1,0 +1,9 @@
+// The socket daemon rechecks peer UID and plan. No operator can manage units directly.
+polkit.addRule(function(action, subject) {
+    if (subject.user !== "gfctl-runner" || action.id !== "org.freedesktop.systemd1.manage-units") return;
+    var unit=action.lookup("unit"), verb=action.lookup("verb");
+    if (unit === "gfctl-lab-app.service" && ["start","stop","restart"].indexOf(verb) !== -1)
+        return polkit.Result.YES;
+    if (unit === "gfctl-lab-observe.service" && verb === "start")
+        return polkit.Result.YES;
+});

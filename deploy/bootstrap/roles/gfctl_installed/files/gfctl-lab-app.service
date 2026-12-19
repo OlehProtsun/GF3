@@ -1,0 +1,21 @@
+[Unit]
+Description=Qualified GF3 app on this disposable VM only
+Requires=docker.service
+After=docker.service
+ConditionVirtualization=vm
+ConditionPathExists=/etc/gfctl-v2/installed-container.json
+ConditionPathExists=/run/gfctl-lab/writer-permit.json
+[Service]
+Type=oneshot
+RemainAfterExit=true
+ExecStart=/usr/bin/python3 -I -B /usr/libexec/gfctl-lab/installed_host.py start
+ExecStop=/usr/bin/python3 -I -B /usr/libexec/gfctl-lab/installed_host.py stop
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+TimeoutStartSec=90
+TimeoutStopSec=90
+UMask=0077
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,15 @@
+[Unit]
+Description=Read-only actual disposable Docker/HTTP observer
+After=docker.service gfctl-lab-nginx.service
+ConditionVirtualization=vm
+ConditionPathExists=/etc/gfctl-v2/installed-container.json
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /usr/libexec/gfctl-lab/installed_host.py observe
+ProtectSystem=strict
+ReadWritePaths=/run/gfctl-lab
+ProtectHome=true
+NoNewPrivileges=true
+PrivateTmp=true
+TimeoutStartSec=20
+UMask=0077

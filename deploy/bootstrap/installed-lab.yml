@@ -1,0 +1,65 @@
+---
+# This is NOT a production-supported profile. The inspection-only site.yml contract is unchanged.
+- name: Bound controller gate for a single qualified, independent, disposable guest
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Require immutable plan, explicit install mode and SSH loopback endpoint before any remote connection
+      ansible.builtin.assert:
+        that:
+          - gfctl_install_mode | default('') == 'installed-disposable'
+          - gfctl_apply | default(false) is sameas true
+          - gfctl_host_id | default('') in ['lab-a','lab-b']
+          - gfctl_scenario | default('') in ['new','disk-loss','planned-move']
+          - groups['gfctl_disposable'] | default([]) == [gfctl_host_id]
+          - hostvars[gfctl_host_id].ansible_host | default('') == '127.0.0.1'
+          - hostvars[gfctl_host_id].ansible_port | int >= 49152 and hostvars[gfctl_host_id].ansible_port | int <= 65535
+          - hostvars[gfctl_host_id].ansible_connection | default('') == 'ssh'
+          - hostvars[gfctl_host_id].ansible_user | default('') == 'gfctl-lab'
+          - gfctl_run_id | default('') is match('^[a-f0-9]{32}$')
+          - gfctl_vm_uuid | default('') is match('^[a-f0-9-]{36}$')
+          - gfctl_plan_hash | default('') is match('^[a-f0-9]{64}$')
+          - gfctl_approved_plan_sha256 | default('') is match('^[a-f0-9]{64}$')
+          - gfctl_external_egress_denied | default(false) is sameas true
+          - gfctl_console_receipt | default('') == gfctl_host_id + ':' + gfctl_vm_uuid + ':' + gfctl_run_id
+          - gfctl_installation_id | default('') is match('^[a-f0-9-]{36}$')
+          - gfctl_volume_id | default('') is match('^vol-[a-f0-9]{32}$')
+          - gfctl_backup_manifest_sha256 is defined
+          - (gfctl_scenario == 'new' and gfctl_backup_manifest_sha256 is none) or (gfctl_scenario != 'new' and gfctl_backup_manifest_sha256 is match('^[a-f0-9]{64}$'))
+    - name: Set only the controller-side installed candidate gate
+      ansible.builtin.set_fact:
+        gfctl_disposable_install_check: true
+
+- name: Install only inside the same independently enrolled disposable machine
+  hosts: gfctl_disposable
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+  become: true
+  pre_tasks:
+    - name: Reject skip-tags or host mismatch
+      ansible.builtin.assert:
+        that:
+          - hostvars['localhost'].gfctl_disposable_install_check | default(false) is sameas true
+          - inventory_hostname == gfctl_host_id
+    - name: Cross-check firmware before any role path or permanent file
+      ansible.builtin.command:
+        argv: [/bin/cat, /sys/class/dmi/id/product_uuid]
+      changed_when: false
+      register: gfctl_firmware
+    - name: Require controller witness to match local firmware
+      ansible.builtin.assert:
+        that: [ "gfctl_firmware.stdout | trim | lower == gfctl_vm_uuid" ]
+    - name: Verify native guest resources before admitted installation
+      ansible.builtin.setup:
+        gather_subset: ["!all", "min", "hardware", "virtual"]
+    - name: Admit witnessed Ubuntu 26.04 amd64 to candidate qualification only
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Ubuntu' and ansible_facts.distribution_version == '26.04'
+          - ansible_facts.architecture == 'x86_64' and ansible_facts.virtualization_role == 'guest'
+          - ansible_facts.memtotal_mb | int >= 2048 and ansible_facts.processor_vcpus | int >= 2
+          - (ansible_facts.mounts | selectattr('mount', 'equalto', '/') | map(attribute='size_available') | first | int) >= 4294967296
+  roles:
+    - gfctl_installed

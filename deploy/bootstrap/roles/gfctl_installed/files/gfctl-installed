@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /opt/gfctl-lab/verified/bin/python -I -B -m gfctl --service "$@"
