@@ -54,6 +54,12 @@ def safe_text(name, data, cap=3_000_000):
     return data
 
 
+def checked_patch(patch):
+    need(not re.search(rb"(?m)^(?:GIT binary patch|Binary files .* differ)$", patch),
+         "binary content in diff")
+    return safe_text("changes.patch", patch)
+
+
 def source_allowed(name):
     p = PurePosixPath(name)
     return (not p.is_absolute() and p.as_posix() == name and not set(p.parts).intersection({".",".."})
@@ -134,9 +140,7 @@ def content(root, base, tested, final, gallery):
          "unreviewed or disallowed changed path")
     deleted = set(names(git(root,"diff","--name-only","--diff-filter=D","--no-renames","-z",base,final)))
     patch = git(root,"diff","--no-ext-diff","--no-textconv","--no-renames","--full-index",base,final)
-    need(b"GIT binary patch" not in patch and not re.search(rb"(?m)^Binary files .* differ$",patch),
-         "binary content in diff")
-    out = {"changes.patch":safe_text("changes.patch",patch)}
+    out = {"changes.patch": checked_patch(patch)}
     for name in changed:
         if name in deleted:
             continue

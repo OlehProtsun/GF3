@@ -73,6 +73,13 @@ class ReviewArchive(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "external"):
             pack.gallery_entries(self.gallery, self.revision)
 
+    def test_diff_scans_metadata_not_its_own_source(self):
+        source = b'diff --git a/archive.py b/archive.py\n+pattern = "GIT binary patch"\n'
+        self.assertEqual(pack.checked_patch(source), source)
+        for marker in (b"GIT binary patch", b"Binary files a/test and b/test differ"):
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "binary content"):
+                pack.checked_patch(b"diff --git a/test b/test\n" + marker + b"\n")
+
     def test_archive_has_verified_inventory_and_no_overwrite(self):
         output = self.root / "GFCTL-v2-Implementation-Review.zip"
         evidence = pack.write_checked(output, {"README.md": b"synthetic"})
