@@ -9,7 +9,7 @@ from gfctl.contracts import utcnow
 from gfctl.core import backup
 from gfctl.core.backup_fs import private
 from gfctl.core.release import fingerprint
-from gfctl.core.release_sequence import project_release
+from gfctl.core.release_sequence import project_release, split_image_rollback
 
 _SEAL = "sealed-final-copy.json"
 _HEX = re.compile(r"[0-9a-f]{64}\Z")
@@ -71,6 +71,7 @@ def inspect_release(lab, *, failed_phase=None):
     except _READ_ERROR:
         phases, journal = [], False
     trace = project_release(phases=phases, journal_verified=journal)
+    rollback=split_image_rollback(phases) if trace["journal_verified"] else None
     copy, bundle = final_copy_evidence(lab,committed="final_backup" in trace["completed_phases"])
     if not trace["journal_verified"] and copy["state"] == "not_created":
         copy["state"]="unknown"
@@ -129,7 +130,7 @@ def inspect_release(lab, *, failed_phase=None):
                 view["pre_boundary_recovery_proven"]=False
         except _READ_ERROR:
             view["pre_boundary_recovery_proven"]=False
-    return {**view, "source":"isolated synthetic release journal / SQLite readback", "observed_at":utcnow(),
+    return {**view, "image_rollback":rollback[1] if rollback else None, "source":"isolated synthetic release journal / SQLite readback", "observed_at":utcnow(),
             "release_operation":lab.operation, "active_digest":observed.get("active") if observed else None,
             "active_schema":actual_schema, "active_history_tip":history_tip, "observed_schema_digest":schema_stamp,
             "maintenance_active":bool(not observed["ingress"] and observed["boot_fenced"])

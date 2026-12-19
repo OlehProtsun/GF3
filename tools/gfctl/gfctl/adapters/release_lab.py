@@ -120,7 +120,8 @@ def observation(manifest):
 
 
 class LabRelease:
-    def __init__(self, parent):
+    def __init__(self, parent, *, same_schema=False):
+        self.same_schema = same_schema
         parent = no_links(Path(parent).absolute())
         need(parent.is_dir() and not str(parent).startswith(("\\\\", "//")), "owned local parent required")
         self.root = private(Path(tempfile.mkdtemp(prefix="gfctl-release-", dir=parent)), True)
@@ -148,6 +149,10 @@ class LabRelease:
             CREATE TABLE __EFMigrationsHistory(MigrationId TEXT PRIMARY KEY,ProductVersion TEXT NOT NULL);
             INSERT INTO __EFMigrationsHistory VALUES('{M0}','10.0.0');
         """)
+        # Only a NEW owned fixture can select this independent baseline. Never edit
+        # an existing installation, live DB, image or enrollment to claim compatibility.
+        if self.same_schema:
+            migrate(first / backup.DB)
         with closing(connect(first / backup.DB, ro=True)) as c:
             self.enrolled_schema = migrations.schema_stamp(c)
         self.migration_proof = None
@@ -156,7 +161,9 @@ class LabRelease:
         self.key = secrets.token_bytes(32)
         self.registry = Registry(mkdir(self.root, "registry"))
         self.target_builds = 0
-        self.old = self.registry.build(OLD_SHA)
+        self.old = self.registry.build(OLD_SHA,fixture_contract={
+            "format":"gfctl-synthetic-app/1","history":[M0,M1] if same_schema else [M0],
+            "schema":self.enrolled_schema,"program":"employee-notes/1" if same_schema else "employee/1"})
         self.new = self.registry.build(NEW_SHA)
         self.target_builds = self.registry.build_count-1
         self.set(active=self.old)
@@ -314,7 +321,7 @@ class LabRelease:
         self.rehearsal_copy = copy_summary(backup.verify(snap,snap_digest),snap_digest)
         working = backup.materialize(snap, self.volumes, "rehearsal", expected_digest=snap_digest) / backup.DB
         need(fingerprint(db_state(working)) == base.database, "rehearsal input changed")
-        migrate(working)
+        if not self.same_schema: migrate(working)
         private_health(working, self.original)
         self.migration_proof = self.qualify_migration(snap, working)
         result = fingerprint({"input": base.database, "media": base.media, "output": db_state(working),
@@ -338,10 +345,10 @@ class LabRelease:
         live_media = after.parent / backup.MEDIA
         observed = {backup.MEDIA + "/" + f.name: hashlib.sha256(f.read_bytes()).hexdigest()
                     for f in live_media.iterdir()} if live_media.exists() else {}
-        evidence = migrations.verify_rehearsal(BASE_CATALOG, TARGET_CATALOG, source_bundle / backup.DB, after,
+        evidence = migrations.verify_rehearsal(TARGET_CATALOG if self.same_schema else BASE_CATALOG, TARGET_CATALOG, source_bundle / backup.DB, after,
                     baseline_schema=self.enrolled_schema, before_media=media, after_media=observed,
                     scratch_root=self.root, quota_bytes=4 << 20)
-        need(evidence["allowed"] and evidence["risk"] == "A" and evidence["productionAuthorized"] is False,
+        need(evidence["allowed"] and evidence["risk"] == ("N" if self.same_schema else "A") and evidence["productionAuthorized"] is False,
              "installed migration proof was not eligible")
         return evidence
 
@@ -395,6 +402,10 @@ class LabRelease:
         need(self.fenced() and self.has("final_backup") and not self.has("migrated"), "migration needs a sealed final backup")
         need(self.binding() == self.plan.binding, "sealed target changed before migration")
         backup.verify(self.final, self.final_hash)
+        if self.same_schema:
+            private_health(self.path,self.original)
+            self.event("no-migrations")
+            return
         self.event("single-runner")
         migrate(self.path, abort_after_ddl=self.fault == "migration-error")
 

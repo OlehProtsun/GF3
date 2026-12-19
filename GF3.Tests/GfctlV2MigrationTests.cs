@@ -25,6 +25,54 @@ public sealed class GfctlV2MigrationTests
     public void UnknownGenerationNeverFallsBackToV1(string generation) =>
         Assert.Throws<InvalidOperationException>(() => GfctlV2Startup.Enabled(generation));
 
+    [Theory]
+    [InlineData(null, "v2", "GENERATION_MISMATCH")]
+    [InlineData("v1", "v2", "GENERATION_MISMATCH")]
+    [InlineData("v2", null, "ENROLLMENT_MISSING")]
+    [InlineData("v3", null, "GENERATION_UNKNOWN")]
+    public void ProductionEnrollmentIsIndependentOfTheGenerationSelector(string? mode, string? enrolled, string reason)
+    {
+        Assert.Equal(reason, Assert.Throws<InvalidOperationException>(() =>
+            GfctlV2Startup.Enabled(mode, enrolled, true)).Data["gfctlStartupReason"]);
+        Assert.False(GfctlV2Startup.Enabled(null, null, true));
+        Assert.False(GfctlV2Startup.Enabled("v1", null, true));
+        Assert.True(GfctlV2Startup.Enabled("v2", "v2", true));
+    }
+
+    [Fact]
+    public void UnreadableOrInvalidEnrollmentDoesNotBecomeLegacy()
+    {
+        using var temp = new EnrollmentFixture();
+        Assert.Null(GfctlV2Startup.ReadEnrollment(temp.Path));
+        File.WriteAllText(temp.Path,"v2\n");
+        Assert.Equal("v2",GfctlV2Startup.ReadEnrollment(temp.Path));
+        File.WriteAllText(temp.Path,"v1\n");
+        Assert.Equal("ENROLLMENT_INVALID",Assert.Throws<InvalidOperationException>(() =>
+            GfctlV2Startup.ReadEnrollment(temp.Path)).Data["gfctlStartupReason"]);
+    }
+
+    [Fact]
+    public void VolumeIdentityIsIndependentOfMatchingSchema()
+    {
+        using var expected=new EnrollmentFixture();
+        using var mounted=new EnrollmentFixture();
+        static string Reason(Action action)=>(string)Assert.Throws<InvalidOperationException>(action).Data["gfctlStartupReason"]!;
+        Assert.Equal("VOLUME_EXPECTATION_MISSING",Reason(()=>GfctlV2Startup.CheckVolume(expected.Path,mounted.Path)));
+        File.WriteAllText(expected.Path,new string('a',32));
+        Assert.Equal("VOLUME_UNKNOWN",Reason(()=>GfctlV2Startup.CheckVolume(expected.Path,mounted.Path)));
+        File.WriteAllText(mounted.Path,new string('b',32));
+        Assert.Equal("VOLUME_MISMATCH",Reason(()=>GfctlV2Startup.CheckVolume(expected.Path,mounted.Path)));
+        File.WriteAllText(mounted.Path,new string('a',32)+"\n");
+        GfctlV2Startup.CheckVolume(expected.Path,mounted.Path);
+    }
+
+    private sealed class EnrollmentFixture : IDisposable
+    {
+        private readonly DirectoryInfo dir=Directory.CreateTempSubdirectory("gfctl-v2-generation-");
+        public string Path => System.IO.Path.Combine(dir.FullName,"enrolled-generation");
+        public void Dispose() => dir.Delete(true);
+    }
+
     [Fact]
     public void UnknownFlagOrRestoreWithoutV2CannotFallThroughToLegacyMigrate()
     {
@@ -44,7 +92,7 @@ public sealed class GfctlV2MigrationTests
             var path = Path.Combine(dir.FullName, "synthetic.sqlite");
             var connectionString = $"Data Source={path};Pooling=False";
             await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connectionString).Options);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => GfctlV2Startup.VerifyAsync(db, path, new string('a',64)));
+            Assert.Equal("DATABASE_MISSING", (await Assert.ThrowsAsync<InvalidOperationException>(() => GfctlV2Startup.VerifyAsync(db, path, new string('a',64)))).Data["gfctlStartupReason"]);
             Assert.False(File.Exists(path));
             await db.Database.MigrateAsync();
             await using var writer = new SqliteConnection(connectionString);
@@ -56,12 +104,21 @@ public sealed class GfctlV2MigrationTests
             await GfctlV2Startup.VerifyAsync(db,path,expected);
             await GfctlV2Startup.VerifyAsync(db,path,expected,GfctlV2Startup.HistoryDigest(ids));
             await Assert.ThrowsAsync<InvalidOperationException>(() => GfctlV2Startup.VerifyAsync(db,path,expected,new string('d',64)));
+            async Task Refusal(string reason, string schema)
+            {
+                var error = await Assert.ThrowsAsync<InvalidOperationException>(() => GfctlV2Startup.VerifyAsync(db,path,schema));
+                Assert.Equal(reason,error.Data["gfctlStartupReason"]);
+            }
+            await Refusal("SCHEMA_MISMATCH",new string('0',64));
             await Sql("CREATE INDEX fixture_index ON readiness_fixture(id);");
-            await Assert.ThrowsAsync<InvalidOperationException>(() => GfctlV2Startup.VerifyAsync(db,path,expected));
+            await Refusal("SCHEMA_MISMATCH",expected);
             await Sql("DROP INDEX fixture_index; INSERT INTO __EFMigrationsLock(Id,Timestamp) VALUES(1,'2026-01-01');");
-            await Assert.ThrowsAsync<InvalidOperationException>(() => GfctlV2Startup.VerifyAsync(db,path,expected));
-            await Sql("DELETE FROM __EFMigrationsLock; DELETE FROM __EFMigrationsHistory WHERE MigrationId=(SELECT max(MigrationId) FROM __EFMigrationsHistory);");
-            await Assert.ThrowsAsync<InvalidOperationException>(() => GfctlV2Startup.VerifyAsync(db,path,expected));
+            await Refusal("LOCK_HELD",expected);
+            await Sql("DELETE FROM __EFMigrationsLock; INSERT INTO __EFMigrationsHistory VALUES('99999999999999_New','10.0.9');");
+            await Refusal("HISTORY_NEWER",expected);
+            await Sql("DELETE FROM __EFMigrationsHistory WHERE MigrationId='99999999999999_New';");
+            await Sql("DELETE FROM __EFMigrationsHistory WHERE MigrationId=(SELECT max(MigrationId) FROM __EFMigrationsHistory);");
+            await Refusal("MIGRATIONS_PENDING",expected);
             Assert.Equal(ids.Length - 1, (await db.Database.GetAppliedMigrationsAsync()).Count());
         }
         finally { dir.Delete(recursive: true); }

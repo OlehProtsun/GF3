@@ -1,6 +1,8 @@
 """Pure release phase and write-boundary read model shared by runner, CLI and TUI."""
 from __future__ import annotations
 
+import re
+
 WRITE_BOUNDARY = "WRITES_MAY_RESUME"
 RELEASE_PHASES = (
     "prepared", "approved", "maintenance", "drained", "fenced", "final_backup", "migrated",
@@ -8,15 +10,30 @@ RELEASE_PHASES = (
 )
 
 
+def split_image_rollback(phases):
+    """Retain the original release trace separately from ONE ordered, independent image-only operation."""
+    if not isinstance(phases,(tuple,list)) or not all(isinstance(p,str) for p in phases): return None
+    split=next((i for i,p in enumerate(phases) if p.startswith("rollback:")),len(phases))
+    primary,suffix=phases[:split],phases[split:]
+    if not suffix: return primary,None
+    m=re.fullmatch(r"rollback:([a-zA-Z0-9][a-zA-Z0-9-]{0,62}):intent",suffix[0])
+    if not m or WRITE_BOUNDARY not in primary: return None
+    expected=[f"rollback:{m[1]}:{phase}" for phase in ("intent",WRITE_BOUNDARY,"complete")]
+    if len(suffix)>3 or list(suffix)!=expected[:len(suffix)]: return None
+    return primary,{"operation":m[1],"phase":("intent","writes-may-resume","complete")[len(suffix)-1]}
+
+
 def _parse_trace(phases):
     """Only acknowledged intent/result pairs count. Keep the final open intent separate."""
     complete, pending, runner_seen = [], None, False
-    if not isinstance(phases, (tuple, list)) or len(phases) > 2 * len(RELEASE_PHASES) + 1:
-        return None
+    split=split_image_rollback(phases)
+    if split is None: return None
+    phases,rollback=split
+    if len(phases)>2*len(RELEASE_PHASES)+1: return None
     for event in phases:
         if not isinstance(event, str):
             return None
-        if event == "single-runner":
+        if event in ("single-runner","no-migrations"):
             if pending != "migrated" or runner_seen:
                 return None
             runner_seen = True
@@ -29,6 +46,8 @@ def _parse_trace(phases):
             pending = None
         else:
             return None
+    if rollback and not ("completed" in complete or ("activated" in complete and "ingress_open" in complete and pending=="healthy")):
+        return None
     return complete, pending
 
 

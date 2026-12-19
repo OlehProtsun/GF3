@@ -51,7 +51,13 @@ def stage(root):
         raise Recovery("incomplete release rehearsal; inspect the retained lab, do not replay")
     write_json(root/CLAIM,{"instance":marker["instance"],"kind":"synthetic-rehearsal"})
     sync_dir(root)
-    l=LabRelease(private(root/"work",True))
+    profile_file=root/"release-fixture-profile.json"
+    same=False
+    if os.path.lexists(profile_file):
+        profile=backup.read_json(private(profile_file))
+        insist(profile=={"instance":marker["instance"],"new_fixture":"same-schema"},"invalid initial test fixture profile")
+        same=True
+    l=LabRelease(private(root/"work",True),same_schema=same)
     l.step("prepared",l.prepare)
     with new_file(root/KEY) as f:
         f.write(l.key)
@@ -59,7 +65,7 @@ def stage(root):
         os.fsync(f.fileno())
     # No key or external data is in the candidate or any publicly returned record.
     payload={"version":1,"instance":marker["instance"],"host_id":marker["host_id"],"child":l.root.name,
-             "old":l.old,"new":l.new,"operation":l.operation,"plan":asdict(l.plan),
+             "same_schema":l.same_schema,"old":l.old,"new":l.new,"operation":l.operation,"plan":asdict(l.plan),
              "rehearsal":l.prepared_rehearsal,"original":l.original,"schema":l.enrolled_schema,
              "media":l.media_hash,"ci":l.trusted_ci,"manifest":l.manifest,"host_proof":l.migration_proof,
              "timings":l.timings,"loopback_reads":l.registry_reads,"loopback_bytes":l.registry_bytes,
@@ -96,6 +102,7 @@ def _open(root, *, inspect_only=False):
         except FileNotFoundError:
             if not inspect_only:
                 raise
+    l.same_schema=p.get("same_schema",False)
     l.key,l.old,l.new,l.operation=key,p["old"],p["new"],p["operation"]
     l.registry,l.target_builds=None,1
     l.plan=ReleasePlan(**{**p["plan"],"binding":HostBinding(**p["plan"]["binding"])})
@@ -164,6 +171,14 @@ class ReleaseAdapter:
                         or (operation_target is not None and receipt.get("target")!=digest(operation_target))):
                     return unobserved_release("operation-not-attested")
             observed=l.recovery_evidence()
+            if os.path.lexists(root/"rollback-isolated-proof.json"):
+                from .rollback_lab import require_proof
+                try: rollback=require_proof(root,l)
+                except (Blocked,ValueError,OSError,KeyError,sqlite3.Error): pass
+                else:
+                    observed.update(previous_image_compatible_with_active_schema=True,rollback_image_allowed=True,
+                           previous_image_compatibility_schema=observed["active_schema"],
+                           previous_image_compatibility_evidence="verified private portable fixture probe "+digest(rollback))
             return {**observed,"stage_state":"attested","stage":l.plan.seal()}
         except (OSError,ValueError,TypeError,KeyError,sqlite3.Error,Blocked):
             return unobserved_release("unavailable")
@@ -230,7 +245,7 @@ class ReleaseAdapter:
         if result["outcome"]!="COMPLETE":
             raise Recovery("release stopped: "+(result["error"] or result["outcome"]))
         return {"source":"isolated-release","before_sha":OLD_SHA,"after_sha":NEW_SHA,"image_digest":l.new,
-                "migration_ids":[M1],"backup":result["copy_manifest"],"health":"loopback healthy",
+                "migration_ids":[] if l.same_schema else [M1],"backup":result["copy_manifest"],"health":"loopback healthy",
                 "downtime_seconds":result["timings_seconds"]["ingress_unavailable"],"rollback_available":False,
                 "writes_may_resume_recorded":True,"target_builds":l.target_builds,"release_operation":l.operation,
                 "release_evidence":result["release_evidence"]}

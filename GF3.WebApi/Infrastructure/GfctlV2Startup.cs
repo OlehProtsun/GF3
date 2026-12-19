@@ -42,11 +42,79 @@ public static class GfctlV2Startup
             schemaVerified=true, historyVerified=true, workersStarted=false }));
     }
 
-    public static bool Enabled(string? generation) => generation switch
+    public const string EnrollmentFile = "/run/gfctl/enrolled-generation";
+    public const int RefusedExit = 78;
+
+    // Machine-readable startup results must not depend on localized exception text,
+    // a container's generic failure code or an unrelated initialization exception.
+    public static InvalidOperationException Refuse(string code, string detail)
     {
-        null or "v1" => false, "v2" => true,
-        _ => throw new InvalidOperationException("Unrecognized DatabaseStartup:Generation. Migration is disabled.")
-    };
+        var e = new InvalidOperationException(detail);
+        e.Data["gfctlStartupReason"] = code;
+        return e;
+    }
+
+    // The operator binds this root-provisioned, read-only record independently of
+    // the SQLite volume and of the application's normal environment configuration.
+    // Enrollment never happens implicitly inside an application process.
+    public static string? ReadEnrollment(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            var attributes = File.GetAttributes(path);
+            if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || info.Length is < 2 or > 5)
+                throw Refuse("ENROLLMENT_INVALID", "Unexpected enrollment file.");
+            var value = File.ReadAllText(path);
+            if (value is not ("v2" or "v2\n")) throw Refuse("ENROLLMENT_INVALID", "Unknown enrollment record.");
+            return "v2";
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { throw Refuse("ENROLLMENT_UNREADABLE", "Cannot read the independent enrollment record."); }
+    }
+
+    public const string EnrolledVolumeFile = "/run/gfctl/enrolled-volume";
+    public const string VolumeMarkerFile = "/data/.gfctl-volume-id";
+
+    // This supplements, not replaces, the supervisor's independent mount/volume
+    // identity check. A retained release DB with the same schema is NOT by itself this target.
+    public static void CheckVolume(string expectedFile, string actualFile)
+    {
+        static string ReadStamp(string path, string code)
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
+                    info.Length is < 32 or > 33) throw Refuse(code, "Invalid volume identity record.");
+                var stamp=File.ReadAllText(path);
+                if (stamp.EndsWith('\n')) stamp=stamp[..^1];
+                if (stamp.Length != 32 || !stamp.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f'))
+                    throw Refuse(code, "Invalid volume identity record.");
+                return stamp;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { throw Refuse(code, "Required volume identity record is missing or unreadable."); }
+        }
+        var expected = ReadStamp(expectedFile,"VOLUME_EXPECTATION_MISSING");
+        if (expected != ReadStamp(actualFile,"VOLUME_UNKNOWN"))
+            throw Refuse("VOLUME_MISMATCH","The mounted data is not the independently enrolled volume.");
+    }
+
+    public static bool Enabled(string? generation, string? enrolled = null, bool requireEnrollment = false)
+    {
+        if (enrolled != null && (enrolled != "v2" || generation != enrolled))
+            throw Refuse("GENERATION_MISMATCH", "Configured generation does not match the independently enrolled v2 host.");
+        if (requireEnrollment && generation == "v2" && enrolled is null)
+            throw Refuse("ENROLLMENT_MISSING", "Production v2 requires independent enrollment outside the data volume.");
+        return generation switch
+        {
+            null or "v1" => false, "v2" => true,
+            _ => throw Refuse("GENERATION_UNKNOWN", "Unrecognized DatabaseStartup:Generation. Migration is disabled.")
+        };
+    }
 
     public static void CheckArguments(bool v2, string[] args, bool isDevelopment)
     {
@@ -62,7 +130,7 @@ public static class GfctlV2Startup
 
     public static string RequiredDigest(string? v, string name) =>
         v is {Length: 64} && v.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f') ? v :
-            throw new InvalidOperationException($"Missing or invalid trusted {name} (64 lowercase hex characters).");
+            throw Refuse("EXPECTED_DIGEST_INVALID", $"Missing or invalid trusted {name} (64 lowercase hex characters).");
 
     private static void Frame(IncrementalHash h, string? value)
     {
@@ -128,7 +196,7 @@ public static class GfctlV2Startup
         RequiredDigest(expectedSchema, "schema fingerprint");
         if (expectedBeforeHistory is not null) RequiredDigest(expectedBeforeHistory, "pre-migration history");
         if (!File.Exists(path) || new FileInfo(path).Length == 0)
-            throw new InvalidOperationException("Missing existing database; implicit initialization is disabled.");
+            throw Refuse("DATABASE_MISSING", "Missing existing database; implicit initialization is disabled.");
         await using var c = new SqliteConnection(new SqliteConnectionStringBuilder
             { DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 5 }.ToString());
         await c.OpenAsync(ct);
@@ -144,7 +212,7 @@ public static class GfctlV2Startup
         }
         if (!(await Query("PRAGMA quick_check(1)")).SequenceEqual(new[] { "ok" }) ||
             (await Query("SELECT 'violation' FROM pragma_foreign_key_check LIMIT 1")).Count != 0)
-            throw new InvalidOperationException("SQLite integrity or FK check failed.");
+            throw Refuse("INTEGRITY_FAILED", "SQLite integrity or FK check failed.");
         var lockTypes = await Query("SELECT type FROM sqlite_schema WHERE name='__EFMigrationsLock'");
         if (lockTypes.Count > 0)
         {
@@ -152,17 +220,25 @@ public static class GfctlV2Startup
                 SELECT name||'|'||type||'|'||[notnull]||'|'||pk||'|'||hidden
                 FROM pragma_table_xinfo('__EFMigrationsLock') ORDER BY cid
                 """)).SequenceEqual(new[]{"Id|INTEGER|1|1|0","Timestamp|TEXT|1|0|0"}))
-                throw new InvalidOperationException("Unknown EF lock representation; runner ownership must be reviewed.");
+                throw Refuse("LOCK_UNKNOWN", "Unknown EF lock representation; runner ownership must be reviewed.");
             if ((await Query("SELECT 'locked' FROM __EFMigrationsLock LIMIT 1")).Count > 0)
-                throw new InvalidOperationException("EF migration lock present; inspect the runner. No lock was removed.");
+                throw Refuse("LOCK_HELD", "EF migration lock present; inspect the runner. No lock was removed.");
         }
         var target = db.Database.GetMigrations().ToArray();
+        var historyType = await Query("SELECT type FROM sqlite_schema WHERE name='__EFMigrationsHistory'");
+        if (!historyType.SequenceEqual(new[]{"table"}))
+            throw Refuse("HISTORY_MISSING", "Data volume has no known EF history table.");
         var ids = await Query($"SELECT MigrationId FROM __EFMigrationsHistory ORDER BY MigrationId COLLATE BINARY LIMIT {target.Length+1}");
-        if (expectedBeforeHistory is null ? !ids.SequenceEqual(target) :
-            ids.Count > target.Length || !ids.SequenceEqual(target.Take(ids.Count)) || HistoryDigest(ids) != expectedBeforeHistory)
-            throw new InvalidOperationException("Unexpected EF migration history (prefix or target mismatch).");
+        if (ids.Count > target.Length)
+            throw Refuse("HISTORY_NEWER", "The database history is newer than the running image.");
+        if (!ids.SequenceEqual(target.Take(ids.Count)))
+            throw Refuse("HISTORY_DIVERGED", "The database is not a prefix of this image's compiled migrations.");
+        if (expectedBeforeHistory is null && ids.Count < target.Length)
+            throw Refuse("MIGRATIONS_PENDING", "Ordinary startup cannot apply pending migrations.");
+        if (expectedBeforeHistory is not null && HistoryDigest(ids) != expectedBeforeHistory)
+            throw Refuse("HISTORY_UNAUTHORIZED", "The database history differs from the authorized migration input.");
         if (await CatalogDigestAsync(c, ct, snapshot) != expectedSchema)
-            throw new InvalidOperationException("SQLite schema differs from the trusted catalog fingerprint.");
+            throw Refuse("SCHEMA_MISMATCH", "SQLite schema differs from the trusted catalog fingerprint.");
         snapshot.Commit();
     }
 }

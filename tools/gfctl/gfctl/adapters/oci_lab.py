@@ -49,7 +49,7 @@ class Registry:
         need(path.is_file() and not path.is_symlink() and path.stat().st_size <= TEST_BLOB_LIMIT, "missing local blob")
         return path.read_bytes()
 
-    def build(self, revision):
+    def build(self, revision, *, fixture_contract=None):
         self.build_count += 1
         # A real OCI platform manifest; deterministic uncompressed tar + gzip. Not the GF3 runtime image.
         archive = io.BytesIO()
@@ -60,9 +60,12 @@ class Registry:
             t.addfile(member, io.BytesIO(raw))
         unpacked = archive.getvalue()
         layer = gzip.compress(unpacked, mtime=0)
+        labels={"org.opencontainers.image.revision": revision}
+        if fixture_contract is not None:
+            labels["org.gfctl.synthetic.runtime-contract"]=canonical(fixture_contract).decode("ascii")
         config = canonical({"architecture": "amd64", "os": "linux",
                             "rootfs": {"type": "layers", "diff_ids": [content_digest(unpacked)]},
-                            "config": {"Labels": {"org.opencontainers.image.revision": revision}}})
+                            "config": {"Labels": labels}})
         def descriptor(data, content_type):
             return {"mediaType": content_type, "digest": self.put(data), "size": len(data)}
         manifest = canonical({"mediaType": OCI_MANIFEST, "schemaVersion": 2, "config": descriptor(config, OCI_CONFIG),

@@ -23,13 +23,18 @@ if (args is ["--gfctl-v2-lab-verify-restore", var labDirectory, var labSchema])
     await GfctlV2Startup.VerifyPrivateLabRestoreAsync(labDirectory, labSchema);
     return;
 }
+try
+{
 var verifyRestore = args is ["--gfctl-v2-verify-restore"];
 var maintenanceMigration = args is ["--gf3-maintenance-migrate"];
 var maintenanceHealth = args is ["--gf3-maintenance-health"];
 var browserTest = args is ["--gf3-e2e"];
 var builder = WebApplication.CreateBuilder(maintenanceMigration || maintenanceHealth || verifyRestore || browserTest ? [] : args);
-var v2 = GfctlV2Startup.Enabled(builder.Configuration["DatabaseStartup:Generation"]);
+var enrolled = builder.Environment.IsProduction() ? GfctlV2Startup.ReadEnrollment(GfctlV2Startup.EnrollmentFile) : null;
+var v2 = GfctlV2Startup.Enabled(builder.Configuration["DatabaseStartup:Generation"], enrolled, builder.Environment.IsProduction());
 GfctlV2Startup.CheckArguments(v2, args, builder.Environment.IsDevelopment());
+if (v2 && builder.Environment.IsProduction())
+    GfctlV2Startup.CheckVolume(GfctlV2Startup.EnrolledVolumeFile,GfctlV2Startup.VolumeMarkerFile);
 var browserTestStartup = BrowserTestStartup.Configure(builder, browserTest);
 if (maintenanceMigration || maintenanceHealth || verifyRestore || (v2 && !builder.Environment.IsDevelopment()))
 {
@@ -45,7 +50,7 @@ if (maintenanceMigration || maintenanceHealth || verifyRestore || (v2 && !builde
 if (v2 && builder.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString("Default")))
     throw new InvalidOperationException("Opt-in v2 development requires an explicit existing SQLite path; no default database is initialized.");
 if (v2 && !builder.Environment.IsDevelopment() && !File.Exists("/data/SQLite.db"))
-    throw new InvalidOperationException("Missing protected SQLite database; initial v2 enrollment is a separate operation.");
+    throw GfctlV2Startup.Refuse("DATABASE_MISSING", "Missing protected SQLite database; initial v2 enrollment is a separate operation.");
 
 if (maintenanceHealth || verifyRestore)
 {
@@ -65,7 +70,12 @@ if (maintenanceHealth || verifyRestore)
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await GfctlV2Startup.VerifyAsync(db, "/data/SQLite.db",
             GfctlV2Startup.RequiredDigest(builder.Configuration["DatabaseStartup:ExpectedSchemaSha256"], "expected schema"));
-        if (verifyRestore) { await healthApp.DisposeAsync(); return; }
+        if (verifyRestore)
+        {
+            Console.WriteLine("""{"gfctl":"v2","mode":"restore","schemaVerified":true,"workersStarted":false}""");
+            await healthApp.DisposeAsync();
+            return;
+        }
     }
     healthApp.MapGet("/api/health", async (AppDbContext db, CancellationToken cancellationToken) =>
     {
@@ -74,7 +84,7 @@ if (maintenanceHealth || verifyRestore)
             try
             {
                 await GfctlV2Startup.VerifyAsync(db, "/data/SQLite.db", builder.Configuration["DatabaseStartup:ExpectedSchemaSha256"]!, ct:cancellationToken);
-                return Results.Json(new { status = "ok", canConnect = true, schemaVerified = true });
+                return Results.Json(new { status = "ok", canConnect = true, schemaVerified = true, workersStarted = false });
             }
             catch (Exception ex) when (ex is InvalidOperationException or SqliteException or IOException)
             {
@@ -113,6 +123,7 @@ else
 browserTestStartup?.MapReadiness(app);
 if (maintenanceMigration)
 {
+    if (v2) Console.WriteLine("""{"gfctl":"v2","mode":"migrate","schemaVerified":true,"workersStarted":false}""");
     await app.DisposeAsync();
     return;
 }
@@ -120,6 +131,13 @@ ConfigureCommonMiddleware(app);
 ConfigureFrontendHosting(app);
 
 app.Run();
+}
+catch (InvalidOperationException ex) when (ex.Data["gfctlStartupReason"] is string)
+{
+    Console.Error.WriteLine($"GFCTL_V2_REFUSED {ex.Data["gfctlStartupReason"]}");
+    Environment.ExitCode = GfctlV2Startup.RefusedExit;
+    return;
+}
 
 /// <summary>
 /// Configures middleware shared by all environments.

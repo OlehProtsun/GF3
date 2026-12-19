@@ -19,7 +19,7 @@ GROUPS={
  "lab":"init","server":"status reboot shutdown power-on","app":"status start stop restart","nginx":"status restart",
  "container":"list show restart","db":"status migrations","deploy":"plan rehearse apply status history",
  "ops":"list show attach","backup":"create list verify restore-plan restore rehearse","offsite":"status upload",
- "rollback":"plan apply","cleanup":"plan apply","maintenance":"status on off","cert":"status","config":"validate",
+ "rollback":"qualify plan apply","cleanup":"plan apply","maintenance":"status on off","cert":"status","config":"validate",
  "self":"check update rollback","legacy":"inventory compare",
 }
 SINGLES={"status","dashboard","demo","doctor","drift","rescue","version","help","storage","logs","monitor","history","bootstrap","migrate"}
@@ -63,6 +63,7 @@ def parser():
     p.add_argument("--confirm",metavar="PLAN_SHA256",help="supply the reviewed plan on stdin; no implicit approval")
     p.add_argument("--request-id",help="stable operator-chosen request ID for apply, attach or retry")
     p.add_argument("--backup-id")
+    p.add_argument("--release-fixture",choices=("same-schema",),help="lab init ONLY: enroll two same-schema synthetic binaries; no effect on existing installs")
     p.add_argument("--from", dest="from_host", choices=tuple(PROFILES), action=UniqueOption)
     p.add_argument("--target-host", choices=tuple(PROFILES), action=UniqueOption)
     p.add_argument("--to", dest="to_host", choices=tuple(PROFILES), action=UniqueOption)
@@ -107,6 +108,8 @@ def execute(a):
     if a.identifier and not (g=="ops" and c in ("attach","show") or g=="backup" and c in ("verify","restore-plan","restore") or (g,c)==("container","show")):
         raise Invalid("unexpected identifier")
     k=(g or "")+(" "+c if c else "")
+    if a.release_fixture is not None and k!="lab init":
+        raise Invalid("--release-fixture is only for a newly created disposable lab")
     if a.parent and k!="lab init":
         raise Invalid("--parent is only for lab init")
     from gfctl.cli.host_flow import host_cli, check_host_options
@@ -139,6 +142,9 @@ def execute(a):
         if root or a.service or not a.parent:
             raise Invalid("lab init requires --parent (existing local directory) only")
         path=create_lab(Path(a.parent).absolute(),host=a.host or "lab-a")
+        if a.release_fixture:
+            from gfctl.core.lab import atomic_json
+            atomic_json(path/"release-fixture-profile.json",{"instance":open_lab(path)["instance"],"new_fixture":a.release_fixture})
         return {"lab":str(path),"origin":"fresh synthetic fixture","production":False},0
     if g=="rescue":
         doc=rescue(root)
@@ -172,27 +178,34 @@ def execute(a):
         if not base:
             raise Blocked("an explicit local lab is required")
         return {"profile":base.marker["host_id"],"schema_version":SCHEMA,"state":"valid synthetic profile"},0
-    if k=="rollback plan" or k=="rollback apply":
-        # v1 [12] was informational. The staged lab does NOT attest earlier-image compatibility with
-        # the migrated schema; a database restore after the write boundary is never a rollback action.
+    if k=="rollback qualify":
+        if not base: raise Blocked("Explicit portable lab required; installed Docker rollback needs a qualified site adapter.")
+        from gfctl.adapters.rollback_lab import qualify
+        return qualify(root),0
+    if k=="rollback plan" or (k=="rollback apply" and (not base or a.confirm is None)):
+        # Keep a diagnostic RecoveryPlan for blocked states; never offer DB restore or Down.
         from datetime import datetime, timedelta, timezone
         from gfctl.contracts import record
         from gfctl.adapters.release_cli import ReleaseAdapter, unobserved_release
+        from gfctl.adapters.rollback_lab import RollbackAdapter
         evidence=ReleaseAdapter(root).inspect_release() if base else unobserved_release("no-release-adapter")
-        boundary=("may_resume" if evidence["durable_write_boundary"] is True else
-                  "not_crossed" if evidence["historical_writes_possible"] is False else "unknown")
-        reasons=["Earlier image compatibility with the observed active schema is unproven."]
-        if evidence["historical_writes_possible"] is True:
-            reasons.append("Writes were possible or observed after the cutover. Preserve the current database.")
-        elif evidence["historical_writes_possible"] is None:
-            reasons.append("The write boundary or absence of new writes is not proven. Preserve current data.")
-        recovery=record("RecoveryPlan",observed_state={"source":evidence["source"],"operation":evidence["release_operation"],
-                        "active_schema":evidence["active_schema"],"final_copy":evidence["final_copy"]},
-              write_boundary=boundary,allowed=["inspect journal","qualify forward fix on a new copy"],
-              blocked=["rollback current database","apply unqualified earlier image"],reasons=reasons,
-              release_evidence=evidence,expires_at=(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat())
-        if k=="rollback apply":raise Blocked(recovery["reasons"][0]+" No mutation or rollback was performed.")
-        return recovery,3
+        try:
+            if not base: raise Blocked("No verified installed image-only rollback adapter.")
+            plan=Engine(root,adapter=RollbackAdapter(root)).make_plan("rollback")
+        except (Blocked,ValueError,OSError,KeyError,sqlite3.Error) as exc:
+            boundary=("may_resume" if evidence["durable_write_boundary"] is True else
+                      "not_crossed" if evidence["historical_writes_possible"] is False else "unknown")
+            reasons=[str(exc) or "No verified prior-image compatibility evidence."]
+            if evidence["historical_writes_possible"] is not False:
+                reasons.append("Writes were possible or remain uncertain; preserve the current database.")
+            recovery=record("RecoveryPlan",observed_state={"source":evidence["source"],"operation":evidence["release_operation"],
+                             "active_schema":evidence["active_schema"],"final_copy":evidence["final_copy"]},
+                         write_boundary=boundary,allowed=["inspect journal","qualify forward fix on a new copy"],
+                         blocked=["rollback current database","apply unqualified earlier image"],reasons=reasons,
+                         release_evidence=evidence,expires_at=(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat())
+            if k=="rollback apply":raise Blocked(reasons[0]+" No mutation or rollback was performed.")
+            return recovery,3
+        if k=="rollback plan":return {"plan":plan,"digest":digest(plan),"mode":"plan-only","release_evidence":evidence},0
     if k=="offsite status" and base:
         from gfctl.adapters.offsite_lab import OffsiteLab
         v=OffsiteLab(root).status()
@@ -269,6 +282,9 @@ def execute(a):
         if action=="deploy":
             from gfctl.adapters.release_cli import ReleaseAdapter
             executor=Engine(root,adapter=ReleaseAdapter(root))
+        elif action=="rollback":
+            from gfctl.adapters.rollback_lab import RollbackAdapter
+            executor=Engine(root,adapter=RollbackAdapter(root))
         elif action=="offsite-upload":
             from gfctl.adapters.offsite_lab import OffsiteLab
             executor=Engine(root,adapter=OffsiteLab(root,backup_id=original["target"].get("backup_id") if original else a.backup_id))

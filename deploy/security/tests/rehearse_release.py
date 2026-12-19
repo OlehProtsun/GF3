@@ -1180,60 +1180,191 @@ def rehearse_employee_hero(repo, root, fixture):
           "one pinned migration, old rows and media unchanged; no themes backfilled")
 
 
-def verify_dynamic_v2_modes(root, image_id, baseline, candidate, proof, frozen, media, before_media):
-    """Docker-only integration: ordinary boot refuses drift; only explicit maintenance mutates the clone."""
+def verify_dynamic_v2_modes(root, image_id, baseline, candidate, proof, frozen, media, before_media,
+                            *, pending_base, pending_file, pending_schema):
+    """Only on the isolated Linux Docker runner. Pending and wrong-digest are DIFFERENT cases."""
     from gfctl.core import migrations
+    from gfctl_v2_mode_probe import check_refusal, check_private
     root.mkdir(mode=0o700)
-    clone = root / "SQLite.db"
-    shutil.copyfile(frozen, clone)
-    clone.chmod(0o600)
-    maintenance.copy_media_snapshot(frozen, media, root / maintenance.MEDIA_DIRECTORY, full=True)
+    enrolled = root/"enrolled-generation"
+    enrolled.write_text("v2\n", encoding="ascii")
+    enrolled.chmod(0o444)
+    enrolled_volume=root/"enrolled-volume"
+    identity=secrets.token_hex(16)
+    enrolled_volume.write_text(identity+"\n",encoding="ascii")
+    enrolled_volume.chmod(0o444)
+    # This file is bound separately; loss of DatabaseStartup__Generation cannot silently fall back.
     uid, gid = (os.getuid() or 1654), (os.getgid() or 1654)
-    if os.geteuid() == 0:
-        os.chown(root,uid,gid)
-        os.chown(clone,uid,gid)
-    def step(mode, *, expect_success=True, invalid_schema=False):
+    name_seq = 0
+
+    def volume(label, source=None):
+        data = root/label
+        data.mkdir(mode=0o700)
+        (data/".gfctl-volume-id").write_text(identity+"\n",encoding="ascii")
+        (data/".gfctl-volume-id").chmod(0o444)
+        if os.geteuid()==0: os.chown(data,uid,gid)
+        if source is not None:
+            shutil.copyfile(source,data/"SQLite.db")
+            (data/"SQLite.db").chmod(0o600)
+            if os.geteuid()==0: os.chown(data/"SQLite.db",uid,gid)
+            maintenance.copy_media_snapshot(source,media,data/maintenance.MEDIA_DIRECTORY,full=True)
+        return data
+
+    def inventory(data):
+        return {k:v[1] for k,v in maintenance.media_stamp(data/maintenance.MEDIA_DIRECTORY).items()}
+
+    def assert_same(cat, original, path, schema):
+        # Independent row multiset, catalog, EF history, FK and media checks (never the tested startup).
+        return migrations.verify_rehearsal(cat,cat,original,path/"SQLite.db",baseline_schema=schema,
+                                           before_media=before_media,after_media=inventory(path))
+
+    def case(data, mode, *, reason=None, schema=None, history=None, before=None, generation=True):
+        nonlocal name_seq
+        name_seq += 1
         name = "gf3-ci-v2-mode-" + secrets.token_hex(12)
         env = {"ASPNETCORE_ENVIRONMENT":"Production","DOTNET_ENVIRONMENT":"Production",
-               "ConnectionStrings__Default":"Data Source=/data/SQLite.db","DatabaseStartup__Generation":"v2",
+               "ConnectionStrings__Default":"Data Source=/data/SQLite.db",
                "DatabaseStartup__RequireExistingDatabase":"true","DatabaseStartup__BackupBeforeMigrate":"true",
-               "DatabaseStartup__ExpectedSchemaSha256":"0"*64 if invalid_schema else proof["targetSchema"],
-               "DatabaseStartup__BeforeSchemaSha256":proof["beforeSchema"],
-               "DatabaseStartup__BeforeHistorySha256":proof["beforeHistory"],
+               "DatabaseStartup__ExpectedSchemaSha256":schema or proof["targetSchema"],
+               "DatabaseStartup__BeforeSchemaSha256":before or proof["beforeSchema"],
+               "DatabaseStartup__BeforeHistorySha256":history or proof["beforeHistory"],
                "GF3_TRUSTED_PROXY_CIDR":"172.31.254.0/24","AllowedHosts":"localhost;127.0.0.1",
                "Push__Enabled":"false","Jwt__SigningKey":secrets.token_hex(48)}
-        # The normal negative test must fail BEFORE hosted services even on a writable clone.
+        if generation: env["DatabaseStartup__Generation"]="v2"
         readonly = mode in ("health","restore")
-        mount = "type=bind,src="+str(root)+",dst=/data"+(",readonly" if readonly else "")
+        mount = "type=bind,src="+str(data)+",dst=/data"+(",readonly" if readonly else "")
         flags = {"ordinary":[],"restore":["--gfctl-v2-verify-restore"],
                  "migrate":["--gf3-maintenance-migrate"],"health":["--gf3-maintenance-health"]}
         try:
             release.command("docker","create","--name",name,"--pull","never","--network","none","--read-only",
                 "--cap-drop","ALL","--security-opt","no-new-privileges","--pids-limit","128","--memory","1g",
-                "--log-driver","none","--user",f"{uid}:{gid}","--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=32m",
+                "--tty","--log-driver","local","--log-opt","max-size=1m","--log-opt","max-file=1",
+                "--user",f"{uid}:{gid}","--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=32m",
                 "--health-interval","1s","--health-timeout","4s","--mount",mount,
+                "--mount",f"type=bind,src={enrolled},dst=/run/gfctl/enrolled-generation,readonly",
+                "--mount",f"type=bind,src={enrolled_volume},dst=/run/gfctl/enrolled-volume,readonly",
                 *[v for k,val in env.items() for v in ("-e",k+"="+val)],image_id,*flags[mode])
+            observed,=release.docker_json("container","inspect",name)
+            if observed["Image"] != image_id or observed["HostConfig"]["NetworkMode"] != "none":
+                raise RuntimeError("Rehearsal container identity or isolation differs")
             release.command("docker","start",name)
-            if mode == "health":
+            if reason is None and mode in ("health","ordinary"):
+                # Long-running successes are verified through health, NEVER docker wait timeout.
                 maintenance.probe(release.command,release.docker_json,name)
+                body=json.loads(release.command("docker","exec",name,"curl","-fsS","--max-time","4",
+                                               "http://127.0.0.1:8080/api/health"))
+                if mode=="health" and (body.get("workersStarted") is not False or body.get("schemaVerified") is not True):
+                    raise RuntimeError("Private health returned no workerless schema receipt")
+                if mode=="ordinary":
+                    probe_v2_local_proxy(root,name)
+                release.command("docker","stop","-t","10",name,timeout=20)
+                if release.docker_json("container","inspect",name)[0]["State"]["Running"]:
+                    raise RuntimeError("Controlled shutdown failed")
             else:
-                exit_code = release.command("docker","wait",name,timeout=155).strip()
-                if (exit_code == "0") != expect_success:
-                    raise RuntimeError(f"Unexpected result from isolated v2 {mode}: {exit_code}")
+                code=release.command("docker","wait",name,timeout=155).strip()
+                output=release.command("docker","logs","--tail","120",name)
+                if reason: check_refusal(code,output,reason)
+                else: check_private(code,output,mode)
+            print(f"v2 container check {name_seq}: {mode} -> {reason or 'verified'} ({image_id})")
         finally:
             maintenance.remove_clone(release.command,name)
-    step("ordinary",expect_success=False,invalid_schema=True)
-    # Check no old rows/history/schema changed even though a writable clone was available.
-    migrations.verify_rehearsal(baseline,baseline,frozen,clone,baseline_schema=proof["beforeSchema"],
-                                before_media=before_media,after_media={k:v[1] for k,v in maintenance.media_stamp(root/maintenance.MEDIA_DIRECTORY).items()})
-    step("migrate")
-    maintenance.checkpoint_for_read_only_health(clone)
-    step("restore")
-    step("health")
-    result=migrations.verify_rehearsal(baseline,candidate,frozen,clone,baseline_schema=proof["beforeSchema"],
-                     before_media=before_media,after_media={k:v[1] for k,v in maintenance.media_stamp(root/maintenance.MEDIA_DIRECTORY).items()})
+
+    # Real existing previous schema; an unchanged candidate normally has NO pending
+    # migrations versus Hero itself. In that case the independent pinned 89 fixture
+    # exercises the 89 -> 90 migration; do not make a fake history by removing a row.
+    with closing(maintenance.open_db(pending_file,"ro")) as db:
+        initial=migrations.plan(pending_base,candidate,migrations.read_history(db),
+                                baseline_schema=pending_schema,observed_schema=migrations.schema_stamp(db))
+        previous_history=migrations.history_stamp(migrations.read_history(db))
+    if not initial["eligible"] or not initial["pending"]:
+        raise RuntimeError("Required pending test did not have independently proven pending migrations")
+    pending=volume("pending",pending_file)
+    case(pending,"ordinary",reason="MIGRATIONS_PENDING")
+    assert_same(pending_base,pending_file,pending,pending_schema)
+    case(pending,"ordinary",reason="GENERATION_MISMATCH",generation=False)
+    assert_same(pending_base,pending_file,pending,pending_schema)
+    missing=volume("missing")
+    case(missing,"ordinary",reason="DATABASE_MISSING")
+    if (missing/"SQLite.db").exists(): raise RuntimeError("Ordinary startup initialized an absent DB")
+    foreign=volume("foreign-owned",pending_file)
+    marker=foreign/".gfctl-volume-id";marker.chmod(0o600);marker.write_text(secrets.token_hex(16)+"\n",encoding="ascii")
+    case(foreign,"ordinary",reason="VOLUME_MISMATCH")
+    assert_same(pending_base,pending_file,foreign,pending_schema)
+    marker.unlink()
+    case(foreign,"ordinary",reason="VOLUME_UNKNOWN")
+    assert_same(pending_base,pending_file,foreign,pending_schema)
+    empty=volume("empty")
+    (empty/"SQLite.db").touch()
+    case(empty,"ordinary",reason="DATABASE_MISSING")
+    if (empty/"SQLite.db").stat().st_size != 0: raise RuntimeError("Ordinary startup initialized an empty DB")
+
+    case(pending,"migrate",before=pending_schema,history=previous_history)
+    maintenance.checkpoint_for_read_only_health(pending/"SQLite.db")
+    result=migrations.verify_rehearsal(pending_base,candidate,pending_file,pending/"SQLite.db",
+                  baseline_schema=pending_schema,before_media=before_media,after_media=inventory(pending))
     if result["targetSchema"] != proof["targetSchema"]:
-        raise RuntimeError("Explicit v2 migration diverged from the reviewed rehearsal")
+        raise RuntimeError("Runner diverged from the reviewed target")
+    current=volume("current",pending/"SQLite.db")
+    case(current,"ordinary",reason="SCHEMA_MISMATCH",schema="0"*64)
+    assert_same(candidate,pending/"SQLite.db",current,proof["targetSchema"])
+    case(current,"migrate",before=pending_schema,history=previous_history)
+    assert_same(candidate,pending/"SQLite.db",current,proof["targetSchema"])
+    maintenance.checkpoint_for_read_only_health(current/"SQLite.db")
+    case(current,"restore")
+    case(current,"health")
+    assert_same(candidate,pending/"SQLite.db",current,proof["targetSchema"])
+    # A previously active GF installation already has its normal swap-lifecycle activation.
+    # Model that normal initial state explicitly to avoid mistaking its legitimate first worker
+    # startup for a hidden EF migration or seed. Keep strict equality of all rows in the test.
+    with closing(sqlite3.connect(current/"SQLite.db")) as db:
+        row=db.execute("SELECT id FROM employment_contract_settings WHERE id=1").fetchone()
+        if row!=(1,): raise RuntimeError("Missing real GF settings singleton in synthetic fixture")
+        db.execute("""UPDATE employment_contract_settings SET swap_lifecycle_activated_at_utc=
+                      COALESCE(swap_lifecycle_activated_at_utc,'2026-01-01 00:00:00') WHERE id=1""")
+        db.commit()
+    maintenance.checkpoint_for_read_only_health(current/"SQLite.db")
+    normal_before=root/"normal-before.db"
+    with closing(sqlite3.connect(current/"SQLite.db")) as src, closing(sqlite3.connect(normal_before)) as dst: src.backup(dst)
+    case(current,"ordinary")
+    assert_same(candidate,normal_before,current,proof["targetSchema"])
+    # Malformed/newer/foreign history and DB schema drift are separate reasons, on fresh copies only.
+    cases=[("drift","CREATE TABLE gfctl_unexpected_schema(id INTEGER PRIMARY KEY)","SCHEMA_MISMATCH"),
+           ("newer","INSERT INTO __EFMigrationsHistory VALUES ('99999999999999_LabFuture','10.0.9')","HISTORY_NEWER"),
+           ("foreign","ALTER TABLE __EFMigrationsHistory RENAME TO gfctl_unrelated_history","HISTORY_MISSING"),
+           ("lock","INSERT INTO __EFMigrationsLock(Id,Timestamp) VALUES(1,'2026-01-01')","LOCK_HELD")]
+    for label,sql,reason in cases:
+        other=volume(label,pending/"SQLite.db")
+        with closing(sqlite3.connect(other/"SQLite.db")) as db:
+            db.execute(sql); db.commit()
+        original=maintenance.digest_file(other/"SQLite.db"),inventory(other)
+        case(other,"ordinary",reason=reason)
+        if (maintenance.digest_file(other/"SQLite.db"),inventory(other))!=original:
+            raise RuntimeError(f"{label} fixture changed following refused startup")
+
+
+def probe_v2_local_proxy(root, app_name):
+    """An actual Nginx hop, in the app's network=none namespace; proxy has no egress or host port."""
+    nginx,=release.docker_json("image","inspect","nginx:stable-alpine")
+    cfg=root/"loopback-nginx.conf"
+    cfg.write_text("pid /tmp/nginx.pid; error_log stderr; events {} http { access_log off; "
+                   "client_body_temp_path /tmp/body; proxy_temp_path /tmp/proxy; "
+                   "fastcgi_temp_path /tmp/fcgi; uwsgi_temp_path /tmp/uwsgi; scgi_temp_path /tmp/scgi; "
+                   "server { listen 127.0.0.1:18080; location = /check { proxy_set_header Host localhost; "
+                   "proxy_pass http://127.0.0.1:8080/api/health; } } }",encoding="ascii")
+    cfg.chmod(0o444)
+    name="gf3-ci-v2-proxy-"+secrets.token_hex(12)
+    try:
+        release.command("docker","run","-d","--name",name,"--pull","never","--network","container:"+app_name,
+                        "--cap-drop","ALL","--security-opt","no-new-privileges","--read-only","--user","65534:65534",
+                        "--tmpfs","/tmp:rw,nosuid,noexec,nodev,size=16m","--entrypoint","nginx",
+                        "--mount",f"type=bind,src={cfg},dst=/etc/nginx/nginx.conf,readonly",nginx["Id"],"-g","daemon off;")
+        # Curl inside app reaches the distinct proxy process listening ONLY on loopback.
+        data=json.loads(release.command("docker","exec",app_name,"curl","-fsS","--retry","5","--retry-connrefused",
+                                       "--retry-delay","1","--max-time","4","http://127.0.0.1:18080/check",timeout=30))
+        if data.get("status")!="ok" or data.get("canConnect") is not True:
+            raise RuntimeError("Isolated proxy failed ordinary readiness")
+    finally:
+        maintenance.remove_clone(release.command,name)
 
 
 def rehearse_dynamic_candidate(repo, root, fixture):
@@ -1278,7 +1409,14 @@ def rehearse_dynamic_candidate(repo, root, fixture):
     after = {k:v[1] for k,v in maintenance.media_stamp(root/maintenance.MEDIA_DIRECTORY).items()}
     evidence = migrations.verify_rehearsal(baseline,candidate,frozen,clone,baseline_schema=trusted["schema"],
                                            before_media=before,after_media=after)
-    verify_dynamic_v2_modes(root.parent/"v2-modes",image["Id"],baseline,candidate,evidence,frozen,media,before)
+    if evidence["pending"]:
+        pending_base,pending_file,pending_schema=baseline,frozen,trusted["schema"]
+    else:
+        # The independent 89 prefix is part of the same historical receipt as the Hero 90 snapshot.
+        pending_base=migrations.pinned_prefix(candidate,{**trusted,"identities":trusted["identities"][:-1]})
+        pending_file,pending_schema=fixture/"prefixes"/"prefix-0.db",trusted["historicalBaseSchema"]
+    verify_dynamic_v2_modes(root.parent/"v2-modes",image["Id"],baseline,candidate,evidence,frozen,media,before,
+                            pending_base=pending_base,pending_file=pending_file,pending_schema=pending_schema)
     print(f"Dynamic candidate {sha}: {len(evidence['pending'])} migrations, class {evidence['risk']}, "
           f"{evidence['checkedTables']} old tables verified, media unchanged; NOT production authorization")
 

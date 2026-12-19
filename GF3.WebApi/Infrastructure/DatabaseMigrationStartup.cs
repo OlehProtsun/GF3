@@ -27,6 +27,14 @@ public static class DatabaseMigrationStartup
         {
             var before = GfctlV2Startup.RequiredDigest(app.Configuration["DatabaseStartup:BeforeSchemaSha256"], "before schema");
             var prefix = GfctlV2Startup.RequiredDigest(app.Configuration["DatabaseStartup:BeforeHistorySha256"], "authorized prefix");
+            // A retry on exactly the approved target is read-only. Only a verified pending
+            // prefix may proceed to the single outer-locked maintenance runner.
+            try
+            {
+                await GfctlV2Startup.VerifyAsync(db, workspace.DatabasePath, target, ct: timeout.Token);
+                return;
+            }
+            catch (InvalidOperationException ex) when (Equals(ex.Data["gfctlStartupReason"], "MIGRATIONS_PENDING")) { }
             await GfctlV2Startup.VerifyAsync(db, workspace.DatabasePath, before, prefix, timeout.Token);
             // Caller supplies the private pre-release point, proof and fence; keep the existing backup guard too.
             if ((await db.Database.GetPendingMigrationsAsync(timeout.Token)).Any())
