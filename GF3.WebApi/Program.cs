@@ -8,12 +8,30 @@ using WebApi.Middleware;
 using WebApi.Realtime;
 using WebApi.Services;
 
+// Standalone candidate evidence extractor, with no configured database or hosted services.
+if (args is ["--gfctl-v2-inspect-ef"])
+{
+    if (Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT") != "GfctlEvidenceLab" ||
+        Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT") != "GfctlEvidenceLab" ||
+        Environment.GetEnvironmentVariable("GF3_CONNECTION_STRING") is not null)
+        throw new InvalidOperationException("EF assembly extraction requires the dedicated isolated evidence lab.");
+    GfctlEfCatalog.WriteIsolatedCatalog();
+    return;
+}
+if (args is ["--gfctl-v2-lab-verify-restore", var labDirectory, var labSchema])
+{
+    await GfctlV2Startup.VerifyPrivateLabRestoreAsync(labDirectory, labSchema);
+    return;
+}
+var verifyRestore = args is ["--gfctl-v2-verify-restore"];
 var maintenanceMigration = args is ["--gf3-maintenance-migrate"];
 var maintenanceHealth = args is ["--gf3-maintenance-health"];
 var browserTest = args is ["--gf3-e2e"];
-var builder = WebApplication.CreateBuilder(maintenanceMigration || maintenanceHealth || browserTest ? [] : args);
+var builder = WebApplication.CreateBuilder(maintenanceMigration || maintenanceHealth || verifyRestore || browserTest ? [] : args);
+var v2 = GfctlV2Startup.Enabled(builder.Configuration["DatabaseStartup:Generation"]);
+GfctlV2Startup.CheckArguments(v2, args, builder.Environment.IsDevelopment());
 var browserTestStartup = BrowserTestStartup.Configure(builder, browserTest);
-if (maintenanceMigration || maintenanceHealth)
+if (maintenanceMigration || maintenanceHealth || verifyRestore || (v2 && !builder.Environment.IsDevelopment()))
 {
     if (!builder.Environment.IsProduction() ||
         !builder.Configuration.GetValue<bool>("DatabaseStartup:RequireExistingDatabase") ||
@@ -24,20 +42,47 @@ if (maintenanceMigration || maintenanceHealth)
     }
 }
 
-if (maintenanceHealth)
+if (v2 && builder.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString("Default")))
+    throw new InvalidOperationException("Opt-in v2 development requires an explicit existing SQLite path; no default database is initialized.");
+if (v2 && !builder.Environment.IsDevelopment() && !File.Exists("/data/SQLite.db"))
+    throw new InvalidOperationException("Missing protected SQLite database; initial v2 enrollment is a separate operation.");
+
+if (maintenanceHealth || verifyRestore)
 {
     // The deployment engine also mounts the volume read-only. This host serves only health
     // and never registers the ordinary API routes or the application's background services.
     var connectionString = new SqliteConnectionStringBuilder
     {
-        DataSource = "file:/data/SQLite.db?immutable=1",
+        DataSource = v2 ? "/data/SQLite.db" : "file:/data/SQLite.db?immutable=1",
         Mode = SqliteOpenMode.ReadOnly,
         Pooling = false,
     }.ToString();
     builder.Services.AddDbContext<AppDbContext>(options => options.UseSqlite(connectionString));
     var healthApp = builder.Build();
+    if (v2)
+    {
+        await using var scope = healthApp.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await GfctlV2Startup.VerifyAsync(db, "/data/SQLite.db",
+            GfctlV2Startup.RequiredDigest(builder.Configuration["DatabaseStartup:ExpectedSchemaSha256"], "expected schema"));
+        if (verifyRestore) { await healthApp.DisposeAsync(); return; }
+    }
     healthApp.MapGet("/api/health", async (AppDbContext db, CancellationToken cancellationToken) =>
     {
+        if (v2)
+        {
+            try
+            {
+                await GfctlV2Startup.VerifyAsync(db, "/data/SQLite.db", builder.Configuration["DatabaseStartup:ExpectedSchemaSha256"]!, ct:cancellationToken);
+                return Results.Json(new { status = "ok", canConnect = true, schemaVerified = true });
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or SqliteException or IOException)
+            {
+                // A reachable database can still have drift or an active migration lock.
+                var connected = await db.Database.CanConnectAsync(cancellationToken);
+                return Results.Json(new { status = "unavailable", canConnect = connected, schemaVerified = false }, statusCode:503);
+            }
+        }
         var canConnect = await db.Database.CanConnectAsync(cancellationToken) &&
             !(await db.Database.GetPendingMigrationsAsync(cancellationToken)).Any();
         return Results.Json(new { status = canConnect ? "ok" : "unavailable", canConnect },
@@ -61,7 +106,10 @@ TrustedProxyConfiguration.Configure(builder.Services, builder.Configuration, bui
 var app = builder.Build();
 
 browserTestStartup?.VerifyDatabase(app);
-await DatabaseMigrationStartup.ApplyAsync(app);
+if (v2)
+    await DatabaseMigrationStartup.StartV2Async(app, maintenanceMigration);
+else
+    await DatabaseMigrationStartup.ApplyAsync(app);
 browserTestStartup?.MapReadiness(app);
 if (maintenanceMigration)
 {

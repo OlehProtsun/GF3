@@ -1,0 +1,168 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text;
+using DataAccessLayer.Models.DataBaseContext;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+
+namespace WebApi.Infrastructure;
+
+public static class GfctlV2Startup
+{
+    public const string CatalogVersion = "gfctl-sqlite-catalog-v1";
+    public const string HistoryVersion = "gfctl-sqlite-history-v1";
+
+    // Portable, no-listener verification for disposable restore drills. This path
+    // never builds the web host, resolves app configuration, or starts hosted services.
+    // The production maintenance flags retain their separate protected /data contract.
+    public static async Task VerifyPrivateLabRestoreAsync(string dir, string expectedSchema)
+    {
+        if (Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT") != "GfctlRestoreLab" ||
+            Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT") != "GfctlRestoreLab" ||
+            Environment.GetEnvironmentVariable("GF3_CONNECTION_STRING") is not null ||
+            !Path.IsPathFullyQualified(dir))
+            throw new InvalidOperationException("Private restore requires the explicit isolated lab environment.");
+        var temp = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+        var child = new DirectoryInfo(Path.GetFullPath(dir));
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        const string prefix = "gfctl-v2-restore-";
+        if (!child.Exists || !string.Equals(child.Parent?.FullName, temp, comparison) ||
+            !child.Name.StartsWith(prefix, StringComparison.Ordinal) ||
+            !Guid.TryParseExact(child.Name[prefix.Length..], "N", out _) ||
+            (child.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException("Restore directory must be a dedicated non-linked OS temporary directory.");
+        string path = Path.Combine(child.FullName, "SQLite.db");
+        foreach (var f in child.EnumerateFileSystemInfos("SQLite.db*"))
+            if ((f.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                throw new InvalidOperationException("Restore database and journal entries must be plain files.");
+        await using var model = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite("Data Source=:memory:").Options);
+        using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        await VerifyAsync(model, path, RequiredDigest(expectedSchema, "expected restored schema"), ct: limit.Token);
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { status="ok", mode="private-restore-only",
+            schemaVerified=true, historyVerified=true, workersStarted=false }));
+    }
+
+    public static bool Enabled(string? generation) => generation switch
+    {
+        null or "v1" => false, "v2" => true,
+        _ => throw new InvalidOperationException("Unrecognized DatabaseStartup:Generation. Migration is disabled.")
+    };
+
+    public static void CheckArguments(bool v2, string[] args, bool isDevelopment)
+    {
+        if (v2 && (args.Length != 0 && args is not ["--gf3-maintenance-migrate"] and not ["--gf3-maintenance-health"]
+                and not ["--gfctl-v2-verify-restore"] && !(isDevelopment && args is ["--gf3-e2e"])))
+            throw new InvalidOperationException("Unrecognized v2 startup mode; refused before database access.");
+        if (!v2 && args.Any(a => a.StartsWith("--gfctl-v2", StringComparison.Ordinal)))
+            throw new InvalidOperationException("This operation requires explicit DatabaseStartup:Generation=v2.");
+        if (!v2 && args.Any(a => a.StartsWith("--gf3-maintenance", StringComparison.Ordinal)) &&
+            args is not ["--gf3-maintenance-migrate"] and not ["--gf3-maintenance-health"])
+            throw new InvalidOperationException("Unrecognized maintenance invocation.");
+    }
+
+    public static string RequiredDigest(string? v, string name) =>
+        v is {Length: 64} && v.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f') ? v :
+            throw new InvalidOperationException($"Missing or invalid trusted {name} (64 lowercase hex characters).");
+
+    private static void Frame(IncrementalHash h, string? value)
+    {
+        var bytes = value is null ? [] : Encoding.UTF8.GetBytes(value);
+        Span<byte> size = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32BigEndian(size, value is null ? -1 : bytes.Length);
+        h.AppendData(size); h.AppendData(bytes);
+    }
+
+    // Normalize CRLF only outside SQL literals and quoted identifiers. A newline inside
+    // a default, trigger body string, or quoted identifier remains part of its identity.
+    private static string DdlNewlines(string sql)
+    {
+        var b = new StringBuilder(); char close = '\0';
+        for (int i = 0; i < sql.Length; i++)
+        {
+            char c = sql[i];
+            if (close != '\0')
+            {
+                if (c == close)
+                {
+                    if (i + 1 < sql.Length && sql[i + 1] == close && close != ']') { b.Append(c); i++; }
+                    else close = '\0';
+                }
+            }
+            else if (c is '\'' or '"' or (char)96 or '[') close = c == '[' ? ']' : c;
+            else if (c == '\r' && i + 1 < sql.Length && sql[i + 1] == '\n') { i++; c = '\n'; }
+            b.Append(c);
+        }
+        return b.ToString();
+    }
+
+    public static async Task<string> CatalogDigestAsync(SqliteConnection connection, CancellationToken ct = default, SqliteTransaction? snapshot = null)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(Encoding.ASCII.GetBytes(CatalogVersion + "\0"));
+        await using var q = connection.CreateCommand();
+        q.Transaction = snapshot;
+        q.CommandText = """
+            SELECT type,name,tbl_name,sql FROM main.sqlite_schema
+            WHERE substr(lower(name),1,7) <> 'sqlite_' AND name <> '__EFMigrationsLock'
+            ORDER BY type COLLATE BINARY, name COLLATE BINARY
+            """;
+        await using var rows = await q.ExecuteReaderAsync(ct);
+        while (await rows.ReadAsync(ct))
+            for (int i = 0; i < 4; i++) Frame(hash, rows.IsDBNull(i) ? null : i == 3 ? DdlNewlines(rows.GetString(i)) : rows.GetString(i));
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
+    }
+
+    public static string HistoryDigest(IEnumerable<string> ids)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(Encoding.ASCII.GetBytes(HistoryVersion + "\0"));
+        foreach (var id in ids) Frame(hash, id);
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
+    }
+
+    // Open an existing file in mode=ro (not immutable: the WAL must be observed).
+    // No EF migration, seed, write-capable fallback, or SQLite database creation on this path.
+    public static async Task VerifyAsync(AppDbContext db, string path, string expectedSchema,
+        string? expectedBeforeHistory = null, CancellationToken ct = default)
+    {
+        RequiredDigest(expectedSchema, "schema fingerprint");
+        if (expectedBeforeHistory is not null) RequiredDigest(expectedBeforeHistory, "pre-migration history");
+        if (!File.Exists(path) || new FileInfo(path).Length == 0)
+            throw new InvalidOperationException("Missing existing database; implicit initialization is disabled.");
+        await using var c = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 5 }.ToString());
+        await c.OpenAsync(ct);
+        // One deferred read snapshot; schema and history must be observations of the same state.
+        using var snapshot = c.BeginTransaction(deferred: true);
+        async Task<List<string>> Query(string sql)
+        {
+            await using var q = c.CreateCommand(); q.Transaction = snapshot; q.CommandText = sql;
+            var rows = new List<string>();
+            await using var r = await q.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct)) rows.Add(r.GetString(0));
+            return rows;
+        }
+        if (!(await Query("PRAGMA quick_check(1)")).SequenceEqual(new[] { "ok" }) ||
+            (await Query("SELECT 'violation' FROM pragma_foreign_key_check LIMIT 1")).Count != 0)
+            throw new InvalidOperationException("SQLite integrity or FK check failed.");
+        var lockTypes = await Query("SELECT type FROM sqlite_schema WHERE name='__EFMigrationsLock'");
+        if (lockTypes.Count > 0)
+        {
+            if (!lockTypes.SequenceEqual(new[]{"table"}) || !(await Query("""
+                SELECT name||'|'||type||'|'||[notnull]||'|'||pk||'|'||hidden
+                FROM pragma_table_xinfo('__EFMigrationsLock') ORDER BY cid
+                """)).SequenceEqual(new[]{"Id|INTEGER|1|1|0","Timestamp|TEXT|1|0|0"}))
+                throw new InvalidOperationException("Unknown EF lock representation; runner ownership must be reviewed.");
+            if ((await Query("SELECT 'locked' FROM __EFMigrationsLock LIMIT 1")).Count > 0)
+                throw new InvalidOperationException("EF migration lock present; inspect the runner. No lock was removed.");
+        }
+        var target = db.Database.GetMigrations().ToArray();
+        var ids = await Query($"SELECT MigrationId FROM __EFMigrationsHistory ORDER BY MigrationId COLLATE BINARY LIMIT {target.Length+1}");
+        if (expectedBeforeHistory is null ? !ids.SequenceEqual(target) :
+            ids.Count > target.Length || !ids.SequenceEqual(target.Take(ids.Count)) || HistoryDigest(ids) != expectedBeforeHistory)
+            throw new InvalidOperationException("Unexpected EF migration history (prefix or target mismatch).");
+        if (await CatalogDigestAsync(c, ct, snapshot) != expectedSchema)
+            throw new InvalidOperationException("SQLite schema differs from the trusted catalog fingerprint.");
+        snapshot.Commit();
+    }
+}

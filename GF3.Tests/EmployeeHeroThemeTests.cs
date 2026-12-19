@@ -105,7 +105,8 @@ public sealed class EmployeeHeroThemeTests
         db.Employees.Add(employee);
         await db.SaveChangesAsync();
         var accountId = employee.Account.Id;
-        Assert.Equal(new[] { Migration }, await db.Database.GetPendingMigrationsAsync());
+        Assert.Equal(new[] { Migration }, (await db.Database.GetPendingMigrationsAsync())
+            .TakeWhile(id => string.CompareOrdinal(id, Migration) <= 0));
         await migrator.MigrateAsync(Migration);
         Assert.False(db.Database.HasPendingModelChanges());
         Assert.Empty(await db.EmployeeHeroThemes.ToArrayAsync());

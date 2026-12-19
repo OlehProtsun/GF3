@@ -25,6 +25,9 @@ public sealed class DatabaseMigrationStartupTests
     private const string AddWorkflowActivityAnalytics = "20261217120000_AddWorkflowActivityAnalytics";
     private const string AddEmployeeHeroThemes = "20261219160000_AddEmployeeHeroThemes";
     private const string AddScheduleModificationEvents = "20261218190000_AddScheduleModificationEvents";
+    // Preserve the complete exact historical prefix. Later candidates are evaluated independently.
+    private static IEnumerable<string> ThroughHero(IEnumerable<string> migrations) =>
+        migrations.TakeWhile(id => string.CompareOrdinal(id, AddEmployeeHeroThemes) <= 0);
     private static readonly string[] NotepadTables =
         ["manager_note", "manager_note_folder", "manager_note_share", "manager_note_tag", "manager_note_tag_link", "manager_note_version"];
 
@@ -167,7 +170,7 @@ public sealed class DatabaseMigrationStartupTests
                     requireExistingDatabase: true, backupBeforeMigrate: true, NullLogger.Instance);
                 Assert.Equal(expectedMigrations.Append(ExpandManagerNotepad).Append(AddManagerNoteEditSessions)
                     .Append(AddShiftCorrectionCancelledAtUtc).Append(AddEmployeeSwapOverdueLifecycle).Append(AddPrivateSwapRejection)
-                    .Append(AddScheduleCellLocks).Append(AddWorkflowActivityAnalytics).Append(AddScheduleModificationEvents).Append(AddEmployeeHeroThemes), result.AppliedMigrations);
+                    .Append(AddScheduleCellLocks).Append(AddWorkflowActivityAnalytics).Append(AddScheduleModificationEvents).Append(AddEmployeeHeroThemes), ThroughHero(result.AppliedMigrations));
                 var correction = await clone.ShiftCorrectionRequests.SingleAsync();
                 Assert.Equal(ShiftCorrectionOperation.ChangeTimes, correction.Operation);
                 Assert.Null(correction.RemovalSnapshotJson);
@@ -323,7 +326,7 @@ public sealed class DatabaseMigrationStartupTests
                             """));
                         Assert.Equal(new[] { AddShiftCorrectionCancelledAtUtc, AddEmployeeSwapOverdueLifecycle, AddPrivateSwapRejection,
                             AddScheduleCellLocks, AddWorkflowActivityAnalytics, AddScheduleModificationEvents, AddEmployeeHeroThemes },
-                            await copy.Database.GetPendingMigrationsAsync());
+                            ThroughHero(await copy.Database.GetPendingMigrationsAsync()));
                         Assert.False(copy.Database.HasPendingModelChanges());
                     }
                     await copy.Database.CloseConnectionAsync();
@@ -584,7 +587,7 @@ public sealed class DatabaseMigrationStartupTests
                 Assert.Equal(new[] { correction, refresh, disjointSwaps, launchModes, launchLog, removal, gif, photo,
                     contentBlocks, ExpandManagerNotepad, AddManagerNoteEditSessions, AddShiftCorrectionCancelledAtUtc, AddEmployeeSwapOverdueLifecycle,
                     AddPrivateSwapRejection, AddScheduleCellLocks, AddWorkflowActivityAnalytics, AddScheduleModificationEvents, AddEmployeeHeroThemes },
-                    result.AppliedMigrations);
+                    ThroughHero(result.AppliedMigrations));
                 Assert.Empty(await clone.Database.GetPendingMigrationsAsync());
                 Assert.Equal(new[] { "Owner", "Recipient" }, await clone.Employees.OrderBy(employee => employee.Id).Select(employee => employee.FirstName).ToArrayAsync());
                 var legacy = await clone.ShiftCorrectionRequests.SingleAsync();
@@ -678,7 +681,7 @@ public sealed class DatabaseMigrationStartupTests
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
         var oldHistory = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
-        Assert.Equal([AddScheduleModificationEvents, AddEmployeeHeroThemes], await db.Database.GetPendingMigrationsAsync());
+        Assert.Equal([AddScheduleModificationEvents, AddEmployeeHeroThemes], ThroughHero(await db.Database.GetPendingMigrationsAsync()));
         // Only one synthetic case exports fixtures for Docker CI. Back up through SQLite so WAL is included.
         var exportRoot = Environment.GetEnvironmentVariable("GF3_EXPORT_RELEASE_BASELINE_DIRECTORY");
         var artifact = enabled is null && !string.IsNullOrWhiteSpace(exportRoot)
@@ -763,7 +766,7 @@ public sealed class DatabaseMigrationStartupTests
             db.ChangeTracker.Clear();
             var history = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
             Assert.Equal(AddScheduleModificationEvents, history[^1]);
-            Assert.Equal([AddEmployeeHeroThemes], await db.Database.GetPendingMigrationsAsync());
+            Assert.Equal([AddEmployeeHeroThemes], ThroughHero(await db.Database.GetPendingMigrationsAsync()));
             var exportRoot = Environment.GetEnvironmentVariable("GF3_EXPORT_RELEASE_BASELINE_DIRECTORY");
             var artifact = string.IsNullOrWhiteSpace(exportRoot) ? null : Path.Combine(Path.GetFullPath(exportRoot), "employee-hero");
             if (artifact is not null)
@@ -777,7 +780,7 @@ public sealed class DatabaseMigrationStartupTests
             }
             await migrator.MigrateAsync(AddEmployeeHeroThemes);
             await migrator.MigrateAsync(AddEmployeeHeroThemes); // repeated startup must be a no-op
-            Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+            Assert.Empty(ThroughHero(await db.Database.GetPendingMigrationsAsync()));
             Assert.Equal(history.Append(AddEmployeeHeroThemes), await db.Database.GetAppliedMigrationsAsync());
             Assert.Empty(await db.EmployeeHeroThemes.AsNoTracking().ToListAsync());
             Assert.Equal(("fixture-worker", "uk"), await db.EmployeeAccounts.AsNoTracking().Where(a => a.EmployeeId == ownerId)
@@ -816,7 +819,7 @@ public sealed class DatabaseMigrationStartupTests
             {
                 await source.GetService<IMigrator>().MigrateAsync(baseline);
                 // This rehearsal still exports only the original reviewed historical migration prefixes.
-                Assert.Equal(migrations.Append(AddScheduleModificationEvents).Append(AddEmployeeHeroThemes), await source.Database.GetPendingMigrationsAsync());
+                Assert.Equal(migrations.Append(AddScheduleModificationEvents).Append(AddEmployeeHeroThemes), ThroughHero(await source.Database.GetPendingMigrationsAsync()));
                 var (owner, _, schedule, slot) = await EmployeePushNotificationSourceTests.Seed(source);
                 employeeId = owner;
                 slotId = slot.Id;
@@ -861,7 +864,7 @@ public sealed class DatabaseMigrationStartupTests
                 {
                     await prefix.GetService<IMigrator>().MigrateAsync(migrations[index]);
                     Assert.Equal(migrations[index], (await prefix.Database.GetAppliedMigrationsAsync()).Last());
-                    Assert.Equal(migrations.Skip(index + 1).Append(AddScheduleModificationEvents).Append(AddEmployeeHeroThemes), await prefix.Database.GetPendingMigrationsAsync());
+                    Assert.Equal(migrations.Skip(index + 1).Append(AddScheduleModificationEvents).Append(AddEmployeeHeroThemes), ThroughHero(await prefix.Database.GetPendingMigrationsAsync()));
                 }
                 Assert.Equal("ok", await ReadPragmaAsync(targetWorkspace.ConnectionString, "PRAGMA integrity_check"));
                 Assert.Null(await ReadPragmaAsync(targetWorkspace.ConnectionString, "PRAGMA foreign_key_check"));
@@ -895,10 +898,10 @@ public sealed class DatabaseMigrationStartupTests
             {
                 var migrator = roundtrip.GetService<IMigrator>();
                 await migrator.MigrateAsync(AddScheduleCellLocks);
-                Assert.Equal(new[] { AddWorkflowActivityAnalytics, AddScheduleModificationEvents, AddEmployeeHeroThemes }, await roundtrip.Database.GetPendingMigrationsAsync());
+                Assert.Equal(new[] { AddWorkflowActivityAnalytics, AddScheduleModificationEvents, AddEmployeeHeroThemes }, ThroughHero(await roundtrip.Database.GetPendingMigrationsAsync()));
                 Assert.Equal("2", await ReadPragmaAsync(targetWorkspace.ConnectionString, "SELECT COUNT(*) FROM workflow_log_entry"));
                 await migrator.MigrateAsync(AddWorkflowActivityAnalytics);
-                Assert.Equal([AddScheduleModificationEvents, AddEmployeeHeroThemes], await roundtrip.Database.GetPendingMigrationsAsync());
+                Assert.Equal([AddScheduleModificationEvents, AddEmployeeHeroThemes], ThroughHero(await roundtrip.Database.GetPendingMigrationsAsync()));
                 Assert.Equal(2, await roundtrip.WorkflowLogEntries.CountAsync());
             }
             Assert.Equal("ok", await ReadPragmaAsync(targetWorkspace.ConnectionString, "PRAGMA integrity_check"));

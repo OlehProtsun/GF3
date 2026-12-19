@@ -60,6 +60,9 @@ ACTIVITY_BASELINE_IMAGE = "gf3-web:prod2-app-activity-baseline"
 # CI-only qualification: these values do not authorize any host deployment.
 HERO_BASELINE = "465a2d840563583e237436472259354bd13bdf13"
 HERO_BASELINE_IMAGE = "gf3-web:prod2-employee-hero-baseline"
+# Immutable merged PR #207. Never treat a future candidate as the one-migration Hero pairing.
+HERO_TARGET = "610ba19eab2b342cd24775ee5290d70e1a39be00"
+HERO_TARGET_IMAGE = "gf3-web:prod2-employee-hero-target"
 HERO_MIGRATION = "20261219160000_AddEmployeeHeroThemes"
 HERO_BLOB = "2d432f0bdcd90cf3277b771230661794b7f09b03"
 HERO_SCHEMA_PREFIXES = (
@@ -996,6 +999,7 @@ def prepare_rehearsal_images(repo):
     build_rehearsal_image(repo, maintenance.WORKFLOW_RELEASE_BASELINE, WORKFLOW_BASELINE_IMAGE)
     build_rehearsal_image(repo, maintenance.ACTIVITY_BASELINE, ACTIVITY_BASELINE_IMAGE)
     build_rehearsal_image(repo, HERO_BASELINE, HERO_BASELINE_IMAGE)
+    build_rehearsal_image(repo, HERO_TARGET, HERO_TARGET_IMAGE)
 
 
 def verify_rehearsal_images(repo):
@@ -1004,6 +1008,7 @@ def verify_rehearsal_images(repo):
         (CANDIDATE_IMAGE, candidate), (CORRECTION_BASELINE_IMAGE, CORRECTION_BASELINE),
         (WORKFLOW_BASELINE_IMAGE, maintenance.WORKFLOW_RELEASE_BASELINE),
         (ACTIVITY_BASELINE_IMAGE, maintenance.ACTIVITY_BASELINE), (HERO_BASELINE_IMAGE, HERO_BASELINE),
+        (HERO_TARGET_IMAGE, HERO_TARGET),
         ("gf3-web:maintenance-prior", HISTORICAL_PRIOR),
         (HISTORICAL_TARGET_IMAGE, HISTORICAL_TARGET), (NOTEPAD_BASELINE_IMAGE, maintenance.NOTEPAD_RELEASE_BASELINE),
     ):
@@ -1132,10 +1137,10 @@ def verify_hero_copy(source, copy, before_ids, expected_ids):
 
 
 def rehearse_employee_hero(repo, root, fixture):
-    """Test the actual candidate in disposable Docker, independently of GFCTL's host approval/allowlist."""
+    """Replay the exact two immutable historical revisions. Do not bind this fixture to HEAD."""
     def git(*args):
         return release.git(*args, root=repo)
-    revision = git("rev-parse", "HEAD").strip()
+    revision = HERO_TARGET
     git("merge-base", "--is-ancestor", HERO_BASELINE, revision)
     paths = sorted(git("diff", "--no-renames", "--name-status", HERO_BASELINE, revision,
                        "--", maintenance.MIGRATIONS).splitlines())
@@ -1147,7 +1152,7 @@ def rehearse_employee_hero(repo, root, fixture):
     frozen = fixture / "SQLite.db"
     for index, ids in enumerate((before, target)):
         verify_hero_copy(frozen, fixture / "prefixes" / f"prefix-{index}.db", before, ids)
-    candidate, = release.docker_json("image", "inspect", CANDIDATE_IMAGE)
+    candidate, = release.docker_json("image", "inspect", HERO_TARGET_IMAGE)
     assert candidate["Config"]["Labels"]["org.opencontainers.image.revision"] == revision
     root.mkdir(mode=0o700)
     clone = root / "SQLite.db"
@@ -1173,6 +1178,109 @@ def rehearse_employee_hero(repo, root, fixture):
     assert maintenance.media_stamp(root / maintenance.MEDIA_DIRECTORY) == original[1]
     print(f"Employee hero container rehearsal {HERO_BASELINE[:8]} -> {revision}: "
           "one pinned migration, old rows and media unchanged; no themes backfilled")
+
+
+def verify_dynamic_v2_modes(root, image_id, baseline, candidate, proof, frozen, media, before_media):
+    """Docker-only integration: ordinary boot refuses drift; only explicit maintenance mutates the clone."""
+    from gfctl.core import migrations
+    root.mkdir(mode=0o700)
+    clone = root / "SQLite.db"
+    shutil.copyfile(frozen, clone)
+    clone.chmod(0o600)
+    maintenance.copy_media_snapshot(frozen, media, root / maintenance.MEDIA_DIRECTORY, full=True)
+    uid, gid = (os.getuid() or 1654), (os.getgid() or 1654)
+    if os.geteuid() == 0:
+        os.chown(root,uid,gid)
+        os.chown(clone,uid,gid)
+    def step(mode, *, expect_success=True, invalid_schema=False):
+        name = "gf3-ci-v2-mode-" + secrets.token_hex(12)
+        env = {"ASPNETCORE_ENVIRONMENT":"Production","DOTNET_ENVIRONMENT":"Production",
+               "ConnectionStrings__Default":"Data Source=/data/SQLite.db","DatabaseStartup__Generation":"v2",
+               "DatabaseStartup__RequireExistingDatabase":"true","DatabaseStartup__BackupBeforeMigrate":"true",
+               "DatabaseStartup__ExpectedSchemaSha256":"0"*64 if invalid_schema else proof["targetSchema"],
+               "DatabaseStartup__BeforeSchemaSha256":proof["beforeSchema"],
+               "DatabaseStartup__BeforeHistorySha256":proof["beforeHistory"],
+               "GF3_TRUSTED_PROXY_CIDR":"172.31.254.0/24","AllowedHosts":"localhost;127.0.0.1",
+               "Push__Enabled":"false","Jwt__SigningKey":secrets.token_hex(48)}
+        # The normal negative test must fail BEFORE hosted services even on a writable clone.
+        readonly = mode in ("health","restore")
+        mount = "type=bind,src="+str(root)+",dst=/data"+(",readonly" if readonly else "")
+        flags = {"ordinary":[],"restore":["--gfctl-v2-verify-restore"],
+                 "migrate":["--gf3-maintenance-migrate"],"health":["--gf3-maintenance-health"]}
+        try:
+            release.command("docker","create","--name",name,"--pull","never","--network","none","--read-only",
+                "--cap-drop","ALL","--security-opt","no-new-privileges","--pids-limit","128","--memory","1g",
+                "--log-driver","none","--user",f"{uid}:{gid}","--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=32m",
+                "--health-interval","1s","--health-timeout","4s","--mount",mount,
+                *[v for k,val in env.items() for v in ("-e",k+"="+val)],image_id,*flags[mode])
+            release.command("docker","start",name)
+            if mode == "health":
+                maintenance.probe(release.command,release.docker_json,name)
+            else:
+                exit_code = release.command("docker","wait",name,timeout=155).strip()
+                if (exit_code == "0") != expect_success:
+                    raise RuntimeError(f"Unexpected result from isolated v2 {mode}: {exit_code}")
+        finally:
+            maintenance.remove_clone(release.command,name)
+    step("ordinary",expect_success=False,invalid_schema=True)
+    # Check no old rows/history/schema changed even though a writable clone was available.
+    migrations.verify_rehearsal(baseline,baseline,frozen,clone,baseline_schema=proof["beforeSchema"],
+                                before_media=before_media,after_media={k:v[1] for k,v in maintenance.media_stamp(root/maintenance.MEDIA_DIRECTORY).items()})
+    step("migrate")
+    maintenance.checkpoint_for_read_only_health(clone)
+    step("restore")
+    step("health")
+    result=migrations.verify_rehearsal(baseline,candidate,frozen,clone,baseline_schema=proof["beforeSchema"],
+                     before_media=before_media,after_media={k:v[1] for k,v in maintenance.media_stamp(root/maintenance.MEDIA_DIRECTORY).items()})
+    if result["targetSchema"] != proof["targetSchema"]:
+        raise RuntimeError("Explicit v2 migration diverged from the reviewed rehearsal")
+
+
+def rehearse_dynamic_candidate(repo, root, fixture):
+    """From the reviewed Hero snapshot to THIS compiled candidate; no per-new-migration edit."""
+    sys.path.insert(0, str(repo / "tools/gfctl"))
+    from gfctl.core import migrations
+    image, = release.docker_json("image", "inspect", CANDIDATE_IMAGE)
+    sha = release.git("rev-parse", "HEAD", root=repo).strip()
+    if image["Config"]["Labels"]["org.opencontainers.image.revision"] != sha:
+        raise RuntimeError("Candidate OCI label does not match the candidate revision")
+    from lab.bounded_evidence import read_process_json
+    reader_name = "gf3-ci-ef-read-" + secrets.token_hex(12)
+    try:
+        candidate = read_process_json(
+            ["docker","run","--name",reader_name,"--rm","--pull","never","--network","none","--read-only",
+             "--cap-drop","ALL","--security-opt","no-new-privileges","--pids-limit","128","--memory","1g",
+             "--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=32m","-e","ASPNETCORE_ENVIRONMENT=GfctlEvidenceLab",
+             "-e","DOTNET_ENVIRONMENT=GfctlEvidenceLab",image["Id"],"--gfctl-v2-inspect-ef"])
+    finally:
+        maintenance.remove_clone(release.command, reader_name)
+    trusted = json.loads((repo/"tools/gfctl/lab/fixtures/hero-history-v1.json").read_text("utf8"))
+    baseline = migrations.pinned_prefix(candidate, trusted)
+    frozen = fixture/"prefixes"/"prefix-1.db"
+    with closing(maintenance.open_db(frozen,"ro")) as db:
+        initial = migrations.plan(baseline, candidate, migrations.read_history(db),
+                                  baseline_schema=trusted["schema"], observed_schema=migrations.schema_stamp(db))
+    if not initial["eligible"]:
+        raise RuntimeError(f"Candidate cannot use ordinary migration path: {initial['risk']} {initial['reasons']}")
+    root.mkdir(mode=0o700)
+    clone = root/"SQLite.db"
+    shutil.copyfile(frozen, clone)
+    clone.chmod(0o600)
+    media = fixture/maintenance.MEDIA_DIRECTORY
+    maintenance.copy_media_snapshot(frozen, media, root/maintenance.MEDIA_DIRECTORY, full=True)
+    name = "gf3-ci-dynamic-" + secrets.token_hex(12)
+    try:
+        # Disposable, isolated, fenced synthetic database. No host qualification is inferred.
+        maintenance.start_clone(release.command, release.docker_json, name, image["Id"], root, mode="migrate")
+    finally:
+        maintenance.remove_clone(release.command, name)
+    before = {k:v[1] for k,v in maintenance.media_stamp(media).items()}
+    after = {k:v[1] for k,v in maintenance.media_stamp(root/maintenance.MEDIA_DIRECTORY).items()}
+    evidence = migrations.verify_rehearsal(baseline,candidate,frozen,clone,baseline_schema=trusted["schema"],
+                                           before_media=before,after_media=after)
+    verify_dynamic_v2_modes(root.parent/"v2-modes",image["Id"],baseline,candidate,evidence,frozen,media,before)
+    print(f"Dynamic candidate {sha}: {len(evidence['pending'])} migrations, class {evidence['risk']}, "
+          f"{evidence['checkedTables']} old tables verified, media unchanged; NOT production authorization")
 
 
 def run_full_rehearsal(scenarios, reviewed_scenarios, *, images_prepared=False):
@@ -1219,6 +1327,7 @@ def run_full_rehearsal(scenarios, reviewed_scenarios, *, images_prepared=False):
         rehearse_workflow_release(repo, root / "workflow-direct", fixtures / "workflow-direct", CORRECTION_BASELINE)
         rehearse_app_activity(repo, root / "app-activity", fixtures / "app-activity")
         rehearse_employee_hero(repo, root / "employee-hero", fixtures / "employee-hero")
+        rehearse_dynamic_candidate(repo, root / "dynamic-candidate", fixtures / "employee-hero")
     main()
     runner = [*privileged, "env", "GF3_DISPOSABLE_CI_RUNNER=true", "/usr/bin/python3", "-u", str(Path(__file__).resolve())]
     for chain in ("seven", "notepad"):

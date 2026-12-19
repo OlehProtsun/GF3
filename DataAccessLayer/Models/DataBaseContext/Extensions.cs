@@ -14,6 +14,9 @@ public static class Extensions
     /// <summary>
     /// Registers repositories and the EF Core <see cref="AppDbContext"/> for SQLite access.
     /// </summary>
+    public static void ConfigureSqlite(DbContextOptionsBuilder options, string connectionString)
+        => options.UseSqlite(connectionString);
+
     public static IServiceCollection AddDataAccess(this IServiceCollection serviceCollection, string connectionString)
         => serviceCollection.AddDataAccess();
 
@@ -40,7 +43,7 @@ public static class Extensions
         serviceCollection.AddDbContext<AppDbContext>((serviceProvider, options) =>
         {
             var workspace = serviceProvider.GetRequiredService<ISqliteDatabaseWorkspace>();
-            options.UseSqlite(workspace.ConnectionString);
+            ConfigureSqlite(options, workspace.ConnectionString);
         });
 
         return serviceCollection;

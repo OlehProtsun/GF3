@@ -15,6 +15,27 @@ public static class DatabaseMigrationStartup
     private const string RequireExistingDatabaseKey = "DatabaseStartup:RequireExistingDatabase";
     private const string BackupBeforeMigrateKey = "DatabaseStartup:BackupBeforeMigrate";
 
+    public static async Task StartV2Async(WebApplication app, bool migrate, CancellationToken ct = default)
+    {
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var workspace = scope.ServiceProvider.GetRequiredService<ISqliteDatabaseWorkspace>();
+        var target = GfctlV2Startup.RequiredDigest(app.Configuration["DatabaseStartup:ExpectedSchemaSha256"], "expected schema");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromMinutes(3));
+        if (migrate)
+        {
+            var before = GfctlV2Startup.RequiredDigest(app.Configuration["DatabaseStartup:BeforeSchemaSha256"], "before schema");
+            var prefix = GfctlV2Startup.RequiredDigest(app.Configuration["DatabaseStartup:BeforeHistorySha256"], "authorized prefix");
+            await GfctlV2Startup.VerifyAsync(db, workspace.DatabasePath, before, prefix, timeout.Token);
+            // Caller supplies the private pre-release point, proof and fence; keep the existing backup guard too.
+            if ((await db.Database.GetPendingMigrationsAsync(timeout.Token)).Any())
+                await ApplyAsync(db, workspace, true, true, scope.ServiceProvider.GetRequiredService<ILoggerFactory>()
+                    .CreateLogger("GfctlV2Maintenance"), timeout.Token);
+        }
+        await GfctlV2Startup.VerifyAsync(db, workspace.DatabasePath, target, ct: timeout.Token);
+    }
+
     public static async Task<DatabaseMigrationResult> ApplyAsync(
         WebApplication app,
         CancellationToken cancellationToken = default)
