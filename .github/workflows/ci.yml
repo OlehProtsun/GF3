@@ -75,12 +75,10 @@ jobs:
       - run: dotnet restore GF3.Tests/GF3.Tests.csproj
       - name: Test backend
         env:
-          GF3_EXPORT_RELEASE_BASELINE_DIRECTORY: ${{ github.workspace }}/GF3.Tests/TestResults/release-baseline
           FAST_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           filter="Category!=LocalOnly"
           if [[ "$GF3_FULL" != true ]]; then
-            unset GF3_EXPORT_RELEASE_BASELINE_DIRECTORY
             changed="$RUNNER_TEMP/backend-ci-changed-files.txt"
             if [[ "$FAST_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$FAST_BASE_SHA" != 0000000000000000000000000000000000000000 ]] &&
                { git cat-file -e "$FAST_BASE_SHA^{commit}" || git fetch --no-tags --depth=1 origin "$FAST_BASE_SHA"; } &&
@@ -101,13 +99,6 @@ jobs:
         with:
           name: gf3-proof-backend-${{ github.run_attempt }}
           path: ${{ runner.temp }}/backend-proof/proof.json
-          if-no-files-found: error
-      - name: Upload synthetic migration fixtures
-        if: env.GF3_FULL == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: gf3-reviewed-prod2-baseline-${{ github.run_attempt }}
-          path: GF3.Tests/TestResults/release-baseline/
           if-no-files-found: error
       - id: proof
         run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
@@ -406,13 +397,60 @@ jobs:
           path: GF3.Tests/TestResults/browser-html/
           if-no-files-found: error
 
-  docker:
-    name: Docker image
+  # Separate the synthetic SQLite/media producer from the full backend evidence.
+  # Only these EF exporters are repeated; the Backend tests job still runs its full suite.
+  release-fixtures:
+    name: Synthetic release fixtures
     if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && (inputs.full || inputs.docker_only)) }}
     runs-on: ubuntu-24.04
-    needs: backend
+    outputs:
+      qualified: ${{ steps.proof.outputs.identity }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-dotnet10-${{ hashFiles('**/*.csproj', '**/Directory.*.props', '**/NuGet.config', '**/packages.lock.json') }}
+      - name: Test release fixture evidence
+        run: python3 -m unittest discover -s scripts/agent -p 'test_release_fixtures.py' -v
+      - name: Run reviewed synthetic fixture exporters
+        env:
+          GF3_EXPORT_RELEASE_BASELINE_DIRECTORY: ${{ runner.temp }}/release-baseline
+        run: |
+          test ! -e "$GF3_EXPORT_RELEASE_BASELINE_DIRECTORY"
+          dotnet test GF3.Tests/GF3.Tests.csproj --configuration Release --filter 'Category!=LocalOnly&ReleaseFixture=Docker'
+          python3 scripts/agent/release_fixtures.py seal "$GF3_EXPORT_RELEASE_BASELINE_DIRECTORY"
+      - name: Upload fixtures for this attempt
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: gf3-reviewed-prod2-baseline-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-baseline/
+          if-no-files-found: error
+      - id: proof
+        run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
+
+  docker:
+    name: Docker image
+    if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && (inputs.full || inputs.docker_only))) }}
+    runs-on: ubuntu-24.04
+    needs: release-fixtures
 
     steps:
+      - name: Require this attempt's successful fixture producer
+        env:
+          PRODUCER_RESULT: ${{ needs.release-fixtures.result }}
+          PRODUCER_IDENTITY: ${{ needs.release-fixtures.outputs.qualified }}
+          ARTIFACT_ID: ${{ needs.release-fixtures.outputs.artifact_id }}
+        run: |
+          test "$PRODUCER_RESULT" = success
+          test "$PRODUCER_IDENTITY" = "$GF3_BUILD_ID"
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -435,8 +473,11 @@ jobs:
       - name: Download synthetic PROD2 migration fixture
         uses: actions/download-artifact@v4
         with:
-          name: gf3-reviewed-prod2-baseline-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.release-fixtures.outputs.artifact_id }}
+          merge-multiple: true
           path: GF3.Tests/TestResults/release-baseline
+      - name: Verify the exact fixture identity and inventory
+        run: python3 scripts/agent/release_fixtures.py verify GF3.Tests/TestResults/release-baseline
 
       - name: Pull stock Nginx image
         run: |

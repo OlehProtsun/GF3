@@ -75,6 +75,7 @@ public sealed class DatabaseMigrationStartupTests
     }
 
     [Fact]
+    [Trait("ReleaseFixture", "Docker")]
     public async Task ReviewedReleaseTransition_PreservesRepresentativeRowsAndExportsSyntheticBaseline()
     {
         const string baseline = "20261115135735_RefreshManualShiftOffer";
@@ -241,6 +242,7 @@ public sealed class DatabaseMigrationStartupTests
     }
 
     [Fact]
+    [Trait("ReleaseFixture", "Docker")]
     public async Task NotepadReleaseTransition_PreservesRepresentativeRowsAndExportsSyntheticBaseline()
     {
         var root = CreateTempRoot();
@@ -649,6 +651,7 @@ public sealed class DatabaseMigrationStartupTests
     }
 
     [Theory]
+    [Trait("ReleaseFixture", "Docker")]
     [InlineData(null, null, true)]
     [InlineData(true, "all", true)]
     [InlineData(false, "all", false)]
@@ -686,7 +689,7 @@ public sealed class DatabaseMigrationStartupTests
             Directory.CreateDirectory(Path.Combine(artifact, "communication-gifs"));
             await File.WriteAllBytesAsync(Path.Combine(artifact, "communication-gifs", "aabbccddeeff00112233445566778899.gif"),
                 Convert.FromBase64String("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"));
-            await ExportDatabase(Path.Combine(artifact, "SQLite.db"));
+            await ExportDatabase(database.ConnectionString, Path.Combine(artifact, "SQLite.db"));
             File.Copy(Path.Combine(artifact, "SQLite.db"), Path.Combine(artifact, "prefixes", "prefix-0.db"), overwrite: true);
         }
         var before = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -694,7 +697,7 @@ public sealed class DatabaseMigrationStartupTests
         var after = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         if (artifact is not null)
         {
-            await ExportDatabase(Path.Combine(artifact, "prefixes", "prefix-1.db"));
+            await ExportDatabase(database.ConnectionString, Path.Combine(artifact, "prefixes", "prefix-1.db"));
             await File.WriteAllTextAsync(Path.Combine(artifact, "migration-window.json"), JsonSerializer.Serialize(new[] { before, after }));
         }
         await migrator.MigrateAsync(AddScheduleModificationEvents); // idempotent on an already-upgraded clone
@@ -716,16 +719,6 @@ public sealed class DatabaseMigrationStartupTests
             "SELECT count(*) FROM sqlite_schema WHERE name IN ('schedule_modification_event','schedule_modification_coverage','ix_schedule_modification_time')"));
         await AssertOldData();
 
-        async Task ExportDatabase(string outputPath)
-        {
-            await using var source = new SqliteConnection(database.ConnectionString);
-            await using var destination = new SqliteConnection(new SqliteConnectionStringBuilder
-                { DataSource = outputPath, Pooling = false }.ToString());
-            await source.OpenAsync();
-            await destination.OpenAsync();
-            source.BackupDatabase(destination);
-        }
-
         async Task AssertOldData()
         {
             var assignment = await db.ScheduleSlots.AsNoTracking().SingleAsync();
@@ -740,7 +733,69 @@ public sealed class DatabaseMigrationStartupTests
         }
     }
 
+    private static async Task ExportDatabase(string connectionString, string outputPath)
+    {
+        await using var source = new SqliteConnection(connectionString);
+        await using var destination = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = outputPath, Pooling = false }.ToString());
+        await source.OpenAsync();
+        await destination.OpenAsync();
+        source.BackupDatabase(destination);
+    }
+
+    [Fact]
+    [Trait("ReleaseFixture", "Docker")]
+    public async Task EmployeeHeroMigration_FromProd2_PreservesExistingRowsAndExportsSyntheticBaseline()
+    {
+        var root = CreateTempRoot();
+        try
+        {
+            // Build forward only, from empty storage, through the exact release preceding hero themes.
+            var connectionString = new SqliteConnectionStringBuilder
+                { DataSource = Path.Combine(root, "SQLite.db"), Pooling = false }.ToString();
+            await using var db = CreateContext(connectionString);
+            var migrator = db.GetService<IMigrator>();
+            await migrator.MigrateAsync(AddScheduleModificationEvents);
+            var (ownerId, _, _, slot) = await EmployeePushNotificationSourceTests.Seed(db);
+            db.EmployeeAccounts.Add(new EmployeeAccountModel
+                { EmployeeId = ownerId, Username = "fixture-worker", PasswordHash = "fixture", Language = "uk" });
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            var history = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
+            Assert.Equal(AddScheduleModificationEvents, history[^1]);
+            Assert.Equal([AddEmployeeHeroThemes], await db.Database.GetPendingMigrationsAsync());
+            var exportRoot = Environment.GetEnvironmentVariable("GF3_EXPORT_RELEASE_BASELINE_DIRECTORY");
+            var artifact = string.IsNullOrWhiteSpace(exportRoot) ? null : Path.Combine(Path.GetFullPath(exportRoot), "employee-hero");
+            if (artifact is not null)
+            {
+                Directory.CreateDirectory(Path.Combine(artifact, "prefixes"));
+                Directory.CreateDirectory(Path.Combine(artifact, "communication-gifs"));
+                await File.WriteAllBytesAsync(Path.Combine(artifact, "communication-gifs", "aabbccddeeff00112233445566778899.gif"),
+                    Convert.FromBase64String("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"));
+                await ExportDatabase(connectionString, Path.Combine(artifact, "SQLite.db"));
+                File.Copy(Path.Combine(artifact, "SQLite.db"), Path.Combine(artifact, "prefixes", "prefix-0.db"), overwrite: true);
+            }
+            await migrator.MigrateAsync(AddEmployeeHeroThemes);
+            await migrator.MigrateAsync(AddEmployeeHeroThemes); // repeated startup must be a no-op
+            Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+            Assert.Equal(history.Append(AddEmployeeHeroThemes), await db.Database.GetAppliedMigrationsAsync());
+            Assert.Empty(await db.EmployeeHeroThemes.AsNoTracking().ToListAsync());
+            Assert.Equal(("fixture-worker", "uk"), await db.EmployeeAccounts.AsNoTracking().Where(a => a.EmployeeId == ownerId)
+                .Select(a => new ValueTuple<string, string?>(a.Username, a.Language)).SingleAsync());
+            var unchanged = await db.ScheduleSlots.AsNoTracking().SingleAsync();
+            Assert.Equal((slot.Id, slot.EmployeeId, slot.FromTime, slot.ToTime),
+                (unchanged.Id, unchanged.EmployeeId, unchanged.FromTime, unchanged.ToTime));
+            if (artifact is not null)
+                await ExportDatabase(connectionString, Path.Combine(artifact, "prefixes", "prefix-1.db"));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Theory]
+    [Trait("ReleaseFixture", "Docker")]
     [InlineData(AddShiftCorrectionCancelledAtUtc, "workflow-activity")]
     [InlineData(AddManagerNoteEditSessions, "workflow-direct")]
     public async Task ProductionBaselineThroughDevMigrations_PreservesWorkflowsAndExportsRehearsalPrefixes(string baseline, string fixture)
