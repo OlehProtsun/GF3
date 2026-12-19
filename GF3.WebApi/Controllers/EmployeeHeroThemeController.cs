@@ -27,9 +27,10 @@ public sealed class EmployeeHeroThemeController(AppDbContext db, TimeProvider cl
     public async Task<ActionResult<View>> Get(CancellationToken cancellationToken)
     {
         if (!TryEmployeeId(out var employeeId)) return Unauthorized();
+        // Missing preference means daily Auto without writing a row; stored "default" is manual GF Blue.
         var theme = await db.EmployeeAccounts.Where(account => account.EmployeeId == employeeId)
             .Select(account => db.EmployeeHeroThemes.Where(row => row.AccountId == account.Id)
-                .Select(row => row.ThemeId).FirstOrDefault() ?? DefaultTheme)
+                .Select(row => row.ThemeId).FirstOrDefault() ?? AutoTheme)
             .SingleOrDefaultAsync(cancellationToken);
         return theme is null ? Unauthorized() : Ok(Resolve(theme, employeeId, clock.GetUtcNow()));
     }

@@ -37,17 +37,17 @@ public sealed class EmployeeHeroThemeTests
         using var phone1 = await SignIn(host, "employee");
         using var phone2 = await SignIn(host, "employee");
         using var otherPhone = await SignIn(host, "worker2");
-        Assert.Equal("default", await Read(phone1));
+        Assert.Equal("auto", await Read(phone1));
         Assert.Equal("001", await Save(phone1, "001"));
         Assert.Equal("001", await Read(phone2));
-        Assert.Equal("default", await Read(otherPhone));
+        Assert.Equal("auto", await Read(otherPhone));
 
         // A supplied employeeId cannot select another account: only the authenticated claim is used.
         using (var spoofed = await phone2.PutAsJsonAsync(Route + "?employeeId=" + otherEmployee,
             new { themeId = "162", employeeId = otherEmployee }))
             Assert.Equal(HttpStatusCode.OK, spoofed.StatusCode);
         Assert.Equal("162", await Read(phone1));
-        Assert.Equal("default", await Read(otherPhone));
+        Assert.Equal("auto", await Read(otherPhone));
         Assert.Equal("097", await Save(otherPhone, "097"));
         Assert.Equal("default", await Save(phone1, "default"));
         Assert.Equal("default", await Read(phone2));
@@ -129,12 +129,42 @@ public sealed class EmployeeHeroThemeTests
     }
 
     [Fact]
+    public async Task MissingPreferenceIsDailyAutoAcrossDevicesWithoutWrites_ExplicitBlueStaysManual()
+    {
+        var clock = new ThemeClock(DateTimeOffset.Parse("2026-03-28T22:59:59Z"));
+        await using var host = await ManagerWorkspaceTestHost.CreateAsync(clock);
+        using var phone1 = await SignIn(host, "employee");
+        using var phone2 = await SignIn(host, "employee");
+        await using var db = host.Database.CreateContext();
+
+        var today = await View(phone1);
+        Assert.Equal("auto", today.ThemeId);
+        Assert.Matches("^[0-9]{3}$", today.ActiveThemeId);
+        Assert.Equal(today.AutoThemeId, today.ActiveThemeId);
+        Assert.Equal(today, await View(phone2));
+        Assert.Equal(DateTimeOffset.Parse("2026-03-28T23:00:00Z"), today.NextChangeAtUtc);
+        clock.Now = today.NextChangeAtUtc;
+        var tomorrow = await View(phone2);
+        Assert.Equal("auto", tomorrow.ThemeId);
+        Assert.NotEqual(today.ActiveThemeId, tomorrow.ActiveThemeId);
+        Assert.Equal(tomorrow, await View(phone1));
+        Assert.False(await db.EmployeeHeroThemes.AnyAsync());
+
+        Assert.Equal("default", await Save(phone1, "default"));
+        clock.Now = tomorrow.NextChangeAtUtc;
+        var blue = await View(phone2);
+        Assert.Equal(("default", "default"), (blue.ThemeId, blue.ActiveThemeId));
+        Assert.Equal("default", (await db.EmployeeHeroThemes.AsNoTracking().SingleAsync()).ThemeId);
+    }
+
+    [Fact]
     public async Task AutoIsStoredOnce_FollowsBothDevices_RollsAtWarsawMidnight_AndCanBeDisabled()
     {
         var clock = new ThemeClock(DateTimeOffset.Parse("2026-03-28T22:59:59Z"));
         await using var host = await ManagerWorkspaceTestHost.CreateAsync(clock);
         using var phone1 = await SignIn(host, "employee");
         using var phone2 = await SignIn(host, "employee");
+        Assert.Equal("default", await Save(phone1, "default"));
         var manual = await View(phone1);
         Assert.Equal("default", manual.ActiveThemeId);
         using (var response = await phone1.PutAsJsonAsync(Route, new { themeId = "auto", activeThemeId = "999" }))

@@ -23,7 +23,7 @@ async function newDevice(browser: Browser, baseURL: string, accessToken: string,
   return context;
 }
 
-test("a newly added schedule theme follows the employee account to a fresh device", async ({ browser, request, isolatedBackend }) => {
+test("new employee devices start in the same daily Auto theme and retain an explicit gallery choice", async ({ browser, request, isolatedBackend }) => {
   test.setTimeout(60_000);
   const { username, password } = await createEmployeeAccount(request, "theme");
   const credentials = { username, password };
@@ -46,7 +46,24 @@ test("a newly added schedule theme follows the employee account to a fresh devic
     expect(await dialog.locator('input[type="radio"] + span').evaluateAll(swatches =>
       swatches.filter(swatch => getComputedStyle(swatch).backgroundImage === "none").length)).toBe(0);
     expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
-    await expect(dialog.locator('input[type="radio"][value="default"]')).toBeChecked();
+    await expect(dialog.locator("[data-hero-theme-auto]")).toHaveAttribute("aria-pressed", "true");
+    await expect(dialog.locator("[data-hero-auto-badge]")).toBeVisible();
+    const preview = dialog.getByTestId("hero-theme-preview");
+    await expect(preview).toHaveAttribute("data-theme-preview", /^\d{3}$/);
+    const daily = (await preview.getAttribute("data-theme-preview"))!;
+    await expect(page.locator("section[data-hero-theme]")).toHaveAttribute("data-hero-theme", daily);
+
+    // Independent sign-in and browser storage; neither device has written a theme yet.
+    const secondToken = await signIn(request, credentials);
+    second = await newDevice(browser, isolatedBackend.url, secondToken, 390);
+    const initial = await second.newPage();
+    await initial.goto("/schedule");
+    await expect(initial.locator("section[data-hero-theme]")).toHaveAttribute("data-hero-theme", daily);
+    await initial.locator("[data-hero-theme-trigger]").click();
+    const initialDialog = initial.getByRole("dialog", { name: "Schedule theme" });
+    await expect(initialDialog.locator("[data-hero-theme-auto]")).toHaveAttribute("aria-pressed", "true");
+    await initial.close();
+
     const choice = dialog.locator('input[type="radio"][value="162"]');
     await choice.check();
     await expect(dialog.locator('[data-theme-preview="162"]')).toBeVisible();
@@ -58,15 +75,13 @@ test("a newly added schedule theme follows the employee account to a fresh devic
     expect(await response.json()).toMatchObject({ themeId: "162", activeThemeId: "162" });
     await expect(page.locator('section[data-hero-theme="162"]')).toBeVisible();
 
-    // A separate browser context and a fresh login: no cookies or browser storage are copied.
-    const secondToken = await signIn(request, credentials);
-    second = await newDevice(browser, isolatedBackend.url, secondToken, 390);
     const fresh = await second.newPage();
     await fresh.goto("/schedule");
     await expect(fresh.locator('section[data-hero-theme="162"]')).toBeVisible();
     await fresh.locator("[data-hero-theme-trigger]").click();
     const freshDialog = fresh.getByRole("dialog", { name: "Schedule theme" });
     await expect(freshDialog.locator('input[type="radio"][value="162"]')).toBeChecked();
+    await expect(freshDialog.locator("[data-hero-theme-auto]")).toHaveAttribute("aria-pressed", "false");
   } finally {
     await Promise.all([first.close(), second?.close()]);
   }
@@ -133,6 +148,16 @@ test("daily Auto follows the account and manual selection exits it without a toa
     await reopened.locator("[data-hero-theme-apply]").click();
     await expect(reopened).toHaveCount(0);
     await expect(fresh.locator("section[data-hero-theme]")).toHaveAttribute("data-hero-theme", "default");
+    // Choosing GF Blue is an explicit manual preference, not the absence of one.
+    const persisted = await request.get(endpoint, { headers });
+    expect(persisted.ok()).toBe(true);
+    expect(await persisted.json()).toMatchObject({ themeId: "default", activeThemeId: "default" });
+    const check = await first.newPage();
+    await check.goto("/schedule");
+    await check.locator("[data-hero-theme-trigger]").click();
+    const blueDialog = check.getByRole("dialog", { name: "Schedule theme" });
+    await expect(blueDialog.locator('input[type="radio"][value="default"]')).toHaveAccessibleDescription("Saved theme");
+    await expect(blueDialog.locator("[data-hero-theme-auto]")).toHaveAttribute("aria-pressed", "false");
   } finally {
     await Promise.all([first.close(), second?.close()]);
   }
