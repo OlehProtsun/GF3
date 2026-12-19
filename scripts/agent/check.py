@@ -776,13 +776,14 @@ def dispatch(root, directory, state, background):
 def arguments(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("targeted", "full", "release"):
+    for name in ("targeted", "full", "release", "gfctl"):
         start = commands.add_parser(name)
         start.add_argument("--background", action="store_true")
         start.add_argument("--base", help="Compare the current checkout against this Git commit's merge base.")
-        if name == "targeted":
+        if name in ("targeted", "gfctl"):
             start.add_argument("--plan", action="store_true",
                                help="Show the local checks that would run, without executing any.")
+        if name == "targeted":
             start.add_argument("--focus", help="Repository-relative focus path.")
             start.add_argument("--auto-fix", action="store_true",
                                help="Allow one Codex repair of a confirmed benign application defect.")
@@ -838,15 +839,16 @@ def main(argv=None, root=ROOT):
                 if args.background or auto_fix:
                     raise ValueError("--plan cannot be combined with --background or --auto-fix.")
                 sha, _, _, changed = change_set(root, base)
-                steps = make_plan(root, {"profile": "targeted", "focus": focus}, {"changed": changed},
+                steps = make_plan(root, {"profile": args.command, "focus": focus}, {"changed": changed},
                                   root / RUNTIME / "preview")
                 names = [step["name"] for step in steps]
                 print(json.dumps({
                     "status": "planned", "sha": sha, "base": base, "focus": focus,
                     "changed_files": len(changed), "steps": names,
                     "full_local_fallback": "docker-local-image" in names,
-                    "next_action": "Use targeted --focus <test-file> to run one suite locally; "
-                                   "leave the full regression to pull-request CI.",
+                    "next_action": ("Run the gfctl profile for isolated Python tests." if args.command == "gfctl"
+                                    else "Use targeted --focus <test-file> to run one suite locally; "
+                                         "verify the environment before running a full local regression."),
                 }, indent=2))
                 return 0
             basis = snapshot(root, base)

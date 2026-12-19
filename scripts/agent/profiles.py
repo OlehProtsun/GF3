@@ -14,6 +14,7 @@ from ci import RELEASE_CASES, release_jobs, shard_counts
 
 HERE = Path(__file__).resolve().parent
 TOOLS = ("scripts/agent/",)
+GFCTL = ("tools/gfctl/", "deploy/bootstrap/", "docs/operations/gfctl-v2/")
 BACKEND = (
     "GF3.Tests/", "GF3.WebApi/", "BusinessLogicLayer/", "DataAccessLayer/",
     "FrontEnd/src/pages/employee-notifications/model/notificationContract.fixture.json",
@@ -98,7 +99,7 @@ def select_paths(root, changed):
 
 
 def plan(root: Path, profile: str, changed: list[str], evidence: Path, focus: str | None = None) -> list[dict]:
-    if profile not in {"targeted", "full", "release"}:
+    if profile not in {"targeted", "full", "release", "gfctl"}:
         raise ValueError(f"Unknown verification profile: {profile}")
     if focus and profile != "targeted":
         raise ValueError("A focused test requires the targeted profile")
@@ -123,6 +124,18 @@ def plan(root: Path, profile: str, changed: list[str], evidence: Path, focus: st
             ci_identity={"event": "push", "workflow": "ci.yml"}, timeout=10860)
         return steps
 
+    def gfctl_suite():
+        report = evidence / "gfctl-local.xml"
+        package = root / "tools" / "gfctl"
+        add("gfctl-local", [sys.executable, "-B", script, "unittest", report, "tools/gfctl/tests"],
+            deps=GFCTL, kind="test", report=("junit", report), timeout=600,
+            env={"PYTHONPATH": str(package), "PYTHONDONTWRITEBYTECODE": "1"})
+
+    if profile == "gfctl":
+        gfctl_suite()
+        return steps
+
+    gfctl_changed = False
     if focus:
         focus = repo_path(focus)
         if not test_type(focus) or not (root / focus).is_file() or not (root / focus).resolve().is_relative_to(root):
@@ -131,8 +144,9 @@ def plan(root: Path, profile: str, changed: list[str], evidence: Path, focus: st
     elif profile == "targeted":
         normalized = [repo_path(path) for path in changed]
         tools_changed = any(path.startswith(TOOL_PATHS) for path in normalized)
-        product = [path for path in normalized if not path.startswith(TOOL_PATHS)]
-        selected = select_paths(root, product) if product else ([] if tools_changed else None)
+        gfctl_changed = any(path.startswith(GFCTL) for path in normalized)
+        product = [path for path in normalized if not path.startswith((*TOOL_PATHS, *GFCTL))]
+        selected = select_paths(root, product) if product else ([] if tools_changed or gfctl_changed else None)
     else:
         selected = None
 
@@ -185,6 +199,9 @@ def plan(root: Path, profile: str, changed: list[str], evidence: Path, focus: st
 
     if profile == "full" or (profile == "targeted" and not focus and tools_changed):
         junit("agent-tools", "scripts/agent", TOOL_PATHS)
+
+    if gfctl_changed or ((root / "tools/gfctl").is_dir() and selected is None):
+        gfctl_suite()
 
     if selected is not None:
         for path in selected:

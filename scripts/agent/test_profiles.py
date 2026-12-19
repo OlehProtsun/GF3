@@ -34,6 +34,23 @@ class ProfileTests(unittest.TestCase):
         path.write_text(content, encoding="utf-8")
         return path
 
+    def test_gfctl_profile_is_local_only_and_auto_selected(self):
+        self.write("tools/gfctl/tests/test_core.py")
+        for profile in ("targeted", "gfctl"):
+            [step] = profiles.plan(self.root, profile, ["tools/gfctl/gfctl/core/state.py"], self.evidence)
+            self.assertEqual(step["name"], "gfctl-local")
+            self.assertEqual(step["argv"][-1], "tools/gfctl/tests")
+            self.assertEqual(step["reports"], [["junit", str(self.evidence / "gfctl-local.xml")]])
+            self.assertEqual(step["env"]["PYTHONPATH"], str(self.root / "tools/gfctl"))
+        self.assertIn("gfctl-local", [row["name"] for row in
+                                   profiles.plan(self.root, "full", [], self.evidence)])
+
+    def test_gfctl_and_app_change_cannot_hide_backend_regression(self):
+        test = "GF3.Tests/EmployeeHeroThemeTests.cs"
+        self.write(test)
+        steps = profiles.plan(self.root, "targeted", [test, "tools/gfctl/gfctl/core/state.py"], self.evidence)
+        self.assertEqual([step["name"] for step in steps], ["gfctl-local", "backend-EmployeeHeroThemeTests"])
+
     def test_targeted_css_uses_adjacent_test_and_preserves_space_arguments(self):
         test = "FrontEnd/src/features/workspace/Panel.test.tsx"
         self.write(test)
