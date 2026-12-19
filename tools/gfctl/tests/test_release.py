@@ -95,6 +95,13 @@ class ProofTests(unittest.TestCase):
             m = make_manifest(NEW_SHA, 811, 1, d, fingerprint(MIGRATION))
             with self.assertRaises(Blocked):
                 self.verify(m=m, ci=observation(m))
+        wrong_cfg = json.loads(self.reg.get(doc["config"]["digest"]))
+        wrong_cfg["rootfs"]["diff_ids"] = ["sha256:" + "f"*64]
+        cfg_raw = canonical(wrong_cfg)
+        wrong_doc = {**doc, "config": {**doc["config"], "digest":self.reg.put(cfg_raw), "size":len(cfg_raw)}}
+        wrong_image = make_manifest(NEW_SHA, 811, 1, self.reg.put(canonical(wrong_doc)), fingerprint(MIGRATION))
+        with self.assertRaisesRegex(Blocked, "uncompressed layer/config"):
+            self.verify(m=wrong_image, ci=observation(wrong_image))
         for alteration in ({"mediaType": "application/vnd.oci.image.index.v1+json"},
                            {"layers":[]}, {"layers":[{**doc["layers"][0],"urls":["not-used"]}]}):
             digest = self.reg.put(canonical({**doc, **alteration}))

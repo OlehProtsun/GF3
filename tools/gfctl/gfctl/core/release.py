@@ -5,7 +5,9 @@ production. The verifier consumes independent CI observations, not the candidate
 """
 from __future__ import annotations
 
+import gzip
 import hashlib
+import io
 import hmac
 import json
 import re
@@ -172,8 +174,22 @@ def verify_release(envelope, observation, *, expected_sha, trusted_key, get_blob
     need(isinstance(cfg, dict) and f"{cfg.get('os')}/{cfg.get('architecture')}" == expected_platform, "wrong platform")
     layers = d.get("layers")
     need(isinstance(layers, list) and layers, "no platform layers")
-    for layer in layers:
-        checked_descriptor(get_blob, layer, OCI_LAYER)
+    rootfs = cfg.get("rootfs")
+    need(isinstance(rootfs, dict) and rootfs.get("type") == "layers" and isinstance(rootfs.get("diff_ids"), list)
+         and len(rootfs["diff_ids"]) == len(layers), "rootfs descriptor missing or inconsistent")
+    for layer, expected_diff in zip(layers, rootfs["diff_ids"]):
+        need(matches(OCI_DIGEST, expected_diff), "invalid uncompressed layer identity")
+        raw_layer = checked_descriptor(get_blob, layer, OCI_LAYER)
+        total, result = 0, hashlib.sha256()
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(raw_layer)) as unpacked:
+                for piece in iter(lambda: unpacked.read(64 * 1024), b""):
+                    total += len(piece)
+                    need(total <= 16 << 20, "synthetic uncompressed layer exceeds quota")
+                    result.update(piece)
+        except (OSError, EOFError) as exc:
+            raise Blocked("invalid synthetic compressed layer") from exc
+        need("sha256:" + result.hexdigest() == expected_diff, "uncompressed layer/config identity mismatch")
     return m
 
 

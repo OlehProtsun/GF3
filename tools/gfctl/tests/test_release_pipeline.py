@@ -9,6 +9,7 @@ import unittest
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(HERE/"pipeline"))
+from ci_profile import choose
 from compare_plans import compare
 from inspect_oci import INDEX, MANIFEST, inspect_archive
 from render_qualification import BASE, render
@@ -38,6 +39,7 @@ class PipelineTests(unittest.TestCase):
         with tarfile.open(output,"w") as out:
             self.tar_bytes(out,"oci-layout",b'{"imageLayoutVersion":"1.0.0"}')
             self.tar_bytes(out,"index.json",root)
+            self.tar_bytes(out,"manifest.json",b'[{"RepoTags":["untrusted:tag"],"Layers":[]}]')
             for k,v in data.items():
                 self.tar_bytes(out,k,v)
         return output,subject
@@ -97,6 +99,15 @@ class PipelineTests(unittest.TestCase):
         self.assertNotIn("gfctl-image-handoff",original)
         with self.assertRaises(ValueError):
             render(original.replace("load: true","load: false"))
+
+    def test_external_diff_ambiguity_hotfix_and_extensions(self):
+        for changes in (None, {}, [{"status":"R","path":"x"}], [{"status":"M","path":"../x"}]):
+            self.assertEqual(choose("push","refs/heads/dev-test",changes)["profile"],"full")
+        self.assertEqual(choose("push","refs/heads/dev-test",[{"status":"M","path":"FrontEnd/a.ts"}])["profile"],"dev-diff")
+        self.assertEqual(choose("push","refs/heads/hotfix/one",[{"status":"M","path":"docs/a"}])["profile"],"full")
+        nightly=choose("schedule","refs/heads/PROD2",None)
+        self.assertIn("independent restore",nightly["additional_checks"])
+        self.assertIn("EF catalog",nightly["additional_checks"])
 
     def test_shadow_planners_never_both_write(self):
         r=compare()

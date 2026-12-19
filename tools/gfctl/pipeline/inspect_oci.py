@@ -60,9 +60,11 @@ def inspect_archive(filename, sha, *, os_name="linux", arch="amd64"):
             if member.isdir():
                 require(key in {"", ".", "blobs","blobs/sha256"}, "unexpected OCI directory")
                 continue
-            require(member.isfile() and key not in members and (key in {"oci-layout", "index.json"}
+            require(member.isfile() and key not in members and (key in {"oci-layout", "index.json", "manifest.json"}
                     or re.fullmatch(r"blobs/sha256/[0-9a-f]{64}",key)), "non-regular, duplicate or unrecognized OCI file")
-            members[key] = member
+            if key == "manifest.json":
+                require(member.size <= MAX_METADATA, "Docker compatibility metadata exceeds quota")
+            members[key] = member  # optional Docker manifest.json is never an OCI identity/trust source
         def file(name):
             require(name in members, "absent OCI member")
             return archive.extractfile(members[name])
