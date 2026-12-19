@@ -54,18 +54,20 @@ class PresentationModel(unittest.TestCase):
             self.assertIsNone(d.apply(p.phrase),kind)
 
     def test_phase_failure_evidence_and_write_boundary(self):
-        for phase in (4,6):
+        for phase in ("final_backup","ingress_open"):
             with self.subTest(phase=phase):
                 d=DemoAdapter()
                 j=d.apply(d.request_plan().phrase)
-                d.tick(4*phase)
+                d.until(j,phase)
                 j.fail_next=True
                 d.tick(4)
                 view=d.page("failure")
                 self.assertEqual(d.job,None)
                 self.assertEqual(j.outcome,"Failed")
-                self.assertEqual(j.writes,phase>=6)
-                self.assertIn("Possible" if phase>=6 else "Closed",next(r.value for r in view.rows if r.key=="boundary"))
+                possible=phase=="ingress_open"
+                self.assertEqual(j.writes,possible)
+                self.assertEqual(next(r.value for r in view.rows if r.key=="boundary"),"Yes" if possible else "No")
+                self.assertEqual(next(r.value for r in view.rows if r.key=="gate"),"No")
 
     def test_disconnected_view_no_zeros_and_monitors_show_gaps(self):
         d=DemoAdapter()

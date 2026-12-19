@@ -3,6 +3,7 @@ import argparse
 import importlib.util
 import json
 import os
+import sqlite3
 import sys
 import uuid
 from pathlib import Path
@@ -170,14 +171,20 @@ def execute(a):
         # the migrated schema; a database restore after the write boundary is never a rollback action.
         from datetime import datetime, timedelta, timezone
         from gfctl.contracts import record
-        observations=base.history() if base else service_call("ops") if a.service else []
-        changes=[ev for ev in observations if (ev.get("result") or {}).get("action")=="deploy"]
-        boundary="may_resume" if changes and changes[-1].get("writes")=="may_resume" else "unknown"
-        recovery=record("RecoveryPlan",observed_state={"source":"durable journal","operation":changes[-1]["operation_id"] if changes else None},
+        from gfctl.adapters.release_cli import ReleaseAdapter, unobserved_release
+        evidence=ReleaseAdapter(root).inspect_release() if base else unobserved_release("no-release-adapter")
+        boundary=("may_resume" if evidence["durable_write_boundary"] is True else
+                  "not_crossed" if evidence["historical_writes_possible"] is False else "unknown")
+        reasons=["Earlier image compatibility with the observed active schema is unproven."]
+        if evidence["historical_writes_possible"] is True:
+            reasons.append("Writes were possible or observed after the cutover. Preserve the current database.")
+        elif evidence["historical_writes_possible"] is None:
+            reasons.append("The write boundary or absence of new writes is not proven. Preserve current data.")
+        recovery=record("RecoveryPlan",observed_state={"source":evidence["source"],"operation":evidence["release_operation"],
+                        "active_schema":evidence["active_schema"],"final_copy":evidence["final_copy"]},
               write_boundary=boundary,allowed=["inspect journal","qualify forward fix on a new copy"],
-              blocked=["rollback current database","apply unqualified earlier image"],
-              reasons=["Earlier image compatibility with the current schema is unproven."],
-              expires_at=(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat())
+              blocked=["rollback current database","apply unqualified earlier image"],reasons=reasons,
+              release_evidence=evidence,expires_at=(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat())
         if k=="rollback apply":raise Blocked(recovery["reasons"][0]+" No mutation or rollback was performed.")
         return recovery,3
     if k=="offsite status" and base:
@@ -185,9 +192,18 @@ def execute(a):
         v=OffsiteLab(root).status()
         return v,7 if v["stage"]=="unknown" else 0
     if k=="deploy status" and base:
-        observations=base.history()
+        from gfctl.adapters.release_cli import ReleaseAdapter
+        evidence=ReleaseAdapter(root).inspect_release()
+        try:
+            observations=base.history()
+            operation_journal="available"
+        except (OSError,sqlite3.Error,ValueError,Blocked):
+            observations=[]
+            operation_journal="unavailable"
         last=next((x for x in reversed(observations) if (x.get("result") or {}).get("action") in ("release-rehearse","deploy")),None)
-        return {"source":"last durable laboratory observation, not a live health probe","operation":last},0 if last else 7
+        return {"source":"isolated laboratory journal and read-only fixture observation",
+                "operation":last,"operation_journal":operation_journal,"release_evidence":evidence},(
+                 0 if last and evidence["journal_verified"] else 7)
     if k in READS:
         v={key:s for key,s in snap()["signals"].items() if key==READS[k] or key.startswith(READS[k]+"_") or key.startswith(READS[k]+".")}
         if not v and base:
@@ -210,7 +226,12 @@ def execute(a):
             identity=a.identifier or a.request_id
             if not identity: raise Invalid("operation or request ID required")
             events=base.events(identity) if base else service_call("attach",{"id":identity})
-            return {"events":events,"operation_id":events[-1]["operation_id"] if events else None,"detached":True},0 if events else 7
+            view={"events":events,"operation_id":events[-1]["operation_id"] if events else None,"detached":True}
+            if base and events and (events[0].get("result") or {}).get("action")=="deploy":
+                from gfctl.adapters.release_cli import ReleaseAdapter
+                view["release_evidence"]=ReleaseAdapter(root).inspect_release(
+                    operation_id=view["operation_id"],operation_target=events[0]["result"].get("target"))
+            return view,0 if events else 7
         return {"operations":base.history() if base else service_call("ops")},0
     from gfctl.adapters.operations_lab import LabDataAdapter
     from gfctl.core.slots import SlotAdapter

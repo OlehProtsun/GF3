@@ -1,7 +1,7 @@
 """A narrow projection of the *supplied* read-only lab provider. No discovery."""
 from collections import Counter
 from collections.abc import Mapping
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from .model import UNKNOWN, Row, View, safe
 
@@ -67,8 +67,19 @@ class LabAdapter:
                     hist.append((ts,val))
                     del hist[:-60]
 
+    def observation_time(self):
+        return self.snapshot.get("timestamp")
+
+    def observation_age(self):
+        try:
+            when=datetime.fromisoformat(safe(self.observation_time()).replace("Z","+00:00"))
+            seconds=(datetime.now(timezone.utc)-when).total_seconds()
+            return f"{int(seconds)}s" if seconds>=0 else "Unknown"
+        except (KeyError,ValueError,TypeError):
+            return "Unknown"
+
     def stamp(self, value=None, local=False):
-        ts=safe(self.snapshot.get("timestamp"),35)
+        ts=safe(self.observation_time(),35)
         try:
             dt=datetime.fromisoformat(ts.replace("Z","+00:00"))
             return ((dt+timedelta(hours=1)).strftime("%H:%M:%S +01:00") if local else dt.strftime("%H:%M:%S UTC"))

@@ -87,7 +87,7 @@ class RenderAndControl(unittest.IsolatedAsyncioTestCase):
             await pilot.press("enter","q")
         j=model.job
         self.assertIsNotNone(j)
-        model.tick(32)
+        model.until(j,"completed")
         self.assertEqual(j.outcome,"Succeeded")
 
     async def test_keyboard_menu_arrows_search_pause_anchors_help(self):

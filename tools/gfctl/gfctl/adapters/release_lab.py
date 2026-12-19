@@ -23,6 +23,7 @@ from gfctl.core.backup_fs import mkdir, new_file, no_links, private, sync_dir
 from gfctl.core.release import (Blocked, COST_STAGES, HostBinding, JOBS, LAB_ISSUER, POLICY,
                                 REF, REPO, ReleasePlan, WORKFLOW, WORKFLOW_ID, canonical,
                                 capacity, fingerprint, make_manifest, need, sign_synthetic, verify_release)
+from gfctl.core.release_sequence import RELEASE_PHASES, WRITE_BOUNDARY
 from .oci_lab import Registry
 
 OLD_SHA, NEW_SHA = "1" * 40, "2" * 40
@@ -42,8 +43,7 @@ TARGET_CATALOG = {**BASE_CATALOG, "migrations":[*BASE_CATALOG["migrations"], {"i
                   "commands":[{"text":DDL+";","suppressTransaction":False}]}]}
 MIGRATION = {"source": "installed synthetic fixture policy", "risk": "A", "prefix": [M0], "expected": [M0, M1],
              "catalog": fingerprint(TARGET_CATALOG), "ddl": DDL, "invariants": ["old records unchanged", "integrity_check", "foreign_key_check", "empty lab_notes"]}
-STEPS = ("prepared", "approved", "maintenance", "drained", "fenced", "final_backup", "migrated",
-         "private_healthy", "WRITES_MAY_RESUME", "activated", "ingress_open", "healthy", "completed")
+STEPS = RELEASE_PHASES
 SPECIAL = {"closed-registry", "stale-db", "foreign-writer", "changed-volume", "no-inodes", "checkpoint-uncertain",
            "journal-lost-after-activation", "public-health-after-write", "duplicate-apply", "legacy-owner", "unexpected-write-pre-checkpoint", "offline-ci", "offline-daemon",
            "missing-previous-image", "changed-image-after-consent", "new-ci-attempt", "migration-error",
@@ -74,15 +74,18 @@ def existing_rows(path):
         return [list(r) for r in c.execute("SELECT id,marker FROM employee ORDER BY id")]
 
 
-def db_state(path):
+def db_state(path, *, include_schema_stamp=False):
     with closing(connect(path, ro=True)) as c:
         # This small synthetic fixture has bounded payloads; installed EF runner has its own streaming invariants.
         c.execute("BEGIN")
-        return {"schema": c.execute("SELECT name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").fetchall(),
+        data = {"schema": c.execute("SELECT name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").fetchall(),
                 "history": c.execute("SELECT MigrationId,ProductVersion FROM __EFMigrationsHistory ORDER BY MigrationId").fetchall(),
                 "old": c.execute("SELECT id,marker FROM employee ORDER BY id").fetchall(),
                 "notes": c.execute("SELECT * FROM lab_notes ORDER BY id").fetchall()
                 if c.execute("SELECT 1 FROM sqlite_schema WHERE name='lab_notes'").fetchone() else None}
+        if include_schema_stamp:
+            data["schema_stamp"] = migrations.schema_stamp(c)
+        return data
 
 
 def migrate(path, *, abort_after_ddl=False):
@@ -166,7 +169,8 @@ class LabRelease:
         self.mechanical_writer_rights = {"v1": False, "v2": True}
         self.recorded_phases = []
         self.prepared_rehearsal = None
-        self.media_hash = None
+        self.media_hash = self.rehearsal_copy = None
+        self.failed_phase = None
 
     def state(self):
         with closing(connect(self.sql, ro=True)) as c:
@@ -200,12 +204,13 @@ class LabRelease:
         with closing(connect(self.sql, ro=True)) as c:
             return [list(row) for row in c.execute("SELECT seq,operation,phase,utc,elapsed FROM events ORDER BY seq")]
 
-    def journal_ok(self):
+    def journal_ok(self, *, phases=None):
         with closing(connect(self.anchor, ro=True)) as c:
             n, digest, pending = c.execute("SELECT n,digest,pending FROM anchor").fetchone()
         rows = self._journal()
         return (not pending and [r[0] for r in rows] == list(range(1, n+1))
-                and all(r[1] == self.operation for r in rows) and fingerprint(rows) == digest)
+                and all(r[1] == self.operation for r in rows) and fingerprint(rows) == digest
+                and (phases is None or [r[2] for r in rows] == list(phases)))
 
     def mark_pending(self):
         with closing(connect(self.anchor)) as c, c:
@@ -241,11 +246,19 @@ class LabRelease:
             raise Blocked(where)
 
     def step(self, phase, act=lambda: None):
-        self.fault_at("before:" + phase)
-        self.event("intent:" + phase)
-        act()
-        self.event(phase)
-        self.fault_at("after:" + phase)
+        try:
+            self.fault_at("before:" + phase)
+            self.event("intent:" + phase)
+            act()
+            self.event(phase)
+            self.fault_at("after:" + phase)
+        except Exception:
+            self.failed_phase = phase
+            raise
+
+    def recovery_evidence(self):
+        from .release_receipts import inspect_release
+        return inspect_release(self,failed_phase=self.failed_phase)
 
     def fenced(self):
         s = self.state()
@@ -296,7 +309,10 @@ class LabRelease:
         base = self.binding()
         t = time.monotonic()
         snap = backup.capture(self.vault, self.path, release=OLD_SHA, image_digest=self.old)
-        working = backup.materialize(snap, self.volumes, "rehearsal", expected_digest=backup.manifest_digest(snap)) / backup.DB
+        from .release_receipts import copy_summary
+        snap_digest = backup.manifest_digest(snap)
+        self.rehearsal_copy = copy_summary(backup.verify(snap,snap_digest),snap_digest)
+        working = backup.materialize(snap, self.volumes, "rehearsal", expected_digest=snap_digest) / backup.DB
         need(fingerprint(db_state(working)) == base.database, "rehearsal input changed")
         migrate(working)
         private_health(working, self.original)
@@ -309,6 +325,11 @@ class LabRelease:
         self.plan = ReleasePlan(fingerprint(self.manifest), fingerprint(MIGRATION), result, base, time.time())
         self.timings["rehearsal"] = time.monotonic() - t
         self.approval_start = time.monotonic()
+
+    def matches_rehearsal_output(self, data, bound):
+        return self.prepared_rehearsal == fingerprint({"input": self.plan.binding.database,
+                "media": bound.media, "output": data, "migration": fingerprint(MIGRATION),
+                "host_migration_proof": fingerprint(self.migration_proof), "image": self.new, "policy": POLICY})
 
     def qualify_migration(self, source_bundle, after):
         # Exhaustive host projection/row invariants on isolated data (the fixture carries no external media).
@@ -324,11 +345,15 @@ class LabRelease:
              "installed migration proof was not eligible")
         return evidence
 
-    def final_private_health(self):
-        need(self.fault != "private-health-unavailable", "private read-only health unavailable")
-        private_health(self.path, self.original)
+    def verify_schema_and_data(self):
+        need(self.fenced() and self.has("migrated"), "schema/data verification requires a fenced migrated database")
         need(self.qualify_migration(self.final, self.path) == self.migration_proof,
              "final data or migration policy does not match the rehearsal")
+
+    def final_private_health(self):
+        need(self.fenced() and self.has("schema_data_verified") and self.fault != "private-health-unavailable",
+             "private read-only health unavailable or schema/data phase not verified")
+        private_health(self.path, self.original)
 
     def verify_pins(self):
         for img, sha in ((self.old, OLD_SHA), (self.new, NEW_SHA)):
@@ -360,11 +385,11 @@ class LabRelease:
                                     kind="pre-release", fence=self.fenced)
         self.final_hash = backup.manifest_digest(self.final)
         doc = backup.verify(self.final, self.final_hash)
+        need(doc["backup_type"] == "pre-release" and fingerprint(db_state(self.final / backup.DB)) == self.plan.binding.database,
+             "final copy differs from rehearsal input")
         backup.write_json(self.root / "sealed-final-copy.json", {"operation":self.operation,
                           "bundle":self.final.name, "manifest_digest":self.final_hash, "source":self.old})
         sync_dir(self.root)
-        need(doc["backup_type"] == "pre-release" and fingerprint(db_state(self.final / backup.DB)) == self.plan.binding.database,
-             "final copy differs from rehearsal input")
 
     def migrate_one(self):
         need(self.fenced() and self.has("final_backup") and not self.has("migrated"), "migration needs a sealed final backup")
@@ -374,13 +399,15 @@ class LabRelease:
         migrate(self.path, abort_after_ddl=self.fault == "migration-error")
 
     def clock_boundary(self):
-        need(self.fenced() and self.has("private_healthy") and self.binding().media == self.media_hash,
+        need(self.fenced() and self.has("schema_data_verified") and self.has("private_healthy")
+             and self.binding().media == self.media_hash,
              "activation prerequisites not proven")
         # phase event itself is synchronously COMMITTED by step(); no writable process in this method.
 
     def activate(self):
-        need(self.fenced() and self.has("WRITES_MAY_RESUME"), "durable write checkpoint missing")
+        need(self.fenced() and self.has(WRITE_BOUNDARY), "durable write checkpoint missing")
         self.verify_pins()
+        need(self.journal_ok() and self.has(WRITE_BOUNDARY), "write checkpoint no longer independently verified")
         self.set(writers=1, active=self.new)  # may write before ingress opens
         with closing(connect(self.path)) as c, c:
             c.execute("INSERT INTO lab_notes(message) VALUES('startup-behind-closed-ingress')")
@@ -423,7 +450,7 @@ class LabRelease:
             return "COMPLETE"  # lost response after a completed operation is not replayed
         if not self.has("intent:maintenance"):
             return "OLD_ACTIVE"
-        if self.has("WRITES_MAY_RESUME"):
+        if self.has(WRITE_BOUNDARY):
             self.set(ingress=0, admit=0, writers=0, restart=0, boot_fenced=1, workers=0)
             return "RECOVERY_REQUIRED"
         if self.state()["foreign_writer"] or self.state()["active"] != self.old or self.state()["volume"] != "initial":
@@ -439,10 +466,7 @@ class LabRelease:
                 before = db_state(self.final / backup.DB)
                 need(observed_db == before or (observed_db["old"] == before["old"] and observed_db["notes"] == []
                      and [x[0] for x in observed_db["history"]] == [M0, M1]
-                     and self.prepared_rehearsal == fingerprint({"input": self.plan.binding.database,
-                         "media": bound.media, "output": observed_db, "migration": fingerprint(MIGRATION),
-                         "host_migration_proof": fingerprint(self.migration_proof),
-                         "image": self.new, "policy": POLICY})), "cannot prove absence of unplanned writes")
+                     and self.matches_rehearsal_output(observed_db,bound)), "cannot prove absence of unplanned writes")
                 restored = backup.materialize(self.final, self.volumes, "recovered", expected_digest=self.final_hash)
                 need(fingerprint(db_state(restored / backup.DB)) == self.plan.binding.database, "recovery target mismatch")
             except (OSError, sqlite3.Error, ValueError):
@@ -455,7 +479,7 @@ class LabRelease:
         need(failure is None or failure in SPECIAL or failure in {x+":"+s for s in STEPS for x in ("before","after")},
              "unknown failure injection")
         self.fault = failure
-        result, error = None, None
+        result, error, failure_evidence = None, None, None
         try:
             if staged_consent is None:
                 self.step("prepared", self.prepare)
@@ -504,12 +528,14 @@ class LabRelease:
                     with closing(connect(self.path)) as c, c:
                         c.execute("INSERT INTO lab_notes(message) VALUES('synthetic-user-write')")
                     raise Blocked("unexpected synthetic writer before checkpoint")
+                self.step("schema_data_verified", self.verify_schema_and_data)
                 self.step("private_healthy", self.final_private_health)
                 if failure == "checkpoint-uncertain":
-                    self.event("intent:WRITES_MAY_RESUME")
+                    self.failed_phase=WRITE_BOUNDARY
+                    self.event("intent:"+WRITE_BOUNDARY)
                     self.mark_pending()
                     raise Blocked("checkpoint acknowledgement lost")
-                self.step("WRITES_MAY_RESUME", self.clock_boundary)
+                self.step(WRITE_BOUNDARY, self.clock_boundary)
                 self.step("activated", self.activate)
                 if failure == "journal-lost-after-activation":
                     with closing(connect(self.sql)) as c, c:
@@ -526,6 +552,7 @@ class LabRelease:
                 result = "COMPLETE"
         except (Blocked, ValueError, OSError, sqlite3.Error) as exc:
             error = str(exc)
+            failure_evidence = self.recovery_evidence()
             # Reacquire exclusive reconciler before recovery; if ownership changed, do not assume authority.
             if self.state()["owner"] != "v2":
                 result = "OLD_ACTIVE" if not self.has("intent:maintenance") else "RECOVERY_REQUIRED"
@@ -540,6 +567,7 @@ class LabRelease:
         data = db_state(self.path)
         return {"outcome": result, "error": error, "profile": "synthetic-lab", "operation": self.operation,
                 "phases": self.recorded_phases, "timings_seconds": self.timings,
+                "failure_evidence":failure_evidence, "release_evidence":self.recovery_evidence(),
                 "writer_owner": state["owner"], "writer_count": state["writers"], "active_digest": state["active"],
                 "cpu_process_seconds":time.process_time()-self.cpu_start,
                 "registry_loopback":{"requests":self.registry_reads,"response_body_bytes":self.registry_bytes},

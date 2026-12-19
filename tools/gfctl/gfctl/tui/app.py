@@ -5,6 +5,8 @@ import os
 from textual.filter import NoColor
 
 from rich.text import Text
+from rich.table import Table
+from gfctl import __version__
 from textual import events, on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -14,6 +16,10 @@ from textual.widgets import Button, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 from .model import DemoAdapter, PAGES, SOURCES, STATES, Row, View, rows
+
+NAV={"dashboard":"Dashboard","server":"Server management","containers":"Containers","database":"Database",
+     "deploy":"Deployments","backups":"Backups","rollback":"Rollback","logs":"Live logs","monitor":"Monitoring",
+     "diagnostics":"Diagnostics","maintenance":"Maintenance","history":"History","settings":"Settings"}
 
 CSS = """
 Screen { background: #10191f; color: #d7e4e6; }
@@ -41,7 +47,10 @@ OptionList:focus > .option-list--option-highlighted { background: #28564e; color
 Button { min-width: 10; height: 3; margin: 0 1 0 0; border: none; }
 #apply:disabled { color: #a4b5ba; background: #29373b; }
 #feedback { height: auto; max-height: 2; color: #eabe7f; padding: 0 1; }
-#keys { height: auto; min-height: 1; max-height: 2; background: #203239; color: #c5e0dc; padding: 0 1; }
+#shortcuts { width: 1fr; height: 1; }
+#job_badge { width: 28; height: 1; text-align: right; text-style: bold; }
+.compact.nav-hidden #nav { display: none; }
+#keys { height: 1; background: #203239; color: #c5e0dc; padding: 0 1; }
 .compact #aside { display: none; }
 #back_panel { display: none; }
 .detail-mode #aside { display: none; }
@@ -132,7 +141,7 @@ class GFConsole(App):
     def compose(self) -> ComposeResult:
         yield Static("",id="mast",markup=False)
         with Horizontal(id="layout"):
-            yield OptionList(*(Option(Text(label),id=k) for k,label in PAGES.items()),id="nav",markup=False)
+            yield OptionList(*(Option(Text(label),id=k) for k,label in NAV.items()),id="nav",markup=False)
             with Vertical(id="center"):
                 yield Static("",id="kicker",markup=False)
                 yield Static("",id="heading",markup=False)
@@ -140,7 +149,7 @@ class GFConsole(App):
                 yield OptionList(id="data",markup=False)
                 yield Static("",id="note",markup=False)
                 yield Input(placeholder="Filter retained log entries",id="search")
-                yield Input(placeholder="Type environment, target and plan ID",id="phrase")
+                yield Input(placeholder="Type the exact confirmation shown above",id="phrase")
                 with Horizontal(id="actionbar"):
                     yield Button("Cancel",id="cancel")
                     yield Button("Apply demo",id="apply")
@@ -151,7 +160,9 @@ class GFConsole(App):
                 yield Static("",id="detail",markup=False)
                 yield Button("Back to panel", id="back_panel")
         yield Static("",id="feedback",markup=False)
-        yield Static("",id="keys",markup=False)
+        with Horizontal(id="keys"):
+            yield Static("",id="shortcuts",markup=False)
+            yield Static("",id="job_badge",markup=False)
 
     def on_mount(self):
         self._mounted_ui=True
@@ -173,10 +184,10 @@ class GFConsole(App):
         self.screen.set_class(compact,"compact")
         if compact!=self._last_compact:
             self._last_compact=compact
-            labels={"server":"Server", "deploy":"Deploy center","progress":"Deploy progress",
+            labels={"server":"Server", "deploy":"Deployments","progress":"Deploy progress",
                     "backups":"Backups","rollback":"Rollback","history":"History"}
             nav=self.query_one("#nav",OptionList)
-            for key, title in PAGES.items():
+            for key, title in NAV.items():
                 nav.replace_option_prompt(key,Text(labels.get(key,title) if compact else title,no_wrap=True))
 
     def check_action(self, action, parameters):
@@ -210,9 +221,16 @@ class GFConsole(App):
         self.query_one("#phrase",Input).value=""
         self.query_one("#search",Input).display=False
         nav=self.query_one("#nav",OptionList)
-        nav.highlighted=nav.get_option_index(page)
+        navpage=page if page in NAV else self._source_of_plan if page=="confirm" else "deploy" if page=="progress" else "history"
+        nav.highlighted=nav.get_option_index(navpage)
         self.redraw(new_page=True)
         if page=="confirm":
+            # Make the complete immutable identity visible in the wide inspector
+            # while Cancel (never the table or Apply) retains keyboard focus.
+            for index,row in enumerate(self.view.rows):
+                if row.key in ("artifact","identity"):
+                    table.highlighted=index
+                    break
             self.query_one("#cancel",Button).focus()
         elif table.option_count:
             table.focus()
@@ -255,7 +273,13 @@ class GFConsole(App):
                 self.page,ascii_mode=self.ascii_mode,log_source=self.log_source,query=self.query,window=self.window))
             self._frozen_view=v if paused else None
         self.view=v
-        mast=f"GFCTL  /  {self.adapter.mode}  |  {self.adapter.host}  |  {self.adapter.env}  |  {self.adapter.stamp(local=self.local)}  |  {self.adapter.state}"
+        host=self.adapter.host
+        short=host if len(host)<=22 else host[:12]+"..."+host[-7:]
+        if self.demo:
+            info=f"{self.adapter.scenario}  |  age {self.adapter.now-self.adapter.observed}s"
+        else:
+            info="age "+self.adapter.observation_age()
+        mast=f"GFCTL {__version__}  |  {self.adapter.mode} / {short}  |  {self.adapter.stamp(local=self.local)}  |  {info}  |  {self.adapter.state}"
         if self._mast_text!=mast:
             self.query_one("#mast",Static).update(mast)
             self._mast_text=mast
@@ -301,23 +325,35 @@ class GFConsole(App):
         alt.label="Hide details" if inspector_visible else "Show details"
         self.update_detail()
         job=self.adapter.job
-        badge=f"JOB {job.key} / {self.adapter.phase_name(job)}" if job else ("No running job" if self.demo else ("Fixture only" if self.fixture else "Read-only"))
+        if job:
+            phase=self.adapter.phase_names(job)[job.phase]
+            badge=f"{job.key} / "+{"WRITES_MAY_RESUME":"write marker","private_healthy":"private health"}.get(phase,phase)
+        else:
+            badge="No running job" if self.demo else ("Fixture only" if self.fixture else "Read-only")
         hint={"logs":" / Search  C Source  Space Pause","monitor":" W Range  Space Pause",
               "progress":" T Attach/detach","confirm":" Esc Cancel","settings":" Enter Change",
               "server":" Enter Inspect","containers":" L Logs","deploy":" P Plan","backups":" Enter Inspect"}.get(self.page," I Details")
-        self.query_one("#keys",Static).update("N Pages  |"+hint+"  |  ? Help  |  R Refresh  |  Q Quit  /  "+badge)
+        self.query_one("#shortcuts",Static).update(Text("N Menu  |"+hint+"  |  ? Help  |  Q Quit",no_wrap=True,overflow="crop"))
+        self.query_one("#job_badge",Static).update(Text(badge,no_wrap=True,overflow="crop"))
 
     def row_prompt(self,row):
-        prompt=Text(no_wrap=True,overflow="ellipsis")
-        prompt.append(f"{row.caption[:21]:<22}",style=None if self.monochrome else "#a4c4c8")
+        # Give each cell its own wrapping boundary; a long value never spills into its label.
+        prompt=Table.grid(expand=True,padding=(0,1))
+        prompt.add_column(width=17 if self.size.width<104 else 21,overflow="fold")
+        prompt.add_column(ratio=1,overflow="fold")
         value=row.value
-        if any(s in value.upper() for s in ("FAILED","BLOCKED","ERROR","DENIED")):
+        if self.page=="failure" and row.key=="phase" and value!="Unknown":
+            style="bold" if self.monochrome else "bold #ffb79b"
+        elif self.page=="failure" and row.key in ("last","intent"):
+            style=None  # The name of a health phase is not an observed healthy status.
+        elif any(s in value.upper() for s in ("FAILED","BLOCKED","ERROR","DENIED")):
             style="bold" if self.monochrome else "bold #ffb79b"
         elif any(s in value.upper() for s in ("VERIFIED","HEALTHY","DONE","SUCCEEDED","PASS")):
             style="bold" if self.monochrome else "#91e1be"
         else:
             style=None
-        prompt.append(value,style=style)
+        prompt.add_row(Text(row.caption,style=None if self.monochrome else "#a4c4c8",overflow="fold"),
+                       Text(value,style=style,overflow="fold"))
         return prompt
 
     def sync_rows(self,new,new_page):
@@ -360,7 +396,7 @@ class GFConsole(App):
     def update_detail(self):
         row=self.selected()
         self.query_one("#detail",Static).update(
-            (row.caption+"\n\n"+row.value+"\n\n"+(row.detail or self.view.note)) if row else self.view.note)
+            (row.caption+"\n\n"+row.value+"\n\n"+(row.detail or f"Evidence: {row.key} / source: {self.adapter.host}")) if row else "No selected record.")
 
     @on(OptionList.OptionHighlighted,"#data")
     def select_detail(self):
@@ -377,8 +413,7 @@ class GFConsole(App):
         elif self.page=="settings":
             self.pref()
         elif self.page=="history" and self.can_submit:
-            self.adapter.attached=event.option.id
-            self.activate("progress")
+            self.inspect_history(event.option.id)
         else:
             self.action_detail()
 
@@ -430,8 +465,23 @@ class GFConsole(App):
             elif self.page=="settings":
                 self.pref()
             elif self.page=="history" and self.can_submit and self.selected():
-                self.adapter.attached=self.selected().key
-                self.activate("progress")
+                self.inspect_history(self.selected().key)
+
+    def inspect_history(self,key):
+        if self.demo:
+            j=next((x for x in self.adapter.jobs if x.key==key),None)
+            if j is None:
+                self.show_details=self.size.width<104
+                self.screen.set_class(self.show_details,"detail-mode")
+                self.update_detail()
+                self.redraw()
+                return
+            self.adapter.selected_job=self.adapter.attached=key
+            self.activate({"Succeeded":"success","Failed":"failure"}.get(j.outcome,"progress"))
+        else:
+            self.adapter.attached=key
+            head=next((entry for entry in self.adapter.records if entry.get("operation_id")==key),{})
+            self.activate("failure" if head.get("phase") in ("recovery","failed-no-effect") else "progress")
 
     def pref(self):
         row=self.selected()
@@ -482,8 +532,8 @@ class GFConsole(App):
             return
         key=self.selected().key if self.selected() else None
         verb,target={"deploy":("deploy",None),"server":("stop-app",None),"containers":("restart",key),
-                     "backups":("restore",None)}.get(self.page,(None,None))
-        if not verb or (self.page=="server" and key!="app") or (self.page=="backups" and key!="B17"):
+                     "backups":("restore","backup-"+(key or ""))}.get(self.page,(None,None))
+        if not verb or (self.page=="server" and key!="app") or (self.page=="backups" and not any(p.key==key and p.full and p.kind=="routine full" for p in self.adapter.ledger.points)):
             self.msg("Blocked: no eligible plan for that selection.")
             return
         if self.adapter.request_plan(verb,target):
@@ -493,6 +543,10 @@ class GFConsole(App):
             self.msg("Plan blocked: check job, source state and active target.")
 
     def action_attach(self):
+        if self.page!="progress" and self.demo and self.adapter.job:
+            self.adapter.attached=self.adapter.job.key
+            self.activate("progress")
+            return
         if self.fixture and self.page=="progress":
             self.adapter.attached=(None if self.adapter.attached else
                 (self.adapter.records[-1]["operation_id"] if self.adapter.records else None))
@@ -523,6 +577,9 @@ class GFConsole(App):
         if self.demo:
             if self.adapter.state=="Disconnected":
                 self.adapter.state="Fresh"
+                self.adapter.observed=self.adapter.now
+        elif self.fixture and self.page in ("failure","progress","rollback","deploy","history","logs"):
+            self.adapter.select(self.page)
         else:
             self.adapter.refresh()
         self.redraw()
@@ -547,7 +604,13 @@ class GFConsole(App):
     def action_navigation(self):
         self.expanded=False
         self.screen.remove_class("expanded")
-        self.query_one("#nav",OptionList).focus()
+        nav=self.query_one("#nav",OptionList)
+        if self.size.width<104 and self.focused is nav and not self.screen.has_class("nav-hidden"):
+            self.screen.add_class("nav-hidden")
+            self.query_one("#data").focus()
+        else:
+            self.screen.remove_class("nav-hidden")
+            nav.focus()
 
     def action_detail(self):
         self.show_details=not self.show_details

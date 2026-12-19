@@ -9,7 +9,7 @@ from gfctl.core.engine import Engine, FixtureAdapter
 from gfctl.core.lab import Blocked, Recovery
 
 from .lab import LabAdapter
-from .model import Row, View, rows, safe
+from .model import Row, View, phase_label, recovery_view, rows, safe, truth
 
 
 @dataclass(frozen=True)
@@ -47,6 +47,13 @@ class FixtureConsoleAdapter(LabAdapter):
         self.entries=[]
         self.page_id="dashboard"
         self.last_request=None
+        self.release_facts=None
+
+    def observation_time(self):
+        # Never relabel a captured release readback as freshly observed merely
+        # because an unrelated, cheaper host StatusSnapshot has refreshed.
+        return (self.release_facts.get("observed_at") if self.release_facts is not None
+                else super().observation_time())
 
     def refresh(self):
         super().refresh()
@@ -62,8 +69,42 @@ class FixtureConsoleAdapter(LabAdapter):
 
     def select(self,name):
         self.page_id=name
-        if name in ("history","success","failure","logs","progress"):
+        if name in ("history","success","failure","logs","progress","rollback","deploy"):
             self.refresh()
+        self.release_facts=None
+        if name in ("failure","progress","rollback","deploy") and self.snapshot:
+            # Snapshot the explicitly selected release on navigation, not on every UI tick.
+            if name=="progress" and (not self.attached or not self.entries or
+                    (self.entries[0].get("result") or {}).get("action")!="deploy"):
+                return
+            from gfctl.adapters.release_cli import ReleaseAdapter
+            try:
+                opts={}
+                if name=="failure":
+                    head=next((x for x in reversed(self.records) if x.get("phase") in ("recovery","failed-no-effect")
+                         and (self.attached is None or x.get("operation_id")==self.attached)),None)
+                    if head is None:
+                        return
+                    events=self.engine.events(head["operation_id"])
+                    first=(events[0].get("result") or {}) if events else {}
+                    if first.get("action")!="deploy":
+                        return
+                    opts=dict(operation_id=head["operation_id"],operation_target=first.get("target"))
+                elif name=="progress":
+                    opts=dict(operation_id=self.attached,operation_target=(self.entries[0].get("result") or {}).get("target"))
+                observer=ReleaseAdapter(self.engine.root)
+                raw=observer.inspect_release(**opts)
+                if name=="rollback" and raw.get("stage_state")=="attested" and not raw.get("rehearsal_copy"):
+                    # This finite, independent stage read supplies the actual rehearsed
+                    # regular copy; never substitute it for the operation's sealed final.
+                    try:
+                        raw={**raw,"rehearsal_copy":observer.stage_status().get("rehearsal_copy")}
+                    except (Blocked,OSError,ValueError):
+                        pass
+                if raw.get("stage_state") not in ("not-prepared",):
+                    self.release_facts=raw
+            except (Blocked,OSError,ValueError):
+                self.release_facts=None
 
     def request_plan(self,verb="deploy",target=None):
         self.error=""
@@ -115,6 +156,36 @@ class FixtureConsoleAdapter(LabAdapter):
     def page(self,name,*,log_source="All",query="",**opts):
         if not self.snapshot:
             return super().page(name,**opts)
+        release=self.release_facts
+        if release is not None and name=="rollback":
+            final=release.get("final_copy") or {}
+            regular=release.get("rehearsal_copy") or {}
+            return View("Isolated release / actual checkpoint evidence",rows(
+                ("schema","Active schema",safe(release.get("active_schema"))),
+                ("compat","Prior image works",truth(release.get("previous_image_compatible_with_active_schema")),"Qualification must match the observed active schema."),
+                ("image","Image rollback","BLOCKED" if not release.get("rollback_image_allowed") else "Qualified"),
+                ("point","Pre-release point",safe(final.get("id")),safe(final.get("kind"))+" / "+safe(final.get("state"))),
+                ("regular","Routine DR source",safe(regular.get("id")),safe(regular.get("kind"))+" / "+safe(regular.get("state"))),
+                ("writes","Past writes possible",truth(release.get("historical_writes_possible"))),
+                ("old-db","Old DB replacement","BLOCKED / never automatic")),"Read-only release evidence; no recovery action is implied.")
+        if release is not None and name=="failure":
+            # The outer journal already proved this exact operation failed. A pending
+            # inner intent is shown separately; it is not proof of the point of failure.
+            return recovery_view(release, "Failed lab operation / "+safe(release.get("stage_state")))
+        if release is not None and name=="progress":
+            done=set(release.get("completed_phases",()))
+            return View("Captured release / "+safe(self.attached),tuple(Row("phase-"+p,phase_label(p),
+                    "COMMITTED" if p in done else "INTENT" if p==release.get("intent_phase") else
+                    "Unknown" if not release.get("journal_verified") else "Not committed","Core phase: "+p)
+                    for p in release.get("phase_order",())),
+                    "R reads the latest release proof; automatic host sampling does not redo backup verification.")
+        if release is not None and name=="deploy":
+            return View("Actual release evidence / "+safe(release.get("stage_state")),rows(
+                ("phase","Last proven phase",safe(release.get("actual_phase"))),
+                ("schema","Observed schema",safe(release.get("active_schema"))),
+                ("coverage","Evidence quality",safe(release.get("evidence_quality"))),
+                ("health","Current write access",truth(release.get("current_writes_allowed")))),
+                "Read-only status. No release plan or mutation is initiated.")
         if name=="server":
             src=super().page(name,**opts)
             return View("Isolated lab application fixture / host power unavailable",rows(
@@ -128,10 +199,12 @@ class FixtureConsoleAdapter(LabAdapter):
                 return View("No active lab plan",(),"Return to Server management to prepare a fixture plan.")
             doc=p.document
             return View(doc["action"]+" / explicit disposable lab",rows(
-                ("env","Environment",doc["environment"]),("target","Exact target",p.target),
+                ("env","Host / environment",doc["host_id"]+" / "+doc["environment"]),("target","Exact target",p.target),
+                ("identity","Plan identity",p.key,"Content digest: "+digest(doc)),
                 ("effect","Consequence","Only the local app fixture changes state. No system service or host power action."),
                 ("time","Downtime","Unknown; this is not a real service measurement"),
-                ("return","Return point","Prior fixture state "+safe(doc["current"].get("app"))+"; no DB restore."),
+                ("return","Prior fixture state",safe(doc["current"].get("app"))),
+                ("copy","Recovery checkpoint","Not applicable: this action changes only the app fixture; no backup created."),
                 ("expires","Plan expires",doc["expires_at"])), "Exact confirmation: "+p.phrase)
         if name=="history":
             return View("Durable lab journal / operation heads",tuple(

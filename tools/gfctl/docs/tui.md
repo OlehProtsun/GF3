@@ -1,63 +1,45 @@
 # GFCTL terminal console (isolated laboratory)
 
-After installing GFCTL with its optional terminal dependencies, run **gfctl demo** in a terminal.
-No host setup, credentials or Docker are needed. Every view is marked DEMO. Nothing in that mode
-opens a real configuration, database, journal or provider. The simulated operation and telemetry
-clock exist only in the process. Quitting discards the demo session; it does not stop or change
-a system service. Framework development integrations are not enabled in the operator shell.
+Start the optional terminal UI with **gfctl demo**. No host configuration, network, Docker, credentials or application database are needed. The deterministic session starts at 10:00:00 UTC. Closing it discards the synthetic clock and records; it does not stop any service. Runtime UI imports do not include the evidence exporter.
 
-## Three modes, never silently interchangeable
+## Three explicit modes
 
-| Header | Source | Explicit actions |
+| Header | Source | Actions |
 |---|---|---|
-| DEMO | In-memory deterministic fixtures, starting at 10:00:00 UTC | Prepare a fictional deploy, app stop, selected container restart or full B17 restore. Apply only after confirming the precise target. F injects a synthetic failure into an already running simulated job. |
-| LAB READ-ONLY | Supplied, named local lab StatusSnapshot v2; without a known source show Unknown | No action callbacks. An absent log, health value or restore receipt is not a successful check. |
-| LAB FIXTURE | Explicitly selected disposable lab Engine plus its own snapshot and journal | Server management can prepare app-start, app-stop and app-restart. Apply uses the same validated plan, digest and durable request ID as the independent CLI. Only the local FixtureAdapter is accepted; no real service or host adapter. History re-attaches to real fixture job evidence after restarting the client. |
+| DEMO | In-memory synthetic state; the header includes version, scenario, simulated observation age and current status | Plan a fictional deployment, stop/restart the fixture app or restore a selected full routine copy. F injects a synthetic failure into an existing simulated operation. All state is per session. |
+| LAB READ-ONLY | A supplied, explicit StatusSnapshot v2 for the lab | No executor callbacks or discovery. Unknown is not zero or success. |
+| LAB FIXTURE | Disposable lab Engine with a FixtureAdapter and durable journal | Server management can prepare app-start, app-stop or app-restart. The core validates consent digest, exact target, time and identity under its lock. Every request has a durable ID. History can inspect independently staged release receipts; no deploy, rollback, restore, host-power, arbitrary command or service operation is enabled by the TUI. |
 
-The initial selection in Confirmation is **Cancel**. Enter while typing can focus Apply, but
-never submits itself. Only explicitly activating the enabled Apply button submits. The core
-revalidates consent, expiry, target, generation and identity within its lock. An ambiguous
-result displays a request ID and is never automatically replayed. A denied, unknown or
-expired plan never becomes an action because of a redraw, polling or a resize.
-Real host power, deployment, old database restore and rollback are not enabled by these fixture
-controls. In the demo, a failed operation retains recovery ownership; after a possible write
-boundary the old database must not be restored. An isolated fixture stop is not a host shutdown.
+Cancel is the initial focus in Confirmation. Enter in a complete input can focus Apply; only explicit activation of the enabled Apply button submits. No refresh, resize or navigation submits or silently retries. Rendering a view does not prepare a plan. The exact artifact, environment/host, plan ID, target, expiry, an existing backup and the still-uncreated release checkpoint are distinct; artifact identities are available in the inspector. A repeating key does not submit more than once. Mismatches and expired plans must be prepared again.
 
-## Navigate
+## Read the evidence
 
-- Arrows select, Enter inspects; **N** focuses navigation. Tab/Shift+Tab moves through controls.
-- **R** refreshes, **?** shows shortcuts, **X** expands the main panel, **I** toggles the inspector.
-  **Esc** returns/cancels. **Q** leaves the observer. Text input owns printable keys.
-- **P** prepares an eligible plan; it never submits. **T** attaches/detaches. **H** opens durable
-  operation history in a fixture or the synthetic history in demo.
-- **L** shows logs for the selected container in demo. Slash searches, C cycles source,
-  Space pauses/follows; dropping retained rows is counted. On Monitoring, W changes the range.
-- Settings control this session's refresh interval, clock (UTC or an explicitly fixed +01:00),
-  ASCII glyphs, color and mouse, not host policy. The DEMO data-state row cycles through the
-  unavailable and stale states without affecting any real host. NO_COLOR wins over color selection.
-  GFCTL_ASCII=1 enables ASCII borders and charts even with a UTF-8 terminal; GFCTL_MOUSE=0
-  disables mouse. All interactions have keyboard paths. On a narrow terminal the inspector
-  replaces the main area when requested; its Back control or Esc returns to the table.
+- Capture, offsite verification and restore are different facts. In the baseline, B17 is newer than B16, but the latest successful restore is **R16 from B16** everywhere. Creating B18 or recording a failed restore does not change it. Dashboard, Backups, logs, Diagnostics and History share the same ledger. A successful restore from B18 supersedes R16.
+- The cadence for routine captures is **30 min**. The allowed age of a *verified full independent offsite point* is **120 min** in the default lab-standard profile or **60 min** with the explicit lab-strict profile. An inaccessible offsite has unknown current status, not a pass. A partial newer point, local-only release point or scheduled transfer does not establish offsite coverage.
+- The deployment progression comes from the same RELEASE_PHASES as the laboratory runner. A sealed final F42 is not scheduled B17. After migration, schema/data checks precede private read-only health. A durable WRITES_MAY_RESUME precedes writable startup; ingress opens before the final public check.
+- Failure separates **current writer access**, **whether writes could already have happened**, durable marker, actual observed rows and evidence quality. A current fence cannot undo prior writes. Missing / incoherent journals leave historical state unknown unless there is independent positive row evidence. A proven pre-write recovery path is to a fresh volume; never automatic replacement of the active database.
+- Rollback examines the old image against the **currently observed schema**. Running previously on 089 is not qualification on 090. Unknown compatibility blocks image rollback. The ordinary LAB pages show actual private-fixture receipts and schema IDs, not the demo's display aliases.
+- Freshness, data coverage and overall health are independent. Diagnostics and the Dashboard use the same system warning filter. A different candidate from the running version is not automatically installed-configuration drift.
+
+## Keyboard and layout
+
+- Arrows select; Enter inspects; **N** focuses navigation. On a compact display press N again while navigation has focus to hide it, or N from the table to reopen it. Tab/Shift+Tab moves through controls. **X** expands the main panel, **I** toggles the inspector. On narrow screens Escape/Back returns from details.
+- **R** refreshes, **?** shows shortcuts, **Q** leaves the observer. Text input owns printable keys. **P** prepares an eligible plan, never submits. **T** opens/attaches/detaches the running job; **H** opens History. Confirmation, progress and completed/failed results are contextual views, not permanent menu sections.
+- **L** shows logs for the selected container in demo. Slash searches, C cycles source, Space pauses/follows; dropping retained rows is counted. On Monitoring, W changes the range. A paused or closed observer does not pause a running operation.
+- Settings are session-local: refresh interval, clock (UTC or a fixed +01:00), ASCII glyphs, mouse and color. NO_COLOR takes priority; GFCTL_ASCII=1 enables ASCII borders/charts and GFCTL_MOUSE=0 disables mouse. The demo Settings data-state row exercises unavailable and stale states without affecting a real host.
+- The running job and a compact phase stay in a dedicated one-line footer area. Table values wrap in their own columns and remain selectable in the inspector. The inspector explains the highlighted evidence; read the page footer for actions.
 
 ## Reproduce the review
 
-Python 3.11 or newer is recommended for the pinned optional wheel lock. The ordinary GFCTL CLI
-does not require Textual. With a trusted offline wheelhouse, the install verification is:
+Python 3.11+ with the pinned optional wheel lock is recommended. The ordinary CLI does not need Textual. For a trusted offline wheelhouse:
 
     python -m pip install --no-index --find-links WHEELHOUSE --only-binary=:all: --require-hashes -r tools/gfctl/requirements-tui.lock
 
-In an environment containing this package and its optional dependencies:
+From the repository root set PYTHONPATH to tools/gfctl. Run with the same interpreter used to install the optional dependency:
 
     python -m unittest discover -s tools/gfctl/tests -p "test_tui*.py"
-    python -m gfctl.tui.review --out .gf3-agent/gfctl-tui-review
+    python -m gfctl.tui.review --workspace . --revision FULL_TESTED_SHA --color-preview --out .gf3-agent/gfctl-tui-review
 
-For a source checkout set PYTHONPATH to tools/gfctl. The review command uses Textual's native
-compositor and its SVG export (remote font definitions removed). It writes 16 views at 120x36
-and Dashboard, Progress and Confirmation at 80x24 as offline SVG/text, a manifest and local
-index.html. No network or backend is needed. The screens illustrate separate deterministic
-fixtures; a gallery page is not evidence that a real rollout succeeded.
+The release exporter checks that the specified full Git SHA matches the local import and refuses a dirty checkout. With --draft, results are explicitly marked preliminary in revision.json and the HTML index. --color-preview emulates a color terminal for export only; the operator's NO_COLOR settings are not changed.
 
-Validated on Windows using Python 3.11.3 / Textual 8.2.8, a local interactive console session
-and Pilot. The optional libraries are pinned to universal wheels with SHA-256. A real Windows
-Terminal-to-SSH session and live host operations are not prerequisites for this offline review
-and were not certified by the Windows lab tests.
+The native Textual compositor exports 16 wide sections at 120x36, three compact views at 80x24, and 16 named additional scenarios (35 SVG/TXT pairs). Each entry has the simulated timestamp, case, source revision and separate SHA-256 for SVG and TXT. Open index.html offline. No external fonts or network resources are required. These are deterministic simulations, not evidence that a real rollout, VM or SSH connection succeeded.
