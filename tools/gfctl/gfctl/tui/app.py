@@ -1,0 +1,595 @@
+"""Textual client; all model transitions are explicit, not side effects of rendering."""
+from __future__ import annotations
+
+import os
+from textual.filter import NoColor
+
+from rich.text import Text
+from textual import events, on
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen
+from textual.widgets import Button, Input, OptionList, Static
+from textual.widgets.option_list import Option
+
+from .model import DemoAdapter, PAGES, SOURCES, STATES, Row, View, rows
+
+CSS = """
+Screen { background: #10191f; color: #d7e4e6; }
+#mast { height: 2; background: #1c3038; color: #c6e8df; padding: 0 1; content-align: left middle; }
+#layout { height: 1fr; }
+#nav { width: 23; height: 1fr; padding: 1 0; background: #15252c; border: none; }
+#nav > .option-list--option, #data > .option-list--option { padding: 0 1; }
+OptionList > .option-list--option-highlighted { background: #314751; color: white; }
+OptionList:focus > .option-list--option-highlighted { background: #28564e; color: #ffffff; }
+#center { width: 1fr; padding: 1 1 0 1; }
+#kicker { height: 1; color: #8bd1bd; text-style: bold; }
+#heading { height: 1; text-style: bold; color: #edf6f6; }
+#sub { height: auto; max-height: 2; color: #a4b7bf; margin: 0 0 1 0; }
+#data { height: 1fr; border: none; padding: 0; background: #10191f; scrollbar-size: 1 1; }
+#aside { width: 29; padding: 1 1; background: #192830; }
+#aside_title { color: #8bd1bd; text-style: bold; height: 2; }
+#detail { height: auto; }
+.ascii-mode Input { border: ascii #79949a; }
+.ascii-mode OptionList, .ascii-mode VerticalScroll { scrollbar-size: 0 0; }
+.no-colors OptionList:focus > .option-list--option-highlighted, .no-colors Button:focus { text-style: bold reverse; }
+.no-colors #apply:disabled { text-style: dim; }
+#note { height: auto; max-height: 4; color: #c5d8d8; margin: 1 0 0 0; }
+#search, #phrase { height: 3; margin: 0; }
+#actionbar { height: 3; align-horizontal: left; }
+Button { min-width: 10; height: 3; margin: 0 1 0 0; border: none; }
+#apply:disabled { color: #a4b5ba; background: #29373b; }
+#feedback { height: auto; max-height: 2; color: #eabe7f; padding: 0 1; }
+#keys { height: auto; min-height: 1; max-height: 2; background: #203239; color: #c5e0dc; padding: 0 1; }
+.compact #aside { display: none; }
+#back_panel { display: none; }
+.detail-mode #aside { display: none; }
+.compact.detail-mode #back_panel { display: block; }
+.compact #nav { width: 17; padding: 0; }
+.compact #center { padding: 0 1; }
+.expanded #nav, .expanded #aside { display: none; }
+.compact.detail-mode #aside { display: block; width: 1fr; }
+.compact.detail-mode #center { display: none; }
+Help { align: center middle; background: #000000 60%; }
+#help_box { width: 64; max-width: 95%; height: auto; max-height: 90%; background: #21323a; padding: 1 2; }
+#help_box Static { height: auto; }
+"""
+
+class Help(ModalScreen):
+    BINDINGS = [("escape","dismiss","Back"),("question_mark","dismiss","Back")]
+    def compose(self):
+        with VerticalScroll(id="help_box"):
+            yield Static("GFCTL / SHORTCUTS\n\nArrow keys  Select a row; Enter opens details or prepares a plan.\n"
+                         "Tab / Shift+Tab  Move focus. N focuses navigation.\n"
+                         "R  Refresh. / search logs. C cycle log source. W time range.\n"
+                         "Space  Pause/follow observations. The underlying job continues.\n"
+                         "X  Expand panel. I  Show detail at compact width.\n"
+                         "P  Prepare an allowed DEMO plan; never apply by shortcut.\n"
+                         "T  Detach/attach. H  Browse history. L  Container logs.\n"
+                         "F  Inject a DEMO failure for an active simulated job.\n"
+                         "Q  Close this observer. Esc  Back/cancel.", markup=False)
+            yield Button("Back",id="help_back")
+
+    @on(Button.Pressed, "#help_back")
+    def close_help(self):
+        self.dismiss()
+
+
+class GFConsole(App):
+    TITLE = "GFCTL"
+    CSS = CSS
+    ENABLE_COMMAND_PALETTE = False
+    BINDINGS = [
+        Binding("q","quit","Quit"), Binding("escape","back","Back"),
+        Binding("question_mark","help","Help"), Binding("r","read_now","Refresh"),
+        Binding("slash","search","Search"), Binding("space","pause","Pause/follow"),
+        Binding("x","expand","Expand"), Binding("n","navigation","Navigate"),
+        Binding("i","detail","Details"), Binding("p","plan","Prepare"),
+        Binding("t","attach","Attach"), Binding("f","fault","Demo failure"),
+        Binding("l","logs","Logs"), Binding("h","history","History"),
+        Binding("c","source","Source"), Binding("w","window","Time range"),
+    ]
+
+    def __init__(self, adapter, *, start="dashboard", ticking=True, ascii_mode=None):
+        super().__init__()
+        self.adapter=adapter
+        self.demo=isinstance(adapter,DemoAdapter)
+        self.fixture=getattr(adapter,"fixture_only",False)
+        self.can_submit=self.demo or self.fixture
+        self.page=start if start in PAGES else "dashboard"
+        self.ticking=ticking
+        self.ascii_mode=(os.getenv("TERM")=="dumb" or os.getenv("GFCTL_ASCII")=="1") if ascii_mode is None else ascii_mode
+        self.monochrome = self.no_color
+        if self.no_color:
+            self._filters.append(NoColor())
+        self.mouse_enabled=os.getenv("GFCTL_MOUSE","1")!="0"
+        self.interval, self.clock, self.local = 1, 0, False
+        self.paused=False
+        self.log_source="All"
+        self.query=""
+        self.window=0
+        self.show_details=False
+        self.expanded=False
+        self.anchors={}
+        self.last_rows: list[Row]=[]
+        self.view=View("",(),"")
+        self.flash=""
+        self.previous="dashboard"
+        self._mounted_ui=False
+        self._user_monochrome=None
+        self._visible_state=None
+        self._mast_text=None
+        self._frozen_view=None
+        self._last_compact=None
+        self._source_of_plan="deploy"
+
+    async def on_event(self, event):
+        if isinstance(event,events.MouseEvent) and not self.mouse_enabled:
+            return
+        await super().on_event(event)
+
+    def compose(self) -> ComposeResult:
+        yield Static("",id="mast",markup=False)
+        with Horizontal(id="layout"):
+            yield OptionList(*(Option(Text(label),id=k) for k,label in PAGES.items()),id="nav",markup=False)
+            with Vertical(id="center"):
+                yield Static("",id="kicker",markup=False)
+                yield Static("",id="heading",markup=False)
+                yield Static("",id="sub",markup=False)
+                yield OptionList(id="data",markup=False)
+                yield Static("",id="note",markup=False)
+                yield Input(placeholder="Filter retained log entries",id="search")
+                yield Input(placeholder="Type environment, target and plan ID",id="phrase")
+                with Horizontal(id="actionbar"):
+                    yield Button("Cancel",id="cancel")
+                    yield Button("Apply demo",id="apply")
+                    yield Button("Prepare plan",id="primary")
+                    yield Button("Details",id="secondary")
+            with VerticalScroll(id="aside",can_focus=False):
+                yield Static("INSPECTOR",id="aside_title",markup=False)
+                yield Static("",id="detail",markup=False)
+                yield Button("Back to panel", id="back_panel")
+        yield Static("",id="feedback",markup=False)
+        yield Static("",id="keys",markup=False)
+
+    def on_mount(self):
+        self._mounted_ui=True
+        if not self.demo:
+            self.adapter.refresh()
+        self.screen.set_class(bool(self.ascii_mode),"ascii-mode")
+        self.screen.set_class(bool(self.monochrome),"no-colors")
+        self.set_layout(self.size.width)
+        self.activate(self.page,initial=True)
+        if self.ticking:
+            self.set_interval(1,self.pulse)
+
+    def on_resize(self,event):
+        if self._mounted_ui:
+            self.set_layout(event.size.width)
+
+    def set_layout(self,width):
+        compact=width<104
+        self.screen.set_class(compact,"compact")
+        if compact!=self._last_compact:
+            self._last_compact=compact
+            labels={"server":"Server", "deploy":"Deploy center","progress":"Deploy progress",
+                    "backups":"Backups","rollback":"Rollback","history":"History"}
+            nav=self.query_one("#nav",OptionList)
+            for key, title in PAGES.items():
+                nav.replace_option_prompt(key,Text(labels.get(key,title) if compact else title,no_wrap=True))
+
+    def check_action(self, action, parameters):
+        if isinstance(self.focused,Input) and action not in ("back","quit") and action in {
+              "read_now","expand","pause","help","search","plan","attach","fault","logs","history","source","window","navigation","detail"}:
+            return False
+        if isinstance(self.focused,Input) and action=="quit":
+            return False
+        return True
+
+    def msg(self,value):
+        self.flash=value
+        if self._mounted_ui:
+            self.query_one("#feedback",Static).update(value)
+            self.query_one("#feedback").display=bool(value)
+
+    def activate(self,page,initial=False):
+        if page not in PAGES:
+            return
+        table=self.query_one("#data",OptionList)
+        if not initial:
+            self.anchors[self.page]=(table.highlighted_option.id if table.highlighted_option else None, table.scroll_y)
+            self.previous=self.page
+        self.page=page
+        if self.fixture:
+            self.adapter.select(page)
+        self.show_details=False
+        self.screen.remove_class("detail-mode")
+        self._frozen_view=None
+        self.msg("")
+        self.query_one("#phrase",Input).value=""
+        self.query_one("#search",Input).display=False
+        nav=self.query_one("#nav",OptionList)
+        nav.highlighted=nav.get_option_index(page)
+        self.redraw(new_page=True)
+        if page=="confirm":
+            self.query_one("#cancel",Button).focus()
+        elif table.option_count:
+            table.focus()
+        else:
+            nav.focus()
+
+    def settings(self):
+        entries=rows(("profile","Profile",f"{self.adapter.env} / {self.adapter.host}","Fixed to the selected source. No network host discovery."),
+              ("interval","Refresh interval",f"{self.interval} s","Enter cycles 1, 2 and 5 seconds."),
+              ("zone","Clock","UTC+01:00 (fixed)" if self.local else "UTC","Enter switches display; stored timestamps remain UTC."),
+              ("ascii","ASCII graph symbols",str(bool(self.ascii_mode)),"Enter changes graph glyphs."),
+              ("color","Color","Monochrome" if self.monochrome else "Color","NO_COLOR always wins."),
+              ("mouse","Mouse","On" if self.mouse_enabled else "Off","Keyboard remains available."),
+              ("policy","Host policy","Read-only","No host settings are modified."))
+        if self.demo:
+            entries+=rows(("scenario","Demo data state",self.adapter.state,"Enter cycles Fresh, Loading, Empty, Unknown, Partial, Stale, Disconnected, Denied, Busy and Recovery required."))
+        return View("Client-only preferences / Enter previews local changes",entries,
+                    "Settings affect this observer only. No configuration or host policy is saved.")
+
+    def pulse(self):
+        self.clock+=1
+        if self.demo:
+            self.adapter.tick(1)
+        cadence=self.interval if self.demo else max(self.interval,2)
+        if self.clock%cadence==0:
+            if not self.demo:
+                if self.paused and self.page in ("logs","monitor"):
+                    return
+                self.adapter.refresh()
+            self.redraw()
+
+    def redraw(self,new_page=False):
+        if not self._mounted_ui:
+            return
+        paused=self.paused and self.page in ("logs","monitor")
+        if paused and self._frozen_view is not None:
+            v=self._frozen_view
+        else:
+            v=(self.settings() if self.page=="settings" else self.adapter.page(
+                self.page,ascii_mode=self.ascii_mode,log_source=self.log_source,query=self.query,window=self.window))
+            self._frozen_view=v if paused else None
+        self.view=v
+        mast=f"GFCTL  /  {self.adapter.mode}  |  {self.adapter.host}  |  {self.adapter.env}  |  {self.adapter.stamp(local=self.local)}  |  {self.adapter.state}"
+        if self._mast_text!=mast:
+            self.query_one("#mast",Static).update(mast)
+            self._mast_text=mast
+        job=self.adapter.job
+        confirm=self.page=="confirm"
+        enabled=bool(confirm and self.can_submit and not self.adapter.reason(self.query_one("#phrase",Input).value))
+        signature=(self.page,v,self.ascii_mode,self.monochrome,self.paused,self.show_details,self.size.width<104,
+                   None if not job else (job.key,job.phase),bool(self.adapter.plan),enabled)
+        # Input events may change the button between snapshots. Reconcile this guard
+        # even if the cached rows and computed availability match a previous frame.
+        guard=self.query_one("#apply",Button)
+        if guard.disabled==enabled:
+            guard.disabled=not enabled
+        if not new_page and signature==self._visible_state:
+            return
+        self._visible_state=signature
+        self.query_one("#kicker",Static).update(f"{list(PAGES).index(self.page)+1:02d} / OPERATIONS")
+        self.query_one("#heading",Static).update(PAGES[self.page])
+        self.query_one("#sub",Static).update(("PAUSED  |  " if paused else "")+v.subtitle)
+        self.query_one("#note",Static).update(v.note)
+        self.sync_rows(list(v.rows),new_page)
+        confirm=self.page=="confirm"
+        for ident in ("cancel","apply"):
+            self.query_one("#"+ident).display=confirm
+        self.query_one("#phrase").display=bool(confirm and self.can_submit and self.adapter.plan)
+        apply=self.query_one("#apply",Button)
+        apply.label="Apply demo" if self.demo else "Apply to lab"
+        apply.disabled=not enabled
+        primary=self.query_one("#primary",Button)
+        alt=self.query_one("#secondary",Button)
+        label={"deploy":"Prepare plan", "server":"Review action", "containers":"Plan restart","backups":"Restore plan",
+               "progress":"Attach / detach","logs":"Source","monitor":"Time range","history":"View operation",
+               "settings":"Change setting"}.get(self.page)
+        primary.display=bool(label) and not confirm
+        if label:
+            primary.label=label
+        if self.page in ("deploy","server","containers","backups","progress","history"):
+            primary.disabled=not (self.demo or (self.fixture and self.page in ("server","progress","history")))
+        else:
+            primary.disabled=False
+        alt.display=not confirm
+        inspector_visible=(self.show_details if self.size.width<104 else not self.show_details)
+        alt.label="Hide details" if inspector_visible else "Show details"
+        self.update_detail()
+        job=self.adapter.job
+        badge=f"JOB {job.key} / {self.adapter.phase_name(job)}" if job else ("No running job" if self.demo else ("Fixture only" if self.fixture else "Read-only"))
+        hint={"logs":" / Search  C Source  Space Pause","monitor":" W Range  Space Pause",
+              "progress":" T Attach/detach","confirm":" Esc Cancel","settings":" Enter Change",
+              "server":" Enter Inspect","containers":" L Logs","deploy":" P Plan","backups":" Enter Inspect"}.get(self.page," I Details")
+        self.query_one("#keys",Static).update("N Pages  |"+hint+"  |  ? Help  |  R Refresh  |  Q Quit  /  "+badge)
+
+    def row_prompt(self,row):
+        prompt=Text(no_wrap=True,overflow="ellipsis")
+        prompt.append(f"{row.caption[:21]:<22}",style=None if self.monochrome else "#a4c4c8")
+        value=row.value
+        if any(s in value.upper() for s in ("FAILED","BLOCKED","ERROR","DENIED")):
+            style="bold" if self.monochrome else "bold #ffb79b"
+        elif any(s in value.upper() for s in ("VERIFIED","HEALTHY","DONE","SUCCEEDED","PASS")):
+            style="bold" if self.monochrome else "#91e1be"
+        else:
+            style=None
+        prompt.append(value,style=style)
+        return prompt
+
+    def sync_rows(self,new,new_page):
+        if not new_page and new==self.last_rows:
+            return
+        data=self.query_one("#data",OptionList)
+        oldkeys=[r.key for r in self.last_rows]
+        keys=[r.key for r in new]
+        sel,scroll=(self.anchors.get(self.page,(None,0)) if new_page else
+                    (data.highlighted_option.id if data.highlighted_option else None,data.scroll_y))
+        # Fixed-ID updates avoid remounting widgets, resetting focus or moving an inspector.
+        if new_page or oldkeys!=keys:
+            append_only=not new_page and keys[:len(oldkeys)]==oldkeys
+            if append_only:
+                data.add_options([Option(self.row_prompt(r),id=r.key) for r in new[len(oldkeys):]])
+            else:
+                data.set_options([Option(self.row_prompt(r),id=r.key) for r in new])
+            if sel in keys:
+                data.highlighted=keys.index(sel)
+            elif keys:
+                data.highlighted=0
+            if self.page=="logs" and not self.paused and keys and (
+                    (new_page and self.page not in self.anchors) or (append_only and (not oldkeys or sel==oldkeys[-1]))):
+                data.highlighted=len(keys)-1
+                data.scroll_end(animate=False)
+            else:
+                if not new_page and oldkeys and int(scroll)<len(oldkeys) and oldkeys[int(scroll)] in keys:
+                    scroll=keys.index(oldkeys[int(scroll)])
+                data.scroll_to(y=scroll,animate=False,immediate=True)
+        else:
+            for a,b in zip(self.last_rows,new):
+                if a!=b:
+                    data.replace_option_prompt(b.key,self.row_prompt(b))
+        self.last_rows=new
+
+    def selected(self):
+        opt=self.query_one("#data",OptionList).highlighted_option
+        return next((r for r in self.last_rows if opt and r.key==opt.id),None)
+
+    def update_detail(self):
+        row=self.selected()
+        self.query_one("#detail",Static).update(
+            (row.caption+"\n\n"+row.value+"\n\n"+(row.detail or self.view.note)) if row else self.view.note)
+
+    @on(OptionList.OptionHighlighted,"#data")
+    def select_detail(self):
+        self.update_detail()
+
+    @on(OptionList.OptionSelected,"#nav")
+    def change_page(self,event):
+        self.activate(event.option.id)
+
+    @on(OptionList.OptionSelected,"#data")
+    def choose_row(self,event):
+        if self.page in ("server","containers","backups"):
+            self.action_plan()
+        elif self.page=="settings":
+            self.pref()
+        elif self.page=="history" and self.can_submit:
+            self.adapter.attached=event.option.id
+            self.activate("progress")
+        else:
+            self.action_detail()
+
+    @on(Input.Changed,"#search")
+    def filter_rows(self,event):
+        self.query=event.value
+        self._frozen_view=None
+        if self._mounted_ui and self.page=="logs":
+            self.redraw()
+
+    @on(Input.Changed,"#phrase")
+    def validate_phrase(self,event):
+        if self._mounted_ui and self.page=="confirm":
+            self.query_one("#apply",Button).disabled=not self.can_submit or bool(self.adapter.reason(event.value))
+
+    @on(Input.Submitted,"#phrase")
+    def enter_phrase(self):
+        if not self.query_one("#apply",Button).disabled:
+            self.query_one("#apply",Button).focus()
+        else:
+            self.msg(self.adapter.reason(self.query_one("#phrase",Input).value) if self.can_submit else "Read-only")
+
+    @on(Button.Pressed)
+    def clicked(self,event):
+        key=event.button.id
+        if key=="cancel":
+            if self.can_submit:
+                self.adapter.plan=None
+            self.activate(self._source_of_plan)
+        elif key=="apply":
+            if self.can_submit and self.page=="confirm":
+                j=self.adapter.apply(self.query_one("#phrase",Input).value)
+                if j:
+                    self.activate("progress")
+                elif self.fixture:
+                    self.redraw()
+                    self.msg(self.adapter.error)
+        elif key in ("secondary","back_panel"):
+            self.action_detail()
+        elif key=="primary":
+            if self.page in ("server","containers","deploy","backups"):
+                self.action_plan()
+            elif self.page=="progress":
+                self.action_attach()
+            elif self.page=="logs":
+                self.action_source()
+            elif self.page=="monitor":
+                self.action_window()
+            elif self.page=="settings":
+                self.pref()
+            elif self.page=="history" and self.can_submit and self.selected():
+                self.adapter.attached=self.selected().key
+                self.activate("progress")
+
+    def pref(self):
+        row=self.selected()
+        if not row:
+            return
+        key=row.key
+        if key=="interval":
+            choices=(1,2,5)
+            self.interval=choices[(choices.index(self.interval)+1)%3]
+        elif key=="zone":
+            self.local=not self.local
+        elif key=="ascii":
+            self.ascii_mode=not self.ascii_mode
+            self.screen.set_class(bool(self.ascii_mode),"ascii-mode")
+        elif key=="mouse":
+            self.mouse_enabled=not self.mouse_enabled
+        elif key=="color" and not self.no_color:
+            self.monochrome=not self.monochrome
+            if self.monochrome:
+                self._user_monochrome=NoColor()
+                self._filters.append(self._user_monochrome)
+            elif self._user_monochrome in self._filters:
+                self._filters.remove(self._user_monochrome)
+            self.screen.set_class(bool(self.monochrome),"no-colors")
+            self.refresh(layout=True)
+        elif key=="scenario" and self.demo:
+            if self.adapter.recovery_job:
+                self.msg("Recovery required in this simulation. Restart the demo for a new scenario.")
+                return
+            self.adapter.state=STATES[(STATES.index(self.adapter.state)+1)%len(STATES)]
+        else:
+            self.msg("Fixed for this observer; no host configuration changed.")
+            return
+        self.redraw()
+        self.msg("Client preference changed for this session.")
+
+    def action_plan(self):
+        if self.fixture:
+            row=self.selected()
+            if self.page=="server" and row and self.adapter.request_plan(row.key):
+                self._source_of_plan="server"
+                self.activate("confirm")
+            else:
+                self.msg(self.adapter.error or "No qualified fixture operation for this selection.")
+            return
+        if not self.demo:
+            self.msg("Read-only laboratory observer. No request submitted.")
+            return
+        key=self.selected().key if self.selected() else None
+        verb,target={"deploy":("deploy",None),"server":("stop-app",None),"containers":("restart",key),
+                     "backups":("restore",None)}.get(self.page,(None,None))
+        if not verb or (self.page=="server" and key!="app") or (self.page=="backups" and key!="B17"):
+            self.msg("Blocked: no eligible plan for that selection.")
+            return
+        if self.adapter.request_plan(verb,target):
+            self._source_of_plan=self.page
+            self.activate("confirm")
+        else:
+            self.msg("Plan blocked: check job, source state and active target.")
+
+    def action_attach(self):
+        if self.fixture and self.page=="progress":
+            self.adapter.attached=(None if self.adapter.attached else
+                (self.adapter.records[-1]["operation_id"] if self.adapter.records else None))
+            self.adapter.refresh()
+            self.redraw()
+            return
+        if not self.demo or self.page!="progress":
+            return
+        if self.adapter.attached:
+            self.adapter.attached=None
+        elif self.adapter.job:
+            self.adapter.attached=self.adapter.job.key
+        self.redraw()
+
+    def action_fault(self):
+        if self.demo and self.page=="progress" and self.adapter.job:
+            self.adapter.job.fail_next=True
+            self.msg("DEMO fault scheduled for the next simulated phase boundary.")
+
+    def action_search(self):
+        if self.page!="logs":
+            self.activate("logs")
+        box=self.query_one("#search",Input)
+        box.display=True
+        box.focus()
+
+    def action_read_now(self):
+        if self.demo:
+            if self.adapter.state=="Disconnected":
+                self.adapter.state="Fresh"
+        else:
+            self.adapter.refresh()
+        self.redraw()
+        self.msg("Snapshot refreshed. No operation was started.")
+
+    def action_pause(self):
+        if self.page not in ("logs","monitor"):
+            return
+        self.paused=not self.paused
+        self._frozen_view=self.view if self.paused else None
+        self.redraw()
+        if self.page=="logs" and not self.paused:
+            table=self.query_one("#data",OptionList)
+            if table.option_count:
+                table.highlighted=table.option_count-1
+                table.scroll_end(animate=False)
+
+    def action_expand(self):
+        self.expanded=not self.expanded
+        self.screen.set_class(self.expanded,"expanded")
+
+    def action_navigation(self):
+        self.expanded=False
+        self.screen.remove_class("expanded")
+        self.query_one("#nav",OptionList).focus()
+
+    def action_detail(self):
+        self.show_details=not self.show_details
+        self.screen.set_class(self.show_details,"detail-mode")
+        if self.size.width>=104:
+            self.query_one("#aside",VerticalScroll).scroll_home(animate=False)
+        self.redraw()
+
+    def action_source(self):
+        if self.page=="logs":
+            self.log_source=SOURCES[(SOURCES.index(self.log_source)+1)%len(SOURCES)]
+            self._frozen_view=None
+            self.redraw()
+
+    def action_window(self):
+        if self.page=="monitor":
+            self.window=(self.window+1)%3
+            self._frozen_view=None
+            self.redraw()
+
+    def action_logs(self):
+        row=self.selected()
+        if self.page=="containers" and row and row.key in ("demo-app","demo-nginx","demo-guard"):
+            self.log_source=row.key.split("-",1)[1]
+        self.activate("logs")
+
+    def action_history(self):
+        self.activate("history")
+
+    def action_help(self):
+        self.push_screen(Help())
+
+    def action_back(self):
+        if self.show_details:
+            self.action_detail()
+        elif self.page=="confirm":
+            if self.can_submit:
+                self.adapter.plan=None
+            self.activate(self._source_of_plan)
+        elif self.query_one("#search").display:
+            self.query_one("#search",Input).value=""
+            self.query_one("#search").display=False
+            self.query_one("#data").focus()
+        else:
+            self.action_navigation()
