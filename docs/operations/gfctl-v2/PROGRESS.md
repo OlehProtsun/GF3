@@ -13,9 +13,11 @@
 | 04. Core, CLI, journal and worker | Durable-intent and duplicate-request logic built. Native Ubuntu systemd-powered reboot of a fixture Engine verified; actual installed channel, Polkit and remote SSH not claimed. |
 | 05. EF policy and startup roles | Immutable Hero plus independent current candidate extraction. Real EF transitions qualify from 89 to 90 and through an independently compiled 100-migration synthetic chain. Full disposable Docker qualification deferred. |
 | 06. Release and one image | CLI-staged, exact same offline synthetic OCI digest used without rebuilding; post-write public-health fault retains new record. Future protected pipeline templates inert, no remote publish capability executed. Real GF Docker cutover deferred. |
-| 07. Monitoring/doctor | Synthetic monitoring, drift and local alerts; short Windows measured 0/1/3 headless viewers. Matched 15-minute profiles launched separately, final results pending. |
-| 08. Textual TUI | Windows TTY demonstration and 19 render variants; 19 focused tests. No real SSH/TLS performance claim. |
+| 07. Monitoring/doctor | Synthetic monitoring, drift and local alerts; short Windows measured 0/1/3 headless viewers. Three matched 15-minute profiles finished with no surviving viewers; no SSH wire measurement. |
+| 08. Textual TUI | Windows TTY demonstration and 35 final renders across base and reviewed states; 30 focused TUI tests. No real SSH/TLS performance claim. |
 | 09. Bootstrap and move | Offline controller and Ansible role validation, synthetic restore/move scenarios; no actual guest Ansible play or two-host handover. |
-| 10. Regression/evidence | Dedicated local Python profile, frontline coverage from component suites; exact combined run and .NET full run pending. Frontend full unit/lint/build and loopback smoke complete. |
+| 10. Regression/evidence | Dedicated local Python profile, frontline coverage from component suites; exact reviewed combined profile passed (161 pass, one Windows skip); .NET full baseline and final-source focused C# passed. Frontend full unit/lint/build and loopback smoke complete. |
 
 The large benchmark and the test runner evidence are ignored runtime outputs, not Git artifacts. Before resuming, inspect the branch and active check IDs; do not start a duplicate test. Baseline push CI #276 is a result for the merged PROD2 base, not qualification of this branch. See [verification](verification.md) and [transition plan](transition.md).
+
+Final reviewed source: "af21b166d3e8a3891902a0b1d83c5b755cd73943". See [R01-R09 acceptance and final T01-T15 results](RESULTS.md), including exact review run, benchmark scope and remaining installation gates.

@@ -1,0 +1,88 @@
+{
+  "scope": "Local synthetic and loopback; no production or network SSH. Sanitized result, not a raw log.",
+  "branch": "gfctl-v2",
+  "source_revision": "af21b166d3e8a3891902a0b1d83c5b755cd73943",
+  "profile": {
+    "run_id": "750c5893e42a45c18cac8250",
+    "result": "success",
+    "seconds": 85.844,
+    "counts": {
+      "total": 162,
+      "executed": 161,
+      "passed": 161,
+      "failed": 0,
+      "skipped": 1,
+      "flaky": 0
+    }
+  },
+  "gallery": {
+    "scenario_total": 35,
+    "wide_baseline": 16,
+    "narrow_baseline": 3,
+    "extra": 16,
+    "source_revision": "af21b166d3e8a3891902a0b1d83c5b755cd73943"
+  },
+  "t13_long": {
+    "source_revision": "4f025b8be85bb95e2e3de0054ded626cfcdbbdc0",
+    "started_utc": "2026-12-19T20:02:20Z",
+    "ended_utc": "2026-12-19T20:47:22Z",
+    "windows_headless": true,
+    "ssh_kib_s": null,
+    "profiles": [
+      {
+        "collector_cpu_percent_of_one_core": 0.087,
+        "sessions": 0,
+        "store_bytes": 106496,
+        "viewers": [],
+        "surviving_viewers": 0,
+        "seconds": 900.0
+      },
+      {
+        "collector_cpu_percent_of_one_core": 0.556,
+        "sessions": 1,
+        "store_bytes": 114688,
+        "viewers": [
+          {
+            "peak_rss_mib": 41.45,
+            "view_count": 450,
+            "cpu_percent_of_one_core": 1.208
+          }
+        ],
+        "surviving_viewers": 0,
+        "seconds": 900.0
+      },
+      {
+        "collector_cpu_percent_of_one_core": 0.556,
+        "sessions": 3,
+        "store_bytes": 114688,
+        "viewers": [
+          {
+            "peak_rss_mib": 41.35,
+            "view_count": 450,
+            "cpu_percent_of_one_core": 1.069
+          },
+          {
+            "peak_rss_mib": 41.32,
+            "view_count": 450,
+            "cpu_percent_of_one_core": 1.012
+          },
+          {
+            "peak_rss_mib": 41.57,
+            "view_count": 450,
+            "cpu_percent_of_one_core": 0.816
+          }
+        ],
+        "surviving_viewers": 0,
+        "seconds": 900.0
+      }
+    ],
+    "burst": {
+      "offered_codes": 50000,
+      "accepted_codes": 6400,
+      "bounded_newest": 512,
+      "wall_s": 0.418,
+      "cpu_s": 0.391,
+      "store_bytes": 65536
+    }
+  }
+}
