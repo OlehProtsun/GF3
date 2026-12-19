@@ -32,7 +32,13 @@ EXACT = {"DataAccessLayer/Models/DataBaseContext/Extensions.cs","GF3.Tests/Datab
          "GF3.Tests/EmployeeHeroThemeTests.cs","GF3.Tests/GfctlV2MigrationTests.cs",
          "GF3.WebApi/Infrastructure/DatabaseMigrationStartup.cs","GF3.WebApi/Infrastructure/GfctlEfCatalog.cs",
          "GF3.WebApi/Infrastructure/GfctlV2Startup.cs","GF3.WebApi/Program.cs",
-         "deploy/security/tests/rehearse_release.py","scripts/agent/check.py","scripts/agent/profiles.py",
+         "deploy/security/tests/rehearse_release.py",
+         "deploy/security/tests/gfctl_v2_mode_probe.py","deploy/security/tests/real_image_rollback.py",
+         "deploy/bootstrap/roles/gfctl_installed/files/gfctl-installed",
+         "deploy/bootstrap/roles/gfctl_installed/files/gfctl-lab-tmpfiles.conf",
+         "deploy/bootstrap/roles/gfctl_installed/files/gfctl-lab.rules",
+         "deploy/bootstrap/roles/gfctl_installed/files/private-nginx.conf",
+         "scripts/agent/check.py","scripts/agent/profiles.py",
          "scripts/agent/test_profiles.py",".github/workflows/ci.yml"}
 EXTERNAL_DEPS = {".github/workflows/ci.yml","deploy/security/gf3_maintenance.py"}
 EXT = {".py",".cs",".json",".md",".toml",".lock",".yaml",".yml",".template",".example",
