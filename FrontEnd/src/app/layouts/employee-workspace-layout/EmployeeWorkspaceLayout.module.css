@@ -221,8 +221,8 @@
   background: rgba(255, 255, 255, 0.16);
   border: 1px solid rgba(0, 0, 0, 0.08);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.08);
-  backdrop-filter: var(--employee-glass-filter);
-  -webkit-backdrop-filter: var(--employee-glass-filter);
+  backdrop-filter: var(--employee-glass-filter, blur(20px) saturate(180%));
+  -webkit-backdrop-filter: var(--employee-glass-filter, blur(20px) saturate(180%));
   transition:
     opacity 480ms var(--motion-ease),
     transform 560ms var(--motion-ease);
@@ -315,8 +315,8 @@
   background: rgba(255, 255, 255, 0.5);
   border: 1px solid rgba(113, 113, 122, 0.14);
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.38) inset;
-  backdrop-filter: var(--employee-glass-filter);
-  -webkit-backdrop-filter: var(--employee-glass-filter);
+  backdrop-filter: var(--employee-glass-filter, blur(20px) saturate(180%));
+  -webkit-backdrop-filter: var(--employee-glass-filter, blur(20px) saturate(180%));
   cursor: pointer;
 }
 

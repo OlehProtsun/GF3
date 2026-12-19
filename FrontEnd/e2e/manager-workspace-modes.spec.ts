@@ -1011,6 +1011,10 @@ test("Manager Phone navigation matches Employee navigation geometry", async ({ p
   await expect(employeeOpen).toBeFocused();
   await expect(managerOpen).toHaveCSS("opacity", "1");
   await expect(employeeOpen).toHaveCSS("opacity", "1");
+  const glassFilter = (button: Locator) => button.evaluate(element => getComputedStyle(element).backdropFilter);
+  const referenceFilter = await glassFilter(employeeOpen);
+  expect(referenceFilter).toContain("blur(20px)");
+  await expect.poll(() => glassFilter(managerOpen)).toBe(referenceFilter);
   const managerBox = (await managerOpen.boundingBox())!, employeeBox = (await employeeOpen.boundingBox())!;
   for (const key of ["x", "y", "width", "height"] as const) {
     expect(managerBox[key]).toBeCloseTo(employeeBox[key], 1);

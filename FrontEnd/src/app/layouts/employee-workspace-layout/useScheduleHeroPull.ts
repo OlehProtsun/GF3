@@ -16,7 +16,7 @@ type Gesture = { id: number; x: number; y: number; claimed: boolean };
 export function useScheduleHeroPull(layoutRef: RefObject<HTMLDivElement | null>, enabled: boolean) {
   useEffect(() => {
     const layout = layoutRef.current;
-    if (!enabled || !layout) return;
+    if (!enabled || !layout || typeof window.matchMedia !== "function") return;
     const mobile = window.matchMedia(mobileSchedule);
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     let gesture: Gesture | null = null;
