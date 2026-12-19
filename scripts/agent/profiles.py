@@ -264,12 +264,21 @@ def complete_vitest(report, filters):
     return 0
 
 
-def complete_playwright(report, mode, selection):
-    frontend = Path.cwd()
+def load_browser_shards(frontend):
     helper = frontend / "scripts" / "ci-browser" / "shards.py"
     spec = importlib.util.spec_from_file_location("gf3_browser_shards", helper)
     shards = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(shards)
+    # The shard planner uses a sibling module, like its direct CI entrypoint.
+    sys.path.insert(0, str(helper.parent))
+    try:
+        spec.loader.exec_module(shards)
+    finally:
+        sys.path.pop(0)
+    return helper, shards
+
+
+def complete_playwright(report, mode, selection):
+    helper, shards = load_browser_shards(Path.cwd())
     cli = ["node", "node_modules/@playwright/test/cli.js", "test"]
     env = {**os.environ, "GF3_FULL": "true", "GF3_E2E_PREBUILT": "0", "CI": "1"}
     if mode == "shard":

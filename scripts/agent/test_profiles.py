@@ -106,6 +106,17 @@ class ProfileTests(unittest.TestCase):
                                                     "Browser regression (chromium-2)", "Browser regression (webkit-1)"])
         self.assertEqual(ci.release_push_branches(ci.workflow_text(self.root)), {"main", "master", "DEV2", "PROD2"})
 
+    def test_browser_wrapper_loads_sibling_modules_without_external_pythonpath(self):
+        import sys
+
+        self.write("FrontEnd/scripts/ci-browser/gf3_fixture_sibling.py", "VALUE = 42\n")
+        self.write("FrontEnd/scripts/ci-browser/shards.py", "from gf3_fixture_sibling import VALUE\n")
+        original_path = list(sys.path)
+        self.addCleanup(sys.modules.pop, "gf3_fixture_sibling", None)
+        _, planner = profiles.load_browser_shards(self.root / "FrontEnd")
+        self.assertEqual(planner.VALUE, 42)
+        self.assertEqual(sys.path, original_path)
+
     def test_vitest_exit_zero_with_missing_discovered_suite_is_rejected(self):
         path1, path2 = (self.write(name) for name in ("Panel.test.tsx", "Other.test.tsx"))
         report = self.root / "test.json"
