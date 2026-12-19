@@ -1,28 +1,26 @@
-# GF3: контроль часу повного CI
+# GF3 full CI performance: dev19
 
-## Перевірений baseline
+## Verified baseline
 
-На початку роботи remote `PROD2` вказував на `465a2d840563583e237436472259354bd13bdf13`. Джерело вимірів: GitHub REST API, дані запуску та jobs **attempt 1**. Час від створення до завершення останнього required check, а не до початку його виконання. Runner-хвилини — сума тривалостей jobs зі стартом і фіналом, без skipped jobs; це не звіт про білінг.
+The remote `PROD2` head when work started was `465a2d840563583e237436472259354bd13bdf13`. Times below come from GitHub REST API run and job timestamps for attempt 1. Wall time means creation to the final required check. Runner minutes are summed job durations excluding skipped jobs, not billing data.
 
-| Запуск | Тригер | До зеленого | Runner-хвилини | Build and test | Playwright smoke | Docker image |
+| Run | Event | Wall time | Runner minutes | Build and test | Playwright smoke | Docker image |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| [#273](https://github.com/OlehProtsun/GF3/actions/runs/50408900613) | push PROD2 | 38:20 | 326.1 | 13:27 | 35:07 | 38:20 |
-| [#270](https://github.com/OlehProtsun/GF3/actions/runs/50193387994) | push PROD2 | 37:42 | 312.6 | 12:55 | 37:10 | 37:42 |
-| [#268](https://github.com/OlehProtsun/GF3/actions/runs/50176986312) | push PROD2 | 38:55 | 319.5 | 13:38 | 34:57 | 38:55 |
-| [#272](https://github.com/OlehProtsun/GF3/actions/runs/50402984587) | PR до PROD2 | 38:32 | 318.6 | 17:25 | 33:31 | 38:32 |
+| [#273](https://github.com/OlehProtsun/GF3/actions/runs/50408900613) | PROD2 push | 38:20 | 326.1 | 13:27 | 35:07 | 38:20 |
+| [#270](https://github.com/OlehProtsun/GF3/actions/runs/50193387994) | PROD2 push | 37:42 | 312.6 | 12:55 | 37:10 | 37:42 |
+| [#268](https://github.com/OlehProtsun/GF3/actions/runs/50176986312) | PROD2 push | 38:55 | 319.5 | 13:38 | 34:57 | 38:55 |
+| [#272](https://github.com/OlehProtsun/GF3/actions/runs/50402984587) | PR to PROD2 | 38:32 | 318.6 | 17:25 | 33:31 | 38:32 |
 
-Для трьох PROD2 push медіана 38:20, діапазон 37:42–38:55. Не змішувати PR із push: PR #272 мав head `d8cba42daf73cbe1d273a9c188573918f95459b1`, а #273 кваліфікував окремий production push SHA. Нічні й ручні діагностичні запуски не входять у цей baseline. GitHub підтвердив strict branch protection для `Build and test`, `Playwright smoke`, `Docker image`, усі від App ID 15368; effective branch rules endpoint не повернув додаткових вимог. Назви й правила не змінюємо.
+The three production pushes had a 38:20 median, with a 37:42–38:55 range. The PR used head `d8cba42daf73cbe1d273a9c188573918f95459b1`; its result did not qualify the separate production push SHA. Nightly and manual diagnostic runs are excluded. GitHub reported strict branch protection, with the three named contexts from GitHub App ID 15368 and no additional effective branch rules. Names and protection were not changed.
 
-### Критичний шлях у #273
+### Critical path in #273
 
-- Backend стартував на 0:06 і закінчився на 13:21. Build + тестування .NET у межах одного кроку: 12:46. Docker стартував на 13:24. Далі: образ кандидата 5:37 (із них близько 3:38 експорт кешу за логом baseline); pinned історичні образи 6:01; репетиція 12:06; ingress 0:32. Решта job — checkout, підготовка, доставка fixture і завершення.
-- Окремі build/inventory (1:14) і API publish (1:17) відкрили 12 браузерних jobs о 1:19–1:20. Найдовший job: Chromium 1, 32:51, з них 31:16 тести. Найкоротший: laptop WebKit 2, 14:15. Gate Playwright із доказами закінчився на 35:07.
-- Браузерні jobs використали 278,3 runner-хвилини, з них виконання тестів 248,6, `npm ci` та інсталяція Playwright 16,9. Один checkout тривав 5:17; решта checkout сумарно 0:34. API artifact займав близько 203 MB за baseline. Витрати runner й шлях до зеленого не можна складати як економію часу.
-- Отже, час зеленого — максимум трьох required gates. Перемістити роботи Docker раніше недостатньо, якщо Playwright залишився на 35-й хвилині. Ціль 28 хвилин перевіряється окремо, а не оголошується з прогнозу.
+- Backend ran from 0:06 to 13:21. The combined build and test step took 12:46. Docker started at 13:24: candidate image 5:37 (including about 3:38 exporting the cache), pinned historical images 6:01, rehearsal 12:06, ingress 0:32.
+- Frontend inventory and API build completed after 1:14 and 1:17. Twelve browser jobs started at 1:19–1:20. The longest was Chromium 1 (32:51, including 31:16 of tests); the shortest was laptop WebKit 2 (14:15). The Playwright gate finished at 35:07.
+- Browser jobs consumed 278.3 runner minutes: 248.6 for test steps and 16.9 for npm and browser installation. One checkout took 5:17; the other checkouts totaled 0:34. The published API artifact was about 203 MB.
+- The complete workflow is gated by the slowest required path, so savings on Docker and browsers must not be added. The 28-minute goal is a benchmark, not a measured result.
 
-## Відтворення вимірів
-
-З кореня checkout, з авторизованим GitHub CLI:
+## Reproducing the measurement
 
 ```powershell
 $run = '50408900613'
@@ -32,48 +30,34 @@ gh api repos/OlehProtsun/GF3/branches/PROD2/protection/required_status_checks
 gh api repos/OlehProtsun/GF3/rules/branches/PROD2
 ```
 
-Зберігати `event`, head/merge SHA, номер спроби, `created_at`, старт/фінал кожного required job, кроки setup/test/artifacts/cache. Різниця між стартом дочірнього job і завершенням усіх залежностей включає оркестрацію та чергу; не називати її чистою чергою раннера без даних. Прогін за PR — доказ готовності до review, не підстава для продового деплою. Після merge потрібні окремі успішні докази exact push SHA та attempt на PROD2.
+Record the event, head and tested SHA, attempt, creation and required-job timestamps, and setup, test, artifact and cache steps. Time between dependency completion and job start includes orchestration and queueing; it is not pure runner queue time. Compare like events, runner sizes and cache states. One new run is one observation, not a median or p95. A PR run is not production qualification: after merge, exact PROD2 push SHA and attempt proofs are required.
 
-## Локальний і hosted контури
+## Docker: prepare sealed fixtures earlier
 
-Локально: вузькі регресії, TypeScript, lint, тести планувальника з інвентарем, перевірка fixture на синтетичній SQLite. Перш ніж запускати великий прогін, переглянути профіль і звузити `--focus`. Повні non-LocalOnly .NET, frontend inventory/receipts, Guard, усі чотири browser profiles, smoke і Docker qualification залишаються в одному повному PR CI. Не повторювати його локально замість GitHub Actions і не підміняти live E2E моками. Для швидкодії порівнювати лише той самий тип тригера, той самий розмір runner і зіставну температуру кешу. Один новий запуск — окреме спостереження, не нова медіана або p95.
+- An independent producer runs only tagged synthetic fixture scenarios. Full `Category!=LocalOnly` backend and its separate proof are still mandatory. Docker waits for the producer instead of the full backend. The download is bound to an immutable artifact ID; the manifest verifies SHA, run, attempt and exact files.
+- On baseline PROD2, nine scenarios produced five historical fixture families (36 files, about 21.8 MB uncompressed; historical hosted archive about 0.78 MB). Tests took 22 s; total Windows setup, build and sealing took 98.3 s. In dev19, ten EF tests produced six families, 26 prefixes and 40 files (24.3 MB). Tests took 13 s and the full Windows process 44.95 s. Thirty-one integrated Python proof checks passed. Do not equate these local measurements with hosted Linux.
+- If the hosted producer and queue take 2–4 minutes, the old workload projects a Docker finish at 26:56–28:56; dev19 adds a historical image and rehearsal. The extra fixture runner can increase runner minutes while decreasing wall time.
+- Alternative: build images early on another runner, then transfer OCI data. The old lower bound is approximately max(13:15 fixture chain, 11:38 image build plus export/upload) + download/load + 12:38 rehearsal/ingress. Even zero transfer cost leaves about 26 minutes. Multi-image upload size and time were not measured; keeping the existing single-runner image reuse is lower risk.
+- #273 BuildKit imported the cache manifest in 0.5 s, exported and loaded the candidate in 23.5 s (daemon import 9.0 s), and remotely exported the cache in 217.9 s. The candidate had two explicit cache hits; the six historical builds had 59. `GF3_BUILD_ID` is set after `npm ci`, but is compiled into both PWA JavaScript and `version.json`; post-build JSON stamping alone would diverge. Pinned source SHAs do not pin Docker base tags. Cache policy, health checks and rehearsal order are unchanged.
+- Roll back this change independently if it admits a missing or foreign fixture, changes a required mode, or repeatedly makes the critical path worse without a justified trade-off.
 
+## Playwright: exact inventory and measured durations
 
-## Вибір змін і межі висновку
+- History uses verified successful PROD2 pushes #268, #270 and #273, attempt 1, 12 reports and one worker. #272 is a held-out PR replay. Current Playwright discovery, not history, defines coverage. New cases receive conservative weights and remain in the same run.
+- Shard counts remain 4/4/2/2. Only the audited `swap-exchange-workflow.spec.ts` is split by unique, exact test names; it has no shared lifecycle or serial dependencies. If source or selector safety changes, the file becomes atomic again. Playwright 1.65.1 exact-list verification covered 12/12 lists: none of the 2,201 baseline identities were removed, 45 were added, zero duplicates, and the 74 documented skips were unchanged. Seventeen scheduler/importer/proof tests passed.
+- #273 replay: longest shard test payload 29.84 → 27.33 minutes with calibrated atomic files → 25.38 with safe splitting. Total test payload remains 238.97 runner minutes. Including observed fixed overhead and fan-in, the gate projects 31:00 with a normal checkout, or 36:14 if the 5:17 checkout outlier repeats on the heavier shard. Held-out #272: 28.96 → 24.15 test minutes; projected gate 29:59. The integrated dev19 estimate is 25.54 payload minutes before overhead.
+- Growth simulations: eight new tests per profile → 2,233 cases and longest payload 25.93 minutes; +25% through new files → 2,753 cases, 552 unknown weights and 36.85 minutes; one additional atomic serial group per profile with 60×30 s → 2,441 cases, 30-minute atomic group, 40.25-minute longest payload. Audit and split long independent groups before adding runners; if total profile load is the limit, assess queue and CPU/RAM first. A 3/3/3/3 replay improved #273 (25.38 to 23.93) but worsened held-out #272 (24.15 to 24.62).
+- #273 recorded 142 fresh isolated API/SQLite starts: 7.9 runner minutes and median readiness 3.28 s. Across four profiles, the measured live sign-in case used 3.28–5.07 s to start ASP.NET/SQLite, 0.77–0.87 s to seed via real POSTs, 4.03–6.24 s in the UI including the settings PUT, and 0.06–0.09 s to clean up. Isolation, live requests, database startup, and cleanup are unchanged.
+- Roll back the browser planner separately if exact selection changes, unsupported skips appear, proof can accept foreign/partial reports, or repeated measurements show a regression beyond ordinary runner variance.
 
-### Docker: ранній виробник синтетичних fixture
+## Local checks and release scope
 
-- Producer запускає лише історичні й поточну міграційні fixture за тегом, а повний .NET suite із `Category!=LocalOnly` та окремим proof лишається обов’язковим. Docker починає після producer, не після повного backend. Не переносить образи між раннерами. Артефакт передається за immutable ID; SHA, run ID, attempt та інвентар файлів перевіряються до роботи з даними. Це новий доказ поточної спроби, а не кеш доказів.
-- На незміненому PROD2 окрема підготовка створила всі 5 історичних сімейств (36 файлів, близько 21,8 MB без стиснення; історичний hosted архів близько 0,78 MB). На Windows 9 вибраних сценаріїв тривали 22 с, а весь локальний цикл з відновленням залежностей, збіркою та sealing — 98,3 с. Нова сім’я Employee Hero в dev19 додає роботу. Не переносимо Windows-замір безпосередньо на Linux.
-- Якщо hosted producer разом зі стартом займе 2–4 хв, перенос роботи прогнозує Docker приблизно 26:56–28:56 **на старому обсязі**. Додатковий історичний образ і репетиція Hero змінюють цей прогноз. Окремий runner додає хвилини виконання навіть тоді, коли настінний час зменшується.
-- Альтернатива: почати збирати кандидат і історію рано в іншому job. Формула нижньої межі: максимум старого очікування fixture (близько 13:15) і складання образів (приблизно 11:38 + OCI export/upload), плюс transfer/load, репетиція та ingress (~12:38). Навіть без передачі межа близько 26 хв; передачу семи образів із baseline не виміряно. Ранній producer робить менший і перевірений handoff, не ділить Docker/Compose ресурси між незалежними job.
-- BuildKit #273: імпорт маніфесту кешу 0,5 с; candidate export/load 23,5 с, з них 9,0 с імпорт до Docker daemon; remote cache export 217,9 с. У candidate логу 2 явні cache-hit, у шести історичних збірках 59. `GF3_BUILD_ID` передається після `npm ci`, але його використовують і JavaScript для PWA, і `version.json`; одного переписування JSON замало. Теги базових образів не закріплені source SHA репозиторію. Кеш/healthcheck/порядок репетицій цього разу не змінюємо.
-- Критерій відкату: будь-який пропущений/динамічно підмінений fixture, прийнятий чужий attempt, зламаний manual mode або підтверджене збільшення критичного шляху без виправданої ціни. Відкотити коміт CI producer, зберігши окремо кращий browser planner.
+`py -3.11 scripts/agent/check.py targeted --plan --base origin/PROD2` previews the exact local plan without starting tests or creating a checkpoint. If it falls back to full local CI, use `--focus <test file>` and leave full regression to GitHub. Five measurements yielded 0.787 s median for a 22-step preview and 0.963 s for a one-step focus; these measure planning only. The local tool suite passed 21 checks.
 
-### Локальний контур
+Application coverage includes account-synced themes and Warsaw-day Auto, animation lifecycle, mobile scrolling, and stale schedule-column preferences. Before the first full PR run, 119 Vitest, seven .NET and five Playwright targeted checks passed. The one additive migration is `20261219160000_AddEmployeeHeroThemes` (EF history 89→90); the new table starts empty, old rows and media are preserved, and negative controls rejected row drift, backfill, and an unexpected index. The old App Activity path still uses its exact historical image. CI replays the candidate on a synthetic copy. Installed server tooling, including `gfctl [11]`, has not been changed or authorized for this new transition.
 
-`py -3.11 scripts/agent/check.py targeted --plan --base origin/PROD2` показує точний план, не запускаючи тести, Docker і не створюючи checkpoint. Якщо diff зачепив невідомі типи змін та план розгортається у повний прогін, звести його до `--focus <файл тесту>` і залишити повне покриття одному hosted PR. П’ять локальних замірів: медіана 0,787 с для плану з 22 кроків і 0,963 с для плану з одного вибраного кроку; це час планування, а не виграш CI. Нові регресії перевіряють, що прогноз відповідає селектору і не запускає runner/checkpoint.
+## First hosted PR observation
 
+[PR run #274](https://github.com/OlehProtsun/GF3/actions/runs/50522390253) passed synthetic fixture production and Docker qualification, including the new Hero migration rehearsal and ingress. Fixtures finished at 1:26, Docker started at 1:28, and Docker finished at 28:31 after workflow creation. Docker finished 10:01 earlier than in baseline PR #272, even though its own runtime was longer. This is a Docker-path comparison, not a fully green workflow measurement.
 
-### Playwright: фактичні ваги й поділ довгого файла
-
-- Початкові ваги з повних успішних push #268, #270, #273, attempt 1: історія розділена за профілем, з exact SHA, inventory, 12 shard-звітами, одним worker, без retries. PR #272 залишився незалежним контрольним replay. Історія не є доказом нового запуску: Playwright discovery поточного checkout визначає склад, а невідомі тести потрапляють у план у тому самому запуску.
-- Лишаємо 4, 4, 2, 2 jobs за профілями. У довгому `swap-exchange-workflow.spec.ts` окремі тест-кейси не мають спільного setup/teardown, serial-груп або змінного зовнішнього стану, тому допускається поділ за точними індивідуальними назвами. Якщо хеш файла або однозначність селекторів змінюються — весь файл знову неділимий, а не пропущений. Перед використанням перевірено саме `--test-list` Playwright 1.65.1: для baseline усі 12 списків відповідають плану, об’єднання рівно 2 201 ідентичність, нуль дублікатів; allowlist із 74 пропусками не змінювався.
-- Replay #273: максимальна сума case durations на shard 29,84 хв → 27,33 із каліброваними цілими файлами → 25,38 з перевіреним поділом; загальні 238,97 runner-хвилин test payload без економії. Після додавання спостережуваного setup, накладних витрат та fan-in прогноз gate 31:00 за звичайного checkout, або 36:14, якщо на перепризначеній групі повториться checkout 5:17. Held-out PR #272: 28,96 → 24,15 test-minutes на найдовшому shard, прогноз gate 29:59. Оцінка не підтверджує 28:00 під поточним навантаженням.
-- Прогнозування зростання на baseline: +8 невідомих тестів на профіль → 2 233 комбінації, максимум 25,93 хв test payload; +25% новими файлами → 2 753 комбінації, 552 невідомі ваги, максимум 36,85 хв; додаткова нерозривна serial-група по 60×30 с на профіль → 2 441 комбінація, атом 30 хв, максимум 40,25. У першому випадку перерозклад достатній. Якщо найдовший атом перевищує збалансовану ціль, спершу розглядати поділ після аудиту незалежності; якщо перешкода — загальна робота профілю навіть без довгих атомів, перевірити ефект ще одного runner, чергу й CPU/RAM. Не вмикати другий worker без тесту стабільності WebKit.
-- Фактичний #273: 142 свіжі ізольовані ASP.NET/SQLite запуски, сумарно близько 7,9 runner-хвилин, медіана 3,28 с на готовність. Незалежні тестові бази, cleanup, мережа й справжні UI/HTTP сценарії збережені. Не замінювати моками для економії.
-- Критерій відкату: будь-яка різниця в правах відбору тестів, пропущені/дубльовані ідентичності, нові skips або повторювана деградація понад варіативність runner. Цільовий відкат — коміт планувальника, без відкату Docker чи застосунку. Для ручної діагностики та nightly правила jobs не змінено.
-
-
-## Dev19: застосунок і міграція
-
-Зміни від baseline 465a2d8: 162 персоналізовані теми та стандартна синя, збереження між пристроями, режим Auto на варшавський день, живі матеріали та статичний доступний fallback, виправлення звичайного мобільного скролу й помилки застарілого порядку колонок. Нові регресії перевіряють, що перетягування не перерозподіляє GPU-буфер, а втрата WebGL-контексту не ламає картку. Локальні цільові результати: 119 Vitest, 7 .NET та 5 Playwright; три неочікувані platform skips усунено за допомогою точного відбору профілю без зміни попереднього allowlist.
-
-Єдина схема: `20261219160000_AddEmployeeHeroThemes`, історія EF 89→90. Нова таблиця порожня, без backfill; новий fixture з незалежними EF-префіксами підтверджує чинні дані, схему й медіа. Негативні тести відхилили зміну старого запису, передчасну тему й зайвий індекс. Docker qualification запускає кандидата на синтетичній копії; старий перехід App Activity перевіряється на його точному історичному образі. Ця перевірка не оновлює встановлений `gfctl`; окремі інструменти на сервері та режим [11] не змінено. Ще потрібні окреме узгодження готовності хоста й production-push CI перед деплоєм.
-
-
-## Результат до hosted перевірки
-
-- Інтегрований fixture exporter: 10/10 EF-тестів, 13 с без setup, 44,95 с повністю на локальному Windows; 6 очікуваних сімейств, усі 26 префіксів, 40 файлів, близько 24,3 MB до стиснення. 31 Python-перевірка CI/proof зелена.
-- Розклад dev19: 2 246 актуальних browser case/profile ідентичностей; 2 201 з PROD2 збережено, 45 нових, 0 вилучень, 74 наявних задокументованих skip ID. Найважча група моделюється на 25,54 хв test payload без накладних витрат.
-- Мікропрофіль живого входу в 4 профілях у #273: готовність ASP.NET + SQLite 3,28–5,07 с, seed через 3 API POST 0,77–0,87 с, UI вхід і переходи 4,03–6,24 с (уже включає PUT налаштувань 0,08–0,22 с), очищення акаунта 0,06–0,09 с. Перехід на матрицю 3/3/3/3 в replay покращив би старий push (25,38→23,93 хв test payload), але погіршив незалежний PR (24,15→24,62). Не змінюємо кількість runner.
+The follow-up keeps Auto as the initial setting when no preference has been saved. Explicit manual choices (including GF Blue) are retained; there is no backfill or new schema change. It also guards optional pull effects when the platform does not provide matchMedia, restores the manager navigation glass fallback, and verifies native scrolling without a separate backdrop. The focused checks cover 6 layout/renderer unit tests, 8 API cases, 4 real two-device browser cases, 8 manager browser cases, and 16 native-scrolling/layout browser cases across all four projects.
