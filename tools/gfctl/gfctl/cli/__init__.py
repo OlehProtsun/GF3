@@ -33,6 +33,8 @@ READS={"server status":"server","app status":"app","container list":"containers"
 
 
 def emit(obj,j=False):
+    if j and isinstance(obj, dict) and "schema_version" not in obj:
+        obj={"schema_version":SCHEMA, "timestamp":utcnow(), **obj}
     print(json.dumps(obj,ensure_ascii=True,allow_nan=False,sort_keys=True,indent=None if j else 2))
 
 

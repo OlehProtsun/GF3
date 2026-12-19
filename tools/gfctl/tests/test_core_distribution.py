@@ -39,6 +39,15 @@ class Distribution(unittest.TestCase):
         self.lab=create_lab(self.folder)
         self.pk=self.lab/"packages"
 
+    def test_help_and_history_use_versioned_json_envelopes(self):
+        for args in (("help",), ("--lab", str(self.lab), "ops", "list")):
+            result, record = cli(*args)
+            self.assertEqual(0, result)
+            from gfctl import SCHEMA
+            from gfctl.contracts import utc
+            self.assertEqual(SCHEMA, record["schema_version"])
+            self.assertIsNotNone(utc(record["timestamp"]))
+
     def test_examples_roundtrip_and_negative(self):
         d=json.loads((PKG/"gfctl/contracts/examples.json").read_bytes())
         self.assertEqual(len(d),7)
