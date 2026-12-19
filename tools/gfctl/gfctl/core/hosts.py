@@ -10,8 +10,8 @@ import uuid
 from gfctl.contracts import record
 from .backup_fs import need, new_file, private
 
-PROFILES = {"lab-a": "lab", "lab-b": "lab", "staging": "example", "production-example": "example"}
-SCENARIOS = {"new", "disk-loss", "planned-move"}
+from .host_schema import PROFILES, SCENARIOS
+
 BOOT = ["operator_console", "disposable_vm_uuid", "matching_inventory_pin", "supported_ubuntu", "offline_sources",
         "cpu_ram_disk", "local_signed_artifact", "pinned_image_available", "delivery_fenced", "volume_owned_or_empty"]
 MOVE = ["isolated_target", "independent_restore", "private_health", "fence_both_old_writers_and_senders",

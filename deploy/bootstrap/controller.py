@@ -13,10 +13,15 @@ import stat
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timezone
 
 HERE = Path(__file__).resolve().parent
-LABS = {"lab-a", "lab-b"}
+# The read-only source checkout and the packaged CLI consume the same scenario/receipt contract.
+_SOURCE = HERE.parents[1] / "tools" / "gfctl"
+if str(_SOURCE) not in sys.path and (_SOURCE / "gfctl" / "core" / "host_schema.py").is_file():
+    sys.path.insert(0, str(_SOURCE))
+from gfctl.core.host_schema import SCENARIOS
+from gfctl.core.host_inventory import validate_console_proof
+from gfctl.core.lab import HOSTS as LABS
 
 
 def require(ok, message):
@@ -55,45 +60,20 @@ def read_private(path):
     return json.loads(s, object_pairs_hook=unique)
 
 
-def plan(host, scenario, proof):
-    require(host in LABS and scenario in {"new", "disk-loss", "planned-move"}, "inactive or unknown target profile")
+def plan(host, scenario, proof, *, installed=False):
+    validate_console_proof(host, scenario, proof)
     p = proof
-    require(p.get("kind") == "gfctl-disposable-vm" and p.get("host") == host, "wrong host receipt")
-    require(re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", p.get("uuid", "")) and
-            re.fullmatch(r"[0-9a-f]{32}", p.get("run", "")), "invalid VM identity")
-    require(p.get("host") in LABS and p.get("independent_console") is True
-            and p.get("block_external_egress") is True and p.get("delivery_sinks") == "loopback-only", "unproved isolation")
-    require(type(p.get("port")) is int and 49152 <= p["port"] <= 65535, "must be an owned loopback forwarded port")
-    require(p.get("ssh_user") == "gfctl-lab" and re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/]{40,120}={0,2}",
-            p.get("host_key", "")), "unapproved host key/user")
-    require(re.fullmatch(r"sha256:[0-9a-f]{64}", p.get("image_digest", "")), "immutable image required")
-    require(isinstance(p.get("artifacts"), list) and 4 <= len(p["artifacts"]) <= 256, "offline inventory required")
-    names = set()
-    for artifact in p["artifacts"]:
-        require(isinstance(artifact, dict) and set(artifact) == {"name", "sha256"} and
-                re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,80}", artifact.get("name", "")) and
-                re.fullmatch(r"[0-9a-f]{64}", artifact.get("sha256", "")) and artifact["name"] not in names,
-                "invalid offline inventory pin")
-        names.add(artifact["name"])
-    require({"gfctl-wheelhouse.tar", "gfctl-guard.py", "lab-tls.crt", "lab-tls.key"} <= names, "missing required input")
-    packages = p.get("packages", [])
-    require(isinstance(packages, list) and len(packages) <= 128, "invalid offline package set")
-    for pkg in packages:
-        require(set(pkg) == {"name", "version", "file"} and re.fullmatch(r"[a-z0-9][a-z0-9+.-]{0,79}", pkg["name"])
-                and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+:~-]{0,96}", pkg["version"]) and
-                pkg["file"] in names and pkg["file"].endswith(".deb"), "invalid offline dependency")
-    require(len({x["name"] for x in packages}) == len(packages), "duplicate dependency")
-    require(all(re.fullmatch(r"[0-9a-f]{64}", p.get(k, "")) for k in ("controller_sha256", "policy_rc_sha256")),
-            "pinned controller and guest package-autostart policy required")
-    require(re.fullmatch(r"[a-zA-Z0-9:+.TZ-]{15,40}", p.get("expires_at", "")), "expiring console receipt required")
-    until = datetime.fromisoformat(p["expires_at"].replace("Z", "+00:00"))
-    require(until.tzinfo is not None and 0 < (until - datetime.now(timezone.utc)).total_seconds() <= 3600,
-            "stale or unbounded console evidence")
     # Include playbook/roles plus proof in the approval, not just endpoint or logical host ID.
-    paths = [HERE / "site.yml", *sorted((HERE / "roles").rglob("*"))]
+    entry = HERE / ("installed-lab.yml" if installed else "site.yml")
+    trusted_file(entry)  # No substitute playbook; missing installed role is a dependency, not success.
+    paths = [entry, HERE / "controller.py", *sorted((HERE / "roles").rglob("*"))]
+    if installed:
+        hook = HERE / "callback_plugins" / "gfctl_attestation.py"
+        paths.append(trusted_file(hook))
     sources = {f.relative_to(HERE).as_posix(): sha(trusted_file(f)) for f in paths if f.is_file()}
     doc = {"action": "bootstrap", "host": host, "scenario": scenario, "uuid": p["uuid"], "run": p["run"],
-           "port": p["port"], "plan_only_default": True, "activation": "disabled", "expires_at": p["expires_at"],
+           "port": p["port"], "plan_only_default": True, "mode": "installed-disposable" if installed else "stage-only",
+           "activation": "disabled", "expires_at": p["expires_at"],
            "proof_sha256": hashlib.sha256(json.dumps(p, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
            "roles": sources}
     doc["digest"] = hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -103,7 +83,7 @@ def plan(host, scenario, proof):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", required=True, choices=sorted(LABS))
-    parser.add_argument("--scenario", required=True, choices=("new", "disk-loss", "planned-move"))
+    parser.add_argument("--scenario", required=True, choices=SCENARIOS)
     parser.add_argument("--proof", required=True, type=Path)
     parser.add_argument("--controller", type=Path)
     parser.add_argument("--apply", action="store_true")
@@ -125,7 +105,22 @@ def main():
                 "explicit typed approval missing")
     # Recheck expiry and role tree after the operator may have spent time reviewing the prompt.
     require(plan(a.host, a.scenario, read_private(a.proof))["digest"] == d["digest"], "plan changed during approval")
-    key = trusted_file(a.proof.parent / "id_gfctl_lab", True)
+    return _ansible(a.host, a.scenario, a.proof, a.controller, d)
+
+
+def _ansible(host, scenario, proof_path, executable, d, *, installed=False, request_id=None, approval=None):
+    """Fixed playbook, one attested loopback endpoint, no controlling terminal/agent/ambient HOME."""
+    require(sys.platform.startswith("linux") and os.geteuid() != 0, "use a dedicated unprivileged Linux controller")
+    proof = read_private(proof_path)
+    require(plan(host, scenario, proof, installed=installed)["digest"] == d["digest"], "stale controller plan")
+    require(sha(trusted_file(executable)) == proof["controller_sha256"], "controller executable changed")
+    if installed:
+        require(proof.get("installation_id") and proof.get("volume_id"), "stable install/disk identity missing")
+        require("installed-manifest.json" in {x["name"] for x in proof["artifacts"]}, "signed installation manifest is not pinned")
+        require(scenario == "new" or proof.get("backup_manifest_sha256"), "exact independent backup required")
+        require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", request_id or "") and
+                re.fullmatch(r"[a-f0-9]{64}", approval or ""), "exact public request required")
+    key = trusted_file(proof_path.parent / "id_gfctl_lab", True)
     with tempfile.TemporaryDirectory(prefix="gfctl-isolated-controller-") as temp:
         t = Path(temp)
         known = t / "known_hosts"
@@ -137,19 +132,43 @@ def main():
                        + " -o IdentityAgent=none -o IdentitiesOnly=yes -o ProxyCommand=none -o ProxyJump=none -F /dev/null"
                        + " -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=" + str(known) + "\n")
         inventory = t / "hosts.json"
-        inventory.write_text(json.dumps({"all":{"children":{"gfctl_disposable":{"hosts":{a.host:{
+        inventory.write_text(json.dumps({"all":{"children":{"gfctl_disposable":{"hosts":{host:{
             "ansible_connection":"ssh","ansible_host":"127.0.0.1","ansible_port":proof["port"],
             "ansible_user":"gfctl-lab","ansible_ssh_private_key_file":str(key)}}}}}}))
         variables = t / "vars.json"
-        variables.write_text(json.dumps({"gfctl_apply":True, "gfctl_host_id":a.host, "gfctl_scenario":a.scenario,
-            "gfctl_console_receipt":a.host+":"+d["uuid"]+":"+d["run"], "gfctl_vm_uuid":d["uuid"],
+        variables_document = {"gfctl_apply":True, "gfctl_host_id":host, "gfctl_scenario":scenario,
+            "gfctl_console_receipt":host+":"+d["uuid"]+":"+d["run"], "gfctl_vm_uuid":d["uuid"],
             "gfctl_run_id":d["run"], "gfctl_plan_hash":d["digest"], "gfctl_external_egress_denied":True,
             "gfctl_image_digest":proof["image_digest"], "gfctl_offline_artifacts":proof["artifacts"],
-            "gfctl_offline_packages":proof.get("packages", []), "gfctl_policy_rc_sha256":proof["policy_rc_sha256"]}))
+            "gfctl_offline_packages":proof.get("packages", []), "gfctl_policy_rc_sha256":proof["policy_rc_sha256"]}
+        if installed:
+            variables_document.update(gfctl_install_mode="installed-disposable",
+                gfctl_installation_id=proof["installation_id"], gfctl_volume_id=proof["volume_id"],
+                gfctl_backup_manifest_sha256=proof.get("backup_manifest_sha256"),
+                gfctl_request_id=request_id, gfctl_approved_plan_sha256=approval)
+        variables.write_text(json.dumps(variables_document))
         env={"HOME":temp,"TMPDIR":temp,"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","ANSIBLE_CONFIG":str(cfg),
              "ANSIBLE_LOCAL_TEMP":str(t/"ansible-tmp"),"ANSIBLE_HOST_KEY_CHECKING":"True"}
-        return subprocess.run([str(a.controller), "-i", str(inventory), str(HERE / "site.yml"),
-                               "--extra-vars", "@"+str(variables)], cwd=t, env=env, shell=False, timeout=1800).returncode
+        if installed:
+            env.update(ANSIBLE_STDOUT_CALLBACK="gfctl_attestation", ANSIBLE_CALLBACK_PLUGINS=str(HERE/"callback_plugins"),
+                       GFCTL_ATTEST_PATH=str(t/"attestation.json"), GFCTL_ATTEST_HOST=host)
+        rc = subprocess.run([str(executable), "-i", str(inventory), str(HERE / ("installed-lab.yml" if installed else "site.yml")),
+                               "--extra-vars", "@"+str(variables)], cwd=t, env=env, shell=False, timeout=1800,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL if installed else None,
+                               stderr=subprocess.DEVNULL if installed else None).returncode
+        if not installed:
+            return rc
+        from gfctl.core.lab import Recovery
+        if rc or not (t/"attestation.json").is_file() or (t/"attestation.json.duplicate").exists():
+            raise Recovery("installation was dispatched; changed state is possible; no verified terminal receipt")
+        receipt = read_private(t/"attestation.json")
+        expected = {"status":"installed", "host_id":host, "run_id":proof["run"], "installation_id":proof["installation_id"],
+                    "volume_id":proof["volume_id"], "image_digest":proof["image_digest"], "service":"gfctl-lab.socket",
+                    "generation":"v2", "private_healthy":True, "proxy_healthy":True, "approved_plan_sha256":approval}
+        if not isinstance(receipt,dict) or any(type(receipt.get(k)) is not type(v) or receipt.get(k)!=v for k,v in expected.items()) \
+                or not re.fullmatch(r"[a-f0-9]{64}", str(receipt.get("container_id",""))):
+            raise Recovery("install receipt does not identify this approved private service, disk, image and plan")
+        return {**expected,"container_id":receipt["container_id"]}
 
 
 if __name__ == "__main__":

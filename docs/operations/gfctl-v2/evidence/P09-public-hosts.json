@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "package": "09",
+  "scope": "isolated Windows controller, no virtual machine, external host, live services or production access",
+  "baseline_commit": "697d3e552b08aa14248ac4fd2ffd0d03af10191e",
+  "public_before": {
+    "cli": "python -B -m gfctl",
+    "disk_loss": 2,
+    "migrate_from_to": 2,
+    "wipe": 5,
+    "bootstrap_with_silent_extra_destination": 0
+  },
+  "public_after": {
+    "entry": "directly executed gfctl.exe from the candidate wheel installed in an offline temporary clean venv with no source on PYTHONPATH",
+    "python": "3.11.3",
+    "wheel_sha256_at_isolated_host_patch": "2125f65fe23a4e7b7de8b83439e24d1f8757bb1fac2219690e7fd2cf88b2f346",
+    "cases": {
+      "new": 0,
+      "disk-loss": 0,
+      "migrate-from-to": 0,
+      "migrate-host-target-host": 0,
+      "wipe": 2,
+      "conflicting-from-and-host": 2
+    },
+    "all_success_results": "typed OperationPlan, consent not granted, no machine contacted"
+  },
+  "regression": {
+    "command": "python -B -m unittest -q test_public_host_commands test_dr_acceptance.BootstrapPlan test_dr_recovery.Hosts test_core_distribution",
+    "python": "3.11.3",
+    "modules_from": [
+      "tools/gfctl",
+      "tools/gfctl/tests"
+    ],
+    "tests": 31,
+    "successful": 31,
+    "skipped": 0,
+    "wall_seconds_unittest": 31.153,
+    "public_host_cases": 18
+  },
+  "interpretation": {
+    "f01": "public CLI scenario alignment covered, including negative input",
+    "f02": "public spelling, exact two-host consent, request serialization and executor protocol covered; live independent two-VM migration not witnessed",
+    "f10": "installed role dispatch and success receipt contract only; fake subprocess and synthetic records are explicitly not a VM installation or cutover",
+    "t14": "requires an independent two-VM run and real post-write verification; no such evidence in this document"
+  }
+}

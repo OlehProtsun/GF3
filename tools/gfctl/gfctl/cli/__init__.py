@@ -11,6 +11,7 @@ from pathlib import Path
 from gfctl import PROTOCOL, READABLE_SCHEMAS, SCHEMA, __version__
 from gfctl.contracts import Invalid, digest, utcnow
 from gfctl.core.engine import Engine, unknown_snapshot
+from gfctl.core.host_schema import PROFILES, SCENARIOS
 from gfctl.core.lab import Blocked, Dependency, Recovery, create_lab, open_lab
 from gfctl.rescue import rescue
 
@@ -54,15 +55,21 @@ def parser():
     p.add_argument("identifier",nargs="?")
     p.add_argument("--version",action="store_true")
     p.add_argument("--json",action="store_true")
-    p.add_argument("--host",choices=("lab-a","lab-b","staging","production-example"))
+    from gfctl.cli.host_flow import UniqueOption
+    p.add_argument("--host", choices=tuple(PROFILES), action=UniqueOption)
     p.add_argument("--lab",help="exact existing private synthetic lab directory (never a production path)")
     p.add_argument("--parent",help="existing parent for lab init only")
     p.add_argument("--service",action="store_true",help="explicit fixed Linux lab socket; no host discovery")
     p.add_argument("--confirm",metavar="PLAN_SHA256",help="supply the reviewed plan on stdin; no implicit approval")
     p.add_argument("--request-id",help="stable operator-chosen request ID for apply, attach or retry")
     p.add_argument("--backup-id")
-    p.add_argument("--target-host",choices=("lab-a","lab-b","staging","production-example"))
-    p.add_argument("--scenario",choices=("new","existing","wipe"),default="new")
+    p.add_argument("--from", dest="from_host", choices=tuple(PROFILES), action=UniqueOption)
+    p.add_argument("--target-host", choices=tuple(PROFILES), action=UniqueOption)
+    p.add_argument("--to", dest="to_host", choices=tuple(PROFILES), action=UniqueOption)
+    p.add_argument("--scenario", choices=SCENARIOS, action=UniqueOption)
+    p.add_argument("--controller-dir", metavar="PRIVATE_DIR", action=UniqueOption,
+                   help="fixed-name disposable console receipts; never a host or executable")
+    p.add_argument("--apply", action="store_true", help="host operations only: separate approval of an exact plan")
     return p
 
 
@@ -102,6 +109,10 @@ def execute(a):
     k=(g or "")+(" "+c if c else "")
     if a.parent and k!="lab init":
         raise Invalid("--parent is only for lab init")
+    from gfctl.cli.host_flow import host_cli, check_host_options
+    check_host_options(a, g)
+    if g in ("bootstrap", "migrate"):
+        return host_cli(a)
     if a.confirm is not None and k not in ACTIONS:
         raise Invalid("confirmation is not accepted for this command")
     if g=="help":
@@ -132,11 +143,6 @@ def execute(a):
     if g=="rescue":
         doc=rescue(root)
         return doc,{"observed":0,"unknown":7,"recovery-required":6}[doc["state"]]
-    if g=="bootstrap" or g=="migrate":
-        from gfctl.core.hosts import plan_bootstrap,plan_move
-        if not a.host or (g=="migrate" and not a.target_host):
-            raise Invalid("supply explicit --host and a second --target-host for migrate")
-        return (plan_bootstrap(a.host,scenario=a.scenario) if g=="bootstrap" else plan_move(a.host,a.target_host)),0
     base=Engine(root) if root is not None else None
     if base and a.host and base.marker["host_id"]!=a.host:
         raise Blocked("selected host does not match the lab")
