@@ -54,15 +54,16 @@ class FixtureAdapter:
 
 class Engine:
     """The owner is a local service in the Linux adapter; clients only submit fixed requests."""
-    def __init__(self, root, *, adapter=None, clock=now, boot_id=None):
+    def __init__(self, root, *, adapter=None, clock=now, boot_id=None, identity=open_lab):
         self.root = Path(root)
-        self.marker = open_lab(self.root)
+        self.identity = identity
+        self.marker = identity(self.root)
         self.clock = clock
         self.boot = boot_id or "fixture-" + self.marker["instance"]
         self.adapter = adapter or FixtureAdapter(self.root)
 
     def _identity(self):
-        if open_lab(self.root)!=self.marker:
+        if self.identity(self.root)!=self.marker:
             raise Blocked("selected lab identity changed")
 
     def snapshot(self):
@@ -81,7 +82,7 @@ class Engine:
         return doc
 
     def _basis(self, action, actor):
-        m=open_lab(self.root)
+        m=self.identity(self.root)
         if m != self.marker or not ID.fullmatch(actor):
             raise Blocked("invalid profile or actor")
         if action not in self.adapter.supported:
@@ -90,10 +91,11 @@ class Engine:
         target = (self.adapter.target(action,m) if hasattr(self.adapter,"target") else {
             "host_id":m["host_id"], "instance":m["instance"], "component":"lab-app",
             "state":self.adapter.supported[action]})
+        extra = self.adapter.preconditions() if hasattr(self.adapter, "preconditions") else {}
         return {
             "action":action,"environment":"lab","host_id":m["host_id"],"current":current,
             "target":target,
-            "preconditions":{"legacy_executor":"disabled","network":"none","current_digest":digest(current)},
+            "preconditions":{"legacy_executor":m["legacy_executor"],"network":m["network"],"current_digest":digest(current),**extra},
             "risks":["changes only the stated target in the isolated lab; inspect before retrying an unknown result"],
             "policy":{"protocol":PROTOCOL,"adapter":type(self.adapter).__name__,"rollback":"never replace the current database; recovery copies require a new verified volume"},
             "consent":{"actor":actor,"single_use":True},

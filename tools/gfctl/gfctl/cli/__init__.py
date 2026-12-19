@@ -18,17 +18,17 @@ from gfctl.rescue import rescue
 GROUPS={
  "lab":"init","server":"status reboot shutdown power-on","app":"status start stop restart","nginx":"status restart",
  "container":"list show restart","db":"status migrations","deploy":"plan rehearse apply status history",
- "ops":"list show attach","backup":"create list verify restore-plan restore rehearse","offsite":"status upload",
+ "ops":"list show attach observe-health","backup":"create list verify restore-plan restore rehearse","offsite":"status upload verify restore-plan restore",
  "rollback":"qualify plan apply","cleanup":"plan apply","maintenance":"status on off","cert":"status","config":"validate",
  "self":"check update rollback","legacy":"inventory compare",
 }
 SINGLES={"status","dashboard","demo","doctor","drift","rescue","version","help","storage","logs","monitor","history","bootstrap","migrate"}
-ACTIONS={"app start":"app-start","app stop":"app-stop","app restart":"app-restart","server reboot":"reboot",
+ACTIONS={"ops observe-health":"observe-health","app start":"app-start","app stop":"app-stop","app restart":"app-restart","server reboot":"reboot",
          "server shutdown":"shutdown","server power-on":"power-on","container restart":"container-restart","nginx restart":"nginx-restart",
          "deploy plan":"deploy","deploy apply":"deploy","rollback plan":"rollback","rollback apply":"rollback",
          "backup create":"backup","backup restore-plan":"restore","backup restore":"restore",
          "cleanup plan":"cleanup","cleanup apply":"cleanup","maintenance on":"maintenance-on","maintenance off":"maintenance-off",
-         "offsite upload":"offsite-upload","self update":"self-update","self rollback":"self-rollback"}
+         "offsite upload":"offsite-upload","offsite verify":"offsite-verify","offsite restore-plan":"offsite-restore","offsite restore":"offsite-restore","self update":"self-update","self rollback":"self-rollback"}
 READS={"server status":"server","app status":"app","container list":"containers","container show":"containers",
        "nginx status":"nginx","db status":"db","db migrations":"db","deploy status":"deploy","offsite status":"offsite",
        "maintenance status":"maintenance","logs":"logs"}
@@ -62,6 +62,10 @@ def parser():
     p.add_argument("--service",action="store_true",help="explicit fixed Linux lab socket; no host discovery")
     p.add_argument("--confirm",metavar="PLAN_SHA256",help="supply the reviewed plan on stdin; no implicit approval")
     p.add_argument("--request-id",help="stable operator-chosen request ID for apply, attach or retry")
+    p.add_argument("--after",type=int,default=0,help="resume ops attach after the last delivered event sequence")
+    p.add_argument("--limit",type=int,default=20,help="events per ops attach page (1..20)")
+    p.add_argument("--follow",action="store_true",help="follow with bounded reconnect; JSON writes one page per line")
+    p.add_argument("--wait-seconds",type=int,default=180,help="total attach-watch timeout (1..3600 seconds)")
     p.add_argument("--backup-id")
     p.add_argument("--release-fixture",choices=("same-schema",),help="lab init ONLY: enroll two same-schema synthetic binaries; no effect on existing installs")
     p.add_argument("--from", dest="from_host", choices=tuple(PROFILES), action=UniqueOption)
@@ -110,6 +114,10 @@ def execute(a):
     k=(g or "")+(" "+c if c else "")
     if a.release_fixture is not None and k!="lab init":
         raise Invalid("--release-fixture is only for a newly created disposable lab")
+    if k!="ops attach" and (a.after or a.limit!=20 or a.follow or a.wait_seconds!=180):
+        raise Invalid("cursor and watch options are for ops attach only")
+    if not (0<=a.after<2**63 and 1<=a.limit<=20 and 1<=a.wait_seconds<=3600):
+        raise Invalid("invalid event cursor, page size or watch duration")
     if a.parent and k!="lab init":
         raise Invalid("--parent is only for lab init")
     from gfctl.cli.host_flow import host_cli, check_host_options
@@ -167,7 +175,7 @@ def execute(a):
             if not (sys.stdin.isatty() and sys.stdout.isatty()) or a.json:
                 raise Invalid("a TTY is required for an explicit interactive UI; use status --json")
             from gfctl.tui import run_dashboard,run_demo
-            return None,(run_demo() if g=="demo" else run_dashboard(snap,operations=base))
+            return None,(run_demo() if g=="demo" else run_dashboard(snap,operations=base,service=service_call if a.service else None))
         d=snap()
         return d,0 if d["signals"] and all(v["quality"] in {"good","fresh","ok"} for v in d["signals"].values()) else 7
     if k in {"monitor","doctor","drift","cert status","storage"}:
@@ -206,6 +214,14 @@ def execute(a):
             if k=="rollback apply":raise Blocked(reasons[0]+" No mutation or rollback was performed.")
             return recovery,3
         if k=="rollback plan":return {"plan":plan,"digest":digest(plan),"mode":"plan-only","release_evidence":evidence},0
+    if a.service and k in {"backup list","backup verify","offsite status"}:
+        if k=="backup verify":
+            selection=a.identifier or a.backup_id
+            if not selection:raise Invalid("an explicit backup ID is required")
+            return service_call("backup-verify",{"backup_id":selection}),0
+        if k=="backup list":return service_call("backup-list"),0
+        value=service_call("offsite-status")
+        return value,7 if value.get("stage") in (None,"unknown") else 0
     if k=="offsite status" and base:
         from gfctl.adapters.offsite_lab import OffsiteLab
         v=OffsiteLab(root).status()
@@ -240,21 +256,41 @@ def execute(a):
         raise Dependency("No independently confirmed controller is installed; an offline VM cannot start itself.")
     if not base and not a.service:
         raise Blocked("a confirmed --lab directory or explicit --service is required; no target guessed")
-    if (g=="ops" or k in {"history","deploy history"}):
+    if (g=="ops" and c!="observe-health" or k in {"history","deploy history"}):
+        from gfctl.core import op_pages
         if k in {"ops attach","ops show"}:
             identity=a.identifier or a.request_id
             if not identity: raise Invalid("operation or request ID required")
-            events=base.events(identity) if base else service_call("attach",{"id":identity})
-            view={"events":events,"operation_id":events[-1]["operation_id"] if events else None,"detached":True}
-            if base and events and (events[0].get("result") or {}).get("action")=="deploy":
-                from gfctl.adapters.release_cli import ReleaseAdapter
-                view["release_evidence"]=ReleaseAdapter(root).inspect_release(
-                    operation_id=view["operation_id"],operation_target=events[0]["result"].get("target"))
-            return view,0 if events else 7
-        return {"operations":base.history() if base else service_call("ops")},0
+            def fetch(key,after,limit):
+                return (op_pages.local(root,op_pages.page,key,after,limit) if base else
+                        service_call("page",{"id":key,"cursor":after,"limit":limit}))
+            if k=="ops show":
+                view=op_pages.local(root,op_pages.show,identity) if base else service_call("show",{"id":identity})
+                return view,(6 if view.get("state")=="RECOVERY_REQUIRED" else 0 if view.get("operation_id") else 7)
+            if a.follow or (a.service and not a.json and sys.stdout.isatty()):
+                from gfctl.core.watch import pages
+                last={}
+                for last in pages(fetch,identity,after=a.after,limit=a.limit,seconds=a.wait_seconds):
+                    # NDJSON for JSON clients, one page at a time; no unbounded aggregate in memory.
+                    emit(last,a.json); sys.stdout.flush()
+                return None,(6 if last.get("state")=="RECOVERY_REQUIRED" else 0 if
+                      last.get("terminal") and not last.get("has_more") and not last.get("gap") else 7)
+            view=fetch(identity,a.after,a.limit)
+            if base and view.get("operation_id"):
+                first=op_pages.local(root,op_pages.page,identity,0,1)["events"][0]
+                if (first.get("result") or {}).get("action")=="deploy":
+                    from gfctl.adapters.release_cli import ReleaseAdapter
+                    view["release_evidence"]=ReleaseAdapter(root).inspect_release(
+                        operation_id=view["operation_id"],operation_target=first["result"].get("target"))
+            return view,(7 if view.get("gap") or not view.get("operation_id") else 6 if view.get("state")=="RECOVERY_REQUIRED" else 0)
+        return {"operations":op_pages.local(root,op_pages.recent) if base else service_call("ops")},0
     from gfctl.adapters.operations_lab import LabDataAdapter
     from gfctl.core.slots import SlotAdapter
     data=LabDataAdapter(root,backup_id=a.backup_id or (a.identifier if g=="backup" else None)) if base else None
+    if k in {"offsite verify","offsite restore-plan","offsite restore"} and not a.service:
+        raise Blocked("this action requires independently enrolled installed storage")
+    if k in {"offsite verify","offsite restore-plan","offsite restore"} and not a.confirm and not a.backup_id:
+        raise Invalid("an explicit independently enrolled --backup-id is required")
     if g=="backup" and c in {"list","verify"}:
         if not base: raise Dependency("no backup inspection adapter on this channel")
         return ({"copies":data.observe()["copies"]} if c=="list" else data.verify_copy(a.backup_id or a.identifier)),0
@@ -267,7 +303,7 @@ def execute(a):
     action=ACTIONS.get(k)
     if not action:
         raise Blocked("no verified local adapter for "+k)
-    if a.confirm is None and k in {"deploy apply","rollback apply","cleanup apply","backup restore"}:
+    if a.confirm is None and k in {"deploy apply","rollback apply","cleanup apply","backup restore","offsite restore"}:
         raise Invalid("apply requires an existing approved plan on stdin, --confirm and --request-id")
     original=None
     if a.confirm is not None:
@@ -277,6 +313,8 @@ def execute(a):
         if isinstance(original,dict) and "plan" in original: original=original["plan"]
         if not isinstance(original,dict) or original.get("action")!=action:
             raise Blocked("command does not match approved action")
+        if a.backup_id and original.get("target",{}).get("backup_id")!=a.backup_id:
+            raise Blocked("requested copy differs from the approved immutable target")
     if base:
         from gfctl.adapters.control_lab import ControlLab
         if action=="deploy":
@@ -301,7 +339,8 @@ def execute(a):
         doc=(executor.apply(original,request_id=a.request_id,consent_digest=a.confirm) if base else
              service_call("apply",{"plan":original,"request_id":a.request_id,"confirm":a.confirm}))
         return doc,0
-    p=executor.make_plan(action) if base else service_call("plan",{"action":action})
+    selection=a.backup_id or (a.identifier if g=="backup" else None)
+    p=executor.make_plan(action) if base else service_call("plan",{"action":action,**({"backup_id":selection} if selection else {})})
     return {"plan":p,"digest":digest(p),"mode":"plan-only","apply":"supply this exact plan on stdin with --request-id and --confirm <digest>"},0
 
 

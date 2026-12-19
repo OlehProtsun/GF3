@@ -68,8 +68,9 @@ def raw_capture(proc, mount, selected, now, keys, *, statvfs):
 
 def linux_tick(*, live=False, now=None):
     """Only callable on a provisioned disposable VM; installed registry is not in this checkout."""
-    from .adapters.linux_lab import configure
-    root, _ = configure()
+    from .adapters.installed_identity import guest, identity
+    root = Path(guest()["root"])
+    identity(root)
     now = time.time() if now is None else now
     def get(name):
         try:

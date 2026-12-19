@@ -1,9 +1,10 @@
 """Offline-only sealed transfer. No arbitrary binary, repository, credential or URI in a client request."""
 import os
-import platform
+import stat
 import re
 from pathlib import Path
 from gfctl.core import backup
+from gfctl.adapters.restic_pins import platform_pin
 from gfctl.adapters.restic_local import LocalRepository
 from gfctl.core.lab import Blocked, Recovery, atomic_json, private_path, read_private
 
@@ -16,10 +17,13 @@ class OffsiteLab:
         self.backup_id=backup_id
         self.work=self.root/"work"
         self.packages=self.root/"packages"
+        self.index=self.work/"operation-evidence.json"
+        self.vault=self.work/"vault"
         self.home=self.work/"independent-offsite"
         self.receipt=self.work/"last-sealed-transfer.json"
 
     def profile(self):
+        _, expected, leaf = platform_pin()  # Fail before touching any package, repository or executable.
         pin=self.packages/"reviewed-restic.json"
         if not pin.is_file():
             raise Blocked("no independently pinned Restic for the local laboratory; external storage is not configured")
@@ -29,11 +33,16 @@ class OffsiteLab:
             raise Blocked("unknown local Restic provenance")
         # Qualification of more platforms is additive and independent of application deployment.
         # A caller cannot turn a self-authored pin into executable authority.
-        known={("Windows","amd64"):"034b7bf67a23049d30d58ddf4fb318239726cc74728b80bff876de824f2fc786",
-               ("Windows","x86_64"):"034b7bf67a23049d30d58ddf4fb318239726cc74728b80bff876de824f2fc786"}
-        if known.get((platform.system(),platform.machine().lower()))!=data["sha256"]:
-            raise Blocked("no separately qualified fixed Restic binary for this lab platform")
-        binary=self.packages/("restic-test.exe" if os.name=="nt" else "restic-test")
+        if data["sha256"] != expected:
+            raise Blocked("local Restic review does not match the fixed platform pin")
+        binary=self.packages/leaf
+        if os.name == "posix":
+            private_path(self.packages, directory=True)
+            st = binary.lstat()
+            if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+                or st.st_uid not in (0, os.geteuid()) or st.st_mode & 0o6022
+                or not os.access(binary, os.X_OK)):
+                raise Blocked("untrusted or non-executable local Restic")
         from gfctl.core.backup_fs import digest_file
         if digest_file(binary)[1]!=data["sha256"]:
             raise Blocked("local Restic bytes differ from independent pin")
@@ -42,10 +51,10 @@ class OffsiteLab:
     def observe(self):
         _,pin=self.profile()
         if not self.backup_id or not re.fullmatch(r"gf-[a-f0-9]{32}",self.backup_id):
-            raise Blocked("an exact prior synthetic --backup-id is required")
-        d=read_private(self.work/"operation-evidence.json")
+            raise Blocked("an exact prior laboratory --backup-id is required")
+        d=read_private(self.index)
         expected=d.get("copies",{}).get(self.backup_id)
-        if not expected or backup.manifest_digest(self.work/"vault"/self.backup_id)!=expected:
+        if not expected or backup.manifest_digest(self.vault/self.backup_id)!=expected:
             raise Blocked("retained sealed local manifest unavailable or changed")
         # No network or SQL scan here; upload revalidates the full source through the DR adapter.
         return {"source_manifest":expected,"restic":pin,"repository":"independent local storage in this lab",
@@ -58,13 +67,13 @@ class OffsiteLab:
 
     def execute(self,action,op,target):
         binary,pin=self.profile()
+        bundle=self.vault/target["backup_id"]
+        backup.verify(bundle,expected_digest=target["manifest"])
         if not self.home.exists():
             self.home.mkdir(mode=0o700)
             r=LocalRepository.initialize(self.home,binary,pin)
         else:
             r=LocalRepository(self.home,binary,pin)
-        bundle=self.work/"vault"/target["backup_id"]
-        backup.verify(bundle,expected_digest=target["manifest"])
         uploaded=r.uploader().upload(bundle)
         checked=r.verifier().check(uploaded["snapshot"])
         if checked["manifest"]!=target["manifest"] or checked["stage"]!="VERIFIED":

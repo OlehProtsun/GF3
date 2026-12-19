@@ -19,12 +19,16 @@ def run_demo():
     return 0
 
 
-def run_dashboard(snapshot_provider=None, *, operations=None):
-    """Only explicit fixture operations can mutate. Missing observations remain Unknown."""
+def run_dashboard(snapshot_provider=None, *, operations=None, service=None):
+    """Select an explicit installed socket, fixture, or genuinely read-only provider; never fall back."""
     _require_plain_terminal()
     from .app import GFConsole
     from .lab import LabAdapter
-    if operations is not None:
+    if service is not None:
+        if operations is not None: raise ValueError("ambiguous service/fixture selection")
+        from .installed import InstalledConsoleAdapter
+        adapter=InstalledConsoleAdapter(service)
+    elif operations is not None:
         from .fixture import FixtureConsoleAdapter
         adapter = FixtureConsoleAdapter(snapshot_provider, operations)
     else:

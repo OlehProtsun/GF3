@@ -1,0 +1,32 @@
+[Unit]
+Description=Persistent restricted disposable GF job worker
+ConditionVirtualization=vm
+ConditionPathExists=/etc/gfctl-v2/disposable-lab.json
+Requires=gfctl-lab.socket
+After=gfctl-lab.socket
+[Service]
+Type=exec
+User=gfctl-runner
+Group=gfctl-runner
+ExecStart=/opt/gfctl-lab/verified/bin/python -I -B -m gfctl.adapters.linux_lab
+StandardInput=null
+StandardOutput=null
+StandardError=journal
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ReadWritePaths=/var/lib/gfctl-lab
+UMask=0077
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15

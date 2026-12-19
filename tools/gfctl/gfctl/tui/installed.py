@@ -1,0 +1,159 @@
+"""Installed socket client, intentionally separate from FixtureConsoleAdapter and DemoAdapter."""
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import re
+import time
+from uuid import uuid4
+from gfctl.contracts import digest, utc, validate
+from gfctl.core.lab import Blocked,Dependency,Recovery
+from .lab import LabAdapter
+from .model import Row, View, rows, safe
+
+@dataclass(frozen=True)
+class Review:
+    document:dict
+    @property
+    def phrase(self):
+        d=self.document; t=d["target"]
+        return f"LAB {d['host_id']}/{t['component']} {d['id']}"
+
+class InstalledConsoleAdapter(LabAdapter):
+    mode="LAB SERVICE"
+    installed_console=True
+    job=None
+    def __init__(self,call):
+        super().__init__(lambda:call("snapshot"))
+        self.call=call
+        self.actions={}; self.plan=None; self.attached=None; self.job=None
+        self.records=[];self.entries=[];self.cursor=0;self.subject=None
+        self.error="";self.page_id="dashboard";self.last_request=None;self.copy_ids=[]
+        self.latest=None;self.remote_ids=[];self._cap_until=0;self._cap_host=None
+
+    def select(self,name):
+        self.page_id=name
+
+    def refresh(self):
+        super().refresh()
+        if not self.snapshot:
+            self._cap_until=0;self.plan=None;self.actions={};self.records=[];self.entries=[];self.copy_ids=[];self.remote_ids=[]
+            self.error="Service disconnected or identity unknown. No fixture fallback. Inspect the same request after reconnect."
+            return
+        try:
+            if self.host!=self._cap_host or time.monotonic()>=self._cap_until:
+                cap=self.call("capabilities")
+                if cap.get("source")!="installed-service" or cap["host_id"]!=self.host:
+                    raise Blocked("mismatched service capability source")
+                self.actions={k:v.get("available") is True for k,v in cap["actions"].items()}
+                self._cap_host,self._cap_until=self.host,time.monotonic()+5
+            if self.error.startswith(("Service disconnected","Capabilities or journal unavailable")):self.error=""
+            if self.page_id in ("history","progress","success","failure","logs"):
+                self.records=self.call("ops")
+                if self.attached and self.subject!=self.attached:
+                    self.cursor=0;self.entries=[];self.subject=self.attached
+                if self.attached and self.page_id in ("progress","success","failure"):
+                    page=self.call("page",{"id":self.attached,"cursor":self.cursor,"limit":20})
+                    if page.get("gap"):
+                        self.error="Journal cursor gap; rereading from the verified beginning."
+                        self.entries=[]
+                    self.entries=(self.entries+page["events"])[-120:]
+                    self.cursor=page["next_cursor"];self.latest=page
+                if not self.attached:self.entries=[];self.cursor=0;self.subject=None;self.latest=None
+            if self.page_id=="backups" and (self.actions.get("offsite-verify") or self.actions.get("offsite-restore")):
+                inventory=self.call("offsite-status")
+                values=inventory.get("selected_backup_ids",[]) if isinstance(inventory,dict) else []
+                if isinstance(inventory,dict) and inventory.get("selected_backup_id"):values=[*values,inventory["selected_backup_id"]]
+                self.remote_ids=[x for x in values if isinstance(x,str) and re.fullmatch("gf-[a-f0-9]{32}",x)][:20]
+            if self.page_id=="backups" and (self.actions.get("restore") or self.actions.get("offsite-upload")):
+                copies=self.call("backup-list").get("copies",[])
+                keys=(copies.keys() if isinstance(copies,dict) else
+                      (x.get("id") if isinstance(x,dict) else x for x in copies))
+                self.copy_ids=[x for x in keys if isinstance(x,str) and re.fullmatch("gf-[a-f0-9]{32}",x)][:20]
+        except (Blocked,Dependency,OSError,RuntimeError,ValueError,TypeError,KeyError):
+            self._cap_until=0;self.actions={};self.copy_ids=[];self.remote_ids=[];self.plan=None;self.state="Disconnected"
+            self.error="Capabilities or journal unavailable. No action was resubmitted."
+
+    def selection(self,row):
+        if not isinstance(row,str): return None,None
+        action,_,sel=row.partition(":")
+        if action in ("offsite-verify","offsite-restore"):
+            return (action,sel) if sel in self.remote_ids or sel in self.copy_ids else (None,None)
+        if action in ("restore","offsite-upload"):
+            return (action,sel) if sel in self.copy_ids else (None,None)
+        return (action,None) if action in ("app-start","app-stop","app-restart","observe-health","backup") and not sel else (None,None)
+
+    def can_plan(self,row):
+        a,_=self.selection(row)
+        return bool(a and self.actions.get(a) and self.snapshot and self.state not in ("Disconnected","Denied","Stale"))
+
+    def request_plan(self,row):
+        self.plan=None; self.error=""
+        a,sel=self.selection(row)
+        if not self.can_plan(row):
+            self.error="No qualified installed capability for this selection.";return None
+        try:
+            doc=validate(self.call("plan",{"action":a,**({"backup_id":sel} if sel else {})}))
+            if doc["kind"]!="OperationPlan" or doc["environment"]!="lab" or doc["host_id"]!=self.host or doc["action"]!=a:
+                raise Blocked("wrong plan identity")
+            self.plan=Review(doc);return self.plan
+        except (Blocked,Dependency,OSError,RuntimeError,ValueError):
+            self.error="Service refused the plan; source, role or current state is not eligible."
+            return None
+
+    def reason(self,phrase):
+        p=self.plan
+        if not p:return "No active installed plan"
+        d=p.document
+        if (not self.snapshot or self.host!=d["host_id"] or self.state in ("Disconnected","Denied","Stale")
+            or not self.actions.get(d["action"]) or not utc(d["timestamp"])<=datetime.now(timezone.utc)<utc(d["expires_at"])):
+            return "Source or plan stale; review again."
+        return "" if phrase==p.phrase else "Enter the exact environment, target and plan ID"
+
+    def apply(self,phrase):
+        self.error=self.reason(phrase)
+        if self.error:return None
+        doc=self.plan.document;self.plan=None;self.last_request=uuid4().hex;self.attached=self.last_request
+        try:
+            result=self.call("apply",{"plan":doc,"request_id":self.last_request,"confirm":digest(doc)})
+            self.attached=result["operation_id"];return self.attached
+        except (Blocked,Dependency,OSError,RuntimeError,ValueError,KeyError):
+            self.error="Submission outcome unknown or blocked. Inspect request "+self.last_request+"; no automatic replay."
+            return None
+
+    def page(self,name,**opts):
+        if name=="confirm" and self.plan:
+            p=self.plan;d=p.document;t=d["target"]
+            return View("Installed LAB / review exact plan",rows(
+                ("action","Operation",d["action"]),("target","Target",f"{d['host_id']} / {t['component']}"),
+                ("change","Intended state",safe(t.get("state"))),("basis","Observed state",safe(d["current"].get("app"))),
+                ("effect","Consequence",safe(d["risks"][0],120)),("recover","Recovery",safe(d["policy"].get("rollback"),120)),
+                ("digest","Plan digest",digest(d)),("expires","Expires",d["expires_at"])),"Exact confirmation: "+p.phrase)
+        if name=="server":
+            items=tuple(Row(k,n,"Available / plan first" if self.can_plan(k) else "Unavailable",
+                  "Only the installed service may authorize execution.")
+                for k,n in (("app-start","Start GF"),("app-stop","Stop GF"),("app-restart","Restart GF"),
+                            ("observe-health","Observe 125 seconds"),("power-on","External power on")))
+            return View("Installed disposable guest / server capabilities",items+super().page(name,**opts).rows,
+                        self.error or "Actual guest service, never a fixture. Review a plan before any change.")
+        if name=="backups":
+            items=[Row("backup","Capture backup","Available / plan first" if self.can_plan("backup") else "Unavailable","Installed data only.")]
+            for key in self.copy_ids:
+                for a,label in (("restore","Restore to new volume"),("offsite-upload","Upload sealed copy")):
+                    sel=a+":"+key
+                    items.append(Row(sel,label,"Available" if self.can_plan(sel) else "Unavailable",key))
+            for key in dict.fromkeys(self.copy_ids+self.remote_ids):
+                for a,label in (("offsite-verify","Verify remote copy"),("offsite-restore","Restore remote copy")):
+                    sel=a+":"+key
+                    items.append(Row(sel,label,"Available" if self.can_plan(sel) else "Unavailable",key))
+            return View("Installed backup and restore capabilities",tuple(items),self.error or "No automatic test data is created.")
+        if name=="history":
+            return View("Durable operation heads",tuple(Row(e["operation_id"],e["operation_id"][:10],safe(e["phase"]),
+                        safe(e.get("checkpoint"))) for e in reversed(self.records)),self.error or "Enter to attach; leaving does not cancel the job.")
+        if name in ("progress","failure","success"):
+            return View("Installed job / "+safe(self.attached),tuple(Row("e"+str(e["seq"]),"Event "+str(e["seq"]),
+                        safe(e["phase"]),safe(e["checkpoint"])+" / "+safe(e["timestamp"])) for e in self.entries) or (rows(("awaiting","Request",safe(self.attached),"Awaiting the first verified event page; no outcome assumed.")) if self.attached else ()),
+                        self.error or "Last 120 observed events shown. CLI supports any verified cursor.")
+        if name=="logs":
+            return View("Installed journal checkpoints",tuple(Row(e["operation_id"],e["operation_id"][:10],safe(e["phase"]),
+                        safe(e.get("checkpoint"))) for e in self.records),self.error or "These are job records, not container logs.")
+        view=super().page(name,**opts)
+        return View(view.subtitle,view.rows,"Only installed guest evidence is shown. Missing collectors remain unavailable; no fixture results.")

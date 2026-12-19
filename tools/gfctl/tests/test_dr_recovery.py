@@ -203,7 +203,8 @@ class Policies(Temp):
     def test_rpo_is_capture_not_upload(self):
         now = datetime.now(timezone.utc)
         old = (now - timedelta(hours=5)).isoformat()
-        r = dict(stage="UPLOADED", complete=True, captured_at=old, uploaded_at=now.isoformat(), available=True)
+        r = dict(stage="VERIFIED", complete=True, captured_at=old, uploaded_at=now.isoformat(), available=True)
+        self.assertIsNone(rpo_seconds([dict(r, stage="UPLOADED"), dict(r, stage="CREATED")], now))
         self.assertEqual(rpo_seconds([r], now), 18000)
         self.assertIsNone(rpo_seconds([dict(r, available=False), dict(r, complete=False)], now))
 

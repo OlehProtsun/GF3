@@ -13,6 +13,7 @@ _GROUPS = {
     "timer": (ORDER[0],), "maintenance-on": ORDER[:3], "maintenance-off": ORDER[:3], "power-on": ORDER[:3], "app-start": ORDER[:3], "app-stop": ORDER[:3], "app-restart": ORDER[:3],
     "container-restart": ORDER[:3], "nginx-restart": (ORDER[0], ORDER[2]),
     "reboot": ORDER[:3], "shutdown": ORDER[:3], "offsite-upload": (ORDER[3],),
+    "observe-health": (), "offsite-verify": (ORDER[3],), "offsite-restore": ORDER,
     "rehearse": ORDER[:3], "dr-rehearse": ORDER[:2], "release-rehearse": ORDER[:3],
 }
 

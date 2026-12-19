@@ -1,11 +1,15 @@
 [Unit]
 Description=Local GF disposable lab operator channel (never enable on production)
+ConditionVirtualization=vm
 ConditionPathExists=/etc/gfctl-v2/disposable-lab.json
 [Socket]
 ListenStream=/run/gfctl-lab.sock
-Accept=yes
+Accept=no
+Service=gfctl-lab.service
 SocketUser=root
 SocketGroup=gfctl-operators
 SocketMode=0660
-MaxConnections=8
+Backlog=16
 RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

@@ -1,28 +1,14 @@
+# Legacy filename retained only so packaging upgrades cannot accidentally run an old socket template.
+# The installed listener uses Accept=no and gfctl-lab.service. This template never processes input.
 [Unit]
-Description=Bounded fixed GF disposable lab request
-ConditionVirtualization=vm
-ConditionPathExists=/etc/gfctl-v2/disposable-lab.json
+Description=Retired GF per-connection executor (do not install)
+RefuseManualStart=yes
 [Service]
-Type=exec
-User=gfctl-runner
-Group=gfctl-runner
-ExecStart=/opt/gfctl-lab/verified/bin/python -I -B -m gfctl.adapters.linux_lab
-StandardInput=socket
-StandardOutput=null
-StandardError=journal
+Type=oneshot
+DynamicUser=yes
+ExecStart=/usr/bin/false
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict
 ProtectHome=yes
-PrivateTmp=yes
-PrivateDevices=yes
-RestrictAddressFamilies=AF_UNIX
-IPAddressDeny=any
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectControlGroups=yes
-RestrictSUIDSGID=yes
-LockPersonality=yes
-ReadWritePaths=/var/lib/gfctl-lab
-UMask=0077
-RuntimeMaxSec=120
+PrivateNetwork=yes

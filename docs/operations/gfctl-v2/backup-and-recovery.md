@@ -136,3 +136,7 @@ See [machine-readable results](evidence/dr-recovery.json).
 [Restic backup](https://restic.readthedocs.io/en/stable/040_backup.html) ·
 [Restore](https://restic.readthedocs.io/en/stable/050_restore.html) ·
 [Retention](https://restic.readthedocs.io/en/stable/060_forget.html) · [Bootstrap](bootstrap.md).
+
+## Installed isolated Linux backup
+
+See [installed workload, independent storage and evidence contract](installed-backup-contract.md). A synthetic operator rehearsal and an installed GF3 workload capture are separate paths. A same-guest repository can never qualify as independent disaster recovery.

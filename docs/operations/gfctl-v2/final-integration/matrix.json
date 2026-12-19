@@ -1,0 +1,984 @@
+{
+  "commands": {
+    "app restart": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "app start": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "app status": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "app stop": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "backup create": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "backup list": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "backup rehearse": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "backup restore": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "backup restore-plan": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "backup verify": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "bootstrap": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "cert status": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "cleanup apply": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "cleanup plan": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "config validate": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "container list": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "container restart": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "container show": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "dashboard": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "db migrations": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "db status": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "demo": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "deploy apply": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "deploy history": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "deploy plan": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "deploy rehearse": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "deploy status": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "doctor": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "drift": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "help": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "history": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "lab init": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "legacy compare": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "legacy inventory": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "logs": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "maintenance off": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "maintenance on": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "maintenance status": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "migrate": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "monitor": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "nginx restart": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "nginx status": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "offsite restore": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "offsite restore-plan": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "offsite status": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "offsite upload": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "offsite verify": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "ops attach": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "ops list": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "ops observe-health": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "ops show": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "rescue": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "rollback apply": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "rollback plan": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "rollback qualify": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "self check": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "self rollback": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "self update": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "server power-on": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "server reboot": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "server shutdown": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "server status": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "status": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "storage": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    },
+    "version": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "executor": "Not executed",
+      "mode": "NOT_RUN",
+      "observation": "Not measured",
+      "source": "No candidate observation",
+      "status": "NOT_RUN"
+    }
+  },
+  "demos": {
+    "D01": {
+      "detail": "Потрібні незалежні спостереження встановленого systemd, proxy і двох SSH-клієнтів.",
+      "evidence": [],
+      "status": "BLOCKED"
+    },
+    "D02": {
+      "detail": "Потрібні кваліфікований локальний registry, точний GF3 OCI та послідовність реальних EF релізів.",
+      "evidence": [],
+      "status": "BLOCKED"
+    },
+    "D03": {
+      "detail": "Потрібні встановлений worker, розрив SSH, новий запис через GF3 та відтворений збій 503.",
+      "evidence": [],
+      "status": "BLOCKED"
+    },
+    "D04": {
+      "detail": "Потрібні незалежно зараховане сховище, втрачений A, чистий B і GF3 smoke відновлених даних.",
+      "evidence": [],
+      "status": "BLOCKED"
+    },
+    "D05": {
+      "detail": "Потрібні реальне огородження A, контроль доставки та маршруту і reboot двох вузлів.",
+      "evidence": [],
+      "status": "BLOCKED"
+    }
+  },
+  "findings": {
+    "F01": {
+      "detail": "Локальний код інтегровано й перевірено цільовими Python тестами. Встановлену поведінку VM/SSH не підтверджено.",
+      "evidence": [
+        "docs/operations/gfctl-v2/PROGRESS.md"
+      ],
+      "status": "PARTIAL"
+    },
+    "F02": {
+      "detail": "Локальний код інтегровано й перевірено цільовими Python тестами. Встановлену поведінку VM/SSH не підтверджено.",
+      "evidence": [
+        "docs/operations/gfctl-v2/PROGRESS.md"
+      ],
+      "status": "PARTIAL"
+    },
+    "F03": {
+      "detail": "Локальний код інтегровано й перевірено цільовими Python тестами. Встановлену поведінку VM/SSH не підтверджено.",
+      "evidence": [
+        "docs/operations/gfctl-v2/PROGRESS.md"
+      ],
+      "status": "PARTIAL"
+    },
+    "F04": {
+      "detail": "Реалізація DOT у гілці. Доказ повної кваліфікації поточної версії відсутній.",
+      "evidence": [
+        "docs/operations/gfctl-v2/PROGRESS.md"
+      ],
+      "status": "PARTIAL"
+    },
+    "F05": {
+      "detail": "Реалізація DOT у гілці. Доказ повної кваліфікації поточної версії відсутній.",
+      "evidence": [
+        "docs/operations/gfctl-v2/PROGRESS.md"
+      ],
+      "status": "PARTIAL"
+    },
+    "F06": {
+      "detail": "Реалізація DOT у гілці. Доказ повної кваліфікації поточної версії відсутній.",
+      "evidence": [
+        "docs/operations/gfctl-v2/PROGRESS.md"
+      ],
+      "status": "PARTIAL"
+    },
+    "F07": {
+      "detail": "Локальний код інтегровано й перевірено цільовими Python тестами. Встановлену поведінку VM/SSH не підтверджено.",
+      "evidence": [
+        "docs/operations/gfctl-v2/PROGRESS.md"
+      ],
+      "status": "PARTIAL"
+    },
+    "F08": {
+      "detail": "Локальний код інтегровано й перевірено цільовими Python тестами. Встановлену поведінку VM/SSH не підтверджено.",
+      "evidence": [
+        "docs/operations/gfctl-v2/PROGRESS.md"
+      ],
+      "status": "PARTIAL"
+    },
+    "F09": {
+      "detail": "Локальний код інтегровано й перевірено цільовими Python тестами. Встановлену поведінку VM/SSH не підтверджено.",
+      "evidence": [
+        "docs/operations/gfctl-v2/PROGRESS.md"
+      ],
+      "status": "PARTIAL"
+    },
+    "F10": {
+      "detail": "Реалізація DOT у гілці. Доказ повної кваліфікації поточної версії відсутній.",
+      "evidence": [
+        "docs/operations/gfctl-v2/PROGRESS.md"
+      ],
+      "status": "PARTIAL"
+    }
+  },
+  "packages": {
+    "01": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "status": "NOT_RUN"
+    },
+    "02": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "status": "NOT_RUN"
+    },
+    "03": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "status": "NOT_RUN"
+    },
+    "04": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "status": "NOT_RUN"
+    },
+    "05": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "status": "NOT_RUN"
+    },
+    "06": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "status": "NOT_RUN"
+    },
+    "07": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "status": "NOT_RUN"
+    },
+    "08": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "status": "NOT_RUN"
+    },
+    "09": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "status": "NOT_RUN"
+    },
+    "10": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "status": "NOT_RUN"
+    }
+  },
+  "requirements": {
+    "R01": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "status": "NOT_RUN"
+    },
+    "R02": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "status": "NOT_RUN"
+    },
+    "R03": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "status": "NOT_RUN"
+    },
+    "R04": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "status": "NOT_RUN"
+    },
+    "R05": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "status": "NOT_RUN"
+    },
+    "R06": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "status": "NOT_RUN"
+    },
+    "R07": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "status": "NOT_RUN"
+    },
+    "R08": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "status": "NOT_RUN"
+    },
+    "R09": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "status": "NOT_RUN"
+    }
+  },
+  "tests": {
+    "T01": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "levels": {
+        "Docker": "NOT_RUN",
+        "SSH": "NOT_RUN",
+        "VM": "NOT_RUN",
+        "integration": "NOT_RUN",
+        "simulated": "NOT_RUN",
+        "unit": "NOT_RUN"
+      },
+      "status": "NOT_RUN"
+    },
+    "T02": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "levels": {
+        "Docker": "NOT_RUN",
+        "SSH": "NOT_RUN",
+        "VM": "NOT_RUN",
+        "integration": "NOT_RUN",
+        "simulated": "NOT_RUN",
+        "unit": "NOT_RUN"
+      },
+      "status": "NOT_RUN"
+    },
+    "T03": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "levels": {
+        "Docker": "NOT_RUN",
+        "SSH": "NOT_RUN",
+        "VM": "NOT_RUN",
+        "integration": "NOT_RUN",
+        "simulated": "NOT_RUN",
+        "unit": "NOT_RUN"
+      },
+      "status": "NOT_RUN"
+    },
+    "T04": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "levels": {
+        "Docker": "NOT_RUN",
+        "SSH": "NOT_RUN",
+        "VM": "NOT_RUN",
+        "integration": "NOT_RUN",
+        "simulated": "NOT_RUN",
+        "unit": "NOT_RUN"
+      },
+      "status": "NOT_RUN"
+    },
+    "T05": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "levels": {
+        "Docker": "NOT_RUN",
+        "SSH": "NOT_RUN",
+        "VM": "NOT_RUN",
+        "integration": "NOT_RUN",
+        "simulated": "NOT_RUN",
+        "unit": "NOT_RUN"
+      },
+      "status": "NOT_RUN"
+    },
+    "T06": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "levels": {
+        "Docker": "NOT_RUN",
+        "SSH": "NOT_RUN",
+        "VM": "NOT_RUN",
+        "integration": "NOT_RUN",
+        "simulated": "NOT_RUN",
+        "unit": "NOT_RUN"
+      },
+      "status": "NOT_RUN"
+    },
+    "T07": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "levels": {
+        "Docker": "NOT_RUN",
+        "SSH": "NOT_RUN",
+        "VM": "NOT_RUN",
+        "integration": "NOT_RUN",
+        "simulated": "NOT_RUN",
+        "unit": "NOT_RUN"
+      },
+      "status": "NOT_RUN"
+    },
+    "T08": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "levels": {
+        "Docker": "NOT_RUN",
+        "SSH": "NOT_RUN",
+        "VM": "NOT_RUN",
+        "integration": "NOT_RUN",
+        "simulated": "NOT_RUN",
+        "unit": "NOT_RUN"
+      },
+      "status": "NOT_RUN"
+    },
+    "T09": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "levels": {
+        "Docker": "NOT_RUN",
+        "SSH": "NOT_RUN",
+        "VM": "NOT_RUN",
+        "integration": "NOT_RUN",
+        "simulated": "NOT_RUN",
+        "unit": "NOT_RUN"
+      },
+      "status": "NOT_RUN"
+    },
+    "T10": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "levels": {
+        "Docker": "NOT_RUN",
+        "SSH": "NOT_RUN",
+        "VM": "NOT_RUN",
+        "integration": "NOT_RUN",
+        "simulated": "NOT_RUN",
+        "unit": "NOT_RUN"
+      },
+      "status": "NOT_RUN"
+    },
+    "T11": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "levels": {
+        "Docker": "NOT_RUN",
+        "SSH": "NOT_RUN",
+        "VM": "NOT_RUN",
+        "integration": "NOT_RUN",
+        "simulated": "NOT_RUN",
+        "unit": "NOT_RUN"
+      },
+      "status": "NOT_RUN"
+    },
+    "T12": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "levels": {
+        "Docker": "NOT_RUN",
+        "SSH": "NOT_RUN",
+        "VM": "NOT_RUN",
+        "integration": "NOT_RUN",
+        "simulated": "NOT_RUN",
+        "unit": "NOT_RUN"
+      },
+      "status": "NOT_RUN"
+    },
+    "T13": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "levels": {
+        "Docker": "NOT_RUN",
+        "SSH": "NOT_RUN",
+        "VM": "NOT_RUN",
+        "integration": "NOT_RUN",
+        "simulated": "NOT_RUN",
+        "unit": "NOT_RUN"
+      },
+      "status": "NOT_RUN"
+    },
+    "T14": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "levels": {
+        "Docker": "NOT_RUN",
+        "SSH": "NOT_RUN",
+        "VM": "NOT_RUN",
+        "integration": "NOT_RUN",
+        "simulated": "NOT_RUN",
+        "unit": "NOT_RUN"
+      },
+      "status": "NOT_RUN"
+    },
+    "T15": {
+      "detail": "Not verified on the candidate. Replace with exact scope and outcome.",
+      "evidence": [],
+      "levels": {
+        "Docker": "NOT_RUN",
+        "SSH": "NOT_RUN",
+        "VM": "NOT_RUN",
+        "integration": "NOT_RUN",
+        "simulated": "NOT_RUN",
+        "unit": "NOT_RUN"
+      },
+      "status": "NOT_RUN"
+    }
+  }
+}

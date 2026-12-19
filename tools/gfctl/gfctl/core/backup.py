@@ -113,9 +113,13 @@ def _ids(release, image):
          "exact release and compatible immutable image digest required")
 
 
-def capture(root: Path, source: Path, *, release: str, image_digest: str, kind="regular-dr", fence=None):
+def capture(root: Path, source: Path, *, release: str, image_digest: str, kind="regular-dr", fence=None, source_guard=None):
     """Capture in a pre-existing, owned private vault. fence() must re-prove external writer/delivery isolation."""
     _ids(release, image_digest)
+    def source_ok():
+        if source_guard is not None:
+            need(callable(source_guard) and source_guard() is True, "installed workload or volume identity changed")
+    source_ok()
     private(root, True)
     source = no_links(source)
     need(source.name == DB and source.parent != root and not source.parent.is_relative_to(root)
@@ -140,6 +144,14 @@ def capture(root: Path, source: Path, *, release: str, image_digest: str, kind="
         stage = stack.enter_context(staging(root))
         with new_file(stage / DB):
             pass
+        # GF media keys reference immutable files but the DB does not hold a content hash.
+        # Remember their filesystem identities before the WAL snapshot to detect same-length
+        # replacement, cleanup or rewriting between the DB read and first media copy.
+        source_media = source.parent / MEDIA
+        def stamp(name):
+            st = regular(source_media / name)
+            return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        pre_media = {name: stamp(name) for name in _media_names(source_media)}
         captured_at = datetime.now(timezone.utc).isoformat()
         started = time.monotonic()
         def progress(*_):
@@ -150,22 +162,22 @@ def capture(root: Path, source: Path, *, release: str, image_digest: str, kind="
             history, refs = _inspect(snapshot)
         with (stage / DB).open("r+b") as output:
             os.fsync(output.fileno())
-        source_media = source.parent / MEDIA
         available = _media_names(source_media)
         need(set(refs) <= available, "referenced attachment absent")
         target_media = mkdir(stage, MEDIA)
         chosen = sorted(available if final else refs)
         files = [_entry(stage, DB)]
         for name in chosen:
+            need(pre_media.get(name) == stamp(name), "referenced attachment changed during database snapshot; retry")
             size, sha = copy_private(source_media / name, target_media / name)
             need(name not in refs or size == refs[name], "attachment size differs from captured DB")
             files.append({"name": MEDIA + "/" + name, "size": size, "sha256": sha, "mode": "0600"})
         # Cleanup/replacement during the copy invalidates the point; no partial pack is published.
         if final:
-            need(available == _media_names(source_media), "media inventory changed during final fence")
+            need(set(pre_media) == available == _media_names(source_media), "media inventory changed during final fence")
         for entry in files[1:]:
             name = entry["name"].split("/")[1]
-            need(digest_file(source_media / name) == (entry["size"], entry["sha256"]), "media changed after copy")
+            need(stamp(name) == pre_media[name] and digest_file(source_media / name) == (entry["size"], entry["sha256"]), "media changed after copy")
         fenced()
         artifact_id = "gf-" + uuid.uuid4().hex
         doc = record("BackupManifest", backup_type=kind, backup_id=artifact_id, captured_at=captured_at, files=files,
@@ -178,6 +190,7 @@ def capture(root: Path, source: Path, *, release: str, image_digest: str, kind="
         sync_dir(target_media)
         sync_dir(stage)
         fenced()
+        source_ok()  # Last chance before any visible name is published.
         publish(stage, root / artifact_id)
         return root / artifact_id
 

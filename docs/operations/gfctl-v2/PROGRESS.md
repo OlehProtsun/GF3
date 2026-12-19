@@ -29,3 +29,21 @@ Final reviewed source: "af21b166d3e8a3891902a0b1d83c5b755cd73943". See [R01-R09 
 - Imported two fresh amd64 Ubuntu 26.04.1 LTS VirtualBox guests using a Canonical OVA verified against SHA-256 `e33098bda30fd467e7af6351135407c33a44c472b1ac4b9d735cbed173681e9f`. The image's default bridged unit was ignored on import; an internal-only lab network and fixed RFC 5737 addresses were verified before boot. No NIC attached to the host/WAN; no shared folder; both guests reported no IPv4 or IPv6 default route and exchanged actual host-key-pinned nonprivileged SSH. The default wait-online unit timed out during boot; serial/SSH evidence followed it and did not declare full installed readiness.
 - This is baseline OS/network/SSH evidence only. Controller isolation, signed offline artifacts, installed Docker/GF3/systemd/Polkit, writes and data recovery are still separate gates. Runtime evidence and temporary keys remain private and must not enter the ZIP.
 - Next: synchronize exact controller and artifact identities, stage offline installs and public regression cases, then run only trials whose prerequisites are substantively proven. Use the existing laboratory run ledger, not the user checkout or a production target. Preserve R01–R09; after all feasible checks, render from the exact tested source and build a separate local final ZIP with honest BLOCKED results where necessary.
+# gfctl-v2 · checkpoint відновлення
+
+- Цільовий worktree: C:/Users/Oleg/.codex/worktrees/gfctl-v2/GF3. HEAD 2bbfbf46b71d8be386f7005a6cd6381dfc38fde7, чистий. Основний dev checkout містить сторонні зміни.
+- Після 697d3e5 інтегровано 3b49cf8 (ZIP/replay), 2fc05c8 (F01/F02), 94da9fc (F05/F06), 2cca391 (інсталятор F04/F10) і 2bbfbf4 (allowlist). Рівень доказів залежить від сценарію.
+- F03/F07 і F08/F09 залишилися у detached worktree final-backup і final-worker. Патч F08/F09 конфліктує з новими імпортами/CLI. Поточна роль інсталяції посилається на ще не інтегрований gfctl-lab.service.
+- Старі успішні Python runs: 750c5893e42a45c18cac8250 @ af21b16; 9708fbdbbc604ec29b423418 @ 4f025b8; b16336a1bc6642b0bd993071 @ 59a36dd. 94916470615348ccba29f2e6 — stale. Збережені runs завершені; інші Python-процеси не чіпали (WMI відмовив у доступі).
+- VirtualBox: три VM gfctl-final-3f31ee83 (a, b, controller) працюють. Serial controller підтвердив boot без default routes та видимість офлайн-носія. Із цього не випливає встановлення Ansible, Docker/GF3 чи відновлення. VM залишені як є.
+- Наступна дія: об'єднати F08/F09 та F03/F07 у копії HEAD, перевірити сумісність CLI/worker/backup. До змін VM підтвердити стан роботи в гостях і підготувати весь перевірений офлайн-набір. Production, віддалені операції та публікація заборонені.
+
+## Етап 2 · локальна інтеграція
+- Копія source від 2bbfbf4: об'єднано F03/F07 і F08/F09, збережено rollback qualify та наявний host CLI. Виправлено fixture незалежного відновлення: робочий каталог відповідає контракту встановленого Restic.
+- Python 3.11: test_installed*.py — 57 PASS, 1 skip; test_public_host_commands.py — 18 PASS. Python 3.10 не відповідає вимогам (tomllib та unittest.enterContext).
+- gfctl-v2-resume.patch пройшов git apply --check --whitespace=error у цільовому worktree. Далі: інтеграція патча, точні фінальні перевірки, кваліфікація встановленого стенда й ZIP.
+
+## Етап 3 · інтеграція в gfctl-v2
+- Перший повний Python-прогін Windows 3.11: 257 тестів, 1 помилка, 10 пропусків. Worker замінив configure, але Linux-монітор імпортував видалений символ. Переведено на чинний guest/identity gate, профіль моніторингу 6/6 PASS.
+- Установлений worker забороняє IP, тому незалежний Restic недоступний через поточну службу. Для реального T04/T14 потрібні ізольований виконавець або вузько дозволений шлях до сховища, кваліфікований офлайн-набір та окрема перевірка відновленого GF3.
+- Патч перенесено в цільову гілку. Перша спроба запису в зовнішній worktree частково вилучила 16 цільових файлів. Перевірені інтегровані версії всіх 16 файлів відновлено контрольованим копіюванням; git diff --check після відновлення пройшов.

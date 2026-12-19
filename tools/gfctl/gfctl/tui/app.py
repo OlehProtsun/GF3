@@ -105,7 +105,10 @@ class GFConsole(App):
         self.adapter=adapter
         self.demo=isinstance(adapter,DemoAdapter)
         self.fixture=getattr(adapter,"fixture_only",False)
-        self.can_submit=self.demo or self.fixture
+        self.installed=getattr(adapter,"installed_console",False)
+        self.operations_client=self.fixture or self.installed
+        self.can_submit=self.demo or self.operations_client
+        self._service_busy=False
         self.page=start if start in PAGES else "dashboard"
         self.ticking=ticking
         self.ascii_mode=(os.getenv("TERM")=="dumb" or os.getenv("GFCTL_ASCII")=="1") if ascii_mode is None else ascii_mode
@@ -166,7 +169,9 @@ class GFConsole(App):
 
     def on_mount(self):
         self._mounted_ui=True
-        if not self.demo:
+        if self.installed:
+            self._installed_task(self.adapter.refresh,lambda _:None)
+        elif not self.demo:
             self.adapter.refresh()
         self.screen.set_class(bool(self.ascii_mode),"ascii-mode")
         self.screen.set_class(bool(self.monochrome),"no-colors")
@@ -212,7 +217,7 @@ class GFConsole(App):
             self.anchors[self.page]=(table.highlighted_option.id if table.highlighted_option else None, table.scroll_y)
             self.previous=self.page
         self.page=page
-        if self.fixture:
+        if self.operations_client:
             self.adapter.select(page)
         self.show_details=False
         self.screen.remove_class("detail-mode")
@@ -244,11 +249,27 @@ class GFConsole(App):
               ("ascii","ASCII graph symbols",str(bool(self.ascii_mode)),"Enter changes graph glyphs."),
               ("color","Color","Monochrome" if self.monochrome else "Color","NO_COLOR always wins."),
               ("mouse","Mouse","On" if self.mouse_enabled else "Off","Keyboard remains available."),
-              ("policy","Host policy","Read-only","No host settings are modified."))
+              ("policy","Host policy","Service-enforced" if self.installed else "Read-only","Every installed action requires a server-issued plan." if self.installed else "No host settings are modified."))
         if self.demo:
             entries+=rows(("scenario","Demo data state",self.adapter.state,"Enter cycles Fresh, Loading, Empty, Unknown, Partial, Stale, Disconnected, Denied, Busy and Recovery required."))
         return View("Client-only preferences / Enter previews local changes",entries,
                     "Settings affect this observer only. No configuration or host policy is saved.")
+
+    def _installed_task(self,func,after):
+        if self._service_busy: return
+        self._service_busy=True
+        async def run():
+            import asyncio
+            try:
+                result=await asyncio.to_thread(func)
+            except Exception:
+                self.msg("Installed service unavailable. No automatic retry of any change.")
+            else:
+                after(result)
+            finally:
+                self._service_busy=False
+                self.redraw()
+        self.run_worker(run(),group="installed-service",exit_on_error=False)
 
     def pulse(self):
         self.clock+=1
@@ -258,6 +279,9 @@ class GFConsole(App):
         if self.clock%cadence==0:
             if not self.demo:
                 if self.paused and self.page in ("logs","monitor"):
+                    return
+                if self.installed:
+                    self._installed_task(self.adapter.refresh,lambda _:None)
                     return
                 self.adapter.refresh()
             self.redraw()
@@ -317,9 +341,12 @@ class GFConsole(App):
         if label:
             primary.label=label
         if self.page in ("deploy","server","containers","backups","progress","history"):
-            primary.disabled=not (self.demo or (self.fixture and self.page in ("server","progress","history")))
+            primary.disabled=not (self.demo or (self.operations_client and self.page in ("server","progress","history")) or (self.installed and self.page=="backups"))
         else:
             primary.disabled=False
+        if self.installed and self.page in ("server","backups"):
+            selected=self.selected()
+            primary.disabled=not (selected and self.adapter.can_plan(selected.key))
         alt.display=not confirm
         inspector_visible=(self.show_details if self.size.width<104 else not self.show_details)
         alt.label="Hide details" if inspector_visible else "Show details"
@@ -329,7 +356,7 @@ class GFConsole(App):
             phase=self.adapter.phase_names(job)[job.phase]
             badge=f"{job.key} / "+{"WRITES_MAY_RESUME":"write marker","private_healthy":"private health"}.get(phase,phase)
         else:
-            badge="No running job" if self.demo else ("Fixture only" if self.fixture else "Read-only")
+            badge="No running job" if self.demo else ("Fixture only" if self.fixture else "Installed LAB" if self.installed else "Read-only")
         hint={"logs":" / Search  C Source  Space Pause","monitor":" W Range  Space Pause",
               "progress":" T Attach/detach","confirm":" Esc Cancel","settings":" Enter Change",
               "server":" Enter Inspect","containers":" L Logs","deploy":" P Plan","backups":" Enter Inspect"}.get(self.page," I Details")
@@ -401,6 +428,9 @@ class GFConsole(App):
     @on(OptionList.OptionHighlighted,"#data")
     def select_detail(self):
         self.update_detail()
+        if self.installed and self.page in ("server","backups") and self._mounted_ui:
+            selected=self.selected()
+            self.query_one("#primary",Button).disabled=not (selected and self.adapter.can_plan(selected.key))
 
     @on(OptionList.OptionSelected,"#nav")
     def change_page(self,event):
@@ -445,10 +475,17 @@ class GFConsole(App):
             self.activate(self._source_of_plan)
         elif key=="apply":
             if self.can_submit and self.page=="confirm":
-                j=self.adapter.apply(self.query_one("#phrase",Input).value)
+                phrase=self.query_one("#phrase",Input).value
+                if self.installed:
+                    if self._service_busy:
+                        self.msg("A service request is already in progress. No second submission was sent.")
+                        return
+                    self._installed_task(lambda:self.adapter.apply(phrase),lambda j:self.activate("progress") if j else self.msg(self.adapter.error))
+                    return
+                j=self.adapter.apply(phrase)
                 if j:
                     self.activate("progress")
-                elif self.fixture:
+                elif self.operations_client:
                     self.redraw()
                     self.msg(self.adapter.error)
         elif key in ("secondary","back_panel"):
@@ -519,13 +556,24 @@ class GFConsole(App):
         self.msg("Client preference changed for this session.")
 
     def action_plan(self):
-        if self.fixture:
+        if self.operations_client:
             row=self.selected()
-            if self.page=="server" and row and self.adapter.request_plan(row.key):
-                self._source_of_plan="server"
+            if self.installed and row:
+                if self._service_busy:
+                    self.msg("Reading the installed service; retry once its current request finishes.")
+                    return
+                origin=self.page
+                def then(p):
+                    if p and self.page==origin:
+                        self._source_of_plan=origin; self.activate("confirm")
+                    elif not p:self.msg(self.adapter.error)
+                self._installed_task(lambda:self.adapter.request_plan(row.key),then)
+                return
+            if (self.page=="server" or (self.installed and self.page=="backups")) and row and self.adapter.request_plan(row.key):
+                self._source_of_plan=self.page
                 self.activate("confirm")
             else:
-                self.msg(self.adapter.error or "No qualified fixture operation for this selection.")
+                self.msg(self.adapter.error or "No qualified operation for this selection.")
             return
         if not self.demo:
             self.msg("Read-only laboratory observer. No request submitted.")
@@ -547,10 +595,11 @@ class GFConsole(App):
             self.adapter.attached=self.adapter.job.key
             self.activate("progress")
             return
-        if self.fixture and self.page=="progress":
+        if self.operations_client and self.page=="progress":
             self.adapter.attached=(None if self.adapter.attached else
                 (self.adapter.records[-1]["operation_id"] if self.adapter.records else None))
-            self.adapter.refresh()
+            if self.installed:self._installed_task(self.adapter.refresh,lambda _:None)
+            else:self.adapter.refresh()
             self.redraw()
             return
         if not self.demo or self.page!="progress":
@@ -574,11 +623,14 @@ class GFConsole(App):
         box.focus()
 
     def action_read_now(self):
+        if self.installed:
+            self._installed_task(self.adapter.refresh,lambda _:self.msg("Installed snapshot refreshed."))
+            return
         if self.demo:
             if self.adapter.state=="Disconnected":
                 self.adapter.state="Fresh"
                 self.adapter.observed=self.adapter.now
-        elif self.fixture and self.page in ("failure","progress","rollback","deploy","history","logs"):
+        elif self.operations_client and self.page in ("failure","progress","rollback","deploy","history","logs"):
             self.adapter.select(self.page)
         else:
             self.adapter.refresh()

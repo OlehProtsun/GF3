@@ -42,7 +42,7 @@ def _utc(text):
 
 
 def rpo_seconds(receipts, now):
-    available = [_utc(r["captured_at"]) for r in receipts if r.get("stage") in ("UPLOADED", "VERIFIED", "RESTORE_TESTED")
+    available = [_utc(r["captured_at"]) for r in receipts if r.get("stage") in ("VERIFIED", "RESTORE_TESTED")
                  and r.get("available") is True and r.get("complete") is True]
     if not available:
         return None
@@ -161,7 +161,9 @@ class LocalRepository:
     def snapshot_ids(self):
         rows = json.loads(self._exec(["snapshots", "--json"]))
         need(isinstance(rows, list) and all(SID.fullmatch(x["id"]) for x in rows), "invalid repository inventory")
-        return {x["id"] for x in rows}
+        ids = {x["id"] for x in rows}
+        need(len(ids) == len(rows), "ambiguous duplicate snapshot inventory")
+        return ids
 
     def _receipt(self, sid, stage):
         need(isinstance(sid, str) and SID.fullmatch(sid) and stage in STAGES, "invalid receipt key")
@@ -255,7 +257,44 @@ class Driller:
         need(hist == d["compatibility"]["ef_prefix"] and all(digest_file(volume / f["name"]) == (f["size"], f["sha256"])
              for f in d["files"]), "independent materialization differs")
         need(callable(smoke) and smoke(volume) is True, "positive isolated local smoke is required")
-        return self._r._store(dict(prior, stage="RESTORE_TESTED"))
+        # Record when THIS exact snapshot passed THIS physical restore and smoke.
+        # Never backdate a preexisting receipt lacking this information.
+        completed = datetime.now(timezone.utc).isoformat()
+        wanted = dict(prior, stage="RESTORE_TESTED")
+        run_path = self._r.evidence / ("passed-" + leaf(restored_bundle.name) + ".json")
+        if run_path.exists():
+            result = read_json(private(run_path))
+            need({k:v for k,v in result.items() if k != "restored_at"} == wanted,
+                 "restore smoke receipt bound to another recovery point")
+            _utc(result["restored_at"])
+        else:
+            result = dict(wanted, restored_at=completed)
+            write_json(run_path, result)
+        # One immutable per-snapshot stage receipt preserves retention and old catalogs.
+        # Distinct later physical drills keep distinct timestamps, not the date of the first drill.
+        existing = self._r.evidence / (sid + "-restore_tested.json")
+        if existing.exists():
+            old = self._r._receipt(sid, "RESTORE_TESTED")
+            fields = {k:v for k,v in old.items() if k != "restored_at"}
+            need(fields == wanted, "restore receipt bound to another recovery point")
+            if "restored_at" in old:
+                _utc(old["restored_at"])
+        else:
+            self._r._store(result)
+        return result
+
+    def last_result(self, sid):
+        prior = self._r._receipt(sid, "VERIFIED")
+        want = dict(prior, stage="RESTORE_TESTED")
+        found = []
+        for p in self._r.evidence.glob("passed-drill-*.json"):
+            d = read_json(private(p))
+            if d.get("snapshot") != sid:
+                continue
+            need({k:v for k,v in d.items() if k != "restored_at"} == want, "misbound physical drill receipt")
+            found.append((_utc(d["restored_at"]), d))
+        return max(found, key=lambda x:x[0])[1] if found else None  # No invented date for legacy receipts.
+
 
 
 class Pruner:
@@ -267,10 +306,22 @@ class Pruner:
         ids = self._r.snapshot_ids()
         # Missing upload receipts, unknown snapshots/holds, or missing independent drill evidence block all deletion.
         docs = [self._r._receipt(sid, "UPLOADED") for sid in ids]
-        known_good = [d for d in docs if (self._r.evidence / (d["snapshot"] + "-restore_tested.json")).exists()
-                      and self._r._receipt(d["snapshot"], "RESTORE_TESTED") == dict(d, stage="RESTORE_TESTED")]
-        need(known_good, "no independently restored recovery point")
-        keep = {*active_rollback, *incidents, max(known_good, key=lambda x: x["captured_at"])["snapshot"],
+        known_good, checked = [], []
+        for d in docs:
+            sid = d["snapshot"]
+            if (self._r.evidence / (sid + "-verified.json")).exists():
+                need(self._r._receipt(sid, "VERIFIED") == dict(d, stage="VERIFIED"), "invalid verified receipt binding")
+                checked.append(d)
+            if (self._r.evidence / (sid + "-restore_tested.json")).exists():
+                old = self._r._receipt(sid, "RESTORE_TESTED")
+                need(d in checked and {k:v for k,v in old.items() if k != "restored_at"} == dict(d, stage="RESTORE_TESTED"),
+                     "invalid restored receipt binding")
+                if "restored_at" in old:
+                    _utc(old["restored_at"])
+                known_good.append(d)  # Legacy restore receipts are protected but have no known restore date.
+        need(known_good and checked, "no independently restored recovery point")
+        keep = {*active_rollback, *incidents, max(known_good, key=lambda x: _utc(x["captured_at"]))["snapshot"],
+                max(checked, key=lambda x: _utc(x["captured_at"]))["snapshot"],
                 *(d["snapshot"] for d in docs if d["backup_type"] == "pre-release")}
         candidates = retention(docs, protected=keep)
         return {"repository": identity, "inventory": sorted(ids), "protected": sorted(keep),
@@ -288,5 +339,6 @@ class Pruner:
         if plan["candidates"]:
             self._r._exec(["forget", *plan["candidates"]])  # exact reviewed snapshot IDs only
             self._r._exec(["prune"])
-        need(set(plan["protected"]) <= self._r.snapshot_ids(), "protected recovery set disappeared")
+        need(self._r.snapshot_ids() == set(plan["inventory"]) - set(plan["candidates"]),
+             "post-prune inventory differs from exactly approved changes")
         return len(plan["candidates"])

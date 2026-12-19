@@ -12,16 +12,18 @@ from unittest.mock import patch
 from gfctl.cli import main
 from gfctl.core.lab import atomic_json, create_lab
 
-PIN="034b7bf67a23049d30d58ddf4fb318239726cc74728b80bff876de824f2fc786"
+from gfctl.adapters.restic_pins import platform_pin
 
 
 def qualify(parent, source):
-    if os.name!="nt" or not source.is_file() or source.is_symlink() or hashlib.sha256(source.read_bytes()).hexdigest()!=PIN:
-        raise RuntimeError("only the prequalified local Windows AMD64 binary is accepted")
+    _, pin, name = platform_pin()
+    if not source.is_file() or source.is_symlink() or hashlib.sha256(source.read_bytes()).hexdigest()!=pin:
+        raise RuntimeError("only the reviewed exact pinned local platform binary is accepted")
     with tempfile.TemporaryDirectory(prefix="gfctl-synthetic-offsite-check-",dir=parent) as tmp:
         lab=create_lab(Path(tmp)); package=lab/"packages"
-        copied=package/"restic-test.exe";shutil.copyfile(source,copied)
-        atomic_json(package/"reviewed-restic.json",{"origin":"reviewed-restic-lab","sha256":PIN,"review_id":"synthetic-offline-validation"})
+        copied=package/name;shutil.copyfile(source,copied)
+        if os.name == "posix": copied.chmod(0o500)
+        atomic_json(package/"reviewed-restic.json",{"origin":"reviewed-restic-lab","sha256":pin,"review_id":"synthetic-offline-validation"})
         def cli(*args,body=None):
             buf=io.StringIO()
             with contextlib.redirect_stdout(buf),contextlib.redirect_stderr(io.StringIO()),patch("sys.stdin",io.StringIO(json.dumps(body))):

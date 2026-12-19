@@ -85,7 +85,7 @@ class LinuxCounters(unittest.TestCase):
         from unittest.mock import patch
         from gfctl.core.lab import Blocked
         from gfctl.monitor_linux import linux_tick
-        with patch("gfctl.adapters.linux_lab.configure",side_effect=Blocked("not disposable")), patch(
+        with patch("gfctl.adapters.installed_identity.guest",side_effect=Blocked("not disposable")), patch(
                 "gfctl.monitor_linux.raw_capture",side_effect=AssertionError):
             with self.assertRaises(Blocked):
                 linux_tick(live=True, now=T)
