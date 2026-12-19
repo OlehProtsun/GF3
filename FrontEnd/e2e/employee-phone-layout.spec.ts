@@ -6,7 +6,7 @@ test.use({ timezoneId: "Europe/Warsaw" });
 test.describe.configure({ mode: "parallel" });
 
 // Match the authenticated API interception used by schedule-hero and swap-restoration.
-async function fixture(page: Page, role = "employee") {
+async function fixture(page: Page, role = "employee", themeId = "default") {
   await page.addInitScript(() => {
     localStorage.setItem("gf3.auth.access-token", "phone-layout-fixture");
     sessionStorage.setItem("gf3.pwa.install.dismissed", "1");
@@ -17,6 +17,7 @@ async function fixture(page: Page, role = "employee") {
     let body: unknown = [];
     if (path === "/api/auth/session") body = { role, employeeId: role === "employee" ? 12 : null, managerId: role === "manager" ? 1 : null, userName: "worker", displayName: "Worker with a long account name", isSystemManager: true };
     else if (path === "/api/account-language") body = { language: "en" };
+    else if (path === "/api/employee/schedule/hero-theme") body = { themeId };
     else if (path === "/api/public-holiday-settings") body = { showPublicHolidays: true };
     else if (path === "/api/employee-urlop") body = { months: [], shops: [] };
     else if (path === "/api/manager-home/nav-badges") body = { totalPending: 0, graphPending: 0, urlopPending: 0 };
@@ -45,73 +46,65 @@ const mobileNav = (page: Page) => page.locator('[data-employee-nav]').last();
 for (const [width, height] of [[320, 640], [375, 812], [390, 844], [430, 932]]) {
   test(`mobile overscroll background ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
-    await fixture(page);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await fixture(page, "employee", "123");
     await page.goto("/schedule");
-    const hero = page.locator('[class*="hero_"]').first();
-    await expect(hero).toBeVisible();
-    await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement, "::before").position)).toBe("fixed");
-    await expect.poll(() => hero.evaluate(element => getComputedStyle(element, "::before").content)).toBe('""');
-    const continuation = await hero.evaluate(element => {
+    const hero = page.getByRole("region", { name: "Your upcoming shifts" });
+    await expect(hero).toHaveAttribute("data-hero-theme", "123");
+    const surface = await hero.evaluate(element => {
+      const root = document.documentElement;
+      const body = getComputedStyle(document.body);
+      const canvas = getComputedStyle(root);
+      const reflection = element.querySelector<HTMLElement>("[data-hero-reflection=color]")!;
+      const material = reflection.parentElement!;
       const style = getComputedStyle(element);
-      const extension = getComputedStyle(element, "::before");
-      const bounds = element.getBoundingClientRect();
-      // Resolve the shared CSS token to the same color syntax as computed gradients.
-      const color = document.createElement("span");
-      color.style.cssText = "position:fixed;visibility:hidden";
-      color.style.color = style.getPropertyValue("--hero-sky-edge");
-      element.append(color);
-      const skyEdge = getComputedStyle(color).color;
-      color.remove();
-      const canvas = getComputedStyle(document.documentElement, "::before");
+      const materialStyle = getComputedStyle(material);
+      const card = element.getBoundingClientRect();
+      const clip = material.getBoundingClientRect();
       return {
-        background: style.backgroundImage,
-        extensionBackground: extension.backgroundImage,
-        height: bounds.height,
-        width: bounds.width,
-        skyEdge,
-        extensionHeight: extension.height,
-        extensionBottom: extension.bottom,
-        extensionPointerEvents: extension.pointerEvents,
-        canvasBackground: canvas.backgroundImage,
-        canvasWidth: canvas.width,
-        transform: extension.transform,
-        overflowX: getComputedStyle(document.body).overflowX,
-        overflowY: getComputedStyle(document.body).overflowY,
-        scrollHeight: document.documentElement.scrollHeight,
+        themePaint: getComputedStyle(reflection).backgroundImage,
+        roundedCorner: parseFloat(style.borderBottomLeftRadius),
+        clipCorner: materialStyle.borderBottomLeftRadius,
+        clipOverflow: materialStyle.overflow,
+        sizeDifference: Math.abs(clip.height - card.height) + Math.abs(clip.width - card.width),
+        rootBackground: canvas.backgroundImage,
+        rootBefore: getComputedStyle(root, "::before").content,
+        heroBefore: getComputedStyle(element, "::before").content,
+        bodyBackground: body.backgroundImage,
+        pageColor: canvas.backgroundColor,
+        bodyColor: body.backgroundColor,
+        overflowX: body.overflowX,
+        overflowY: body.overflowY,
+        overscroll: canvas.getPropertyValue("overscroll-behavior-y"),
+        horizontalOverflow: root.scrollWidth - innerWidth,
       };
     });
-    // The safe-area extension is solid at the Hero's top edge rather than a mirrored copy of its material.
-    const expectedSky = `linear-gradient(${continuation.skyEdge}, ${continuation.skyEdge})`;
-    expect(continuation.background).toContain(`linear-gradient(${continuation.skyEdge} 1px,`);
-    expect(continuation.extensionBackground).toBe(expectedSky);
-    expect(continuation.canvasBackground).toBe(expectedSky);
-    expect(Math.abs(parseFloat(continuation.canvasWidth) - continuation.width)).toBeLessThan(1);
-    expect(Math.abs(parseFloat(continuation.extensionHeight) - continuation.height)).toBeLessThan(1);
-    expect(Math.abs(parseFloat(continuation.extensionBottom) - (continuation.height - 1))).toBeLessThan(1);
-    expect(continuation.extensionPointerEvents).toBe("none");
-    expect(continuation.transform).toBe("none");
-    expect(continuation.overflowX).toBe("clip");
-    expect(continuation.overflowY).toBe("visible");
-    const hideExtension = await page.addStyleTag({ content: '[class*="hero_"]::before { content: none !important; }' });
-    expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBe(continuation.scrollHeight);
-    await hideExtension.evaluate(element => element.remove());
+    // The texture belongs to the actual rounded card, not a detached full-page layer.
+    expect(surface.themePaint).toContain("/hero-materials/lava-0.webp");
+    expect(surface.roundedCorner).toBeGreaterThanOrEqual(24);
+    expect(parseFloat(surface.clipCorner)).toBe(surface.roundedCorner);
+    expect(surface.clipOverflow).toBe("hidden");
+    expect(surface.sizeDifference).toBeLessThan(1);
+    expect(surface.rootBefore).toBe("none");
+    expect(surface.heroBefore).toBe("none");
+    expect(surface.rootBackground).toBe("none");
+    expect(surface.bodyBackground).toBe("none");
+    expect(surface.pageColor).toBe("rgb(243, 244, 246)");
+    expect(surface.bodyColor).toBe(surface.pageColor);
+    expect(surface.overflowX).toBe("clip");
+    expect(surface.overflowY).toBe("visible");
+    expect(["", "auto"]).toContain(surface.overscroll);
+    expect(surface.horizontalOverflow).toBeLessThanOrEqual(1);
     if (captureDemoScreenshots) await page.screenshot({ path: test.info().outputPath(`schedule-top-${width}.png`) });
-    const backgrounds = await page.evaluate(() => ({
-      canvas: getComputedStyle(document.documentElement).backgroundImage,
-      bottom: getComputedStyle(document.documentElement).backgroundColor,
-      body: getComputedStyle(document.body).backgroundColor,
-      overflow: document.documentElement.scrollWidth - innerWidth,
-    }));
-    expect(backgrounds.canvas).toContain("43, 145, 236");
-    expect(backgrounds.bottom).toBe("rgb(243, 244, 246)");
-    expect(backgrounds.body).toBe(backgrounds.bottom);
-    expect(backgrounds.overflow).toBeLessThanOrEqual(1);
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0);
     if (captureDemoScreenshots) await page.screenshot({ path: test.info().outputPath(`schedule-${width}.png`) });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
+    await expect(hero).not.toHaveAttribute("data-hero-pull", /./);
     await page.goto("/profile");
     await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).backgroundImage)).toBe("none");
-    expect(await page.locator('meta[name="theme-color"]').getAttribute("content")).toBe("#f3f4f6");
+    await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#f3f4f6");
   });
 }
 

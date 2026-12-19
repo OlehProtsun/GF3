@@ -317,6 +317,7 @@ export function EmployeeSchedulePage() {
   const { data: uiState, refetch: refetchUiState } = useEmployeeUiStateQuery(Boolean(session?.employeeId));
   const schedules = useMemo(() => scheduleQuery.data ?? [], [scheduleQuery.data]);
   const currentEmployeeId = session?.employeeId && session.employeeId > 0 ? session.employeeId : null;
+  const themeIdentity = session?.role === "employee" && currentEmployeeId !== null ? JSON.stringify([currentEmployeeId, session.userName]) : null;
   const currentMonth = warsawToday().slice(0, 7);
   const rankedSchedules = useMemo(
     () => currentEmployeeId === null ? [] : rankEmployeeSchedules(schedules, currentEmployeeId, currentMonth),
@@ -365,9 +366,7 @@ export function EmployeeSchedulePage() {
   }, [columnOrderStorageKey]);
 
   useEffect(() => {
-    if (!uiState) {
-      return;
-    }
+    if (!uiState || currentEmployeeId === null) return;
 
     const localOrders = readEmployeeScheduleColumnOrders(columnOrderStorageKey);
     const serverOrders = uiState.scheduleColumnOrders ?? {};
@@ -375,15 +374,37 @@ export function EmployeeSchedulePage() {
     setSavedColumnOrders(mergedOrders);
     writeEmployeeScheduleColumnOrders(columnOrderStorageKey, mergedOrders);
 
-    const localOnlyOrders = Object.entries(localOrders)
-      .filter(([scheduleId]) => !Object.prototype.hasOwnProperty.call(serverOrders, scheduleId));
-    if (localOnlyOrders.length > 0) {
-      void Promise.all(localOnlyOrders.map(([scheduleId, columnOrder]) =>
-        employeeUiStateApi.saveScheduleColumnOrder(Number(scheduleId), columnOrder),
-      )).then(() => refetchUiState())
-        .catch(error => setPreferenceSaveError(getErrorMessage(error, t("Could not sync the column order."))));
-    }
-  }, [columnOrderStorageKey, refetchUiState, setPreferenceSaveError, uiState]);
+    if (Object.keys(localOrders).length === 0) return;
+
+    // Keep an old preference locally if its schedule is temporarily unpublished, but
+    // don't upload it unless the current employee's published list still includes it.
+    const availableIds = new Set(schedules
+      .filter(schedule => schedule.publicationStatus === "public" &&
+        schedule.employees?.some(employee => employee.employeeId === currentEmployeeId))
+      .map(schedule => String(schedule.id)));
+    const localOnlyOrders = Object.entries(localOrders).filter(([id, order]) =>
+      availableIds.has(id) && order.length > 0 && !Object.prototype.hasOwnProperty.call(serverOrders, id),
+    );
+    if (localOnlyOrders.length === 0) return;
+
+    let active = true;
+    void Promise.all(localOnlyOrders.map(async ([id, columnOrder]) => {
+      try {
+        await employeeUiStateApi.saveScheduleColumnOrder(Number(id), columnOrder);
+        return "synced";
+      } catch (error) {
+        // Publication or membership may change after the list request.
+        return error instanceof ApiError && error.status === 404 ? "unavailable" : "failed";
+      }
+    })).then(async results => {
+      if (!active) return;
+      if (results.includes("failed")) setPreferenceSaveError(t("Could not sync the column order."));
+      if (results.includes("synced")) await refetchUiState();
+    }).catch(() => {
+      if (active) setPreferenceSaveError(t("Could not sync the column order."));
+    });
+    return () => { active = false; };
+  }, [columnOrderStorageKey, currentEmployeeId, refetchUiState, schedules, uiState]);
   const [selectedSummaryPeriodKey, setSelectedSummaryPeriodKey] = useState<string | null>(null);
   const selectedSchedule = useMemo(
     () => rankedSchedules.find(schedule => schedule.id === selectedScheduleId) ?? rankedSchedules[0] ?? null,
@@ -557,7 +578,9 @@ export function EmployeeSchedulePage() {
     setPreferenceSaveError(null);
     void employeeUiStateApi
       .saveScheduleColumnOrder(selectedSchedule.id, sanitizedOrder)
-      .catch(error => setPreferenceSaveError(getErrorMessage(error, t("Could not sync the column order."))));
+      .catch(error => setPreferenceSaveError(error instanceof ApiError && error.status === 404
+        ? t("This schedule is no longer available.")
+        : getErrorMessage(error, t("Could not sync the column order."))));
     setColumnOrderDialogEmployeeId(null);
   };
 
@@ -646,6 +669,8 @@ export function EmployeeSchedulePage() {
       {preferenceSaveError ? <div data-employee-motion="schedule-content" data-motion-key={`preferenceSaveError:${preferenceSaveError}`}><ErrorBanner dismissible>{preferenceSaveError}</ErrorBanner></div> : null}
 
       <EmployeeScheduleHero
+        key={themeIdentity ?? "guest"}
+        themeIdentity={themeIdentity}
         schedules={schedules}
         employeeId={currentEmployeeId}
         displayName={displayName}

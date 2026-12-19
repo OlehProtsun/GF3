@@ -1,4 +1,7 @@
 .hero {
+  --hero-frost-tint: linear-gradient(155deg, rgb(29 64 108 / 78%), rgb(20 49 91 / 88%));
+  --hero-frost-edge: rgb(236 247 255 / 28%);
+  --hero-frost-highlight: rgb(244 250 255 / 36%);
   --hero-iridescence-intensity: 0.53;
   --hero-color-saturation: 0.85;
   --hero-specular-intensity: 0.52;
@@ -25,6 +28,28 @@
   -webkit-mask-image: linear-gradient(transparent 1px, #000 55px);
   mask-image: linear-gradient(transparent 1px, #000 55px);
   filter: saturate(var(--hero-color-saturation));
+}
+
+/* The GPU canvas replaces both animated CSS planes only once it has
+   successfully painted. All failure and reduced-motion states keep the atlas. */
+.fluidCanvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  visibility: hidden;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .fluidCanvas:is([data-hero-fluid-state="ready"], [data-hero-fluid-state="paused"][data-hero-fluid-frame]) {
+    visibility: visible;
+  }
+  .fluidCanvas:is([data-hero-fluid-state="ready"], [data-hero-fluid-state="paused"][data-hero-fluid-frame]) ~ [data-hero-color-motion] {
+    visibility: hidden;
+    animation-play-state: paused;
+  }
 }
 
 .iridescence,
@@ -70,8 +95,8 @@
   inset: 0;
   z-index: -1;
   border-radius: inherit;
-  background: radial-gradient(ellipse 75% 48% at 15% 23%,
-    #153663a8 0%, #15366399 53%, #1536633d 78%, #15366300 100%);
+  background: radial-gradient(ellipse 96% 64% at 4% 12%,
+    rgb(21 54 99 / 55%) 0%, rgb(21 54 99 / 43%) 43%, rgb(21 54 99 / 17%) 74%, transparent 100%);
   -webkit-mask-image: linear-gradient(transparent 1px, #000 19px);
   mask-image: linear-gradient(transparent 1px, #000 19px);
   pointer-events: none;
@@ -97,12 +122,12 @@
 .heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 24px; }
 .greeting { min-width: 0; }
 .greeting time { display: block; color: #f5f9ff; font-size: .8rem; line-height: 1.5; }
-.greeting h1 { margin: 5px 0 0; color: #fff; font-size: clamp(1.65rem, 5cqw, 2rem); font-weight: 700; letter-spacing: -.045em; line-height: 1.15; overflow-wrap: anywhere; }
-.clock { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; min-height: 39px; padding: 0 13px; border-radius: 999px; color: #fff; background: #173a68ac; box-shadow: inset 0 0 0 1px #f5f8ff55; font-size: .94rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.greetingTitle { margin: 5px 0 0; color: #fff; font-size: clamp(1.65rem, 5cqw, 2rem); font-weight: 700; letter-spacing: -.045em; line-height: 1.15; overflow-wrap: anywhere; }
+.clock { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; min-height: 39px; padding: 0 13px; border-radius: 999px; color: #fff; font-size: .94rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .shifts { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); padding: 18px 0; border-radius: 25px; position: relative; z-index: 0; }
 .day { min-width: 0; padding: 0 clamp(12px,3cqw,20px); }
 .day + .day { border-left: 1px solid rgba(255,255,255,.25); }
-.day h2 { margin: 0 0 10px; color: #f5f9ff; font-size: .68rem; font-weight: 500; text-transform: uppercase; letter-spacing: .06em; }
+.dayTitle { margin: 0 0 10px; color: #f5f9ff; font-size: .68rem; font-weight: 500; text-transform: uppercase; letter-spacing: .06em; }
 .shift { display: grid; gap: 4px; }
 .shift + .shift { margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,.18); }
 .shift strong { font-size: clamp(.92rem,3cqw,1.14rem); line-height: 1.25; font-weight: 650; overflow-wrap: anywhere; }
@@ -124,16 +149,6 @@
     padding-top: calc(clamp(22px, 5cqw, 34px) + env(safe-area-inset-top));
   }
 
-  .hero::before {
-    content: "";
-    position: absolute;
-    bottom: calc(100% - 1px);
-    left: 0;
-    right: 0;
-    height: 100%;
-    background-image: linear-gradient(var(--hero-sky-edge), var(--hero-sky-edge));
-    pointer-events: none;
-  }
 }
 
 @keyframes hero-detail-enter {
@@ -154,7 +169,371 @@
   inset: 0;
   z-index: -1;
   border-radius: inherit;
-  background: linear-gradient(115deg, #153967b0, #1a3e6ba2);
-  box-shadow: inset 0 0 0 1px #f5f8ff56, inset 0 1px 0 #f5f8ff52;
   pointer-events: none;
+}
+
+.clockTools { position: relative; display: inline-flex; align-items: center; flex-shrink: 0; gap: 6px; }
+.palette {
+  display: inline-grid; place-items: center; flex-shrink: 0; width: 42px; height: 42px; padding: 0;
+  border: none; border-radius: 50%; color: #fff; cursor: pointer;
+}
+.clock,
+.palette,
+.shifts::before {
+  background: var(--hero-frost-tint);
+  box-shadow: inset 0 0 0 1px var(--hero-frost-edge), inset 0 1px 0 var(--hero-frost-highlight), 0 2px 6px rgb(9 20 38 / 9%);
+  -webkit-backdrop-filter: var(--employee-glass-filter, blur(20px) saturate(180%));
+  backdrop-filter: var(--employee-glass-filter, blur(20px) saturate(180%));
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .clock, .palette, .shifts::before {
+    background: var(--hero-frost-solid, #214675);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+.palette:focus-visible:not([data-hero-pointer-restored]) { outline: 3px solid currentColor; outline-offset: 3px; }
+.palette[data-hero-pointer-restored]:focus { outline: none; }
+@container employee-workspace (max-width: 360px) {
+  .clockTools { gap: 4px; }
+  .palette { width: 36px; height: 36px; position: relative; }
+  .palette::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; }
+}
+.personalized {
+  --hero-sky-edge: var(--hero-theme-base);
+  background-color: var(--hero-theme-base); background-image: var(--hero-theme-gradient);
+  color: var(--hero-theme-text);
+  box-shadow: inset 0 0 0 1px var(--hero-theme-stroke), 0 10px 24px rgb(21 42 65 / 12%);
+}
+.personalized[data-hero-tone="light"] {
+  --hero-frost-tint: linear-gradient(155deg, rgb(255 255 255 / 56%), rgb(255 255 255 / 48%));
+  --hero-frost-solid: #f4f6fb;
+  --hero-frost-edge: rgb(113 113 122 / 14%);
+  --hero-frost-highlight: rgb(255 255 255 / 38%);
+}
+.personalized[data-hero-tone="dark"] {
+  --hero-frost-tint: linear-gradient(155deg, rgb(31 39 53 / 67%), rgb(15 21 32 / 76%));
+  --hero-frost-solid: #1b2535;
+  --hero-frost-edge: rgb(223 233 252 / 23%);
+  --hero-frost-highlight: rgb(245 248 255 / 27%);
+}
+/* A still satin wash keeps the earlier palettes dimensional when motion
+   is reduced or unavailable. The atlas hue and fine texture remain below. */
+.personalized:not([data-hero-material]) {
+  --hero-legacy-shadow: rgb(25 33 49 / 17%);
+  --hero-legacy-glint: rgb(251 253 255 / 33%);
+  --hero-legacy-wash:
+    radial-gradient(ellipse 58% 38% at 74% 26%, var(--hero-legacy-glint), transparent 87%),
+    linear-gradient(149deg, transparent 26%, var(--hero-legacy-shadow) 50%, transparent 72%);
+  background-image: var(--hero-legacy-wash), var(--hero-theme-gradient);
+}
+.personalized:not([data-hero-material])[data-hero-tone="dark"] {
+  --hero-legacy-shadow: rgb(13 17 26 / 34%);
+  --hero-legacy-glint: rgb(237 243 255 / 18%);
+}
+.personalized .material { filter: none; }
+.personalized .iridescence { background: radial-gradient(ellipse at 68% 64%, #fff8, transparent 53%); opacity: .14; }
+.personalized .sheen { background: linear-gradient(159deg, transparent 33%, #ffffff88, transparent 65%); opacity: .17; }
+/* Two broad, counter-orbiting reflections keep even near-monochrome themes
+   visibly alive. Keep the texture underneath and composite only the transforms. */
+@media (prefers-reduced-motion: no-preference) {
+  .personalized {
+    --hero-ink-depth: var(--hero-theme-edge);
+    --hero-ink-color: var(--hero-theme-accent);
+    --hero-pearl-light: #fff;
+    --hero-pearl-rim: var(--hero-theme-center);
+  }
+  @supports (color: color-mix(in srgb, white, black)) {
+    .personalized {
+      --hero-ink-depth: color-mix(in srgb, var(--hero-theme-edge) 81%, #303240);
+      --hero-ink-color: color-mix(in srgb, var(--hero-theme-accent) 70%, var(--hero-theme-edge));
+      --hero-pearl-light: color-mix(in srgb, white 80%, var(--hero-theme-center));
+      --hero-pearl-rim: color-mix(in srgb, white 38%, var(--hero-theme-accent));
+    }
+    .personalized[data-hero-tone="dark"] {
+      --hero-ink-depth: var(--hero-theme-edge);
+      --hero-ink-color: color-mix(in srgb, var(--hero-theme-accent) 77%, #f1e9ff);
+      --hero-pearl-light: color-mix(in srgb, var(--hero-theme-accent) 48%, #f4f6ff);
+      --hero-pearl-rim: color-mix(in srgb, var(--hero-theme-accent) 82%, #f4f6ff);
+    }
+  }
+  .personalized .iridescence {
+    --hero-reflection-radius: clamp(72px, 24vw, 155px);
+    inset: -34%;
+    background:
+      radial-gradient(ellipse 32% 45% at 63% 55%, var(--hero-ink-color) 12%, transparent 98%),
+      radial-gradient(ellipse 38% 50% at 31% 62%, var(--hero-ink-depth) 9%, transparent 99%);
+    animation: hero-ink-flow 8s linear -1s infinite;
+  }
+  .personalized .sheen {
+    --hero-reflection-radius: clamp(84px, 27vw, 170px);
+    inset: -34%;
+    background: radial-gradient(ellipse 28% 42% at 62% 56%,
+      var(--hero-pearl-light) 0%, var(--hero-pearl-rim) 36%, transparent 96%);
+    animation: hero-silk-flow 11s linear -6.2s infinite;
+  }
+  /* A single Hero is live while the foreground picker covers the schedule. */
+  .hero[data-hero-motion-paused] .material > [data-hero-color-motion] { animation-play-state: paused; }
+}
+/* The inverse rotations keep the art upright. Inverse scaling flattens only
+   the path into a wide ellipse, without stretching the colors or card. */
+@keyframes hero-ink-flow {
+  0% { transform: scaleY(.5) rotate(0turn) translateX(var(--hero-reflection-radius)) rotate(0turn) scaleY(2); opacity: .76; }
+  50% { transform: scaleY(.5) rotate(.5turn) translateX(var(--hero-reflection-radius)) rotate(-.5turn) scaleY(2); opacity: .93; }
+  100% { transform: scaleY(.5) rotate(1turn) translateX(var(--hero-reflection-radius)) rotate(-1turn) scaleY(2); opacity: .76; }
+}
+@keyframes hero-silk-flow {
+  0% { transform: scaleY(.5) rotate(0turn) translateX(var(--hero-reflection-radius)) rotate(0turn) scaleY(2); opacity: calc(.58 * var(--hero-artwork-sheen, 1)); }
+  50% { transform: scaleY(.5) rotate(-.5turn) translateX(var(--hero-reflection-radius)) rotate(.5turn) scaleY(2); opacity: calc(.70 * var(--hero-artwork-sheen, 1)); }
+  100% { transform: scaleY(.5) rotate(-1turn) translateX(var(--hero-reflection-radius)) rotate(1turn) scaleY(2); opacity: calc(.58 * var(--hero-artwork-sheen, 1)); }
+}
+/* The catalog provides the still texture. Each live material adds two
+   differently shaped reflections without repainting the gradients per frame. */
+@media (prefers-reduced-motion: no-preference) {
+  .personalized[data-hero-material] {
+    --hero-fluid-tint: var(--hero-theme-accent);
+    --hero-fluid-highlight: var(--hero-theme-detail);
+    --hero-fluid-shade: var(--hero-theme-edge);
+    --hero-fluid-pearl: var(--hero-pearl-light);
+  }
+  @supports (color: color-mix(in srgb, white, black)) {
+    .personalized[data-hero-material] {
+      --hero-fluid-highlight: color-mix(in srgb, var(--hero-theme-detail) 82%, var(--hero-pearl-light));
+      --hero-fluid-shade: color-mix(in srgb, var(--hero-theme-edge) 78%, var(--hero-theme-accent));
+      --hero-fluid-pearl: color-mix(in srgb, var(--hero-theme-detail) 53%, white);
+    }
+  }
+
+  /* Glass: colored edges slide alongside a second, finer lens fold. */
+  .personalized[data-hero-material="glass"] .iridescence {
+    background:
+      radial-gradient(ellipse 52% 64% at 63% 68%, transparent 32%, var(--hero-fluid-pearl) 40%,
+        var(--hero-fluid-tint) 48%, var(--hero-fluid-shade) 55%, transparent 70%),
+      radial-gradient(ellipse 33% 44% at 36% 46%, var(--hero-fluid-tint) 6%, transparent 95%);
+    animation: hero-glass-refraction 8s ease-in-out -1.6s infinite;
+  }
+  .personalized[data-hero-material="glass"] .sheen {
+    background: radial-gradient(ellipse 54% 51% at 70% 22%, transparent 43%, var(--hero-fluid-highlight) 49%,
+      var(--hero-fluid-pearl) 52%, var(--hero-fluid-tint) 56%, transparent 70%);
+    animation: hero-glass-lens 11s ease-in-out -3.2s infinite;
+  }
+
+  /* Lava: soft molten lobes expand and curl; the smaller hot spots lag. */
+  .personalized[data-hero-material="lava"] .iridescence {
+    background:
+      radial-gradient(ellipse 25% 44% at 72% 61%, var(--hero-fluid-tint) 2%, var(--hero-fluid-shade) 44%, transparent 98%),
+      radial-gradient(ellipse 38% 30% at 41% 71%, var(--hero-fluid-tint) 4%, var(--hero-fluid-shade) 50%, transparent 98%),
+      radial-gradient(ellipse 25% 36% at 47% 32%, var(--hero-fluid-tint) 0%, transparent 96%);
+    animation: hero-lava-convection 8s ease-in-out -1.5s infinite;
+  }
+  .personalized[data-hero-material="lava"] .sheen {
+    background:
+      radial-gradient(ellipse 22% 30% at 47% 60%, var(--hero-fluid-highlight) 0%, var(--hero-fluid-tint) 38%, transparent 92%),
+      radial-gradient(ellipse 27% 34% at 78% 47%, var(--hero-fluid-highlight) 2%, var(--hero-fluid-tint) 36%, transparent 91%);
+    animation: hero-lava-glow 10.5s ease-in-out -5.2s infinite;
+  }
+
+  /* Mercury: a tight white specular line bends over color and dark metal. */
+  .personalized[data-hero-material="mercury"] .iridescence {
+    background:
+      radial-gradient(ellipse 62% 66% at 56% 79%, transparent 24%, var(--hero-fluid-shade) 35%,
+        var(--hero-fluid-tint) 48%, var(--hero-fluid-highlight) 54%, var(--hero-fluid-shade) 60%, transparent 74%),
+      radial-gradient(ellipse 31% 57% at 41% 36%, var(--hero-fluid-shade) 20%, transparent 98%);
+    animation: hero-metal-roll 8.3s ease-in-out -1.5s infinite;
+  }
+  .personalized[data-hero-material="mercury"] .sheen {
+    background:
+      radial-gradient(ellipse 58% 44% at 69% 24%, transparent 47%, var(--hero-fluid-tint) 51%,
+        var(--hero-fluid-pearl) 56%, var(--hero-fluid-highlight) 58%, var(--hero-fluid-shade) 64%, transparent 73%),
+      radial-gradient(ellipse 45% 36% at 35% 77%, transparent 57%, var(--hero-fluid-highlight) 61%, transparent 74%);
+    animation: hero-metal-ribbon 10s ease-in-out -2.9s infinite;
+  }
+
+  /* Ink: expanding diagonal folds mix dense pigment with a washed edge. */
+  .personalized[data-hero-material="ink"] .iridescence {
+    background:
+      radial-gradient(ellipse 42% 42% at 63% 63%, var(--hero-fluid-shade) 8%, var(--hero-fluid-tint) 45%, transparent 95%),
+      radial-gradient(ellipse 37% 30% at 33% 45%, var(--hero-fluid-tint) 6%, transparent 92%);
+    animation: hero-ink-fold 8.6s ease-in-out -1.5s infinite;
+  }
+  .personalized[data-hero-material="ink"] .sheen {
+    background: radial-gradient(ellipse 44% 31% at 51% 65%, transparent 23%, var(--hero-fluid-shade) 36%,
+      var(--hero-fluid-highlight) 45%, var(--hero-fluid-tint) 56%, transparent 94%);
+    animation: hero-ink-wash 11s ease-in-out -4.1s infinite;
+  }
+
+  /* Gradient: wide matte fields pass through one another without hard edges. */
+  .personalized[data-hero-material="gradient"] .iridescence {
+    background: linear-gradient(var(--hero-theme-angle, 140deg), transparent 16%, var(--hero-fluid-shade) 33%,
+      var(--hero-fluid-tint) 49%, transparent 75%);
+    animation: hero-gradient-drift 8.5s ease-in-out -1.5s infinite;
+  }
+  .personalized[data-hero-material="gradient"] .sheen {
+    background: radial-gradient(ellipse 49% 47% at 67% 49%, var(--hero-fluid-highlight) 3%, var(--hero-fluid-tint) 36%, transparent 95%);
+    animation: hero-silk-flow 11s linear -6.2s infinite;
+  }
+}
+
+@keyframes hero-glass-refraction {
+  0%, 100% { transform: translate3d(-14%, 4%, 0) skewX(-8deg) scale(1.05); opacity: .73; }
+  31% { transform: translate3d(12%, -9%, 0) skewX(9deg) scale(1.14); opacity: .86; }
+  69% { transform: translate3d(15%, 9%, 0) skewX(-5deg) scale(1.08); opacity: .67; }
+}
+@keyframes hero-glass-lens {
+  0%, 100% { transform: translate3d(14%, -4%, 0) rotate(8deg) scaleY(.88); opacity: calc(.51 * var(--hero-artwork-sheen, 1)); }
+  35% { transform: translate3d(-18%, 11%, 0) rotate(-8deg) scaleY(1.12); opacity: calc(.66 * var(--hero-artwork-sheen, 1)); }
+  71% { transform: translate3d(-5%, -11%, 0) rotate(3deg) scaleY(.95); opacity: calc(.58 * var(--hero-artwork-sheen, 1)); }
+}
+@keyframes hero-lava-convection {
+  0%, 100% { transform: translate3d(-13%, 7%, 0) rotate(-8deg) scale(1.06, .94); opacity: .81; }
+  38% { transform: translate3d(11%, -12%, 0) rotate(7deg) scale(.96, 1.18); opacity: .91; }
+  72% { transform: translate3d(9%, 9%, 0) rotate(2deg) scale(1.14, 1.07); opacity: .77; }
+}
+@keyframes hero-lava-glow {
+  0%, 100% { transform: translate3d(15%, 12%, 0) rotate(7deg) scale(.84, .93); opacity: calc(.57 * var(--hero-artwork-sheen, 1)); }
+  31% { transform: translate3d(5%, -11%, 0) rotate(-5deg) scale(1.10, 1.14); opacity: calc(.68 * var(--hero-artwork-sheen, 1)); }
+  68% { transform: translate3d(-16%, 4%, 0) rotate(-11deg) scale(1.07, .94); opacity: calc(.43 * var(--hero-artwork-sheen, 1)); }
+}
+@keyframes hero-metal-roll {
+  0%, 100% { transform: translate3d(-15%, 10%, 0) rotate(-13deg) scale(1.07, 1.05); opacity: .88; }
+  42% { transform: translate3d(13%, -10%, 0) rotate(10deg) scale(1.09, .92); opacity: .93; }
+  77% { transform: translate3d(6%, 12%, 0) rotate(9deg) scale(1.02, 1.19); opacity: .77; }
+}
+@keyframes hero-metal-ribbon {
+  0%, 100% { transform: translate3d(17%, -11%, 0) skewX(9deg) rotate(9deg); opacity: calc(.71 * var(--hero-artwork-sheen, 1)); }
+  35% { transform: translate3d(-16%, 12%, 0) skewX(-10deg) rotate(-9deg); opacity: calc(.84 * var(--hero-artwork-sheen, 1)); }
+  72% { transform: translate3d(-8%, -6%, 0) skewX(-4deg) rotate(7deg); opacity: calc(.66 * var(--hero-artwork-sheen, 1)); }
+}
+@keyframes hero-ink-fold {
+  0%, 100% { transform: translate3d(-14%, 4%, 0) rotate(-12deg) scale(.96, 1.13); opacity: .80; }
+  36% { transform: translate3d(6%, -9%, 0) rotate(8deg) scale(1.18, .92); opacity: .90; }
+  72% { transform: translate3d(15%, 12%, 0) rotate(13deg) scale(1.09, 1.12); opacity: .73; }
+}
+@keyframes hero-ink-wash {
+  0%, 100% { transform: translate3d(13%, -13%, 0) rotate(16deg) scale(1.04); opacity: calc(.52 * var(--hero-artwork-sheen, 1)); }
+  33% { transform: translate3d(-17%, 9%, 0) rotate(-14deg) scale(1.17); opacity: calc(.71 * var(--hero-artwork-sheen, 1)); }
+  72% { transform: translate3d(-6%, 11%, 0) rotate(3deg) scale(.98); opacity: calc(.61 * var(--hero-artwork-sheen, 1)); }
+}
+@keyframes hero-gradient-drift {
+  0%, 100% { transform: translate3d(-17%, -9%, 0) scale(1.1); opacity: .78; }
+  42% { transform: translate3d(12%, 10%, 0) scale(1.17); opacity: .90; }
+  73% { transform: translate3d(13%, -11%, 0) scale(1.05); opacity: .68; }
+}
+.personalized::after {
+  background: radial-gradient(ellipse 100% 69% at 8% 10%, var(--hero-theme-shine), transparent 94%);
+  opacity: .63;
+}
+/* The authored texture is the first visual plane. The static theme colors
+   underneath are visible while the image loads and on failed image requests. */
+.personalized[data-hero-artwork] {
+  --hero-artwork-sheen: .57;
+  --hero-artwork-tint: transparent;
+  --hero-artwork-drift-x: 4.4%;
+  --hero-artwork-drift-y: 3.2%;
+  --hero-artwork-drift-angle: 2.5deg;
+  --hero-artwork-drift-time: 8.5s;
+}
+@supports (color: color-mix(in srgb, white, black)) {
+  .personalized[data-hero-artwork] {
+    --hero-artwork-tint: color-mix(in srgb, var(--hero-theme-accent) var(--hero-artwork-tint-strength), transparent);
+  }
+}
+.personalized[data-hero-artwork] .iridescence {
+  inset: -11%;
+  background: linear-gradient(var(--hero-theme-angle, 140deg), transparent 3%, var(--hero-artwork-tint) 48%, var(--hero-artwork-tint)),
+    var(--hero-artwork-plate) var(--hero-artwork-position, center) / cover no-repeat;
+  background-blend-mode: color, normal;
+  transform: none;
+  opacity: .96;
+}
+.personalized[data-hero-artwork][data-hero-tone="dark"]::after {
+  background: radial-gradient(ellipse 107% 76% at 5% 7%,
+    rgb(10 17 27 / 79%) 0%, rgb(10 17 27 / 54%) 47%, transparent 100%);
+}
+.personalized[data-hero-artwork][data-hero-tone="light"]::after {
+  background: radial-gradient(ellipse 105% 75% at 5% 7%,
+    rgb(255 254 251 / 83%) 0%, rgb(255 254 251 / 61%) 47%, transparent 100%);
+}
+.personalized[data-hero-artwork][data-hero-material="glass"] {
+  --hero-artwork-drift-x: 4.8%;
+  --hero-artwork-drift-y: 1.8%;
+  --hero-artwork-drift-angle: 1.9deg;
+  --hero-artwork-drift-time: 8.8s;
+}
+.personalized[data-hero-artwork][data-hero-material="lava"] {
+  --hero-artwork-drift-y: 4.3%;
+  --hero-artwork-drift-angle: 3.4deg;
+  --hero-artwork-drift-time: 8s;
+}
+.personalized[data-hero-artwork][data-hero-material="mercury"] {
+  --hero-artwork-drift-x: 5.2%;
+  --hero-artwork-drift-angle: 3.1deg;
+}
+.personalized[data-hero-artwork][data-hero-material="ink"] {
+  --hero-artwork-drift-y: 4%;
+  --hero-artwork-drift-angle: 3.8deg;
+  --hero-artwork-drift-time: 9s;
+}
+.personalized[data-hero-artwork][data-hero-material="gradient"] {
+  --hero-artwork-drift-x: 6%;
+  --hero-artwork-drift-y: 4.5%;
+  --hero-artwork-drift-angle: 1.5deg;
+  --hero-artwork-drift-time: 9.5s;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .personalized[data-hero-artwork] .iridescence {
+    animation: hero-artwork-drift var(--hero-artwork-drift-time) ease-in-out -1.6s infinite;
+  }
+}
+@keyframes hero-artwork-drift {
+  0%, 100% {
+    transform: translate3d(calc(0% - var(--hero-artwork-drift-x)), var(--hero-artwork-drift-y), 0)
+      rotate(calc(0deg - var(--hero-artwork-drift-angle))) scale(1.02);
+  }
+  41% {
+    transform: translate3d(var(--hero-artwork-drift-x), calc(0% - var(--hero-artwork-drift-y)), 0)
+      rotate(var(--hero-artwork-drift-angle)) scale(1.11);
+  }
+  73% { transform: translate3d(2%, 3%, 0) rotate(0deg) scale(1.06); }
+}
+.personalized .greetingTitle, .personalized .range { color: var(--hero-theme-text); }
+.personalized .greeting time, .personalized .countdown, .personalized .dayTitle { color: var(--hero-theme-muted); }
+.personalized .clock, .personalized .palette { color: var(--hero-theme-text); }
+.personalized .day + .day, .personalized .shift + .shift { border-color: var(--hero-theme-stroke); }
+@container employee-workspace (max-width: 859px) {
+  .personalized { background-image: linear-gradient(var(--hero-sky-edge) 1px, transparent 68px), var(--hero-theme-gradient); }
+  .personalized:not([data-hero-material]) {
+    background-image: linear-gradient(var(--hero-sky-edge) 1px, transparent 68px), var(--hero-legacy-wash), var(--hero-theme-gradient);
+  }
+}
+/* Same Hero artwork and account data, composed at the sheet's size. */
+.previewHero {
+  padding: clamp(14px, 4vw, 21px); border-radius: 22px; overflow: hidden;
+  box-shadow: inset 0 0 0 1px rgb(70 80 96 / 12%); pointer-events: none;
+}
+.previewHero, .previewHero .heading, .previewHero .shifts, .previewHero .day { animation: none; }
+.previewHero .heading { gap: 7px; margin-bottom: 15px; }
+.previewHero .greetingTitle { margin-top: 3px; font-size: clamp(1.19rem, 5vw, 1.55rem); line-height: 1.13; }
+.previewHero .greeting time { font-size: .73rem; }
+.previewHero .clockTools { gap: 4px; }
+.previewHero .palette { width: 29px; height: 29px; }
+.previewHero .palette svg { width: 16px; height: 16px; }
+.previewHero .clock { min-height: 29px; padding: 0 8px; font-size: .73rem; }
+.previewHero .shifts { padding: 12px 0; border-radius: 17px; }
+.previewHero .day { padding-inline: clamp(8px, 2.8vw, 14px); }
+.previewHero .dayTitle { margin-bottom: 5px; font-size: .62rem; }
+.previewHero .dayOff { font-size: .91rem; }
+.previewHero .shift { gap: 2px; }
+.previewHero .shift strong { font-size: .83rem; }
+.previewHero .range { font-size: .74rem; }
+.previewHero .countdown, .previewHero .status { margin-top: 0; font-size: .68rem; line-height: 1.25; }
+.previewHero .greetingTitle, .previewHero .shift strong {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+@media (max-height: 660px) {
+  .previewHero { padding-block: 12px; }
+  .previewHero .heading { margin-bottom: 9px; }
+  .previewHero .shifts { padding-block: 9px; }
 }

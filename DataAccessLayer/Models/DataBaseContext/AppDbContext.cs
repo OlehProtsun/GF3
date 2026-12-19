@@ -20,6 +20,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options, TimeProvider? 
     public DbSet<EmployeeModel> Employees => Set<EmployeeModel>();
     public DbSet<EmploymentContractSettingsModel> EmploymentContractSettings => Set<EmploymentContractSettingsModel>();
     public DbSet<ContractShiftApprovalRequestModel> ContractShiftApprovalRequests => Set<ContractShiftApprovalRequestModel>();
+    public DbSet<EmployeeHeroTheme> EmployeeHeroThemes => Set<EmployeeHeroTheme>();
     public DbSet<EmployeeAccountModel> EmployeeAccounts => Set<EmployeeAccountModel>();
     public DbSet<ManagerAccountModel> ManagerAccounts => Set<ManagerAccountModel>();
     public DbSet<ManagerNoteModel> ManagerNotes => Set<ManagerNoteModel>();
@@ -132,6 +133,12 @@ public class AppDbContext(DbContextOptions<AppDbContext> options, TimeProvider? 
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<EmployeeHeroTheme>(entity =>
+        {
+            entity.Property(row => row.AccountId).ValueGeneratedNever();
+            entity.HasOne<EmployeeAccountModel>().WithOne().HasForeignKey<EmployeeHeroTheme>(row => row.AccountId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
         modelBuilder.Entity<ScheduleModificationCoverage>().Property(row => row.ReceiptEpoch).HasDefaultValue(0L);
         ConfigureUrlopMonth(modelBuilder);
         ConfigureUrlopDay(modelBuilder);

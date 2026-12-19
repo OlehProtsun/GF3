@@ -169,14 +169,28 @@ def file_hash(root, path):
     return value.hex()
 
 
-def snapshot(root, base):
+def change_set(root, base):
+    """Read Git names once; a plan preview need not hash dirty assets or inspect the index."""
     sha = checkpoint.git(root, "rev-parse", "--verify", "HEAD")[1].decode("ascii").strip()
-    _, branch = checkpoint.git(root, "symbolic-ref", "--quiet", "--short", "HEAD",
-                               allowed_codes=(0, 1))
     porcelain = checkpoint.git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all",
                                "--no-renames", "--ignore-submodules=none")[1]
     dirty = {os.fsdecode(entry[3:]): entry[:2].decode("ascii")
              for entry in porcelain.split(b"\0") if entry}
+    common = None
+    if base:
+        base_sha = checkpoint.git(root, "rev-parse", "--verify", "--end-of-options",
+                                  base + "^{commit}")[1].decode("ascii").strip()
+        common = checkpoint.git(root, "merge-base", sha, base_sha)[1].decode("ascii").strip()
+    changed = set(dirty)
+    if common:
+        changed.update(git_names(root, "diff", "--name-only", "--no-renames", "-z", common, sha, "--"))
+    return sha, common, dirty, sorted(changed)
+
+
+def snapshot(root, base):
+    sha, common, dirty, changed = change_set(root, base)
+    _, branch = checkpoint.git(root, "symbolic-ref", "--quiet", "--short", "HEAD",
+                               allowed_codes=(0, 1))
     index = checkpoint.git(root, "ls-files", "--stage", "-z")[1]
     staged = {}
     for row in index.split(b"\0"):
@@ -187,18 +201,10 @@ def snapshot(root, base):
                 staged.setdefault(name, []).append(cache.decode("ascii"))
     fingerprints = {path: digest([kind, staged.get(path), file_hash(root, path)])
                     for path, kind in sorted(dirty.items())}
-    common = None
-    if base:
-        base_sha = checkpoint.git(root, "rev-parse", "--verify", "--end-of-options",
-                                  base + "^{commit}")[1].decode("ascii").strip()
-        common = checkpoint.git(root, "merge-base", sha, base_sha)[1].decode("ascii").strip()
-    changed = set(dirty)
-    if common:
-        changed.update(git_names(root, "diff", "--name-only", "--no-renames", "-z", common, sha, "--"))
     config = {path: file_hash(root, path) for path in CONFIG}
     return {
         "sha": sha, "branch": os.fsdecode(branch.strip()) or None, "merge_base": common,
-        "changed": sorted(changed), "dirty": fingerprints, "fingerprint": digest(fingerprints),
+        "changed": changed, "dirty": fingerprints, "fingerprint": digest(fingerprints),
         "config_hash": digest(config),
     }
 
@@ -775,6 +781,8 @@ def arguments(argv):
         start.add_argument("--background", action="store_true")
         start.add_argument("--base", help="Compare the current checkout against this Git commit's merge base.")
         if name == "targeted":
+            start.add_argument("--plan", action="store_true",
+                               help="Show the local checks that would run, without executing any.")
             start.add_argument("--focus", help="Repository-relative focus path.")
             start.add_argument("--auto-fix", action="store_true",
                                help="Allow one Codex repair of a confirmed benign application defect.")
@@ -826,6 +834,21 @@ def main(argv=None, root=ROOT):
             ):
                 raise ValueError("--repair-file must name an existing routine application source file.")
             base = args.base or ("origin/PROD2" if args.command == "release" else None)
+            if getattr(args, "plan", False):
+                if args.background or auto_fix:
+                    raise ValueError("--plan cannot be combined with --background or --auto-fix.")
+                sha, _, _, changed = change_set(root, base)
+                steps = make_plan(root, {"profile": "targeted", "focus": focus}, {"changed": changed},
+                                  root / RUNTIME / "preview")
+                names = [step["name"] for step in steps]
+                print(json.dumps({
+                    "status": "planned", "sha": sha, "base": base, "focus": focus,
+                    "changed_files": len(changed), "steps": names,
+                    "full_local_fallback": "docker-local-image" in names,
+                    "next_action": "Use targeted --focus <test-file> to run one suite locally; "
+                                   "leave the full regression to pull-request CI.",
+                }, indent=2))
+                return 0
             basis = snapshot(root, base)
             directory = run_directory(root, uuid.uuid4().hex[:24])
             directory.mkdir()

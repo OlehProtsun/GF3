@@ -1,9 +1,10 @@
 import argparse
-from collections import defaultdict
 import json
 import os
 from pathlib import Path
 import subprocess
+
+from balance import allocate, audited_files, load_history
 
 FRONTEND = Path(__file__).resolve().parents[2]
 DATA = Path(__file__).parent
@@ -55,37 +56,59 @@ def plan(directory):
     )
     timings = read(DATA / "duration-seconds.json")
     tests = inventory(read(discovery))
-    files = defaultdict(lambda: defaultdict(list))
-    for key in tests:
-        project, path, *_ = json.loads(key)
-        files[project][path].append(key)
-    if set(files) != set(SHARDS):
-        raise ValueError("Full regression requires the four release profiles")
+    history = load_history(DATA / "timing-history.json")
+    independent = audited_files(FRONTEND)
+    bins, diagnostics = allocate(tests, SHARDS, history, timings, independent)
     skips = read(DATA / "intentional-skips.json")
     if not skips.keys() <= tests.keys():
         raise ValueError("Intentional skip inventory contains a removed or renamed test")
     batches = {}
     matrix = []
-    for project, count in SHARDS.items():
-        totals = [0] * count
-        buckets = [[] for _ in range(count)]
-        costs = {path: max(1, timings[project].get(path, 10 * len(keys))) for path, keys in files[project].items()}
-        for path in sorted(costs, key=lambda path: (-costs[path], path)):
-            least_loaded = min(range(count), key=totals.__getitem__)
-            buckets[least_loaded].append(path)
-            totals[least_loaded] += costs[path]
-        for number, paths in enumerate(buckets, 1):
-            if not paths:
-                raise ValueError(f"Empty shard {project} {number}")
-            name = f"{project}-{number}"
-            matrix.append({"profile": project, "shard": name, "engine": "webkit" if project.startswith("webkit") else "chromium"})
-            (directory / f"{name}.txt").write_text("\n".join(path.removeprefix("e2e/") for path in sorted(paths)) + "\n", encoding="utf-8")
-            batches[name] = sorted(key for path in paths for key in files[project][path])
-            print(f"{name}: {len(batches[name])} tests, {len(paths)} files, estimated {totals[number - 1] / 60:.1f} min of test time")
+    for project, diag in diagnostics.items():
+        peak_ms, unit = diag["largestUnit"]
+        print(f"{project}: {len(diag['unknownKeys'])}/{diag['count']} unknown weights, "
+              f"largest atomic unit {peak_ms / 60000:.1f}m ({unit})")
+    for name, bucket in bins.items():
+        project = name.rsplit("-", 1)[0]
+        matrix.append({"profile": project, "shard": name, "engine": "webkit" if project.startswith("webkit") else "chromium"})
+        (directory / f"{name}.txt").write_text("\n".join(bucket["selectors"]) + "\n", encoding="utf-8")
+        batches[name] = bucket["keys"]
+        print(f"{name}: {len(bucket['keys'])} tests, estimated {bucket['predictedMs'] / 60000:.1f} test-minutes")
+    write(directory / "diagnostics.json", {"profiles": diagnostics, "auditedFiles": sorted(independent),
+          "predictedMs": {name: b["predictedMs"] for name, b in bins.items()}})
     write(directory / "plan.json", {"identity": identity(), "shards": batches})
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as handle:
             print("matrix=" + json.dumps({"include": matrix}, separators=(",", ":")), file=handle)
+
+
+def audit_lists(directory):
+    """Optional offline preflight: enumerate the exact same test-list selectors CI runs."""
+    from tempfile import TemporaryDirectory
+    manifest = read(directory / "plan.json")
+    if manifest["identity"] != identity():
+        raise ValueError("Wrong checkout/run for list audit")
+    expected = manifest["shards"]
+    all_ids = []
+    with TemporaryDirectory() as temp:
+        for name, keys in expected.items():
+            output = Path(temp) / (name + ".json")
+            # Exercise npm's real script/CLI; --list does not start the web server or run tests.
+            subprocess.run(
+                ["npm.cmd" if os.name == "nt" else "npm", "run", "test:e2e", "--", "--project",
+                 name.rsplit("-", 1)[0], "--test-list", str((directory / f"{name}.txt").resolve()),
+                 "--workers=1", "--reporter=json", "--list"],
+                cwd=FRONTEND, check=True, stdout=subprocess.DEVNULL,
+                env={**os.environ, "PLAYWRIGHT_JSON_OUTPUT_FILE": str(output)})
+            selected = inventory(read(output))
+            if set(selected) != set(keys):
+                raise ValueError(f"{name}: CLI selected unexpected tests: {selected.keys() ^ set(keys)}")
+            all_ids.extend(selected)
+            print(f"{name}: {len(selected)} exact CLI identities", flush=True)
+    full = inventory(read(directory / "discovery.json"))
+    if len(all_ids) != len(set(all_ids)) or set(all_ids) != set(full):
+        raise ValueError("CLI selections did not partition full discovery")
+    print(f"Verified the exact 12 test lists against {len(full)} current discovered identities")
 
 
 def passed(test):
@@ -107,12 +130,18 @@ def verify(plan_dir, report_dir):
     if manifest["identity"] != current:
         raise ValueError("Test plan belongs to another commit, run or attempt")
     expected = manifest["shards"]
-    if len(expected) != sum(SHARDS.values()):
-        raise ValueError("Required shard is absent")
+    names = {f"{profile}-{n}" for profile, count in SHARDS.items() for n in range(1, count + 1)}
+    if set(expected) != names:
+        raise ValueError("Required shard is absent or replaced")
     discovered = inventory(read(plan_dir / "discovery.json"))
     planned = [key for keys in expected.values() for key in keys]
     if len(planned) != len(set(planned)) or set(planned) != set(discovered):
         raise ValueError("Shards do not partition the full discovered test list")
+    if any(not keys or any(json.loads(key)[0] != shard.rsplit("-", 1)[0] for key in keys)
+           for shard, keys in expected.items()):
+        raise ValueError("Empty shard or wrong execution profile")
+    diag = plan_dir / "diagnostics.json"
+    estimates = read(diag)["predictedMs"] if diag.exists() else {}
     skips = read(DATA / "intentional-skips.json")
     total = len(planned)
     seen_skips = set()
@@ -131,23 +160,29 @@ def verify(plan_dir, report_dir):
         for key, test in actual.items():
             if test["status"] == "skipped":
                 reasons = sorted({a.get("description", "") for a in test["annotations"] if a["type"] == "skip"})
-                if not reasons or reasons != skips.get(key) or test["expectedStatus"] != "skipped":
+                if (not reasons or reasons != skips.get(key) or test["expectedStatus"] != "skipped"
+                        or len(test["results"]) != 1 or test["results"][0]["status"] != "skipped"):
                     raise ValueError(f"Unexpected skip {key}: {reasons}")
                 seen_skips.add(key)
             elif not passed(test):
                 raise ValueError(f"Test did not pass on its only attempt: {key}")
-        print(f"{shard}: verified {len(keys)} tests")
+        actual_ms = sum(r.get("duration", 0) for test in actual.values() for r in test["results"])
+        predicted = estimates.get(shard)
+        print(f"{shard}: verified {len(keys)} tests; actual {actual_ms / 60000:.1f} test-minutes"
+              + (f" vs estimated {predicted / 60000:.1f}" if predicted is not None else ""))
     print(f"Verified all {total} tests, with {len(seen_skips)} documented skips")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Assign and verify complete Playwright release shards")
-    parser.add_argument("action", choices=("plan", "stamp", "verify", "smoke"))
+    parser.add_argument("action", choices=("plan", "stamp", "verify", "smoke", "audit-lists"))
     parser.add_argument("directory", type=Path)
     parser.add_argument("argument", nargs="?")
     args = parser.parse_args()
     if args.action == "plan":
         plan(args.directory)
+    elif args.action == "audit-lists":
+        audit_lists(args.directory)
     elif args.action == "stamp":
         write(args.directory / "identity.json", {"identity": identity(), "shard": args.argument})
     elif args.action == "smoke":

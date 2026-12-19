@@ -57,6 +57,15 @@ CORRECTION_BASELINE = "b392451c32fa990cc86391cee53f57577b17ea28"
 CORRECTION_BASELINE_IMAGE = "gf3-web:prod2-correction-baseline"
 WORKFLOW_BASELINE_IMAGE = "gf3-web:prod2-workflow-baseline"
 ACTIVITY_BASELINE_IMAGE = "gf3-web:prod2-app-activity-baseline"
+# CI-only qualification: these values do not authorize any host deployment.
+HERO_BASELINE = "465a2d840563583e237436472259354bd13bdf13"
+HERO_BASELINE_IMAGE = "gf3-web:prod2-employee-hero-baseline"
+HERO_MIGRATION = "20261219160000_AddEmployeeHeroThemes"
+HERO_BLOB = "2d432f0bdcd90cf3277b771230661794b7f09b03"
+HERO_SCHEMA_PREFIXES = (
+    "546204a5b2139b198f08c34cc2f3a72ca31c55128df11cebd2bf7c5bf7b10a2d",
+    "3dc5bfb5fcc36a7da0440c22b20d4e3afdbc9b703cac926063bafbc3a3b958e7",
+)
 CANDIDATE_IMAGE = "gf3-web:ci"
 ONE_BUNDLE_SCENARIOS = ("full-chain", "final-backup-failure", "final-backup-fence-lost")
 
@@ -986,6 +995,7 @@ def prepare_rehearsal_images(repo):
     build_rehearsal_image(repo, CORRECTION_BASELINE, CORRECTION_BASELINE_IMAGE)
     build_rehearsal_image(repo, maintenance.WORKFLOW_RELEASE_BASELINE, WORKFLOW_BASELINE_IMAGE)
     build_rehearsal_image(repo, maintenance.ACTIVITY_BASELINE, ACTIVITY_BASELINE_IMAGE)
+    build_rehearsal_image(repo, HERO_BASELINE, HERO_BASELINE_IMAGE)
 
 
 def verify_rehearsal_images(repo):
@@ -993,7 +1003,7 @@ def verify_rehearsal_images(repo):
     for tag, revision in (
         (CANDIDATE_IMAGE, candidate), (CORRECTION_BASELINE_IMAGE, CORRECTION_BASELINE),
         (WORKFLOW_BASELINE_IMAGE, maintenance.WORKFLOW_RELEASE_BASELINE),
-        (ACTIVITY_BASELINE_IMAGE, maintenance.ACTIVITY_BASELINE),
+        (ACTIVITY_BASELINE_IMAGE, maintenance.ACTIVITY_BASELINE), (HERO_BASELINE_IMAGE, HERO_BASELINE),
         ("gf3-web:maintenance-prior", HISTORICAL_PRIOR),
         (HISTORICAL_TARGET_IMAGE, HISTORICAL_TARGET), (NOTEPAD_BASELINE_IMAGE, maintenance.NOTEPAD_RELEASE_BASELINE),
     ):
@@ -1071,7 +1081,7 @@ def rehearse_workflow_release(repo, root, fixture, baseline):
 def rehearse_app_activity(repo, root, fixture):
     def git(*args):
         return release.git(*args, root=repo)
-    revision = git("rev-parse", "HEAD").strip()
+    revision = HERO_BASELINE  # exact historical target, not the moving candidate
     allowed = maintenance.BOOTSTRAP_PATHS | maintenance.ACTIVITY_INPUTS
     _, before, target = maintenance.classify(git, maintenance.ACTIVITY_BASELINE, revision,
         lambda path: path in allowed or not prepare.critical_path(path, build_inputs=True))
@@ -1086,7 +1096,7 @@ def rehearse_app_activity(repo, root, fixture):
     original = maintenance.digest_file(frozen), maintenance.media_stamp(fixture / maintenance.MEDIA_DIRECTORY)
     assert original[1], "Expected nonempty synthetic media"
     root.mkdir()
-    candidate, = release.docker_json("image", "inspect", CANDIDATE_IMAGE)
+    candidate, = release.docker_json("image", "inspect", HERO_BASELINE_IMAGE)
     assert candidate["Config"]["Labels"]["org.opencontainers.image.revision"] == revision
     maintenance.rehearse(release.command, release.docker_json, candidate["Id"], root,
                          frozen, before, target, plan, verify_modes=True)
@@ -1095,12 +1105,83 @@ def rehearse_app_activity(repo, root, fixture):
           "one pinned migration, independently generated EF prefixes, old rows and media unchanged")
 
 
+def verify_hero_copy(source, copy, before_ids, expected_ids):
+    """Compare every original table/row; recognize only the independent EF schema on the synthetic copy."""
+    table = "employee_hero_theme"
+    upgraded = expected_ids == before_ids + (HERO_MIGRATION,)
+    assert upgraded or expected_ids == before_ids
+    with closing(maintenance.open_db(source, "ro")) as old, closing(maintenance.open_db(copy, "ro")) as new:
+        history = maintenance.verify(old, before_ids)
+        assert maintenance.verify(new, expected_ids)[:len(history)] == history
+        for db, migration, prefix in ((old, before_ids[-1], 0), (new, expected_ids[-1], int(upgraded))):
+            assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+            fields = maintenance.reviewed_schema_prefix(db, migration, (table,))
+            assert maintenance.schema_contract_hash(fields) == HERO_SCHEMA_PREFIXES[prefix], "Hero EF schema changed"
+        original, candidate = maintenance.schema(old), maintenance.schema(new)
+        if upgraded:
+            del candidate["table", table]
+            assert new.execute("SELECT COUNT(*) FROM employee_hero_theme").fetchone() == (0,), "Unexpected backfill"
+        assert original == candidate, "Unexpected change to legacy SQLite schema"
+        for kind, name in original:
+            if kind != "table" or name == maintenance.HISTORY:
+                continue
+            fields = [r[1] for r in old.execute(f"PRAGMA table_xinfo({maintenance.quoted(name)})")]
+            assert maintenance.row_digest(old, name, fields) == maintenance.row_digest(new, name, fields), name
+        assert old.execute("SELECT count(*) FROM employee_account").fetchone()[0] > 0
+        assert old.execute("SELECT count(*) FROM schedule_slot").fetchone()[0] > 0
+
+
+def rehearse_employee_hero(repo, root, fixture):
+    """Test the actual candidate in disposable Docker, independently of GFCTL's host approval/allowlist."""
+    def git(*args):
+        return release.git(*args, root=repo)
+    revision = git("rev-parse", "HEAD").strip()
+    git("merge-base", "--is-ancestor", HERO_BASELINE, revision)
+    paths = sorted(git("diff", "--no-renames", "--name-status", HERO_BASELINE, revision,
+                       "--", maintenance.MIGRATIONS).splitlines())
+    migration_file = f"{maintenance.MIGRATIONS}/{HERO_MIGRATION}.cs"
+    assert paths == [f"A\t{migration_file}", f"M\t{maintenance.MIGRATIONS}/AppDbContextModelSnapshot.cs"]
+    assert git("rev-parse", f"{revision}:{migration_file}").strip() == HERO_BLOB
+    before, target = (maintenance.migration_ids(git, sha) for sha in (HERO_BASELINE, revision))
+    assert before[-1] == maintenance.ACTIVITY_MIGRATION and target == before + (HERO_MIGRATION,)
+    frozen = fixture / "SQLite.db"
+    for index, ids in enumerate((before, target)):
+        verify_hero_copy(frozen, fixture / "prefixes" / f"prefix-{index}.db", before, ids)
+    candidate, = release.docker_json("image", "inspect", CANDIDATE_IMAGE)
+    assert candidate["Config"]["Labels"]["org.opencontainers.image.revision"] == revision
+    root.mkdir(mode=0o700)
+    clone = root / "SQLite.db"
+    shutil.copyfile(frozen, clone)
+    clone.chmod(0o600)
+    media = fixture / maintenance.MEDIA_DIRECTORY
+    original = maintenance.digest_file(frozen), maintenance.media_stamp(media)
+    assert original[1], "Expected nonempty synthetic media"
+    maintenance.copy_media_snapshot(frozen, media, root / maintenance.MEDIA_DIRECTORY, full=True)
+    name = "gf3-ci-hero-" + secrets.token_hex(12)
+    try:
+        # Never pass a production path or volume; verify_modes requires a read-only health bind.
+        maintenance.start_clone(release.command, release.docker_json, name, candidate["Id"], root, mode="migrate")
+        maintenance.remove_clone(release.command, name)
+        maintenance.checkpoint_for_read_only_health(clone)
+        maintenance.start_clone(release.command, release.docker_json, name, candidate["Id"], root, mode="health")
+        assert release.command("docker", "exec", name, "curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}",
+                               "--max-time", "5", "http://127.0.0.1:8080/") == "404"
+    finally:
+        maintenance.remove_clone(release.command, name)
+    verify_hero_copy(frozen, clone, before, target)
+    assert (maintenance.digest_file(frozen), maintenance.media_stamp(media)) == original
+    assert maintenance.media_stamp(root / maintenance.MEDIA_DIRECTORY) == original[1]
+    print(f"Employee hero container rehearsal {HERO_BASELINE[:8]} -> {revision}: "
+          "one pinned migration, old rows and media unchanged; no themes backfilled")
+
+
 def run_full_rehearsal(scenarios, reviewed_scenarios, *, images_prepared=False):
     assert sys.platform == "linux", "Full rehearsal requires a disposable Linux Docker runner"
     repo = HERE.parents[1]
     fixtures = repo / "GF3.Tests/TestResults/release-baseline"
     for source, count in ((fixtures, 8), (fixtures / "notepad", 3),
-                          (fixtures / "workflow-activity", 5), (fixtures / "workflow-direct", 6), (fixtures / "app-activity", 2)):
+                          (fixtures / "workflow-activity", 5), (fixtures / "workflow-direct", 6),
+                          (fixtures / "app-activity", 2), (fixtures / "employee-hero", 2)):
         assert (source / "SQLite.db").is_file() and (source / "communication-gifs").is_dir(), f"Missing fixture {source}"
         assert all((source / "prefixes" / f"prefix-{i}.db").is_file() for i in range(count)), f"Missing EF prefix in {source}"
     privileged = ["sudo", "-n"] if os.geteuid() != 0 else []
@@ -1137,6 +1218,7 @@ def run_full_rehearsal(scenarios, reviewed_scenarios, *, images_prepared=False):
         rehearse_workflow_release(repo, root / "workflow-activity", fixtures / "workflow-activity", baseline_revision)
         rehearse_workflow_release(repo, root / "workflow-direct", fixtures / "workflow-direct", CORRECTION_BASELINE)
         rehearse_app_activity(repo, root / "app-activity", fixtures / "app-activity")
+        rehearse_employee_hero(repo, root / "employee-hero", fixtures / "employee-hero")
     main()
     runner = [*privileged, "env", "GF3_DISPOSABLE_CI_RUNNER=true", "/usr/bin/python3", "-u", str(Path(__file__).resolve())]
     for chain in ("seven", "notepad"):

@@ -1,4 +1,5 @@
 .layout {
+  --employee-glass-filter: blur(20px) saturate(180%);
   --motion-enter: 640ms;
   --motion-ease: cubic-bezier(0.22, 0.61, 0.36, 1);
   --motion-reveal: gf3-employee-enter;
@@ -22,29 +23,21 @@
 }
 
 @media (max-width: 430px) {
-  :global(html):has(.layoutSchedule) { isolation: isolate; }
-  :global(html):has(.layoutSchedule)::before {
-    content: "";
-    position: fixed;
-    top: 0;
-    left: 50%;
-    translate: -50% 0;
-    width: var(--schedule-hero-width, 100%);
-    height: 50svh;
-    background-image: var(--schedule-hero-background);
-    pointer-events: none;
-    z-index: -1;
-  }
   :global(body):has(.layoutSchedule) {
-    position: relative;
-    z-index: 0;
-    /* Clip horizontally without creating a vertical scrollport that clips the hero extension. */
+    /* Keep wide schedule tables clipped without turning the body into a vertical scroller. */
     overflow-x: clip;
   }
+}
 
-  :global(html):has(.layoutSchedule) {
-    background-image: linear-gradient(#2b91ec, var(--app-page-background, #f3f4f6) 50svh);
-    background-repeat: no-repeat;
+@media (max-width: 430px) and (pointer: coarse) {
+  .layoutSchedule :global([data-hero-theme][data-hero-pull]) {
+    padding-top: calc(var(--employee-schedule-hero-padding, 0px) + var(--employee-schedule-hero-pull, 0px));
+  }
+}
+
+@media (max-width: 430px) and (pointer: coarse) and (prefers-reduced-motion: no-preference) {
+  .layoutSchedule :global([data-hero-theme][data-hero-pull="releasing"]) {
+    transition: padding-top 280ms cubic-bezier(.15, .78, .35, 1);
   }
 }
 
@@ -228,8 +221,8 @@
   background: rgba(255, 255, 255, 0.16);
   border: 1px solid rgba(0, 0, 0, 0.08);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.08);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: var(--employee-glass-filter, blur(20px) saturate(180%));
+  -webkit-backdrop-filter: var(--employee-glass-filter, blur(20px) saturate(180%));
   transition:
     opacity 480ms var(--motion-ease),
     transform 560ms var(--motion-ease);
@@ -322,8 +315,8 @@
   background: rgba(255, 255, 255, 0.5);
   border: 1px solid rgba(113, 113, 122, 0.14);
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.38) inset;
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: var(--employee-glass-filter, blur(20px) saturate(180%));
+  -webkit-backdrop-filter: var(--employee-glass-filter, blur(20px) saturate(180%));
   cursor: pointer;
 }
 

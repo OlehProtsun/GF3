@@ -10,6 +10,7 @@ import { EmployeeSchedulePage } from "./EmployeeSchedulePage";
 import styles from "./EmployeeSchedulePage.module.css";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PublicHolidayVisibilityProvider } from "@app/providers/PublicHolidayVisibilityProvider";
+import { ApiError } from "@shared/api/httpClient";
 import { publicHolidaySettingsApi } from "@entities/public-holidays/api/publicHolidaySettingsApi";
 
 beforeEnglishTest(() => setTestLanguage("en"));
@@ -28,6 +29,7 @@ const mocks = vi.hoisted(() => ({
   matrix: vi.fn(),
   scrollIntoView: vi.fn(),
   approvedUrlop: vi.fn(),
+  saveColumnOrder: vi.fn(),
   uiStateQuery: {
     data: { scheduleColumnOrders: {}, readNotificationIds: [] },
     refetch: vi.fn(),
@@ -64,7 +66,7 @@ vi.mock("@entities/shift-swaps", () => ({
 
 vi.mock("@entities/employee-ui-state", () => ({
   employeeUiStateApi: {
-    saveScheduleColumnOrder: vi.fn().mockResolvedValue(undefined),
+    saveScheduleColumnOrder: mocks.saveColumnOrder,
   },
   useEmployeeUiStateQuery: () => mocks.uiStateQuery,
 }));
@@ -209,6 +211,8 @@ beforeEach(() => {
   mockReducedMotion();
   window.localStorage.clear();
   mocks.scheduleQuery.mockReset();
+  mocks.saveColumnOrder.mockReset().mockResolvedValue(undefined);
+  mocks.uiStateQuery.refetch.mockReset().mockResolvedValue(undefined);
   mocks.candidatesQuery.mockReset().mockReturnValue({ data: schedules });
   mocks.exportPdf.mockReset();
   mocks.listPublic.mockReset().mockResolvedValue([]);
@@ -871,4 +875,18 @@ describe("schedule selector", () => {
     expect(within(dialog).getByText("Not recorded yet")).toBeVisible();
     expect(dialog.querySelector('time[datetime=""]')).toBeNull();
   });
+});
+
+test.each([404, 500])("keeps the employee schedule open when optional column sync returns %s", async status => {
+  const key = "gf3:employee-schedule-column-order:v1:employee-12";
+  const stored = { version: 1, scheduleOrders: { "1": [12, 7], "999": [12] } };
+  window.localStorage.setItem(key, JSON.stringify(stored));
+  mocks.scheduleQuery.mockReturnValue({ data: [schedules[0]], isLoading: false, error: null });
+  mocks.saveColumnOrder.mockRejectedValueOnce(new ApiError({ status, message: status === 404 ? "Not Found" : "Server Error" }));
+  await act(async () => { renderPage(); });
+  expect(screen.getByTestId("schedule-matrix")).toBeInTheDocument();
+  expect(mocks.saveColumnOrder.mock.calls).toEqual([[1, [12, 7]]]);
+  expect(JSON.parse(window.localStorage.getItem(key)!)).toEqual(stored);
+  if (status === 404) expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  else expect(screen.getByRole("alert")).toHaveTextContent("Could not sync the column order.");
 });

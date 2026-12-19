@@ -64,6 +64,23 @@ class ShardEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unexpected, omitted or duplicated tests"):
             self.verify()
 
+    def test_rejects_wrong_shard_name_even_when_number_matches(self):
+        self.plan_document["shards"] = {"other-1": [self.key]}
+        with self.assertRaisesRegex(ValueError, "absent or replaced"):
+            self.verify()
+
+    def test_rejects_foreign_profile_before_evaluating_proof(self):
+        self.record["projectName"] = "wrong-profile"
+        shards.write(self.plan / "discovery.json", self.evidence)
+        self.plan_document["shards"]["test-1"] = [next(iter(shards.inventory(self.evidence)))]
+        with self.assertRaisesRegex(ValueError, "wrong execution profile"):
+            self.verify()
+
+    def test_rejects_missing_artifact_directory(self):
+        self.shard = self.shard.rename(self.shard.with_name("browser-report-2-test-1"))
+        with self.assertRaisesRegex(ValueError, "differ from the planned"):
+            self.verify()
+
     def test_rejects_missing_merge_report(self):
         self.blob.unlink()
         with self.assertRaisesRegex(ValueError, "no unique merged-report input"):

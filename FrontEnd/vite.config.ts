@@ -1,9 +1,13 @@
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import path from "node:path";
+import { realpathSync } from "node:fs";
 import svgr from "vite-plugin-svgr";
 
-const projectRoot = process.cwd();
+// Vite and esbuild must resolve paths from the same directory through Windows junctions.
+const workingDirectory = process.cwd();
+const projectRoot = realpathSync(workingDirectory);
+if (process.platform === "win32" && projectRoot !== workingDirectory) { process.chdir(projectRoot); }
 const buildId = process.env.GF3_BUILD_ID?.trim() || new Date().toISOString();
 
 export default defineConfig({

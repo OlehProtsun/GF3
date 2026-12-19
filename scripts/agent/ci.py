@@ -23,7 +23,7 @@ RELEASE_EVENT = "push"
 LOCAL_FALLBACK = r"python .\scripts\agent\check.py full --background"
 RELEASE_JOB_IDS = (
     "backend", "frontend-test", "guard", "browser-frontend", "verify", "browser-api",
-    "browser-smoke", "browser-shards", "playwright-smoke", "docker",
+    "browser-smoke", "browser-shards", "playwright-smoke", "release-fixtures", "docker",
 )
 RELEASE_CASES = {
     "Fast Approve": ("FrontEnd/e2e/shift-corrections.spec.ts",
@@ -103,7 +103,7 @@ def release_jobs(root):
         name = re.search(r"(?m)^    name: (.+)$", match.group(1)) if match else None
         if not name:
             raise ValueError(f"Current CI is missing the required job {job_id}")
-        if job_id in {"browser-api", "browser-shards", "playwright-smoke", "docker"}:
+        if job_id in {"browser-api", "browser-shards", "playwright-smoke", "release-fixtures", "docker"}:
             if full_branch_condition not in match.group(1):
                 raise ValueError(f"Current CI changed the required push eligibility of {job_id}")
         jobs[job_id] = name.group(1)

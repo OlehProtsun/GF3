@@ -728,6 +728,23 @@ namespace DataAccessLayer.Migrations
                         });
                 });
 
+            modelBuilder.Entity("DataAccessLayer.Models.EmployeeHeroTheme", b =>
+                {
+                    b.Property<int>("AccountId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("account_id");
+
+                    b.Property<string>("ThemeId")
+                        .IsRequired()
+                        .HasMaxLength(7)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("theme_id");
+
+                    b.HasKey("AccountId");
+
+                    b.ToTable("employee_hero_theme");
+                });
+
             modelBuilder.Entity("DataAccessLayer.Models.EmployeeNotificationReadModel", b =>
                 {
                     b.Property<int>("Id")
@@ -3122,6 +3139,15 @@ namespace DataAccessLayer.Migrations
                     b.Navigation("CommunicationMessage");
 
                     b.Navigation("Employee");
+                });
+
+            modelBuilder.Entity("DataAccessLayer.Models.EmployeeHeroTheme", b =>
+                {
+                    b.HasOne("DataAccessLayer.Models.EmployeeAccountModel", null)
+                        .WithOne()
+                        .HasForeignKey("DataAccessLayer.Models.EmployeeHeroTheme", "AccountId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("DataAccessLayer.Models.EmployeeNotificationReadModel", b =>

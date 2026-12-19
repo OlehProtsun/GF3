@@ -11,6 +11,14 @@
 
 ## Команди PowerShell
 
+Before preparing a feature branch for PROD2, preview exactly what would run:
+
+```powershell
+py -3.11 scripts/agent/check.py targeted --plan --base origin/PROD2
+```
+
+This preview does not run tests, Docker, or GitHub Actions, create checkpoints, or fetch remote refs. It uses the local `origin/PROD2` reference. A planned status is not a pass. Review the steps: `full_local_fallback: true` means the selector could not narrow the diff and planned the complete local suite, including Docker. Even without Docker the plan may include all browser groups. Use `targeted --focus <test file>` for fast local iterations, and run full regression in GitHub Actions. Verify production qualification separately for the exact PROD2 push SHA.
+
 ```powershell
 py -3.11 scripts/agent/check.py targeted
 py -3.11 scripts/agent/check.py targeted --focus FrontEnd/src/shared/lib/timeRange.test.ts
