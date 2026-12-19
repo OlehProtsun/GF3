@@ -11,6 +11,14 @@
 
 ## Команди PowerShell
 
+Для підготовки feature-гілки до PROD2 спершу переглянь, **що саме запуститься**:
+
+```powershell
+py -3.11 scripts/agent/check.py targeted --plan --base origin/PROD2
+```
+
+Це локальний попередній перегляд: не запускає тести, Docker чи GitHub Actions і не створює checkpoint. Використовується локальне посилання `origin/PROD2`; команда не робить fetch. `status: planned` **не означає, що тести пройшли**. Перевір список `steps`: `full_local_fallback: true` означає, що через невизначений набір змін селектор запланував повний локальний прогін, включно з Docker. Навіть без Docker список може включати всі браузерні групи. Щоб не повторювати повний CI на ПК, запускай локально лише потрібний файл через `targeted --focus <шлях>`, а повну перевірку залиш для одного CI на PR. Статус `release` перевіряй окремо на точному SHA після push у PROD2.
+
 ```powershell
 py -3.11 scripts/agent/check.py targeted
 py -3.11 scripts/agent/check.py targeted --focus FrontEnd/src/shared/lib/timeRange.test.ts

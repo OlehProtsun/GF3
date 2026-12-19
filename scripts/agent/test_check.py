@@ -108,6 +108,37 @@ class CheckTests(unittest.TestCase):
             time.sleep(0.1)
         self.fail(f"worker did not finish: {value['id']}")
 
+    def test_targeted_plan_matches_runner_without_writing_checkpoint_or_executing(self):
+        self.write(SECOND, "feature change")
+        self.git("commit", "-qam", "Feature")
+        self.write("untracked.txt", "local change")
+        code, inferred = self.cli("targeted", "--plan", "--base", "comparison")
+        self.assertEqual((code, inferred["status"], inferred["changed_files"]), (0, "planned", 2))
+        self.assertEqual(inferred["steps"], ["front", "back"])
+        _, preview = self.cli("targeted", "--plan", "--focus", FOCUS)
+        self.assertFalse((self.root / ".gf3-agent").exists())
+        self.assertNotIn("id", preview)
+        _, result = self.cli("targeted", "--focus", FOCUS)
+        self.assertEqual(preview["steps"], self.calls(result))
+
+    def test_plan_warns_on_real_full_fallback_without_hashing_changed_files(self):
+        self.write("FrontEnd/scripts/ci-browser/shards.py", 'SHARDS = {"chromium": 2}\n')
+        self.write("unknown-path.txt", "unknown")
+        output = io.StringIO()
+        with patch.object(check, "file_hash", side_effect=AssertionError("preview hashed file content")), \
+                redirect_stdout(output):
+            self.assertEqual(check.main(["targeted", "--plan"], root=self.root), 0)
+        plan = json.loads(output.getvalue())
+        self.assertTrue(plan["full_local_fallback"])
+        self.assertIn("browser-chromium-2", plan["steps"])
+        self.assertFalse((self.root / ".gf3-agent").exists())
+
+    def test_plan_rejects_background_without_starting_a_worker(self):
+        code, value = self.cli("targeted", "--plan", "--background")
+        self.assertEqual(code, 1)
+        self.assertIn("--plan", value["detail"])
+        self.assertFalse((self.root / ".gf3-agent").exists())
+
     def test_selective_invalidation_untracked_base_and_tampered_evidence(self):
         code, first = self.cli("full", "--base", "comparison")
         self.assertEqual((code, first["status"]), (0, "success"))
