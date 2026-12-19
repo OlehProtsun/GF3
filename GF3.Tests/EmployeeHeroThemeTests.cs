@@ -44,9 +44,9 @@ public sealed class EmployeeHeroThemeTests
 
         // A supplied employeeId cannot select another account: only the authenticated claim is used.
         using (var spoofed = await phone2.PutAsJsonAsync(Route + "?employeeId=" + otherEmployee,
-            new { themeId = "100", employeeId = otherEmployee }))
+            new { themeId = "162", employeeId = otherEmployee }))
             Assert.Equal(HttpStatusCode.OK, spoofed.StatusCode);
-        Assert.Equal("100", await Read(phone1));
+        Assert.Equal("162", await Read(phone1));
         Assert.Equal("default", await Read(otherPhone));
         Assert.Equal("097", await Save(otherPhone, "097"));
         Assert.Equal("default", await Save(phone1, "default"));
@@ -61,17 +61,18 @@ public sealed class EmployeeHeroThemeTests
     {
         await using var host = await ManagerWorkspaceTestHost.CreateAsync();
         await host.Login("employee");
-        foreach (var id in Enumerable.Range(1, 100))
+        foreach (var id in Enumerable.Range(1, 162))
         {
             var key = id.ToString("D3", System.Globalization.CultureInfo.InvariantCulture);
             Assert.Equal(key, await Save(host.Client, key));
+            if (id >= 101) Assert.Equal(key, await Read(host.Client));
         }
-        foreach (var invalid in new string?[] { null, "", "1", "00", "000", "101", "0100", "100 ", " DEFAULT", "Default", "abc", "\u0660\u0660\u0661", "#ffffff" })
+        foreach (var invalid in new string?[] { null, "", "1", "00", "000", "163", "999", "0100", "100 ", " DEFAULT", "Default", "auto+1", "abc", "\u0660\u0660\u0661", "#ffffff" })
         {
             using var response = await host.Client.PutAsJsonAsync(Route, new { themeId = invalid });
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         }
-        Assert.Equal("100", await Read(host.Client));
+        Assert.Equal("162", await Read(host.Client));
     }
 
     [Fact]
@@ -120,6 +121,91 @@ public sealed class EmployeeHeroThemeTests
         await db.EmployeeAccounts.Where(row => row.Id == accountId).ExecuteDeleteAsync();
         Assert.Empty(await db.EmployeeHeroThemes.AsNoTracking().ToArrayAsync());
     }
+
+    private sealed class ThemeClock(DateTimeOffset instant) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = instant;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Fact]
+    public async Task AutoIsStoredOnce_FollowsBothDevices_RollsAtWarsawMidnight_AndCanBeDisabled()
+    {
+        var clock = new ThemeClock(DateTimeOffset.Parse("2026-03-28T22:59:59Z"));
+        await using var host = await ManagerWorkspaceTestHost.CreateAsync(clock);
+        using var phone1 = await SignIn(host, "employee");
+        using var phone2 = await SignIn(host, "employee");
+        var manual = await View(phone1);
+        Assert.Equal("default", manual.ActiveThemeId);
+        using (var response = await phone1.PutAsJsonAsync(Route, new { themeId = "auto", activeThemeId = "999" }))
+        {
+            response.EnsureSuccessStatusCode();
+            var saved = await response.Content.ReadFromJsonAsync<WebApi.Controllers.EmployeeHeroThemeController.View>();
+            Assert.Equal(("auto", manual.AutoThemeId), (saved!.ThemeId, saved.ActiveThemeId));
+        }
+        var sameDay = await View(phone2);
+        Assert.Equal(manual.AutoThemeId, sameDay.ActiveThemeId);
+        Assert.Equal(DateTimeOffset.Parse("2026-03-28T23:00:00Z"), sameDay.NextChangeAtUtc);
+        clock.Now = sameDay.NextChangeAtUtc;
+        var after = await View(phone1);
+        Assert.NotEqual(sameDay.ActiveThemeId, after.ActiveThemeId);
+        Assert.Equal(after.ActiveThemeId, (await View(phone2)).ActiveThemeId);
+        Assert.Equal(TimeSpan.FromHours(23), after.NextChangeAtUtc - clock.Now);
+        await using var db = host.Database.CreateContext();
+        Assert.Equal("auto", (await db.EmployeeHeroThemes.AsNoTracking().SingleAsync()).ThemeId);
+        Assert.Equal("100", await Save(phone2, "100"));
+        var confirmed = await View(phone1);
+        Assert.Equal("100", confirmed.ActiveThemeId);
+        Assert.NotEqual(confirmed.ActiveThemeId, confirmed.AutoThemeId);
+    }
+
+    [Fact]
+    public async Task AutoPreviewAndApplyDifferWhenManualMatchesDailyDraw_AndShiftPersistsAcrossDevices()
+    {
+        var clock = new ThemeClock(DateTimeOffset.Parse("2026-03-28T22:59:59Z"));
+        await using var host = await ManagerWorkspaceTestHost.CreateAsync(clock);
+        using var phone1 = await SignIn(host, "employee");
+        using var phone2 = await SignIn(host, "employee");
+        var regular = await View(phone1);
+        Assert.Equal(regular.AutoThemeId, await Save(phone1, regular.AutoThemeId));
+        var preview = await View(phone1);
+        Assert.Equal(regular.AutoThemeId, preview.ActiveThemeId);
+        Assert.NotEqual(preview.ActiveThemeId, preview.AutoThemeId);
+        await Task.WhenAll(new[] { Save(phone1, "auto"), Save(phone2, "auto") });
+        var enabled = await View(phone2);
+        Assert.Equal(("auto", preview.AutoThemeId, preview.AutoThemeId), (enabled.ThemeId, enabled.ActiveThemeId, enabled.AutoThemeId));
+        Assert.Equal(enabled, await View(phone1));
+
+        await using var db = host.Database.CreateContext();
+        Assert.Equal("auto+1", (await db.EmployeeHeroThemes.AsNoTracking().SingleAsync()).ThemeId);
+        clock.Now = enabled.NextChangeAtUtc;
+        var tomorrow = await View(phone1);
+        Assert.NotEqual(enabled.ActiveThemeId, tomorrow.ActiveThemeId);
+        Assert.Equal(tomorrow, await View(phone2));
+        Assert.Equal("auto+1", (await db.EmployeeHeroThemes.AsNoTracking().SingleAsync()).ThemeId);
+    }
+
+    [Fact]
+    public void AutoVisitsEveryNumberedThemeBeforeRepeatingAndUsesDistinctAccountSequences()
+    {
+        var day = DateTimeOffset.Parse("2026-10-24T12:00:00Z");
+        string[] Cycle(int employee) => Enumerable.Range(0, 163)
+            .Select(i => WebApi.Controllers.EmployeeHeroThemeController.Resolve("auto", employee, day.AddDays(i)).ActiveThemeId)
+            .ToArray();
+        var cycle = Cycle(11);
+        Assert.Equal(cycle, Cycle(11));
+        Assert.False(cycle.SequenceEqual(Cycle(12)));
+        Assert.Equal(162, cycle.Take(162).Distinct().Count());
+        Assert.All(cycle, id => Assert.InRange(int.Parse(id), 1, 162));
+        Assert.Equal(cycle[0], cycle[^1]);
+        Assert.NotEqual(cycle[^2], cycle[^1]);
+        var autumnMidnight = DateTimeOffset.Parse("2026-10-24T22:00:00Z");
+        Assert.Equal(TimeSpan.FromHours(25),
+            WebApi.Controllers.EmployeeHeroThemeController.Resolve("auto", 11, autumnMidnight).NextChangeAtUtc - autumnMidnight);
+    }
+
+    private static async Task<WebApi.Controllers.EmployeeHeroThemeController.View> View(HttpClient phone) =>
+        (await phone.GetFromJsonAsync<WebApi.Controllers.EmployeeHeroThemeController.View>(Route))!;
 
     private static async Task<HttpClient> SignIn(ManagerWorkspaceTestHost host, string username)
     {

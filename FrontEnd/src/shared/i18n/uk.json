@@ -3657,5 +3657,9 @@
   "Loading your theme...": "Завантаження теми…",
   "Apply theme": "Застосувати тему",
   "Theme saved": "Тему збережено",
-  "Default theme": "Стандартна тема"
+  "Default theme": "Стандартна тема",
+  "Theme library": "Колекція тем",
+  "Daily rotation": "Щодня",
+  "A different theme every day, on all your devices.": "Щодня інша тема на всіх твоїх пристроях.",
+  "Auto mode": "Режим Авто"
 }

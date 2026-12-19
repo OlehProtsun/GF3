@@ -1,8 +1,9 @@
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getAuthGeneration } from "@shared/api/httpClient";
 import { employeeHeroThemeApi } from "../api/employeeHeroThemeApi";
 import { DEFAULT_HERO_THEME_ID } from "./heroThemes";
+import { watchHeroDay } from "./watchHeroDay";
 
 export function useEmployeeHeroTheme(identity: string | null) {
   const client = useQueryClient();
@@ -17,6 +18,11 @@ export function useEmployeeHeroTheme(identity: string | null) {
     staleTime: 0,
     retry: 0,
   });
+  const nextChange = query.data?.nextChangeAtUtc;
+  useEffect(() => {
+    if (identity === null || !nextChange) return;
+    return watchHeroDay(nextChange, () => client.invalidateQueries({ queryKey, exact: true }));
+  }, [client, identity, nextChange, queryKey]);
   const mutation = useMutation({
     mutationFn: async (id: string) => {
       if (identity === null || generation !== getAuthGeneration()) throw new Error("Employee session changed.");
@@ -34,7 +40,9 @@ export function useEmployeeHeroTheme(identity: string | null) {
     }).finally(() => { pending.current = false; });
   }
   return {
-    themeId: query.data ?? DEFAULT_HERO_THEME_ID,
+    themeId: query.data?.themeId ?? DEFAULT_HERO_THEME_ID,
+    activeThemeId: query.data?.activeThemeId ?? DEFAULT_HERO_THEME_ID,
+    autoThemeId: query.data?.autoThemeId,
     saveTheme,
     isLoading: query.isLoading,
     isSaving: mutation.isPending,

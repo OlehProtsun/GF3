@@ -33,7 +33,7 @@ export default defineConfig({
   projects: [
     {
       name: "webkit-iphone-x",
-      grepInvert: [managerPcOnly, androidInstallOnly],
+      grepInvert: [managerPcOnly, androidInstallOnly, /@chromium-touch/],
       use: { ...devices["iPhone X"] },
     },
     {

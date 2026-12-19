@@ -1,4 +1,7 @@
 import type { CSSProperties } from "react";
+import { fluidCollections, fluidSurface, fluidTextures, type HeroThemeMaterial } from "./heroFluidThemes";
+
+export type { HeroThemeMaterial } from "./heroFluidThemes";
 
 export const DEFAULT_HERO_THEME_ID = "default";
 export type HeroTheme = Readonly<{
@@ -7,6 +10,8 @@ export type HeroTheme = Readonly<{
   group: string;
   tone: "light" | "dark";
   texture: string;
+  legacyTexture?: number;
+  material?: HeroThemeMaterial;
   preview: string;
   style: CSSProperties;
 }>;
@@ -115,10 +120,44 @@ const atlas = [
   ["#fbefeb","#b48692","#adc9e8",9,false,"Персик під дощем","Brzoskwinia w deszczu","Peach in the rain"],
 ] as const;
 const groups = [["Крижане світло","Lodowe światło","Ice light"],["Сапфір і море","Szafir i morze","Sapphire and sea"],["Ялина й ботаніка","Jodły i botanika","Fir and botanicals"],["Ірис і ультрафіолет","Irys i ultrafiolet","Iris and ultraviolet"],["Журавлина й пелюстки","Żurawina i płatki","Cranberry and petals"],["Мед і сонце","Miód i słońce","Honey and sun"],["Глина й камінь","Glina i kamień","Clay and stone"],["Срібло й онікс","Srebro i onyks","Silver and onyx"],["Полярні ночі","Noce polarne","Polar nights"],["Дуети й фактури","Duety i faktury","Color duets and textures"]] as const;
-const textures = [["","",""],["Шовк","Jedwab","Silk"],["Льон","Len","Linen"],["Призма","Pryzmat","Prism"],["Туман","Mgła","Mist"],["Перламутр","Masa perłowa","Mother of pearl"],["Матове скло","Matowe szkło","Frosted glass"],["Хвилі","Fale","Waves"],["М’який ореол","Miękka poświata","Soft halo"],["Дощове скло","Deszczowe szkło","Rain glass"],["Дуга світла","Łuk światła","Arc of light"],["Мармур","Marmur","Marble"],["Оксамит","Aksamit","Velvet"]] as const;
+type Localized = readonly [uk: string, pl: string, en: string];
+type ThemeRow = readonly [center: string, edge: string, accent: string, texture: number, dark: boolean, ...names: Localized];
+
+// Keep the original numbered atlas stable. Append new collections below in persisted ID order.
+const editions: readonly { group: Localized; rows: readonly ThemeRow[] }[] = [
+  {
+    group: ["Майстерня світла","Pracownia światła","Light studio"],
+    rows: [
+      ["#fff6d8","#deb779","#efd687",13,false,"Айвовий шовк","Pigwowy jedwab","Quince silk"],
+      ["#fff6f5","#d8a9b5","#efcbd5",5,false,"Півонова порцеляна","Piwoniowa porcelana","Peony porcelain"],
+      ["#e9f4e3","#96b0a5","#c1dfab",13,false,"Складки селадону","Seledynowe fałdy","Celadon folds"],
+      ["#fff0df","#d7aa96","#efb899",15,false,"Абрикосова пудра","Morelowy puder","Apricot powder"],
+      ["#e1fbff","#8bbdcb","#a9e3cb",7,false,"Відблиски лагуни","Refleksy laguny","Lagoon ripples"],
+      ["#f2ebff","#b6a5d0","#ddcfee",15,false,"Бузковий пергамент","Liliowy pergamin","Lilac vellum"],
+    ],
+  },
+  {
+    group: ["Після сутінків","Po zmroku","After dusk"],
+    rows: [
+      ["#15343b","#102133","#317865",14,true,"Чорнильне сяйво","Atramentowa zorza","Aurora ink"],
+      ["#4c302b","#271e24","#916041",13,true,"Карбована мідь","Kuta miedź","Hammered copper"],
+      ["#302644","#1e1c32","#685c89",9,true,"Фіалковий дощ","Fiołkowy deszcz","Violet rain"],
+      ["#183d42","#162c39","#4c7266",12,true,"Павиний оксамит","Pawi aksamit","Peacock velvet"],
+      ["#472230","#21161c","#934536",14,true,"Жар під лаком","Żar pod lakierem","Ember lacquer"],
+      ["#29282d","#16171e","#7a674c",11,true,"Позолочений обсидіан","Złocony obsydian","Gilded obsidian"],
+    ],
+  },
+];
+const entries = [
+  ...atlas.map((row, i) => ({ row, group: groups[Math.floor(i / 10)] })),
+  ...editions.flatMap(({ group, rows }) => rows.map(row => ({ row, group }))),
+];
+const numberedThemeCount = entries.length + fluidCollections.reduce((total, collection) => total + collection.rows.length, 0);
+
+const textures = [["","",""],["Шовк","Jedwab","Silk"],["Льон","Len","Linen"],["Призма","Pryzmat","Prism"],["Туман","Mgła","Mist"],["Перламутр","Masa perłowa","Mother of pearl"],["Матове скло","Matowe szkło","Frosted glass"],["Хвилі","Fale","Waves"],["М’який ореол","Miękka poświata","Soft halo"],["Дощове скло","Deszczowe szkło","Rain glass"],["Дуга світла","Łuk światła","Arc of light"],["Мармур","Marmur","Marble"],["Оксамит","Aksamit","Velvet"],["Атласні складки","Atłasowe fałdy","Satin folds"],["Чорнильні шари","Warstwy tuszu","Ink layers"],["Дрібне зерно","Drobne ziarno","Fine grain"]] as const;
 
 export function isHeroThemeId(value: unknown): value is string {
-  return typeof value === "string" && (value === DEFAULT_HERO_THEME_ID || (value.length === 3 && /^(?:00[1-9]|0[1-9][0-9]|100)$/.test(value)));
+  return typeof value === "string" && (value === DEFAULT_HERO_THEME_ID || (value.length === 3 && /^[0-9]{3}$/.test(value) && Number(value) >= 1 && Number(value) <= numberedThemeCount));
 }
 
 function surface(center: string, edge: string, accent: string, texture: number): string {
@@ -138,9 +177,29 @@ function surface(center: string, edge: string, accent: string, texture: number):
     case 9: return [`radial-gradient(circle at 74% 14%, ${white}7a 1px, transparent 2px)`, `radial-gradient(circle at 91% 58%, ${white}66 1px, transparent 2px)`, `radial-gradient(circle at 79% 81%, ${white}77 1px, transparent 2px)`, rad(86, 4, accent + "a8"), line(154)].join(", ");
     case 10: return [`radial-gradient(ellipse at 86% -10%, transparent 40%, ${white}4a 42%, ${white}18 45%, transparent 49%)`, rad(80, 22, accent + "a5"), line(148)].join(", ");
     case 11: return [`repeating-radial-gradient(ellipse at 114% -29%, transparent 0 16%, ${accent}38 17%, ${white}35 18%, transparent 21% 28%)`, rad(70, 22, accent + "ad"), line(145)].join(", ");
+    case 13: return [`linear-gradient(112deg, transparent 17%, ${accent}36 31%, ${white}2a 36%, transparent 44% 64%, ${accent}48 72%, transparent 83%)`, rad(76, 8, accent + "7a", 61), line(148)].join(", ");
+    case 14: return [`radial-gradient(ellipse at 92% -45%, transparent 48%, ${accent}ac 56%, ${accent}28 62%, transparent 70%)`, `radial-gradient(ellipse at 70% 144%, transparent 41%, ${accent}64 52%, transparent 65%)`, line(128)].join(", ");
+    case 15: return [`repeating-linear-gradient(32deg, transparent 0 2px, ${edge}1f 2px 3px, transparent 3px 6px)`, `repeating-linear-gradient(113deg, transparent 0 4px, ${white}39 4px 5px, transparent 5px 7px)`, rad(78, 28, accent + "ac", 57), line(138)].join(", ");
     default: return [rad(83, 5, accent + "70", 55), rad(29, 33, center + "cc"), line(152)].join(", ");
   }
 }
+
+function themeStyle(center: string, edge: string, accent: string, dark: boolean, gradient: string): CSSProperties {
+  return {
+    "--hero-theme-base": center,
+    "--hero-theme-center": center,
+    "--hero-theme-edge": edge,
+    "--hero-theme-accent": accent,
+    "--hero-theme-gradient": gradient,
+    "--hero-theme-text": dark ? "#fbfcff" : "#18283d",
+    "--hero-theme-muted": dark ? "#f0f3f9" : "#283953",
+    "--hero-theme-panel": dark ? "rgb(16 22 33 / 87%)" : "rgb(255 255 255 / 90%)",
+    "--hero-theme-stroke": dark ? "rgb(255 255 255 / 35%)" : "rgb(29 51 84 / 20%)",
+    "--hero-theme-shine": dark ? "rgb(12 17 26 / 72%)" : "rgb(255 254 251 / 88%)",
+  } as CSSProperties;
+}
+
+const themeId = (index: number) => String(index).padStart(3, "0");
 
 function buildThemes(locale: "uk" | "pl" | "en"): readonly HeroTheme[] {
   const lang = locale === "uk" ? 0 : locale === "pl" ? 1 : 2;
@@ -149,26 +208,21 @@ function buildThemes(locale: "uk" | "pl" | "en"): readonly HeroTheme[] {
   return [{
     id: DEFAULT_HERO_THEME_ID, name: defaultName, group: defaultGroup, tone: "dark", texture: defaultGroup,
     preview: "linear-gradient(140deg, #1d4271, #678fca 58%, #2c698a)", style: {},
-  }, ...atlas.map(([center, edge, accent, texture, dark, ...names], index): HeroTheme => {
+  }, ...entries.map(({ row: [center, edge, accent, texture, dark, ...names], group }, index): HeroTheme => {
     const gradient = surface(center, edge, accent, texture);
     return {
-      id: String(index + 1).padStart(3, "0"),
-      name: names[lang],
-      group: groups[Math.floor(index / 10)][lang],
-      texture: textures[texture][lang],
-      tone: dark ? "dark" : "light",
-      preview: gradient,
-      style: {
-        "--hero-theme-base": center,
-        "--hero-theme-gradient": gradient,
-        "--hero-theme-text": dark ? "#fbfcff" : "#18283d",
-        "--hero-theme-muted": dark ? "#f0f3f9" : "#283953",
-        "--hero-theme-panel": dark ? "rgb(16 22 33 / 87%)" : "rgb(255 255 255 / 90%)",
-        "--hero-theme-stroke": dark ? "rgb(255 255 255 / 35%)" : "rgb(29 51 84 / 20%)",
-        "--hero-theme-shine": dark ? "rgb(12 17 26 / 72%)" : "rgb(255 254 251 / 88%)",
-      } as CSSProperties,
+      id: themeId(index + 1), name: names[lang], group: group[lang], texture: textures[texture][lang], legacyTexture: texture,
+      tone: dark ? "dark" : "light", preview: gradient, style: themeStyle(center, edge, accent, dark, gradient),
     };
-  })];
+  }), ...fluidCollections.flatMap(({ material, group, rows }) => rows.map((row, i): Omit<HeroTheme, "id"> => {
+    const [center, edge, accent, detail, angle, dark, ...names] = row;
+    const gradient = fluidSurface(material, row, i);
+    return {
+      name: names[lang], group: group[lang], material, texture: fluidTextures[material][lang],
+      tone: dark ? "dark" : "light", preview: gradient,
+      style: { ...themeStyle(center, edge, accent, dark, gradient), "--hero-theme-detail": detail, "--hero-theme-angle": angle + "deg" } as CSSProperties,
+    };
+  })).map((theme, index): HeroTheme => ({ id: themeId(entries.length + index + 1), ...theme }))];
 }
 
 const catalogs = { uk: buildThemes("uk"), pl: buildThemes("pl"), en: buildThemes("en") };

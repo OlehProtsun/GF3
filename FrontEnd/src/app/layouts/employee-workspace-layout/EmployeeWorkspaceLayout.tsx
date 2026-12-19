@@ -36,6 +36,7 @@ import {
 import { AvailabilityIcon, BackIcon, EmployeeIcon, NoteIcon, ScheduleIcon } from "@shared/ui/icons";
 import styles from "./EmployeeWorkspaceLayout.module.css";
 import { useEmployeeMotion } from "./useEmployeeMotion";
+import { useScheduleHeroPull } from "./useScheduleHeroPull";
 
 type EmployeeNavItem = {
   to: string;
@@ -156,6 +157,7 @@ export function EmployeeWorkspaceLayout({ children }: PropsWithChildren) {
   const isProfileRoute = pathname === "/profile";
   const isAvailabilityRoute = pathname === "/availability";
   const isScheduleRoute = pathname === "/schedule";
+  useScheduleHeroPull(motionScope, isScheduleRoute);
   const isSwapRoute = pathname === "/swap";
   useEffect(() => {
     const layout = motionScope.current;

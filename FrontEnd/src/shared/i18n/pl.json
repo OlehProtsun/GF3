@@ -3657,5 +3657,9 @@
   "Loading your theme...": "Wczytywanie motywu…",
   "Apply theme": "Zastosuj motyw",
   "Theme saved": "Motyw zapisany",
-  "Default theme": "Motyw domyślny"
+  "Default theme": "Motyw domyślny",
+  "Theme library": "Biblioteka motywów",
+  "Daily rotation": "Codziennie",
+  "A different theme every day, on all your devices.": "Codziennie inny motyw na wszystkich Twoich urządzeniach.",
+  "Auto mode": "Tryb Auto"
 }
