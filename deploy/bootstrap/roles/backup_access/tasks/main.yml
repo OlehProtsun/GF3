@@ -1,0 +1,59 @@
+---
+# No automatic chmod on existing legacy backups; no recursive find outside the proven synthetic VM root.
+- name: Require scoped single-guest root
+  ansible.builtin.assert:
+    that:
+      - gfctl_preflight_ok | default(hostvars['localhost'].gfctl_preflight_ok | default(false)) | bool
+      - gfctl_vm_root == '/var/lib/gfctl-v2-lab-' + gfctl_run_id
+- name: Create non-login backup account and independent restore operator
+  ansible.builtin.user:
+    name: "{{ item }}"
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+    password_lock: true
+  loop: [gfctl-lab-backup, gfctl-lab-restore]
+- name: Inspect legacy synthetic directory without modifying it
+  ansible.builtin.stat: {path: "{{ gfctl_vm_root }}/legacy", follow: false}
+  register: gfctl_legacy
+- name: Refuse to inventory a linked or foreign legacy location
+  ansible.builtin.assert:
+    that: [ "not gfctl_legacy.stat.exists or (gfctl_legacy.stat.isdir and not gfctl_legacy.stat.islnk and gfctl_legacy.stat.uid == 0)" ]
+- name: Inventory only synthetic top-level copy metadata
+  ansible.builtin.find:
+    paths: "{{ gfctl_vm_root }}/legacy"
+    file_type: file
+    recurse: false
+    hidden: true
+    follow: false
+    get_checksum: false
+  when: gfctl_legacy.stat.exists
+  register: gfctl_candidates
+- name: Record count needing permission review, not business filenames
+  ansible.builtin.copy:
+    dest: "{{ gfctl_vm_root }}/backup-permissions-plan.txt"
+    content: |
+      inventory={{ gfctl_candidates.matched | default(0) }}
+      private_mode_mismatches={{ gfctl_candidates.files | default([]) | rejectattr('mode', 'equalto', '0600') | list | length }}
+      planned_mode=0600; vault=0700; only reviewed synthetic copies in a separate approved operation
+      restore_actor=separate owner of minimum necessary verified working copy; original vault remains private
+    owner: root
+    group: root
+    mode: '0600'
+- name: Inspect scoped role roots before any ownership change
+  ansible.builtin.stat: {path: "/var/lib/{{ item }}-{{ gfctl_run_id }}", follow: false}
+  loop: [gfctl-lab-backup, gfctl-lab-restore]
+  register: gfctl_role_roots
+- name: Stop if existing sandbox does not already have its exact approved private owner
+  ansible.builtin.assert:
+    that:
+      - not item.stat.exists or (item.stat.isdir and not item.stat.islnk and item.stat.pw_name == item.item and item.stat.mode == '0700')
+  loop: "{{ gfctl_role_roots.results }}"
+- name: Allocate per-role private sandbox under dedicated lab service state
+  ansible.builtin.file:
+    path: "/var/lib/{{ item }}-{{ gfctl_run_id }}"
+    state: directory
+    owner: "{{ item }}"
+    group: "{{ item }}"
+    mode: '0700'
+  loop: [gfctl-lab-backup, gfctl-lab-restore]

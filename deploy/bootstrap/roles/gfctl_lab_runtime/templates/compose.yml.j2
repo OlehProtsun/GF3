@@ -1,0 +1,18 @@
+name: gfctl-lab-{{ gfctl_run_id }}
+services:
+  private-inspection:
+    image: "gfctl-disposable@{{ gfctl_image_digest }}"
+    pull_policy: never
+    restart: "no"
+    network_mode: none
+    read_only: true
+    cap_drop: ["ALL"]
+    user: "65532:65532"
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["/bin/false"]
+    labels:
+      gfctl.environment: lab
+      gfctl.host: "{{ gfctl_host_id }}"
+      gfctl.owner: "{{ gfctl_run_id }}"
+    # Never point startup at an empty SQLite directory. The private health lifecycle uses
+    # a separately inspected, read-only restore mount and dedicated approved runner.

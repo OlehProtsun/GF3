@@ -1,0 +1,57 @@
+---
+# Fixed parent; never accept an arbitrary mount path or recursively change a foreign volume.
+- name: Set dedicated synthetic volume location
+  ansible.builtin.set_fact:
+    gfctl_vm_root: "/var/lib/gfctl-v2-lab-{{ gfctl_run_id }}"
+- name: Inspect target root without following links
+  ansible.builtin.stat: {path: "{{ gfctl_vm_root }}", follow: false}
+  register: gfctl_root_state
+- name: Refuse a link, wrong owner, shared mode or wrong filesystem type
+  ansible.builtin.assert:
+    that:
+      - not gfctl_root_state.stat.exists or (gfctl_root_state.stat.isdir and not gfctl_root_state.stat.islnk and gfctl_root_state.stat.uid == 0 and gfctl_root_state.stat.mode == '0700')
+- name: Inspect every existing entry without recursion (including dot files)
+  ansible.builtin.find:
+    paths: "{{ gfctl_vm_root }}"
+    hidden: true
+    file_type: any
+    recurse: false
+    follow: false
+  when: gfctl_root_state.stat.exists
+  register: gfctl_existing
+- name: Inspect previous ownership receipt
+  ansible.builtin.stat: {path: "{{ gfctl_vm_root }}/.gfctl-owner", follow: false}
+  register: gfctl_owner
+- name: Stop before changing any unrecognized nonempty volume
+  ansible.builtin.assert:
+    that:
+      - (gfctl_existing.matched | default(0) | int) == 0 or (gfctl_owner.stat.exists and gfctl_owner.stat.isreg and not gfctl_owner.stat.islnk and gfctl_owner.stat.uid == 0 and gfctl_owner.stat.mode == '0600')
+- name: Read established volume identity if present
+  ansible.builtin.slurp: {src: "{{ gfctl_vm_root }}/.gfctl-owner"}
+  when: gfctl_owner.stat.exists
+  register: gfctl_previous
+- name: Require the same guest, run and host even after interrupted bootstrap
+  ansible.builtin.assert:
+    that: [ "(gfctl_previous.content | b64decode | trim) == gfctl_host_id + ':' + gfctl_vm_uuid + ':' + gfctl_run_id" ]
+  when: gfctl_owner.stat.exists
+- name: Create only owned private root
+  ansible.builtin.file:
+    path: "{{ gfctl_vm_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+- name: Write ownership receipt (never initialize a business database)
+  ansible.builtin.copy:
+    dest: "{{ gfctl_vm_root }}/.gfctl-owner"
+    content: "{{ gfctl_host_id }}:{{ gfctl_vm_uuid }}:{{ gfctl_run_id }}\n"
+    owner: root
+    group: root
+    mode: '0600'
+- name: Record planned operating mode without opening writers
+  ansible.builtin.copy:
+    dest: "{{ gfctl_vm_root }}/bootstrap-intent.json"
+    content: "{{ {'scenario': gfctl_scenario, 'write_enabled': false, 'delivery_enabled': false, 'empty_database_init': false} | to_json }}\n"
+    owner: root
+    group: root
+    mode: '0600'

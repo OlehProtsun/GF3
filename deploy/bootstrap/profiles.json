@@ -1,0 +1,28 @@
+{
+  "schema_version": 2,
+  "profiles": {
+    "lab-a": {
+      "environment": "lab",
+      "active": false,
+      "address": null,
+      "identity_source": "disposable-console"
+    },
+    "lab-b": {
+      "environment": "lab",
+      "active": false,
+      "address": null,
+      "identity_source": "disposable-console"
+    },
+    "staging": {
+      "environment": "example",
+      "active": false,
+      "address": null
+    },
+    "production-example": {
+      "environment": "example",
+      "active": false,
+      "address": null
+    }
+  },
+  "autoselect": false
+}

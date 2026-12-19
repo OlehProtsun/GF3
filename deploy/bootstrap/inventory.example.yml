@@ -1,0 +1,7 @@
+---
+# Non-routable example: no SSH user, private key, hostname, defaults or production targets.
+all:
+  children:
+    gfctl_disposable:
+      hosts: {}
+# Render an ephemeral one-host inventory via controller.py, from independent console proof only.

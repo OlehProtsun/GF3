@@ -1,0 +1,119 @@
+---
+# Only immutable inputs pre-staged by the isolated VM provisioner. No apt update, pull, DNS or public listener.
+- name: Require offline artifact manifest pins
+  ansible.builtin.assert:
+    that:
+      - gfctl_offline_artifacts | default([]) | length >= 4
+      - gfctl_offline_artifacts | map(attribute='name') | list | unique | length == gfctl_offline_artifacts | length
+      - "['gfctl-wheelhouse.tar', 'lab-tls.crt', 'lab-tls.key', 'gfctl-guard.py'] | difference(gfctl_offline_artifacts | map(attribute='name') | list) | length == 0"
+      - gfctl_image_digest | default('') is match('^sha256:[a-f0-9]{64}$')
+- name: Validate artifact filenames and hashes before resolving them
+  ansible.builtin.assert:
+    that:
+      - item.name is match('^[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,80}$')
+      - item.sha256 is match('^[a-f0-9]{64}$')
+  loop: "{{ gfctl_offline_artifacts }}"
+- name: Verify offline dependencies without following symlinks
+  ansible.builtin.stat:
+    path: "/mnt/gfctl-offline/{{ item.name }}"
+    checksum_algorithm: sha256
+    follow: false
+  loop: "{{ gfctl_offline_artifacts }}"
+  register: gfctl_pins
+  no_log: true
+- name: Refuse unreadable, stale, linked or unpinned inputs
+  ansible.builtin.assert:
+    that: [ "item.stat.exists and item.stat.isreg and not item.stat.islnk and item.stat.nlink == 1", "item.stat.uid == 0 and not item.stat.wgrp and not item.stat.woth", "item.stat.checksum == item.item.sha256" ]
+  loop: "{{ gfctl_pins.results }}"
+  no_log: true
+- name: Inspect guest's package start-denial policy before offline installs
+  ansible.builtin.stat:
+    path: /usr/sbin/policy-rc.d
+    checksum_algorithm: sha256
+    follow: false
+  register: gfctl_rc_policy
+  when: gfctl_offline_packages | default([]) | length > 0
+- name: Refuse package installation without pinned boot policy supplied by lab provisioner
+  ansible.builtin.assert:
+    that:
+      - gfctl_rc_policy.stat.exists and gfctl_rc_policy.stat.isreg and gfctl_rc_policy.stat.uid == 0
+      - gfctl_rc_policy.stat.checksum == gfctl_policy_rc_sha256
+      - not gfctl_rc_policy.stat.wgrp and not gfctl_rc_policy.stat.woth
+  when: gfctl_offline_packages | default([]) | length > 0
+- name: Require negative start decision for services that distro packages otherwise enable
+  ansible.builtin.command: {argv: ["/usr/sbin/policy-rc.d", "{{ item }}", "start"]}
+  loop: [nginx, docker, containerd]
+  register: gfctl_rc_decision
+  failed_when: gfctl_rc_decision.rc != 101
+  changed_when: false
+  when: gfctl_offline_packages | default([]) | length > 0
+- name: Inspect installed package versions without refreshing sources
+  ansible.builtin.command: {argv: ["dpkg-query", "-W", "-f=${Status} ${Version}", "{{ item.name }}"], expand_argument_vars: false}
+  loop: "{{ gfctl_offline_packages | default([]) }}"
+  register: gfctl_pkg_current
+  failed_when: gfctl_pkg_current.rc not in [0,1]
+  changed_when: false
+- name: Gather only missing or changed pinned local packages in the approved order
+  ansible.builtin.set_fact:
+    gfctl_debs_needed: "{{ (gfctl_debs_needed | default([])) + ['/mnt/gfctl-offline/' + item.item.file] }}"
+  when: item.rc != 0 or item.stdout != 'install ok installed ' + item.item.version
+  loop: "{{ gfctl_pkg_current.results | default([]) }}"
+- name: Install only missing pinned offline deb artifacts (no apt/network transaction)
+  ansible.builtin.command:
+    argv: "{{ ['/usr/bin/dpkg', '--force-confold', '--install'] + gfctl_debs_needed }}"
+  environment: {DEBIAN_FRONTEND: noninteractive}
+  changed_when: true
+  when: gfctl_debs_needed | default([]) | length > 0
+- name: Require installed distro packages in offline Ubuntu base
+  ansible.builtin.command: {argv: ["dpkg-query", "-W", "-f=${Status}", "{{ item }}"], expand_argument_vars: false}
+  loop: [python3, acl, ca-certificates, nginx, restic, systemd]
+  register: gfctl_pkg
+  failed_when: gfctl_pkg.rc != 0 or gfctl_pkg.stdout != 'install ok installed'
+  changed_when: false
+- name: Verify effective local Docker and Compose CLI prerequisites but do not start a daemon
+  ansible.builtin.command: {argv: ["docker", "compose", "version", "--short"]}
+  changed_when: false
+- name: Prepare serial isolated stage and segregated nonsecret state
+  ansible.builtin.file:
+    path: "{{ gfctl_vm_root }}/{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  loop: [release, tls-fixture, guard, monitoring, restore-evidence]
+- name: Stage reviewed package without auto-updating or enabling v1/v2
+  ansible.builtin.copy:
+    src: "/mnt/gfctl-offline/gfctl-wheelhouse.tar"
+    dest: "{{ gfctl_vm_root }}/release/gfctl-wheelhouse.tar"
+    remote_src: true
+    mode: '0600'
+- name: Stage synthetic loopback TLS fixtures only
+  ansible.builtin.copy:
+    src: "/mnt/gfctl-offline/{{ item }}"
+    dest: "{{ gfctl_vm_root }}/tls-fixture/{{ item }}"
+    remote_src: true
+    mode: '0600'
+  loop: [lab-tls.crt, lab-tls.key]
+  no_log: true
+- name: Stage reviewed Guard as data only; never run it on a controller or unproven host
+  ansible.builtin.copy:
+    src: /mnt/gfctl-offline/gfctl-guard.py
+    dest: "{{ gfctl_vm_root }}/guard/gfctl-guard.py"
+    remote_src: true
+    mode: '0600'
+- name: Render isolated private HTTPS maintenance responder without live addresses
+  ansible.builtin.template:
+    src: private-nginx.conf.j2
+    dest: "{{ gfctl_vm_root }}/release/nginx.conf"
+    mode: '0600'
+- name: Render internal-only compose descriptor; no automatic volume initialization or deliveries
+  ansible.builtin.template:
+    src: compose.yml.j2
+    dest: "{{ gfctl_vm_root }}/release/compose.yml"
+    mode: '0600'
+- name: Stage calendar responsibilities separately from collector/backup activation
+  ansible.builtin.copy:
+    dest: "{{ gfctl_vm_root }}/monitoring/jobs.json"
+    mode: '0600'
+    content: |
+      {"backups":"hourly","drill":"monthly","loss":"quarterly","guard":"disabled-until-qualified","enabled":false}

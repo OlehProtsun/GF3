@@ -1,0 +1,12 @@
+events {}
+http {
+    access_log off;
+    server {
+        listen 127.0.0.1:18443 ssl;
+        server_name localhost;
+        ssl_certificate {{ gfctl_vm_root }}/tls-fixture/lab-tls.crt;
+        ssl_certificate_key {{ gfctl_vm_root }}/tls-fixture/lab-tls.key;
+        location = /lab/identity { default_type text/plain; return 200 "{{ gfctl_host_id }} {{ gfctl_run_id }}"; }
+        location / { return 503; } # Readiness is distinct from serving the app or accepting traffic.
+    }
+}

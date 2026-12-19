@@ -1,0 +1,88 @@
+{
+  "scope": "Controlled synthetic same-disk labs; no production or external provider calls, GitHub writes, real data or image deployment.",
+  "date_utc": "2026-12-19",
+  "platform": "Windows AMD64; pinned official Restic 0.18.1",
+  "test_modules": {
+    "test_dr_acceptance.py + test_dr_recovery.py": {
+      "discovered": 38,
+      "passed": 37,
+      "skipped": 1,
+      "skip": "native POSIX UID/mode only on Windows; separate VM evidence required",
+      "exit": 0
+    }
+  },
+  "lab_runs": {
+    "monthly": {
+      "synthetic_payload_bytes": 24619,
+      "ef_rows": 2,
+      "files": 2,
+      "stage": "RESTORE_TESTED",
+      "scope": "SQLite marker/media and SQL integrity/FK",
+      "wall_seconds": 11.093,
+      "recover_seconds": 1.89,
+      "offsite_capture_age_seconds": 9.832,
+      "restic": {
+        "snapshots": 1,
+        "total_blob_count": 5,
+        "blob_bytes": 2591,
+        "repo_logical_bytes": 4428,
+        "repo_file_count": 6
+      }
+    },
+    "quarterly_loss_model": {
+      "source_and_vault_detached": true,
+      "synthetic_payload_bytes": 24619,
+      "ef_rows": 2,
+      "stage": "RESTORE_TESTED",
+      "wall_seconds": 12.954,
+      "recover_seconds": 2.5,
+      "offsite_capture_age_seconds": 11.371,
+      "restic": {
+        "blob_bytes": 2588,
+        "repo_logical_bytes": 4426,
+        "repo_file_count": 6
+      }
+    },
+    "native_gf_ef90": {
+      "synthetic_payload_bytes": 827434,
+      "files": 2,
+      "referenced_gif_bytes": 42,
+      "ef_rows": 90,
+      "source_and_vault_detached": true,
+      "stage": "RESTORE_TESTED",
+      "wall_seconds": 25.187,
+      "recover_seconds": 12.953,
+      "restic": {
+        "blob_bytes": 28880,
+        "repo_logical_bytes": 30817
+      },
+      "native_private_readiness": {
+        "status": "ok",
+        "mode": "private-restore-only",
+        "schemaVerified": true,
+        "historyVerified": true,
+        "workersStarted": false
+      }
+    },
+    "actual_failure_and_retention": {
+      "stale_plan": "STOP",
+      "synthetic_snapshots_physically_removed": 1,
+      "latest_and_restore_tested_survived": true,
+      "unavailable_store": "STOP",
+      "damaged_pack": "STOP",
+      "false_verified_receipt": false
+    }
+  },
+  "vm_blockers": [
+    "No Ansible provisioning on a verified SSH-enabled isolated guest from this Windows controller",
+    "No real two-host writer fence and traffic handover",
+    "No independent remote repository, provider IAM, production-scale timeout or RPO/RTO evidence",
+    "See project-wide evidence separately for unprivileged mode, foreign UID or reboot results."
+  ],
+  "reproduction": [
+    "python -m unittest discover -s tools/gfctl/tests -p \"test_dr*.py\"",
+    "gfctl.core.dr_lab.run_drill(empty_private_directory, restic_binary=pinned_binary, restic_sha=sha256, scenario='monthly' or 'quarterly-loss')",
+    "python tools/gfctl/tests/rehearse_native_restore.py --restic <pinned-binary> --restic-sha256 <digest> --dotnet <absolute-dotnet>",
+    "python tools/gfctl/tests/rehearse_restic_failure.py --restic <pinned-binary> --restic-sha256 <digest>"
+  ]
+}

@@ -1,0 +1,85 @@
+---
+# This entrypoint intentionally cannot target arbitrary servers. Only a separate, witnessed single lab VM.
+- name: Verify controller inputs without contacting an inventory host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Require exact invocation and offline disposable identity
+      ansible.builtin.assert:
+        that:
+          - groups['gfctl_disposable'] | default([]) | length == 1
+          - gfctl_apply | default(false) | bool
+          - gfctl_host_id | default('') in ['lab-a', 'lab-b']
+          - gfctl_scenario | default('') in ['new', 'disk-loss', 'planned-move']
+          - gfctl_vm_uuid | default('') is match('^[a-f0-9-]{36}$')
+          - gfctl_run_id | default('') is match('^[a-f0-9]{32}$')
+          - gfctl_plan_hash | default('') is match('^[a-f0-9]{64}$')
+          - gfctl_console_receipt | default('') == gfctl_host_id + ':' + gfctl_vm_uuid + ':' + gfctl_run_id
+          - gfctl_external_egress_denied | default(false) | bool
+          - hostvars[groups['gfctl_disposable'][0]].ansible_host | default('') == '127.0.0.1'
+          - hostvars[groups['gfctl_disposable'][0]].ansible_port | default(0) | int >= 49152
+          - hostvars[groups['gfctl_disposable'][0]].ansible_port | int <= 65535
+          - hostvars[groups['gfctl_disposable'][0]].ansible_connection | default('ssh') == 'ssh'
+        fail_msg: No verified dedicated VM and operator approval. No remote changes.
+    - name: Mark only this controller preflight complete
+      ansible.builtin.set_fact: {gfctl_preflight_ok: true}
+
+- name: Prepare exactly one disposable Ubuntu target
+  hosts: gfctl_disposable
+  order: sorted
+  serial: 1
+  any_errors_fatal: true
+  gather_facts: false
+  become: true
+  pre_tasks:
+    - name: Refuse direct execution of the second play or unbound variables
+      ansible.builtin.assert:
+        that:
+          - hostvars['localhost'].gfctl_preflight_ok | default(false) | bool
+          - inventory_hostname == gfctl_host_id
+    - name: Read VM UUID independently from firmware before configuration
+      ansible.builtin.command: {argv: ["/bin/cat", "/sys/class/dmi/id/product_uuid"]}
+      changed_when: false
+      register: gfctl_dmi
+    - name: Inspect immutable lab provisioner marker and witnessed offline asset directory
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop: ["/etc/gfctl-disposable.json", "/mnt/gfctl-offline"]
+      register: gfctl_marker_stats
+    - name: Verify root ownership and deny write to group or other
+      ansible.builtin.assert:
+        that:
+          - gfctl_dmi.stdout | trim | lower == gfctl_vm_uuid
+          - item.stat.exists and item.stat.uid == 0 and not item.stat.islnk
+          - not item.stat.wgrp and not item.stat.woth
+      loop: "{{ gfctl_marker_stats.results }}"
+    - name: Read only the nonsecret synthetic VM ownership receipt
+      ansible.builtin.slurp: {src: "/etc/gfctl-disposable.json"}
+      register: gfctl_vm_receipt
+    - name: Verify console-issued host and isolation receipts
+      vars:
+        actual: "{{ gfctl_vm_receipt.content | b64decode | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - actual.kind == 'gfctl-disposable-vm'
+          - actual.host == gfctl_host_id and actual.uuid == gfctl_vm_uuid and actual.run == gfctl_run_id
+          - actual.block_external_egress == true and actual.independent_console == true
+          - actual.delivery_sinks == 'loopback-only'
+    - name: Gather native guest OS and hardware facts only after identity passes
+      ansible.builtin.setup: {gather_subset: ["!all", "min", "hardware", "virtual"]}
+    - name: Require qualified guest OS, local storage and memory budget
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version in ['22.04', '24.04']
+          - ansible_facts.virtualization_role == 'guest'
+          - ansible_facts.memtotal_mb | int >= 2048
+          - ansible_facts.processor_vcpus | int >= 2
+          - (ansible_facts.mounts | selectattr('mount', 'equalto', '/') | map(attribute='size_available') | first | int) >= 4294967296
+  roles:
+    - gfctl_lab_volume
+    - backup_access
+    - gfctl_lab_runtime
+    - gfctl
