@@ -9,6 +9,7 @@ async function mockScheduleHero(page: Page, language: string) {
     let body: unknown=[];
     if(path==='/api/auth/session') body={role:'employee',employeeId:12,userName:'oleg',displayName:'Oleh Protsun'};
     else if(path==='/api/account-language') body={language};
+    else if(path==='/api/employee/schedule/hero-theme') body={themeId:'default'};
     else if(path==='/api/employee-ui-state') body={scheduleColumnOrders:{},readNotificationIds:[],pinnedSwapIds:[]};
     else if(path==='/api/employee-schedules') body=[{id:1,containerId:1,containerName:'Main',shopId:1,shopName:'Shop',name:'Front Desk',year:2026,month:9,publicationStatus:'public',employees:[{id:1,employeeId:12,firstName:'Oleh',lastName:'Protsun',displayName:'Oleh Protsun',displayOrder:0}],slots:[19,20].map(day=>({id:day,dayOfMonth:day,slotNo:1,employeeId:12,fromTime:'08:00',toTime:'16:00',status:'ASSIGNED'}))}];
     else if(path==='/api/employee-shift-corrections/history') body={items:[],nextBeforeId:null};

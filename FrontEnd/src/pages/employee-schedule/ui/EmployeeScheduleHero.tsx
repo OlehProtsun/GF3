@@ -2,17 +2,33 @@ import { useEffect, useRef, useState } from "react";
 import type { EmployeeSchedule } from "@entities/employee-schedule";
 import { dateTimeFormat, t } from "@shared/i18n";
 import { getHeroShifts } from "./scheduleHeroShifts";
+import { useLanguageRevision } from "@shared/i18n/useLanguageRevision";
+import { getHeroTheme } from "../model/heroThemes";
+import { useEmployeeHeroTheme } from "../model/useEmployeeHeroTheme";
+import { HeroThemeDialog, PaletteGlyph } from "./HeroThemeDialog";
 import styles from "./EmployeeScheduleHero.module.css";
 
 type Props = {
   schedules: EmployeeSchedule[];
   employeeId: number | null;
+  themeIdentity: string | null;
   displayName: string;
   isLoading: boolean;
   hasError: boolean;
 };
 
-export function EmployeeScheduleHero({ schedules, employeeId, displayName, isLoading, hasError }: Props) {
+export function EmployeeScheduleHero({ schedules, employeeId, themeIdentity, displayName, isLoading, hasError }: Props) {
+  const language = useLanguageRevision();
+  const preference = useEmployeeHeroTheme(themeIdentity);
+  const theme = getHeroTheme(preference.themeId, language);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [applied, setApplied] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!applied) return;
+    const timeout = window.setTimeout(() => setApplied(false), 3500);
+    return () => window.clearTimeout(timeout);
+  }, [applied]);
   const heroRef = useRef<HTMLElement>(null);
   useEffect(() => {
     const hero = heroRef.current;
@@ -32,7 +48,7 @@ export function EmployeeScheduleHero({ schedules, employeeId, displayName, isLoa
       root.style.removeProperty("--schedule-hero-width");
       root.style.removeProperty("--schedule-hero-background");
     };
-  }, []);
+  }, [theme.id]);
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const refresh = () => setNow(new Date());
@@ -54,7 +70,8 @@ export function EmployeeScheduleHero({ schedules, employeeId, displayName, isLoa
     return tomorrow ? t("Starts in {0}", duration) : t("Ends in {0}", duration);
   };
   return (
-    <section ref={heroRef} className={styles.hero} data-employee-motion="from-top" aria-label={t("Your upcoming shifts")}>
+    <section ref={heroRef} className={theme.id === "default" ? styles.hero : `${styles.hero} ${styles.personalized}`}
+      data-hero-theme={theme.id} style={theme.style} data-employee-motion="from-top" aria-label={t("Your upcoming shifts")}>
       <div className={styles.material} aria-hidden="true">
         <div className={styles.iridescence} data-hero-reflection="color" />
         <div className={styles.sheen} data-hero-reflection="sheen" />
@@ -64,9 +81,15 @@ export function EmployeeScheduleHero({ schedules, employeeId, displayName, isLoa
           <time dateTime={now.toISOString()}>{dateTimeFormat("en-GB", { weekday: "long", month: "long", day: "numeric" }).format(now)}</time>
           <h1>{t("Hey, {0}", firstName)}</h1>
         </div>
-        <time className={styles.clock} dateTime={now.toISOString()}>
-          {dateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(now)}
-        </time>
+        <div className={styles.clockTools}>
+          {themeIdentity && <button type="button" ref={opener} className={styles.palette} data-hero-theme-trigger=""
+            aria-label={t("Schedule theme")} title={t("Schedule theme")} aria-haspopup="dialog" aria-expanded={dialogOpen}
+            onClick={() => { setApplied(false); setDialogOpen(true); }}><PaletteGlyph/></button>}
+          <time className={styles.clock} dateTime={now.toISOString()}>
+            {dateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(now)}
+          </time>
+          {applied && <span className={styles.feedback} role="status">{t("Theme saved")}</span>}
+        </div>
       </div>
       <div className={styles.shifts}>
         {(["now", "tomorrow"] as const).map(day => (
@@ -84,6 +107,10 @@ export function EmployeeScheduleHero({ schedules, employeeId, displayName, isLoa
           </div>
         ))}
       </div>
+      {themeIdentity && dialogOpen && <HeroThemeDialog opener={opener} savedId={theme.id}
+        isLoading={preference.isLoading} isLoadError={preference.isLoadError} isSaving={preference.isSaving}
+        saveTheme={preference.saveTheme} refetch={preference.refetch} onClose={() => setDialogOpen(false)}
+        onApplied={() => { setDialogOpen(false); setApplied(true); }}/>}
     </section>
   );
 }

@@ -3643,5 +3643,19 @@
   "Equivalent previous window": "Відповідний попередній проміжок",
   "Selected period: {0}": "Вибраний період: {0}",
   "Recent schedule modifications": "Зміни графіка за останні 30 днів",
-  "Comparable schedule modifications": "Зміни графіка за зіставний період"
+  "Comparable schedule modifications": "Зміни графіка за зіставний період",
+  "Schedule theme": "Тема графіка",
+  "Your background follows your account across devices.": "Обране тло буде на всіх пристроях, де ти ввійдеш у свій акаунт.",
+  "Search themes": "Пошук тем",
+  "Theme collection": "Колекція тем",
+  "All collections": "Усі колекції",
+  "Choose a schedule background": "Вибери тло графіка",
+  "Saved theme": "Збережена тема",
+  "No matching themes.": "Тем за цим запитом не знайдено.",
+  "Could not load your saved theme.": "Не вдалося завантажити збережену тему.",
+  "Theme was not saved. Please try again.": "Тему не збережено. Спробуй ще раз.",
+  "Loading your theme...": "Завантаження теми…",
+  "Apply theme": "Застосувати тему",
+  "Theme saved": "Тему збережено",
+  "Default theme": "Стандартна тема"
 }

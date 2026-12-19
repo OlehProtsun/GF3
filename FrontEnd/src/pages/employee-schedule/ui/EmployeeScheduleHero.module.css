@@ -158,3 +158,39 @@
   box-shadow: inset 0 0 0 1px #f5f8ff56, inset 0 1px 0 #f5f8ff52;
   pointer-events: none;
 }
+
+.clockTools { position: relative; display: inline-flex; align-items: center; flex-shrink: 0; gap: 6px; }
+.palette {
+  display: inline-grid; place-items: center; flex-shrink: 0; width: 42px; height: 42px; padding: 0;
+  border: none; border-radius: 50%; color: #fff; background: #173a68c4;
+  box-shadow: inset 0 0 0 1px #f5f8ff66; cursor: pointer;
+}
+.palette:focus-visible { outline: 3px solid currentColor; outline-offset: 3px; }
+.feedback { position: absolute; z-index: 1; right: 0; top: calc(100% + 5px); border-radius: 8px; padding: 3px 7px; color: #fff; background: #243b55; font-size: .73rem; white-space: nowrap; }
+@container employee-workspace (max-width: 360px) {
+  .clockTools { gap: 4px; }
+  .palette { width: 36px; height: 36px; position: relative; }
+  .palette::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; }
+}
+.personalized {
+  --hero-sky-edge: var(--hero-theme-base);
+  background-color: var(--hero-theme-base); background-image: var(--hero-theme-gradient);
+  color: var(--hero-theme-text);
+  box-shadow: inset 0 0 0 1px var(--hero-theme-stroke), 0 10px 24px rgb(21 42 65 / 12%);
+}
+.personalized .material { filter: none; }
+.personalized .iridescence { background: radial-gradient(ellipse at 68% 64%, #fff8, transparent 53%); opacity: .14; }
+.personalized .sheen { background: linear-gradient(159deg, transparent 33%, #ffffff88, transparent 65%); opacity: .17; }
+.personalized::after {
+  background: radial-gradient(ellipse 75% 55% at 18% 22%, var(--hero-theme-shine) 0%, var(--hero-theme-shine) 48%, transparent 90%);
+}
+.personalized .greeting h1, .personalized .range { color: var(--hero-theme-text); }
+.personalized .greeting time, .personalized .countdown, .personalized .day h2 { color: var(--hero-theme-muted); }
+.personalized .clock, .personalized .palette {
+  color: var(--hero-theme-text); background: var(--hero-theme-panel); box-shadow: inset 0 0 0 1px var(--hero-theme-stroke);
+}
+.personalized .shifts::before { background: var(--hero-theme-panel); box-shadow: inset 0 0 0 1px var(--hero-theme-stroke); }
+.personalized .day + .day, .personalized .shift + .shift { border-color: var(--hero-theme-stroke); }
+@container employee-workspace (max-width: 859px) {
+  .personalized { background-image: linear-gradient(var(--hero-sky-edge) 1px, transparent 68px), var(--hero-theme-gradient); }
+}

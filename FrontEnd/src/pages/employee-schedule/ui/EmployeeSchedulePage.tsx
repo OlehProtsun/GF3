@@ -317,6 +317,7 @@ export function EmployeeSchedulePage() {
   const { data: uiState, refetch: refetchUiState } = useEmployeeUiStateQuery(Boolean(session?.employeeId));
   const schedules = useMemo(() => scheduleQuery.data ?? [], [scheduleQuery.data]);
   const currentEmployeeId = session?.employeeId && session.employeeId > 0 ? session.employeeId : null;
+  const themeIdentity = session?.role === "employee" && currentEmployeeId !== null ? JSON.stringify([currentEmployeeId, session.userName]) : null;
   const currentMonth = warsawToday().slice(0, 7);
   const rankedSchedules = useMemo(
     () => currentEmployeeId === null ? [] : rankEmployeeSchedules(schedules, currentEmployeeId, currentMonth),
@@ -646,6 +647,8 @@ export function EmployeeSchedulePage() {
       {preferenceSaveError ? <div data-employee-motion="schedule-content" data-motion-key={`preferenceSaveError:${preferenceSaveError}`}><ErrorBanner dismissible>{preferenceSaveError}</ErrorBanner></div> : null}
 
       <EmployeeScheduleHero
+        key={themeIdentity ?? "guest"}
+        themeIdentity={themeIdentity}
         schedules={schedules}
         employeeId={currentEmployeeId}
         displayName={displayName}
