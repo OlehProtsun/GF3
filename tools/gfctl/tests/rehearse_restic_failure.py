@@ -3,6 +3,7 @@ from contextlib import closing
 import argparse
 import json
 from pathlib import Path
+import stat
 import tempfile
 
 from gfctl.adapters.restic_local import LocalRepository
@@ -56,9 +57,16 @@ def run(binary, sha):
         (local/"detached").rename(r.repo)
         packs=[f for f in (r.repo/"data").rglob("*") if f.is_file()]
         assert packs, "expected synthetic repository pack"
-        pack=regular(packs[0])
-        with packs[0].open("r+b") as f:
-            a=f.read(1); f.seek(0); f.write(bytes([a[0]^1]))
+        pack = packs[0]
+        original_mode = stat.S_IMODE(regular(pack).st_mode)
+        # Restic can seal its packs read-only on POSIX. Inject the failure only
+        # inside this run's fresh disposable repo, then restore its exact mode.
+        pack.chmod(original_mode | stat.S_IWUSR)
+        try:
+            with pack.open("r+b") as f:
+                a=f.read(1); f.seek(0); f.write(bytes([a[0]^1]))
+        finally:
+            pack.chmod(original_mode)
         try:
             r.verifier().check(newest)
         except BackupError:
