@@ -83,7 +83,7 @@ def dispatch(engine, frame, uid, allowed_uids):
             from gfctl.adapters.installed_backup import installed_backend
             adapter=installed_backend(engine.root,verb,backup_id=body.get("backup_id"))
             if verb=="offsite-status": return adapter.status()
-            if verb=="backup-list": return {"copies":adapter.list_copies()}
+            if verb=="backup-list": return adapter.list_copies()
             return adapter.verify_copy(body["backup_id"])
         raise Blocked("unknown service operation")
     # Old in-process adapter is kept for isolated fixture compatibility tests only.

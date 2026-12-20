@@ -245,6 +245,118 @@ class Boundary(unittest.TestCase):
         plan=e.make_plan(action)
         return e.apply(plan,request_id=uuid.uuid4().hex,consent_digest=digest(plan))["result"]
 
+    def inventory_clients(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from gfctl import PROTOCOL
+        import socket
+        from gfctl.adapters.channel import read_frame, send_frame
+        from gfctl.adapters.linux_lab import handle
+        from gfctl.cli import main, service_call
+        from gfctl.core.service_jobs import DurableService
+        from gfctl.tui.installed import InstalledConsoleAdapter
+
+        def factory(action, selection):
+            if action != "restore":
+                raise Blocked("no other installed capability in this test")
+            return installed_backend(self.root, action, backup_id=selection)
+
+        service = DurableService(self.root, factory=factory, identity=open_lab,
+                                 boot_id=self.boot, snapshot=Engine(self.root).snapshot,
+                                 authorize=lambda uid, role: uid == 42 and role in {"view", "restore"})
+        self.addCleanup(service.close)
+
+        # Test-only endpoints and identity; actual framed handler, permission checks,
+        # service_call, parser/JSON, installed backend and console run unchanged.
+        pool = self.enterContext(ThreadPoolExecutor(max_workers=1))
+        self.enterContext(patch("gfctl.adapters.linux_lab.peer_uid", return_value=42))
+
+        def exchange(verb, payload=None):
+            client, peer = socket.socketpair()
+            with client, peer:
+                client.settimeout(8)
+                handling = pool.submit(handle, peer, service, {42})
+                send_frame(client, {"protocol": PROTOCOL, "verb": verb, "payload": payload or {}})
+                reply = read_frame(client)
+                handling.result(timeout=8)
+                return reply
+
+        self.enterContext(patch("gfctl.adapters.channel.request", side_effect=exchange))
+
+        def cli(*command):
+            out, err = StringIO(), StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = main(["--service", "backup", *command, "--json"])
+            return code, json.loads(out.getvalue())
+
+        console = InstalledConsoleAdapter(service_call)
+        console.select("backups")
+        return cli, console
+
+    def test_backup_list_empty_is_successful_and_not_a_restore(self):
+        cli, console = self.inventory_clients()
+        code, result = cli("list")
+        self.assertEqual(code, 0)
+        self.assertEqual(result["copies"], [])
+        self.assertEqual(result["source"], installed_backend(self.root, "backup-list").list_copies()["source"])
+        console.refresh()
+        self.assertEqual(console.copy_ids, [])
+        self.assertFalse(console.can_plan("restore:gf-" + "0" * 32))
+        self.assertFalse((self.root / "work" / "installed-backups.json").exists())
+
+    def test_backup_list_preserves_ids_for_service_cli_and_console(self):
+        cli, console = self.inventory_clients()
+        _, _, _, _, volume = self.create_data()
+        expected = []
+        with patch("gfctl.adapters.installed_backup.resolve_volume", return_value=volume):
+            for _ in range(2):
+                expected.append(self.apply("backup")["backup"])
+                code, result = cli("list")
+                self.assertEqual(code, 0)
+                self.assertEqual(result["copies"], sorted(expected))
+                self.assertEqual(result["source"], installed_backend(self.root, "backup-list").list_copies()["source"])
+                console.refresh()
+                self.assertEqual(console.copy_ids, sorted(expected))
+                for key in expected:
+                    self.assertTrue(console.can_plan("restore:" + key))
+                    plan = console.request_plan("restore:" + key)
+                    self.assertIsNotNone(plan, console.error)
+                    self.assertEqual(plan.document["target"]["backup_id"], key)
+                    self.assertEqual(plan.document["action"], "restore")
+                    self.assertFalse(console.can_plan("offsite-upload:" + key))
+        self.assertEqual(len(set(expected)), 2)
+        missing = "gf-" + "0" * 32
+        self.assertFalse(console.can_plan("restore:" + missing))
+        self.assertIsNone(console.request_plan("restore:" + missing))
+        self.assertFalse((self.root / "work" / "installed-restores").exists())
+        self.assertEqual(cli("verify")[0], 2)
+        self.assertEqual(cli("verify", missing)[0], 3)
+        code, verified = cli("verify", expected[0])
+        self.assertEqual(code, 0)
+        self.assertEqual(verified["backup"], expected[0])
+        self.assertFalse(verified["restore_tested"])
+
+    def test_backup_list_backend_failure_is_not_an_empty_success(self):
+        cli, console = self.inventory_clients()
+        _, _, _, _, volume = self.create_data()
+        with patch("gfctl.adapters.installed_backup.resolve_volume", return_value=volume):
+            key = self.apply("backup")["backup"]
+        console.refresh()
+        self.assertEqual(console.copy_ids, [key])
+        with patch("gfctl.adapters.installed_backup.InstalledBackup.list_copies",
+                   side_effect=OSError("test ledger unavailable")):
+            code, result = cli("list")
+            self.assertEqual(code, 5)
+            self.assertEqual(result["code"], 5)
+            self.assertNotIn("copies", result)
+            console.refresh()
+        self.assertEqual(console.state, "Disconnected")
+        self.assertEqual(console.copy_ids, [])
+        self.assertFalse(console.can_plan("restore:" + key))
+        console.refresh()
+        self.assertEqual(console.copy_ids, [key])
+
     def test_actual_supplied_wal_marker_media_hash_restore_and_fixture_separation(self):
         source,conn,marker,content,v=self.create_data()
         self.assertGreater((source/(backup.DB+"-wal")).stat().st_size,0)
