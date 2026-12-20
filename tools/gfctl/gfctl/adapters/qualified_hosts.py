@@ -15,6 +15,7 @@ import tempfile
 from contextlib import closing
 from datetime import datetime, timezone
 
+from gfctl.adapters import cutover_authority
 from gfctl.contracts import canonical, digest, utc
 from gfctl.core.host_inventory import validate_console_proof
 from gfctl.core.lab import Blocked, Dependency, Recovery, local_candidate, private_path, sync_dir
@@ -131,8 +132,19 @@ def observe(hosts, scenario, root, inert):
             data["blocks"].append("matching independently verified external fencing authority is missing")
         if not a.get("host_driver_sha256") or a.get("host_driver_sha256") != b.get("host_driver_sha256"):
             data["blocks"].append("the dedicated two-VM controller executable is not pinned by both receipts")
-        data["adapter"]={"mode":"fenced-cutover-v1","driver_sha256":b.get("host_driver_sha256"),
+        driver = b.get("host_driver_sha256")
+        data["adapter"]={"mode":"fenced-cutover-v1","driver_sha256":driver,"admission":None,
                          "required_checkpoints":list(MOVE_STAGES)}
+        if not data["blocks"]:
+            try:
+                # A hash in two operator-owned receipts is not an installed executable
+                # or a live independent control plane. Never execute site code to discover it.
+                admission = move_admission(rows, driver, mod)
+                data["adapter"]["admission"] = admission
+                data["expires_at"] = min(until, utc(admission["expires_at"])).isoformat()
+            except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError):
+                data["blocks"].append("pinned physical cutover driver and matching signed independent "
+                                      "controller admission unavailable; no host operation is eligible")
     else:
         try:
             bound = mod.plan(hosts[0], scenario, proof[0], installed=True)
@@ -152,6 +164,13 @@ def pinned(paths, sha256, module):
         if os.access(path, os.X_OK) and module.sha(path) == sha256:
             return path
     raise Dependency("approved executable was not found at its fixed trusted path; no executor started")
+
+
+def move_admission(rows, driver, module):
+    if not sys.platform.startswith("linux") or os.geteuid() == 0:
+        raise Dependency("cutover requires the dedicated unprivileged Linux controller")
+    pinned((CUTOVER,), driver, module)
+    return cutover_authority.read_admission(rows, driver)
 
 
 def verified_move(doc, plan, rid):
@@ -190,14 +209,28 @@ def read_move_records(root, plan, rid, receipt):
         {"durable_boundary":"WRITES_MAY_RESUME","target_writable":False},
         {"writer":"destination","sender":"destination","old_writable":False},
         {"independent_commit_observed":True,"delivery_count":1,"old_route_writable":False})
-    previous = None
+    admission = plan["target"]["controller"].get("admission")
+    if not isinstance(admission,dict) or not re.fullmatch(r"[a-f0-9]{64}", str(admission.get("authority_key_sha256", ""))):
+        raise Recovery("no independently enrolled stage signer was bound to this plan")
+    previous, previous_hash = None, None
     for event, gate in zip(receipt["checkpoints"], expected):
         path = private_path(root/(event["stage"]+".json"))
         with path.open("rb") as f:
             raw = f.read(16385)
         if len(raw)>16384 or hashlib.sha256(raw).hexdigest()!=event["evidence_sha256"]:
             raise Recovery("cutover evidence does not match the retained record")
-        doc = json.loads(raw)
+        try:
+            sigpath = private_path(root/(event["stage"]+".sig"))
+            with sigpath.open("rb") as stream:
+                sig = stream.read(65)
+            cutover_authority.verify_stage(raw, sig, admission)
+            doc = cutover_authority.unique_json(raw)
+        except (OSError,ValueError,TypeError,RuntimeError,subprocess.SubprocessError) as exc:
+            raise Recovery("missing or unverified independent cutover stage attestation") from exc
+        if not isinstance(doc, dict) or doc.get("authority_epoch") != admission["authority_epoch"] or \
+                "previous_evidence_sha256" not in doc or doc["previous_evidence_sha256"] != previous_hash:
+            raise Recovery("independent cutover attestation epoch or evidence chain changed")
+        previous_hash = event["evidence_sha256"]
         if not isinstance(doc,dict) or doc.get("stage")!=event["stage"] or any(doc.get(k)!=v for k,v in identity.items()):
             raise Recovery("stage was recorded for a different request, disk or VM")
         stamp = utc(doc.get("observed_at"))
@@ -235,7 +268,7 @@ def bounded_move(exe, tmp, envelope, limit=16384):
                             raise ValueError("cutover receipt exceeds limit")
                     if proc.wait(timeout=max(0,deadline-monotonic())) or not data:
                         raise ValueError("controller stopped without a reply")
-                    return json.loads(data)
+                    return cutover_authority.unique_json(data)
             finally:
                 if proc.poll() is None:
                     proc.kill()
@@ -305,6 +338,9 @@ def apply(root, doc, rid, *, recheck):
     names = [row["host"] for row in doc["current"]["vms"]]
     if doc["action"]=="migrate":
         exe = pinned((CUTOVER,), a["driver_sha256"], mod)
+        admission = cutover_authority.read_admission(doc["current"]["vms"], a["driver_sha256"])
+        if a.get("admission") != admission:
+            raise Blocked("external controller admission changed; no operation was dispatched")
         work = lambda: dispatch_move(exe,root,doc,rid)
     else:
         host = names[0]

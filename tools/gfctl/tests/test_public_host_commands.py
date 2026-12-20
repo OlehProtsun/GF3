@@ -94,10 +94,11 @@ class PublicHostEntry(unittest.TestCase):
             self.assertIs(validate(d),d)
             self.assertEqual((d["target"]["source"],d["target"]["destination"]),("lab-a","lab-b"))
 
-    def test_qualified_non_tty_plan_binds_all_material_and_discloses_no_keys(self):
+    def test_private_receipts_alone_do_not_make_a_non_tty_move_executable(self):
         code,d,_=public(*self.move())
         self.assertEqual(code,0)
-        self.assertEqual(d["policy"]["apply_blocks"],[])
+        self.assertTrue(d["policy"]["apply_blocks"])
+        self.assertIsNone(d["target"]["controller"]["admission"])
         self.assertEqual(d["target"]["controller"]["mode"],"fenced-cutover-v1")
         self.assertEqual(d["current"]["vms"][0]["volume_id"],self.proofs["lab-a"]["volume_id"])
         self.assertNotIn("ssh-ed25519",json.dumps(d))
@@ -175,19 +176,26 @@ class PublicHostEntry(unittest.TestCase):
 
     def test_correct_approval_hits_exact_driver_once_protocol_test_not_vm(self):
         args=self.move()
-        doc=public(*args)[1]
+        # Protocol unit only: the fake capability is in test code, never a site installation.
+        admission={"authority_key_sha256":"a"*64,"authority_epoch":"1"*32,"admission_sha256":"b"*64,
+                   "expires_at":(datetime.now(timezone.utc)+timedelta(seconds=150)).isoformat()}
+        with patch.object(bridge,"move_admission",return_value=admission):
+            doc=make(parser().parse_args(args))
         argv=parser().parse_args([*args,"--apply","--request-id","RID-1","--confirm",doc["consent"]["review_digest"]])
         def adapter(root, approved, rid, *, recheck):
             recheck()
             self.assertEqual((Path(root),approved,rid),(self.root,doc,"RID-1"))
             return {"test":"dispatch only; no VM was contacted"}
-        with patch("sys.stdin",StringIO(json.dumps(doc))), patch.object(bridge,"apply",side_effect=adapter) as run:
+        with patch("sys.stdin",StringIO(json.dumps(doc))), patch.object(bridge,"move_admission",return_value=admission), \
+                patch.object(bridge,"apply",side_effect=adapter) as run:
             self.assertEqual(execute(argv)[0]["test"],"dispatch only; no VM was contacted")
             run.assert_called_once()
         # Real executable on this unqualified host must not dispatch; never set up a fake system executable.
         if not sys.platform.startswith("linux") or os.getuid()==0 or not bridge.CUTOVER.exists():
-            self.assertEqual(public(*args,"--apply","--request-id","RID-1","--confirm",doc["consent"]["review_digest"],
-                                    stdin=json.dumps(doc))[0],4)
+            actual=public(*args)[1]
+            self.assertTrue(actual["policy"]["apply_blocks"])
+            self.assertEqual(public(*args,"--apply","--request-id","RID-1","--confirm",actual["consent"]["review_digest"],
+                                    stdin=json.dumps(actual))[0],3)
             self.assertFalse((self.root/"host-requests.sqlite").exists())
 
     def test_ledger_lost_reply_interlocks_both_hosts_and_never_blindly_replays(self):
@@ -224,6 +232,8 @@ class PublicHostEntry(unittest.TestCase):
         import hashlib
         d=public(*self.move())[1]
         rid="fixture-only"
+        d["target"]["controller"]["admission"]={"authority_epoch":"c"*32,"authority_key_sha256":"d"*64}
+        d["consent"]["review_digest"]=review_digest(d)
         a,b=d["current"]["vms"]
         identities=dict(request_id=rid,plan_digest=d["consent"]["review_digest"],source_uuid=a["uuid"],
                         destination_uuid=b["uuid"],source_volume=a["volume_id"],destination_volume=b["volume_id"],
@@ -245,12 +255,23 @@ class PublicHostEntry(unittest.TestCase):
         for stage,gate in zip(bridge.MOVE_STAGES,gates):
             file=folder/(stage+".json")
             data=json.dumps({**identities,"stage":stage,"observed_at":datetime.now(timezone.utc).isoformat(),
+                             "authority_epoch":"c"*32,"previous_evidence_sha256":checks[-1]["evidence_sha256"] if checks else None,
                              "observations":gate}).encode()
             file.write_bytes(data); file.chmod(0o600)
+            sig=folder/(stage+".sig")
+            sig.write_bytes(b"x"*64); sig.chmod(0o600)
             checks.append({"stage":stage,"evidence_sha256":hashlib.sha256(data).hexdigest()})
         receipt={**identities,"action":"migrate","source":"lab-a","destination":"lab-b",
                  "status":"migrated","final_backup_sha256":final,"checkpoints":checks}
+        # Exercise only record shape/chain here. No unsigned or self-issued fixture may qualify a real move.
+        with patch.object(bridge.cutover_authority,"verify_stage",side_effect=Blocked("no site attestation")):
+            with self.assertRaisesRegex(Recovery,"independent cutover stage attestation"):
+                bridge.read_move_records(self.root,d,rid,bridge.verified_move(receipt,d,rid))
+        check=patch.object(bridge.cutover_authority,"verify_stage")
+        verifier=check.start()
+        self.addCleanup(check.stop)
         self.assertEqual(bridge.read_move_records(self.root,d,rid,bridge.verified_move(receipt,d,rid)),receipt)
+        self.assertEqual(verifier.call_count,8)
         corrupted=copy.deepcopy(receipt)
         corrupted["checkpoints"][1]["evidence_sha256"]="f"*64
         with self.assertRaises(Recovery):

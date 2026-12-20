@@ -77,14 +77,16 @@ and all evidence before any repair.
   duplicate or unrelated receipts mean RECOVERY/unknown, not success.
 - A planned move is sent only to a **separately independently qualified** root-owned, non-writable
   fixed executable `/usr/libexec/gfctl-lab/host-operations-v1 apply-reviewed-move`, never an
-  operator-supplied command. When not present or not pinned the public command returns dependency
-  before dispatch. Installing an executable with this name does **not** constitute qualification;
+  operator-supplied command. Missing driver, hash pin or independently signed dispatch admission
+  appears in the plan's policy blocks and prevents dispatch. Installing an executable with this name does **not** constitute qualification;
   it must control and independently verify fencing of the actual pair. This software does not turn a
   single-host SQLite model, loss of a source connection, or a staged B into a successful move.
 - Its stdin is one bounded JSON envelope: protocol=1, approved plan, request_id and private controller
   inventory directory. It must return a bounded receipt matching both VM UUIDs, both volumes,
   authority, request, final fenced backup and ordered checkpoint hashes. Each hash must match a
-  real 0600 file `host-evidence/RID/STAGE.json` beneath that private inventory. Stage records bind
+  real 0600 file `host-evidence/RID/STAGE.json` beneath that private inventory and a sibling
+  `STAGE.sig` from the independently enrolled site authority. See [Independent move authority](independent-cutover-admission.md)
+  for the root-controlled admission, signed checkpoint chain and required physical dependencies. Stage records bind
   the identities, approved plan, timestamp, and the observation map checked by
   `gfctl.adapters.qualified_hosts.read_move_records`: private target; independently stopped old
   writer/sender; verified final backup; verified target DB+media; old route/reboot denied; durable

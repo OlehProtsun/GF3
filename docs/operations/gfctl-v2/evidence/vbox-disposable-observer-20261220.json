@@ -1,0 +1,53 @@
+{
+  "scope": "separate powered-off VirtualBox fixture; not a GF3 installation or D05 migration",
+  "base_commit": "42896e9b0cc23ee7587bf1f2ae39f7b7bf148d27",
+  "vbox_version": "7.1.12",
+  "vbox_sha256": "d084b5746da1cb98fbe64a1a7959e2784deccb4daa19b3d4e16ceb96a9ddad2c",
+  "fixture": {
+    "ever_booted": false,
+    "nics": 0,
+    "disk_size_mib": 4,
+    "enrolled_vm_and_disk_matched_twice": true,
+    "disk_deleted": true,
+    "vm_unregistered": true,
+    "fixture_directory_removed": true
+  },
+  "sample_method": "query enrolled machine, query enrolled medium, re-query enrolled machine; no global VM enumeration",
+  "observations": [
+    {
+      "observed_at": "2026-12-20T15:35:11.992170+00:00",
+      "power": "off",
+      "nic_count": 0,
+      "autostart_setting": "off",
+      "enrolled_slot": "attached",
+      "medium_reference": "fixture-reference-present",
+      "query_sha256": [
+        "43d605668fd5d7bf3a9b0020bde40ce4197a2b8226440579c9ba4bfd48a0f24b",
+        "71ae990ddd5c7a56fd8b74cd9608871248546081203670d63959f3b85cf99d9b",
+        "43d605668fd5d7bf3a9b0020bde40ce4197a2b8226440579c9ba4bfd48a0f24b"
+      ]
+    },
+    {
+      "observed_at": "2026-12-20T15:35:21.577830+00:00",
+      "power": "off",
+      "nic_count": 0,
+      "autostart_setting": "off",
+      "enrolled_slot": "slot-reported-empty",
+      "medium_reference": "no-reference-reported",
+      "query_sha256": [
+        "6b61659a65e3f22f7a751d263620603657f1c3ff71e7e6d838ed06a7bbb7fb96",
+        "38f56685b1ff0bbac40d84442680efd745b7345ef14c52de5e78067d1f97c820",
+        "6b61659a65e3f22f7a751d263620603657f1c3ff71e7e6d838ed06a7bbb7fb96"
+      ]
+    }
+  ],
+  "limitations": [
+    "Point-in-time only; no durable storage, route or reboot fence is proved",
+    "No installed GF3 workload, final backup, restore, writer lease or independent delivery was exercised"
+  ],
+  "production_contacted": false,
+  "staging_ab_contacted": false,
+  "fence_complete": false,
+  "writer_authorized": false,
+  "counts_as_d05": false
+}
