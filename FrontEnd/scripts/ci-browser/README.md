@@ -106,3 +106,21 @@ green. The installed v1 and today's release checks still require complete eviden
 for their required jobs on the actual PROD2 push attempt; this change adds no release
 rerun or cross-attempt PASS reuse. Legacy failures without a summary are not retroactively
 attributed by this tool. Review original logs rather than inventing a missing trace.
+
+
+### Bounded worker startup recovery
+
+The candidate workflow permits one repeat only when the operating system
+reports EAGAIN from spawnSync before the Node/Playwright worker exists
+(pid 0, no status, no signal). The new process receives the exact same
+Playwright options. Because the first process never started, it could not
+start a test, start the web server or write any fixture. Any other launch
+error, a signal, a timeout, a failed assertion, or a failed worker (even a
+lost response after a POST) stays failed. Never retry based on a line of
+Playwright output.
+
+The original and replacement launch outcomes are independent JSON files
+in the existing browser report artifact. The launcher does not authorize
+a release: authoritative application test results and all existing
+coverage, attempt and release gates are still required. Test the policy
+with node --test scripts/ci-browser/retry-launch.test.mjs from FrontEnd.

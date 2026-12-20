@@ -120,6 +120,7 @@ jobs:
           cache: npm
           cache-dependency-path: FrontEnd/package-lock.json
       - run: npm ci
+      - run: node --test scripts/ci-browser/retry-launch.test.mjs
       - run: npm run lint
       - if: env.GF3_FULL != 'true'
         run: npm run test
@@ -264,7 +265,7 @@ jobs:
           export PLAYWRIGHT_JSON_OUTPUT_FILE="$reports/discovery.json"
           npm run test:e2e -- --config=playwright.smoke.config.ts --list --reporter=json
           export PLAYWRIGHT_JSON_OUTPUT_FILE="$reports/results.json"
-          npm run test:e2e -- --config=playwright.smoke.config.ts --workers=1 --reporter=line,json
+          node scripts/ci-browser/retry-launch.mjs "$reports/worker-launch" -- --config=playwright.smoke.config.ts --workers=1 --reporter=line,json
           python3 scripts/ci-browser/shards.py smoke "$reports/discovery.json" "$reports/results.json"
       - if: ${{ !cancelled() }}
         id: smoke_artifact
@@ -343,7 +344,7 @@ jobs:
           fi
           export PLAYWRIGHT_JSON_OUTPUT_FILE="$results/results.json"
           export PLAYWRIGHT_BLOB_OUTPUT_FILE="$results/blob/$SHARD.zip"
-          npm run test:e2e -- --project "$PROFILE" --test-list "$input/browser-plan/$SHARD.txt" --workers=1 --reporter=line,json,blob
+          node scripts/ci-browser/retry-launch.mjs "$results/worker-launch" -- --project "$PROFILE" --test-list "$input/browser-plan/$SHARD.txt" --workers=1 --reporter=line,json,blob
       - name: Record remaining runner resources
         if: ${{ !cancelled() }}
         run: |
