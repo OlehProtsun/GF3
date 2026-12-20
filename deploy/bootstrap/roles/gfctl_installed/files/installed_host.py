@@ -179,6 +179,37 @@ def guest():
 def datadir(m):
     return BASE/m["run_id"]/"primary"
 
+def volume_stamp(m):
+    # The console and the signed manifest agree on the prefixed ID (validate).
+    # GF3 startup accepts the 32 lowercase hex characters only, with optional LF.
+    value=m.get("volume_id")
+    need(match(value,"vol-"+ID),"invalid enrolled volume ID")
+    return value[4:].encode("ascii")
+
+def check_volume_marker(m, directory_fd):
+    expected=volume_stamp(m)
+    try:
+        fd=os.open(".gfctl-volume-id",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory_fd)
+    except FileNotFoundError as e:
+        raise Refused("prepared data volume has no identity marker; never auto-enroll") from e
+    try:
+        st=os.fstat(fd)
+        need(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and st.st_uid==0
+             and st.st_dev==m["volume_device"] and not st.st_mode & 0o022 and st.st_mode & 0o004
+             and st.st_size in (32,33),"invalid data volume identity record")
+        need(os.read(fd,34) in (expected,expected+b"\n"),"data volume identity differs from approved enrollment")
+    finally: os.close(fd)
+
+def enrolled_volume(m, *, install=False):
+    # Never derive an expectation from the writable /data mount, even on restore.
+    # An existing record (including an interrupted write) is checked, never repaired.
+    p=ETC/"enrolled-volume"; payload=volume_stamp(m)+b"\n"
+    if install and not p.exists() and not p.is_symlink():
+        create_record(p,payload,0o444)
+    st=trusted(p,bounded=33)
+    need(st.st_mode & 0o004 and p.read_bytes()==payload,"independent volume enrollment missing or changed")
+    return st
+
 def volume(m):
     p=datadir(m)
     trusted(p.parent,directory=True)
@@ -187,6 +218,7 @@ def volume(m):
     try:
         st=os.fstat(df)
         need(st.st_uid==1654 and not st.st_mode & 0o022 and (st.st_dev,st.st_ino)==(m["volume_device"],m["volume_inode"]),"foreign data volume")
+        check_volume_marker(m,df)
         fd=os.open("SQLite.db",flags|os.O_NONBLOCK,dir_fd=df)
         try:
             s=os.fstat(fd)
@@ -212,6 +244,25 @@ def image(m):
 def labels(m):
     return {"gfctl.host":m["host_id"],"gfctl.owner":m["run_id"],"gfctl.volume":m["volume_id"],"gfctl.install":m["installation_id"]}
 
+def app_binds(m):
+    return [(str(datadir(m)),"/data",False),
+            (str(ETC/"enrolled-generation"),"/run/gfctl/enrolled-generation",True),
+            (str(ETC/"enrolled-volume"),"/run/gfctl/enrolled-volume",True)]
+
+def check_compose_binds(m, mounts):
+    expected=app_binds(m)
+    need(type(mounts) is list and len(mounts)==len(expected),"unexpected Compose bind count")
+    observed=[]
+    for mount in mounts:
+        need(type(mount) is dict and mount.get("type")=="bind","unexpected Compose mount")
+        options=mount.get("bind",{})
+        need(type(options) is dict and options.get("create_host_path") is False
+             and options.get("propagation")=="rprivate","unexpected Compose bind options")
+        ro=mount.get("read_only",False)
+        need(type(ro) is bool,"invalid Compose bind mode")
+        observed.append((mount.get("source"),mount.get("target"),ro))
+    need(all(observed.count(item)==1 for item in expected),"unexpected Compose bind source, destination or mode")
+
 def compose(m, key):
     need(match(key,r"[0-9a-f]{96}"),"invalid guest-only runtime key")
     name_=name(m)
@@ -221,8 +272,7 @@ def compose(m, key):
         "container_name":name_+"-app","entrypoint":["dotnet","WebApi.dll"],"command":[],"working_dir":"/app","user":"1654:1654",
         "read_only":True,"privileged":False,"cap_drop":["ALL"],"security_opt":["no-new-privileges:true"],"pids_limit":192,
         "tmpfs":["/tmp:rw,noexec,nosuid,nodev,size=48m"],"mem_limit":"1g","logging":{"driver":"local","options":{"max-size":"5m","max-file":"2"}},
-        "ports":["127.0.0.1:18080:8080/tcp"],"networks":["sealed"],"volumes":[bind(datadir(m),"/data",False),
-         bind(ETC/"enrolled-generation","/run/gfctl/enrolled-generation",True)],"labels":labels(m),
+        "ports":["127.0.0.1:18080:8080/tcp"],"networks":["sealed"],"volumes":[bind(*fields) for fields in app_binds(m)],"labels":labels(m),
         "environment":{"ASPNETCORE_ENVIRONMENT":"Production","DOTNET_ENVIRONMENT":"Production","ASPNETCORE_URLS":"http://+:8080",
          "ConnectionStrings__Default":"Data Source=/data/SQLite.db","DatabaseStartup__Generation":"v2",
          "DatabaseStartup__RequireExistingDatabase":"true","DatabaseStartup__BackupBeforeMigrate":"true","DatabaseStartup__ExpectedSchemaSha256":m["schema_sha256"],
@@ -265,12 +315,14 @@ def validate_runtime(m,row,net,exact=None):
          and not host.get("PidMode") and host.get("IpcMode") in {"private","",None} and not host.get("UTSMode")
          and set(x.replace("=",":") for x in host["SecurityOpt"])=={"no-new-privileges:true"}
          and set(host["Tmpfs"])=={"/tmp"} and not host.get("Binds"), "custom mounts, permissions, routing, or namespaces refused")
-    actual=set()
+    actual=[]
     for x in row["Mounts"]:
         if x["Type"]=="tmpfs" and x["Destination"]=="/tmp": continue
         need(x["Type"]=="bind" and x.get("Propagation")=="rprivate","unexpected non-private mount")
-        actual.add((x["Source"],x["Destination"],x["RW"]))
-    need(actual=={(str(datadir(m)),"/data",True),(str(ETC/"enrolled-generation"),"/run/gfctl/enrolled-generation",False)},"unexpected binds")
+        need(type(x.get("RW")) is bool,"invalid runtime bind mode")
+        actual.append((x["Source"],x["Destination"],x["RW"]))
+    expected=[(src,dst,not ro) for src,dst,ro in app_binds(m)]
+    need(len(actual)==len(expected) and all(actual.count(item)==1 for item in expected),"unexpected binds")
     need(set(net.get("Containers") or {}) <= {rid},"unrelated network endpoint")
     connected=row["NetworkSettings"]["Networks"][owned].get("NetworkID")
     need((not connected and state["Status"] in {"created","exited"}) or connected==net["Id"],"network identity changed")
@@ -328,6 +380,9 @@ def observations(m):
         proc=Path("/proc")/str(pid)
         need((proc/"cmdline").read_bytes().split(b"\0")[:2]==[b"dotnet",b"WebApi.dll"],"PID no longer owns GF3")
         ticks=int((proc/"stat").read_text().rsplit(")",1)[1].split()[19])
+        outside=enrolled_volume(m)
+        inside=(proc/"root/run/gfctl/enrolled-volume").stat()
+        need((outside.st_dev,outside.st_ino)==(inside.st_dev,inside.st_ino),"container volume enrollment mount mismatch")
         child=(proc/"root"/"data").stat()
         need((child.st_dev,child.st_ino)==(st.st_dev,st.st_ino),"container namespace mount mismatch")
         childdb=(proc/"root"/"data"/"SQLite.db").stat()
@@ -389,6 +444,7 @@ def dirs_checked(p,mode):
 def sealed(m):
     snap=doc(ETC/"installed-enrollment.json")
     need(snap==m, "candidate differs from enrolled manifest")
+    enrolled_volume(m)
     trusted(ETC/"enrolled-generation")
     need((ETC/"enrolled-generation").read_bytes()==b"v2\n","missing independent generation")
     token=ETC/"runtime.key";trusted(token,private=True)
@@ -418,7 +474,10 @@ def legacy():
         need(not dock("ps","--all","--quiet","--filter","name=^/"+name_+"$").stdout.strip(),"foreign managed container")
 
 def preflight(m):
-    volume(m);docker_local();image(m)
+    volume(m)
+    p=ETC/"enrolled-volume"
+    if p.exists() or p.is_symlink(): enrolled_volume(m)
+    docker_local();image(m)
     need(sys.version_info>=(3,11),"Python >=3.11 required")
     for binary in ("/usr/sbin/nginx","/usr/bin/setfacl","/usr/bin/gpgv","/usr/bin/pkcheck","/usr/bin/openssl","/usr/bin/systemctl"):
         trusted(Path(binary),bounded=40*1024*1024)
@@ -451,6 +510,7 @@ def provision(m):
     token=ETC/"runtime.key"
     if not token.exists(): emit(token,(secrets.token_hex(48)+"\n").encode(),0o600)
     trusted(token,private=True);key=token.read_text().strip()
+    enrolled_volume(m,install=True)
     emit(ETC/"enrolled-generation",b"v2\n")
     publish(ETC/"installed-enrollment.json",m)
     for n in TLS:
@@ -459,9 +519,9 @@ def provision(m):
     # Use one explicit sealed descriptor. Docker compose performs no automatic pull or network merge.
     merged=djson(*compose_argv(m,"config","--format","json"))
     need(set(merged["services"])=={"app"} and set(merged.get("networks") or {})=={"sealed"} and not merged.get("volumes")
-         and merged["services"]["app"].get("build") is None and merged["services"]["app"]["image"]==cfg["services"]["app"]["image"]
-         and len(merged["services"]["app"]["volumes"])==2 and all(x.get("type")=="bind" and
-          x.get("bind",{}).get("create_host_path",False) is False for x in merged["services"]["app"]["volumes"]), "unexpected Compose expansion")
+         and merged["services"]["app"].get("build") is None and merged["services"]["app"]["image"]==cfg["services"]["app"]["image"],
+         "unexpected Compose expansion")
+    check_compose_binds(m,merged["services"]["app"].get("volumes"))
     if not pinned:
         # Only a synthetic, idle volume may receive narrow read ACLs; never follow application symlinks.
         # Directory traverse for the runner, files read-only, no docker/root/group membership.
@@ -502,16 +562,19 @@ def writer_identity(m,boot,plan):
     return {"phase":"WRITES_MAY_RESUME","format":1,"boot_id":boot,"approved_plan_sha256":plan,
             **{k:m[k] for k in ("host_id","vm_uuid","machine_id","run_id","instance","installation_id","volume_id","release","image_digest","schema_sha256")}}
 
-def creation(p,data):
-    # Exclusive: never overwrite an old, ambiguous, or half-written irreversible boundary.
+def create_record(p,payload,mode):
+    # Exclusive: never overwrite an old, ambiguous or half-written identity/boundary.
     trusted(p.parent,directory=True)
     fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
     with os.fdopen(fd,"wb") as file:
-        file.write((json.dumps(data,sort_keys=True,separators=(",",":"))+"\n").encode())
-        file.flush();os.fsync(file.fileno())
+        file.write(payload)
+        file.flush();os.fchmod(file.fileno(),mode);os.fsync(file.fileno())
     d=os.open(p.parent,os.O_DIRECTORY)
     try: os.fsync(d)
     finally:os.close(d)
+
+def creation(p,data):
+    create_record(p,(json.dumps(data,sort_keys=True,separators=(",",":"))+"\n").encode(),0o600)
 
 def enrolled_writer(m,*,approve=None):
     boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip()
