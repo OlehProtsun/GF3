@@ -15,6 +15,7 @@ SRC = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(SRC), str(SRC.parent / "gfctl")]
 import build
 import observer
+import compatibility as compat
 import placement
 from gfctl.contracts import canonical, digest
 
@@ -25,15 +26,18 @@ NOW = 1829999990
 
 def facts():
     return {"host":{"machine":H,"boot":"c"*64},"checkout":S,
-            "active":{"sha":S,"manifest_sha256":"d"*64},
+            "active":{"sha":S,"manifest_sha256":"d"*64,"guard_marker":True},
             "app":{"container":"c"*64,"image":"sha256:"+"d"*64,"state":"running","health":"healthy"},
-            "db_epoch":"8"*64,"guard":"active","helpers":{k:"e"*64 for k in observer.HELPERS},"maintenance_clear":True}
+            "db_epoch":"8"*64,"guard":{k:{"sha256":v, "active":True,"enabled":True} for k,v in compat.V1_UNITS.items()},
+            "menu":{"placement":"system","sha256":compat.V1_MENUS[0]}, "capacity":{p:"sufficient" for p in compat.MOUNTS},
+            "helpers":dict(compat.V1_HELPERS),"proxy":{"approved_repo_digest":"nginx@sha256:"+H},
+            "maintenance_clear":True}
 
 
 def receipt():
     return {"kind":"gf3-v1-observations-v1","binding":digest(facts()),"issued":NOW-10,
             "expires":NOW+100,"schema":"20261219160000_AddEmployeeHeroThemes","writer":"v1-only",
-            "backup":"lab-test-copy","restore_tested":True,"backup_time":NOW-300}
+            "backup":"lab-test-copy","restore_tested":True,"proxy_tls_health":True,"backup_time":NOW-300}
 
 
 class EvidencePolicy(unittest.TestCase):
@@ -96,6 +100,44 @@ class EvidencePolicy(unittest.TestCase):
         for name,expiry in (("gf3-deploy",NOW+30),("place",NOW+121),("place",NOW)):
             with self.assertRaises(observer.Blocked):
                 placement.plan(name,Path("p"),Path("w"),expiry,NOW)
+
+    def test_v1_qualification_requires_all_reviewed_identities(self):
+        for name in ("menu-hash","helper-hash","unit-hash","timer-disabled","marker","proxy","disk","inode"):
+            with self.subTest(name=name):
+                f=facts()
+                if name=="menu-hash": f["menu"]["sha256"]="9"*64
+                if name=="helper-hash":f["helpers"]["gf3_prepare_release.py"]="9"*64
+                if name=="unit-hash":f["guard"]["gf3-guard.service"]["sha256"]="9"*64
+                if name=="timer-disabled":f["guard"]["gf3-guard.timer"]["enabled"]=False
+                if name=="marker":f["active"]["guard_marker"]=False
+                if name=="proxy":f["proxy"]=None
+                if name in ("disk","inode"):f["capacity"]["/opt"]="below-reserve"
+                self.assertTrue(compat.blockers(f))
+                with self.assertRaisesRegex(observer.Blocked,"qualification incomplete"):observer.check_baseline(f)
+        self.assertEqual(compat.blockers(facts()),[])
+
+    def test_capacity_binds_class_not_normal_free_space_fluctuation(self):
+        from types import SimpleNamespace
+        def value(byte_count,inodes):
+            return SimpleNamespace(f_bavail=byte_count//4096,f_frsize=4096,f_favail=inodes)
+        for x,y,expected in ((compat.RESERVE_BYTES,5000,"sufficient"),(compat.RESERVE_BYTES+4096,6000,"sufficient"),
+                             (compat.RESERVE_BYTES-4096,5000,"below-reserve"),(compat.RESERVE_BYTES,4095,"below-reserve")):
+            with patch.object(compat.os,"statvfs",return_value=value(x,y),create=True):
+                self.assertEqual(set(compat.capacities().values()),{expected})
+                self.assertEqual(compat.capacities(details=True)["/opt"]["available_bytes"],x)
+
+    def test_independent_proxy_health_mandatory(self):
+        d=receipt();d["proxy_tls_health"]=False
+        with self.assertRaisesRegex(observer.Blocked,"HTTPS health"):self.witness(d)
+
+    def test_unavailable_or_mismatched_runtime_nginx_pin(self):
+        pin=b"NGINX_IMAGE=nginx@sha256:"+H.encode()
+        response=H+"|sha256:"+H+"|running|gf3|nginx"
+        with patch.object(observer,"small",return_value=pin),patch.object(observer,"fixed",side_effect=[response,"sha256:"+"b"*64]):
+            with self.assertRaisesRegex(observer.Blocked,"pinned image"):compat.proxy()
+        with patch.object(observer,"small",return_value=pin+b"\n"+pin):
+            with self.assertRaisesRegex(observer.Blocked,"duplicate"):compat.proxy()
+
 
     def test_exact_v1_compose_identity(self):
         def read(args):

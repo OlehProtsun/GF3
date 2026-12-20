@@ -8,6 +8,7 @@ import sys
 import time
 
 from gfctl.contracts import digest
+import compatibility as compat
 from identity import SOURCE_SHA
 from observer import Blocked, HOME, inventory, require
 from placement import ACTIONS, apply, current, plan
@@ -47,7 +48,10 @@ def main(argv=None):
             except (OSError,ValueError,TypeError,KeyError,Blocked):
                 state=None
             emit(result="OBSERVATION_ONLY",observed=observed,observation_binding=digest(observed),
-                 observer=state,architecture=platform.machine(),
+                 observer=state,architecture=platform.machine(),v1_profile=compat.V1_PROFILE,
+                 placement_readiness="NOT_AUTHORIZED",baseline_blockers=compat.blockers(observed),
+                 capacity=compat.capacities(details=True),
+                 disk_reserve_bytes=compat.RESERVE_BYTES,inode_reserve=compat.RESERVE_INODES,
                  schema=None,backup_restore_evidence=None,writer=None,
                  caution="Live SQLite is not opened. Schema, verified backup and writer require independent evidence.")
             return 0
@@ -58,7 +62,8 @@ def main(argv=None):
         if a.command=="plan":
             b,_=plan(a.action,package,a.witness,expires,now)
             emit(result="NO_CHANGE" if b["unchanged"] else "PLAN_ONLY",plan=b,confirmation=digest(b),
-                 only_destination=str(HOME),effect="observer files only; no service, DB or GF3 changes",
+                 capacity=compat.capacities(details=True),disk_reserve_bytes=compat.RESERVE_BYTES,
+                 inode_reserve=compat.RESERVE_INODES,only_destination=str(HOME),effect="observer files only; no service, DB or GF3 changes",
                  execution_estimate="local file placement; no reboot or service downtime requested")
         else:
             emit(**apply(a.action,package,a.witness,expires,a.confirm))

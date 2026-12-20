@@ -8,6 +8,7 @@ import stat
 import subprocess
 
 from gfctl.contracts import digest
+import compatibility as compat
 
 BASE = Path("/var/lib/gf3-deploy")
 TRUST = Path("/etc/gfctl-observer")
@@ -114,7 +115,13 @@ def active():
             "unexpected active release destination")
     raw = small(target / "release.json", 16384)
     data = json.loads(raw)
-    return {"sha": strict(SHA, data["sha"]), "manifest_sha256": hashed(raw)}
+    marker=target/"guard-enabled"
+    try:
+        protected(marker)
+        empty=marker.stat().st_size==0
+    except FileNotFoundError:
+        empty=False
+    return {"sha":strict(SHA,data["sha"]),"manifest_sha256":hashed(raw),"guard_marker":empty}
 
 
 def checkout():
@@ -194,9 +201,7 @@ def inventory():
         "host": read(machine),
         "checkout": read(checkout),
         "active": read(active), "app": read(app_identity),
-        "guard": read(lambda: strict(r"active|inactive|failed|activating|deactivating|reloading",
-            fixed(["/usr/bin/systemctl", "--no-pager", "show", "--property=ActiveState", "--value",
-                   "gf3-guard.timer"]))),
+        "guard":read(compat.guard),"menu":read(compat.menu),"capacity":compat.capacities(),
         "helpers": {h: read(lambda h=h: hashed(small(hdir / h, 1024 * 1024))) for h in HELPERS},
         "maintenance_clear": None,
     }
@@ -209,6 +214,7 @@ def inventory():
             return True
         return False
     result["maintenance_clear"] = read(no_maintenance)
+    result["proxy"] = read(compat.proxy) if result["app"] else None
     result["db_epoch"] = read(lambda: database_epoch(result["app"]["volume"])) if result["app"] else None
     return result
 
@@ -218,7 +224,7 @@ def witness(facts, path, now):
     signature(path, Path(str(path) + ".sig"), TRUST / "observations.pem")
     data = json.loads(small(path, 16384))
     require(type(data) is dict and set(data) == {"kind", "binding", "issued", "expires", "schema",
-            "writer", "backup", "restore_tested", "backup_time"}, "invalid observation fields")
+            "writer", "backup", "restore_tested", "backup_time", "proxy_tls_health"}, "invalid observation fields")
     require(data["kind"] == "gf3-v1-observations-v1" and data["binding"] == digest(facts),
             "observations do not match this host, release, or boot")
     require(all(type(data[k]) is int for k in ("issued", "expires", "backup_time"))
@@ -228,12 +234,10 @@ def witness(facts, path, now):
     strict(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", data["backup"])
     require(data["writer"] == "v1-only" and data["restore_tested"] is True,
             "single-writer and restore evidence missing")
-    return {k: data[k] for k in ("schema","writer","backup","backup_time","restore_tested","expires")}
+    require(data["proxy_tls_health"] is True,"independent HTTPS health evidence missing")
+    return {k: data[k] for k in ("schema","writer","backup","backup_time","restore_tested","proxy_tls_health","expires")}
 
 
 def check_baseline(facts):
-    require(facts["host"] and facts["checkout"] and facts["active"] and facts["app"] and facts["db_epoch"] and
-            facts["checkout"] == facts["active"]["sha"] and all(facts["helpers"].values()) and
-            facts["app"]["state"] == "running" and facts["app"]["health"] == "healthy" and
-            facts["guard"] == "active" and facts["maintenance_clear"] is True,
-            "v1 host identity, release, health, Guard or maintenance state incomplete/mismatched")
+    reasons=compat.blockers(facts)
+    require(not reasons, "v1 host identity or qualification incomplete: "+"; ".join(reasons))
