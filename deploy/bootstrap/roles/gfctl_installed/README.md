@@ -16,6 +16,8 @@
 7. For optional offline Ubuntu package installation additionally pin installed-debs.json in controller artifacts and console debs_manifest_sha256; provide independently signed installed-debs.json.sig, local archived debs and an independently vetted /usr/sbin/policy-rc.d that denies auto-starts. Its signed JSON binds format=1, purpose=offline-disposable-packages, distribution=ubuntu-26.04, architecture=amd64, host_id, vm_uuid, run_id, manifest_sha256, policy_rc_sha256, packages. Each package records exact Debian name/version/architecture, SHA-256 and filename <name>_<version with colon encoded %3a>_<arch>.deb in dependency order. Native gpgv, Python and iproute2 remain base requirements. No apt update/network fetching or host-global change. Missing complete offline dependencies/image remains a blocker.
 8. The isolated controller needs the complete reviewed deploy/bootstrap tree (roles, callback and both playbooks), not just an installed Python CLI. Windows may use an existing isolated controller; do not install guest services or modify global Docker, network or WSL on Windows.
 
+For the new A specimen only, see [prepare a synthetic volume before signing](../../../../docs/operations/gfctl-v2/NEW-SYNTHETIC-VOLUME.md).
+
 ## What becomes active
 
 - gfctl-operator (view + operate), gfctl-viewer, gfctl-backup-operator (capture) and gfctl-restore-operator (restore) use the local UNIX socket. None belongs to sudo/docker. The runner has no login, no Docker socket and no direct write access to the DB. Polkit only permits this runner to start/stop/restart gfctl-lab-app.service or start the read-only observer. Do not install the historic synthetic @ service or its example policy.
