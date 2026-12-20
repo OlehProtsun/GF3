@@ -124,6 +124,36 @@ class ExactDiagnosticTests(unittest.TestCase):
             receipt = replay.read(next(root.glob("GF3.Tests/TestResults/diagnostic/case-*/receipt.json")))
             return code, receipt, invocations
 
+    def test_offline_saved_zip_binds_original_failure_without_extracting(self):
+        import hashlib
+        from zipfile import ZipFile
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp, "original.zip")
+            for title, attempt, status, expected in [
+                    ("ordered media", "1", "failed", "ok"), ("ordered media", "2", "failed", "different checkout"),
+                    ("other case", "1", "failed", "exactly one"), ("ordered media", "1", "passed", "no recorded failure")]:
+                with self.subTest(title=title, attempt=attempt, status=status):
+                    with ZipFile(path, "w") as archive:
+                        archive.writestr("browser-smoke/identity.json", json.dumps({
+                            "identity": [self.ref.sha, self.ref.run, attempt], "shard": "smoke"}))
+                        archive.writestr("browser-smoke/results.json", json.dumps(result(title=title, status=status)))
+                    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                    if expected == "ok":
+                        out = replay.verified_source(self.ref, path, digest)
+                        self.assertEqual((out["purpose"], out["firstFailure"], out["traceReferencedByFirstFailure"]),
+                                         ("diagnostic-only", "failed", False))
+                        # A report copying its own claimed SHA is not a trusted digest of the original archive.
+                        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                            replay.verified_source(self.ref, path, "0" * 64)
+                        with self.assertRaisesRegex(ValueError, "Missing, duplicate"):
+                            replay.verified_source(replace(self.ref, scope="webkit-iphone-x-1"), path, digest)
+                    else:
+                        with self.assertRaisesRegex(ValueError, expected):
+                            replay.verified_source(self.ref, path, digest)
+            self.assertEqual(list(Path(temp).iterdir()), [path])
+
+
     def test_plan_never_executes_a_test(self):
         code, receipt, calls = self.run_mock("passed", list_only=True)
         self.assertEqual((code, receipt["state"], len(calls)), (0, "listed-not-executed", 2))

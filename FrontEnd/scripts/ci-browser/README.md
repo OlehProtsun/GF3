@@ -69,8 +69,12 @@ On a failed **Critical browser smoke** or **Browser regression** job, open the j
 summary. Download the original attempt's linked artifact *before* using any GitHub
 re-run button. Keep it private: Playwright traces may include requests, screenshots
 and fixture data. Check the original ZIP's SHA-256 against the digest shown in the
-summary. If an artifact has expired or disappeared, say so; a later trace does not
-replace the first failure. The original job and attempt links remain separate.
+summary. The generated `verify-saved` command checks the original downloaded
+ZIP's digest, identity stamp, source attempt and recorded failure without extracting
+or executing anything. It reports whether the failure *references* a trace, not
+that every captured browser event was inspected. Legacy unstamped smoke artifacts
+can't pass this check. If an artifact has expired or disappeared, say so; a later
+trace does not replace the first failure. The original job and attempt links remain separate.
 
 In a **new disposable checkout of the exact reviewed SHA printed in the command**
 (PR merge checkout, not necessarily its branch head), install the package-lock
@@ -88,7 +92,9 @@ On GitHub's separate **Browser diagnostics** workflow, choose a reviewed ref tha
 resolves to the *same* SHA, set the original project and paste the reference into
 **exact_case**. Leave other selectors empty and repeat at 1. This optional mode
 never checks out an arbitrary ref and refuses a mismatch before dependency setup.
-If no dispatchable branch points to a PR merge SHA, use the local exact checkout.
+This path requires GitHub to accept manual dispatch for this workflow in the
+repository (including default-branch registration). If no dispatchable branch
+points to the exact SHA, use the local exact checkout.
 The original config matters: critical smoke disables service workers and its
 full/short inventory differs from the full regression projects.
 
