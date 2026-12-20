@@ -27,7 +27,7 @@ def facts():
     return {"host":{"machine":H,"boot":"c"*64},"checkout":S,
             "active":{"sha":S,"manifest_sha256":"d"*64},
             "app":{"container":"c"*64,"image":"sha256:"+"d"*64,"state":"running","health":"healthy"},
-            "guard":"active","helpers":{k:"e"*64 for k in observer.HELPERS},"maintenance_clear":True}
+            "db_epoch":"8"*64,"guard":"active","helpers":{k:"e"*64 for k in observer.HELPERS},"maintenance_clear":True}
 
 
 def receipt():
@@ -96,6 +96,32 @@ class EvidencePolicy(unittest.TestCase):
         for name,expiry in (("gf3-deploy",NOW+30),("place",NOW+121),("place",NOW)):
             with self.assertRaises(observer.Blocked):
                 placement.plan(name,Path("p"),Path("w"),expiry,NOW)
+
+    def test_exact_v1_compose_identity(self):
+        def read(args):
+            if "systemctl" in args[0]:return "active"
+            if "inspect" in args:
+                self.assertEqual(args[-1],"gf3-gf3-app-1")
+                return H+"|sha256:"+H+"|running|healthy|gf3|gf3-app|volume:gf3-data:/var/lib/docker/volumes/gf3-data/_data:true;"
+            self.assertEqual(args[-1],"volume=gf3-data")
+            return H
+        with patch.object(observer,"fixed",read):
+            self.assertEqual(observer.app_identity()["volume"],"gf3-data")
+
+    def test_conflicting_running_volume_consumer(self):
+        rows=["active",H+"|sha256:"+H+"|running|healthy|gf3|gf3-app|volume:gf3-data:/var/lib/docker/volumes/gf3-data/_data:true;",H+"\n"+"b"*64]
+        with patch.object(observer,"fixed",side_effect=rows),self.assertRaisesRegex(observer.Blocked,"volume consumer"):
+            observer.app_identity()
+
+    def test_unrelated_mount_declined(self):
+        rows=["active",H+"|sha256:"+H+"|running|healthy|gf3|gf3-app|volume:gf3-data:/unexpected/data:true;"]
+        with patch.object(observer,"fixed",side_effect=rows),self.assertRaisesRegex(observer.Blocked,"volume path"):
+            observer.app_identity()
+
+    def test_new_database_epoch_invalidates_prior_attestation(self):
+        f=facts();f["db_epoch"]="c"*64
+        with self.assertRaisesRegex(observer.Blocked,"match this host"):self.witness(receipt(),f)
+
 
     def test_unknown_docker_does_not_contact_socket(self):
         calls=[]
@@ -167,6 +193,14 @@ class RealFilesystem(unittest.TestCase):
         self.sign(self.w,canonical(r),"observations")
         with self.assertRaisesRegex(observer.Blocked,"reviewed plan"):placement.apply("place",self.one,self.w,NOW+60,token)
         self.assertFalse(self.home.exists())
+    def test_collapsed_signing_roles_refused(self):
+        self.trust.joinpath("observations.pem").write_bytes(self.trust.joinpath("release.pem").read_bytes())
+        self.sign(self.w,canonical(receipt()),"release")
+        with self.assertRaisesRegex(observer.Blocked,"separate release"):
+            self.plan()
+        self.assertFalse(self.home.exists())
+
+
     def test_key_rotation_cancels_confirmation(self):
         token=digest(self.plan())
         self.ssl("genpkey","-algorithm","ED25519","-out",self.root/"release.key")

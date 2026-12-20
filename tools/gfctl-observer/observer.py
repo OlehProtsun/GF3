@@ -133,16 +133,54 @@ def checkout():
     return strict(SHA, rev)
 
 
+DOCKER = ["/usr/bin/docker", "--host=unix:///run/docker.sock"]
+
+
 def app_identity():
-    # Fixed local Unix socket + formatted fields only; no environment, mounts or logs are emitted.
-    require(fixed(["/usr/bin/systemctl", "--no-pager", "show", "--property=ActiveState", "--value", "docker.service"]) == "active", "Docker daemon is not active; will not activate it")
-    fmt = "{{.Id}}|{{.Image}}|{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}"
-    fields = fixed(["/usr/bin/docker", "--host=unix:///run/docker.sock", "container", "inspect",
-                    "--format", fmt, "gf3-app"]).split("|")
-    require(len(fields) == 4, "unexpected container status")
-    return {"container": strict(HASH, fields[0]), "image": strict("sha256:" + HASH, fields[1]),
-            "state": strict(r"created|running|paused|restarting|removing|exited|dead", fields[2]),
-            "health": strict(r"healthy|unhealthy|starting|", fields[3]) or "unknown"}
+    # No docker start or remote context. Never request container env, logs, or raw inspect output.
+    require(fixed(["/usr/bin/systemctl", "--no-pager", "show", "--property=ActiveState", "--value",
+                   "docker.service"]) == "active", "Docker daemon is not active; will not activate it")
+    fmt = ('{{.Id}}|{{.Image}}|{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|'
+           '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|'
+           '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}}:{{.Name}}:{{.Source}}:{{.RW}};{{end}}{{end}}')
+    # The v1 release engine fixes PROJECT=gf3 and inspects PROJECT + "-" + service + "-1".
+    fields = fixed([*DOCKER,"container","inspect","--format",fmt,"gf3-gf3-app-1"]).split("|")
+    require(len(fields)==7 and fields[4:6]==["gf3","gf3-app"], "wrong GF3 service or project")
+    mount = re.fullmatch(r"volume:([A-Za-z0-9][A-Za-z0-9_.-]{0,80}):([^:;]+):true;", fields[6])
+    require(mount is not None, "one read-write /data volume required")
+    name, src = mount.groups()
+    require(src == "/var/lib/docker/volumes/"+name+"/_data", "unrecognized local volume path")
+    ident = strict(HASH, fields[0])
+    # Even a second running read-only consumer makes this narrow adoption profile ineligible.
+    consumers = fixed([*DOCKER,"container","ls","--no-trunc","--quiet","--filter","volume="+name]).splitlines()
+    require(consumers == [ident], "unexpected running volume consumer")
+    return {"container":ident, "image":strict("sha256:"+HASH,fields[1]), "volume":name,
+            "state":strict(r"created|running|paused|restarting|removing|exited|dead",fields[2]),
+            "health":strict(r"healthy|unhealthy|starting|",fields[3]) or "unknown"}
+
+
+def database_epoch(volume):
+    # Metadata only: do not open SQLite/WAL/SHM. Even unrelated writes may invalidate a plan.
+    # This is a conservative drift detector, NOT an attestation of EF schema or actual only-writer.
+    parent = Path("/var/lib/docker/volumes") / strict(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,80}",volume)
+    protected(parent,directory=True)
+    fd = os.open(parent / "_data", os.O_NOFOLLOW | os.O_DIRECTORY | os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        vs = os.fstat(fd)
+        require(not vs.st_mode & 0o022, "untrusted application volume directory")
+        def file_id(name, needed=False):
+            try:
+                s = os.stat(name,dir_fd=fd,follow_symlinks=False)
+            except FileNotFoundError:
+                require(not needed, "application database missing")
+                return None
+            require(stat.S_ISREG(s.st_mode) and s.st_nlink==1 and (not needed or s.st_size>0),
+                    "unrecognized database or WAL file")
+            return [s.st_dev,s.st_ino,s.st_size,s.st_ctime_ns,s.st_mtime_ns]
+        return digest({"volume":[vs.st_dev,vs.st_ino],"db":file_id("SQLite.db",True),
+                       "wal":file_id("SQLite.db-wal"),"journal":file_id("SQLite.db-journal")})
+    finally:
+        os.close(fd)
 
 
 def inventory():
@@ -171,6 +209,7 @@ def inventory():
             return True
         return False
     result["maintenance_clear"] = read(no_maintenance)
+    result["db_epoch"] = read(lambda: database_epoch(result["app"]["volume"])) if result["app"] else None
     return result
 
 
@@ -193,7 +232,7 @@ def witness(facts, path, now):
 
 
 def check_baseline(facts):
-    require(facts["host"] and facts["checkout"] and facts["active"] and facts["app"] and
+    require(facts["host"] and facts["checkout"] and facts["active"] and facts["app"] and facts["db_epoch"] and
             facts["checkout"] == facts["active"]["sha"] and all(facts["helpers"].values()) and
             facts["app"]["state"] == "running" and facts["app"]["health"] == "healthy" and
             facts["guard"] == "active" and facts["maintenance_clear"] is True,
