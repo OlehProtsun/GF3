@@ -77,10 +77,24 @@ def export(job):
                DOTNET_ADD_GLOBAL_TOOLS_TO_PATH="0", MSBUILDDISABLENODEREUSE="1",
                DOTNET_ENVIRONMENT="GfctlEvidenceLab", ASPNETCORE_ENVIRONMENT="GfctlEvidenceLab",
                GF3_EXPORT_RELEASE_BASELINE_DIRECTORY=str(job / "fresh-export"))
+    # NuGet on Windows needs profile directories even when all packages are local.
+    # A private config plus a single offline source avoids consulting user package feeds.
+    if os.name == "nt":
+        for key in ("APPDATA", "LOCALAPPDATA"):
+            private = job / "dotnet-home" / key
+            private.mkdir(parents=True, mode=0o700)
+            env[key] = str(private)
+    config = ET.Element("configuration")
+    sources = ET.SubElement(config, "packageSources")
+    ET.SubElement(sources, "clear")
+    ET.SubElement(sources, "add", key="offline", value=str(cache))
+    offline = job / "offline-nuget.config"
+    with offline.open("xb") as file:
+        ET.ElementTree(config).write(file, encoding="utf-8", xml_declaration=True)
     project = "GF3.Tests/GF3.Tests.csproj"
     common = ["--artifacts-path", str(job / "isolated-build"), "-p:NuGetAudit=false"]
     commands = [
-        ["dotnet", "restore", project, "--source", str(cache), "--disable-parallel", *common],
+        ["dotnet", "restore", project, "--configfile", str(offline), "--source", str(cache), "--disable-parallel", *common],
         ["dotnet", "test", project, "--no-restore", "-c", "Release", "--disable-build-servers", "-m:1",
          "-p:UseSharedCompilation=false", "-p:SkipFrontendBuild=true", "--filter", "FullyQualifiedName=" + TEST,
          "--logger", "trx;LogFileName=fixture.trx", "--results-directory", str(job / "proof"), *common],
