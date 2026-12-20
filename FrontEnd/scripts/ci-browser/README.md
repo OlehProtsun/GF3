@@ -123,4 +123,4 @@ The original and replacement launch outcomes are independent JSON files
 in the existing browser report artifact. The launcher does not authorize
 a release: authoritative application test results and all existing
 coverage, attempt and release gates are still required. Test the policy
-with node --test scripts/ci-browser/retry-launch.test.mjs from FrontEnd.
+with node --test scripts/ci-browser/retry-launch.node-check.mjs from FrontEnd.

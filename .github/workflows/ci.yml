@@ -120,7 +120,7 @@ jobs:
           cache: npm
           cache-dependency-path: FrontEnd/package-lock.json
       - run: npm ci
-      - run: node --test scripts/ci-browser/retry-launch.test.mjs
+      - run: node --test scripts/ci-browser/retry-launch.node-check.mjs
       - run: npm run lint
       - if: env.GF3_FULL != 'true'
         run: npm run test
