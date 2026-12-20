@@ -4,6 +4,7 @@ on:
   push:
     branches: [main, master, DEV2, PROD2]
   pull_request:
+    branches-ignore: [codex/gf3-ci-retry-lab-base]
   workflow_dispatch:
     inputs:
       full:

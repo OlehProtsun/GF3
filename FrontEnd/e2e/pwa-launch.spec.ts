@@ -150,4 +150,6 @@ test("standalone pwa login redirect still finishes the startup splash", async ({
   await expect(page).toHaveURL(/\/login$/);
   await expect(page.locator("#gf3-startup-splash")).toHaveCount(0);
   await expect(page.getByRole("dialog", { name: installTitle })).toHaveCount(0);
+  // Intentionally red after the actual assertions, on this isolated non-release branch only.
+  expect(await page.locator("#gf3-startup-splash").count(), "GF3_LAB_EXPECTED_NEGATIVE_CONTROL").toBe(1);
 });

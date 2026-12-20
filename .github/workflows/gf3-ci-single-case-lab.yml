@@ -1,0 +1,71 @@
+name: GF3 one-case failure capture (non-release)
+on:
+  pull_request:
+    branches: [codex/gf3-ci-retry-lab-base]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  source:
+    if: github.repository == 'OlehProtsun/GF3' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/gf3-ci-single-case-lab'
+    name: One synthetic PWA login case (diagnostic only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CI: 'true'
+      GF3_E2E_NO_PROXY: '1'
+      GF3_FULL: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: FrontEnd/package-lock.json
+      - run: npm ci
+        working-directory: FrontEnd
+      - run: npx playwright install --with-deps chromium
+        working-directory: FrontEnd
+      - name: Run existing signed-out browser scenario and the isolated negative control
+        id: controlled
+        working-directory: FrontEnd
+        run: |
+          set -eu
+          out="$GITHUB_WORKSPACE/GF3.Tests/TestResults/browser-smoke"
+          mkdir -p "$out"
+          python3 scripts/ci-browser/shards.py stamp "$out" smoke
+          export PLAYWRIGHT_JSON_OUTPUT_FILE="$out/results.json"
+          node node_modules/@playwright/test/cli.js test --config=playwright.smoke.config.ts --project=chromium --workers=1 --retries=0 --forbid-only --trace=on --reporter=line,json pwa-launch.spec.ts --grep 'standalone pwa login redirect still finishes the startup splash$'
+      - name: Preserve original report and trace
+        id: original
+        if: always() && steps.controlled.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: single-case-original-${{ github.run_id }}-a${{ github.run_attempt }}
+          path: |
+            GF3.Tests/TestResults/browser-smoke/
+            GF3.Tests/TestResults/playwright/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Produce diagnostic from the real failed Playwright report
+        if: always() && steps.original.outcome == 'success'
+        working-directory: FrontEnd
+        env:
+          GF3_CHECK_ID: ${{ job.check_run_id }}
+          GF3_ARTIFACT_ID: ${{ steps.original.outputs.artifact-id }}
+          GF3_ARTIFACT_DIGEST: ${{ steps.original.outputs.artifact-digest }}
+        run: |
+          set -eu
+          python3 -B scripts/ci-browser/replay_case.py summarize smoke ../GF3.Tests/TestResults/browser-smoke/results.json
+          grep -q 'gf3d1' "$GITHUB_STEP_SUMMARY"
+          cp "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/single-case-summary.md"
+      - name: Preserve exact operator summary
+        if: always() && steps.original.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: single-case-summary-${{ github.run_id }}-a${{ github.run_attempt }}
+          path: ${{ runner.temp }}/single-case-summary.md
+          retention-days: 7
+          if-no-files-found: error
