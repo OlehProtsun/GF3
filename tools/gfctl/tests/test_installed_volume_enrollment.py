@@ -119,6 +119,7 @@ class VolumeEnrollmentTests(unittest.TestCase):
                 self.assertEqual(mode, 0o444)
                 with path.open("xb") as f:
                     f.write(data)
+                path.chmod(mode)  # Match create_record rather than inheriting the caller's umask.
             with patch.object(host, "trusted", side_effect=trust), patch.object(host, "create_record", side_effect=create_once) as create:
                 with self.assertRaises((FileNotFoundError, host.Refused)):
                     host.enrolled_volume(m)
@@ -131,7 +132,13 @@ class VolumeEnrollmentTests(unittest.TestCase):
                 host.enrolled_volume(m)
                 self.assertEqual(independent.stat().st_ino, before.st_ino)
                 for wrong in (b"b" * 32 + b"\n", b"", b"vol-" + b"a" * 32):
-                    independent.write_bytes(wrong)
+                    # The controlled corruption is test setup; the read-only record is restored
+                    # before invoking the installed check, including on Windows/non-root POSIX.
+                    independent.chmod(0o644)
+                    try:
+                        independent.write_bytes(wrong)
+                    finally:
+                        independent.chmod(0o444)
                     with self.assertRaises(host.Refused):
                         host.enrolled_volume(m, install=True)
                     self.assertEqual(independent.read_bytes(), wrong)
