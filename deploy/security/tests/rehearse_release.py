@@ -1137,7 +1137,7 @@ def verify_hero_copy(source, copy, before_ids, expected_ids):
 
 
 def rehearse_employee_hero(repo, root, fixture):
-    """Replay the exact two immutable historical revisions. Do not bind this fixture to HEAD."""
+    """Replay the pinned Hero migration and qualify the v1 policy in disposable Docker."""
     def git(*args):
         return release.git(*args, root=repo)
     revision = HERO_TARGET
@@ -1149,6 +1149,22 @@ def rehearse_employee_hero(repo, root, fixture):
     assert git("rev-parse", f"{revision}:{migration_file}").strip() == HERO_BLOB
     before, target = (maintenance.migration_ids(git, sha) for sha in (HERO_BASELINE, revision))
     assert before[-1] == maintenance.ACTIVITY_MIGRATION and target == before + (HERO_MIGRATION,)
+    records = git("diff", "--raw", "--no-abbrev", "--no-ext-diff", "--no-renames", "-z",
+                  HERO_BASELINE, revision, "--").split("\0")
+    review = {"before": HERO_BASELINE, "target": revision, "blobs": {}, "reviewed_build_inputs": {}}
+    for header, path in zip(records[:-1:2], records[1::2], strict=True):
+        _, _, old, new, status = header[1:].split()
+        if path in maintenance.BOOTSTRAP_PATHS:
+            review["blobs"][path] = new
+        if path in maintenance.HERO_INPUTS:
+            review["reviewed_build_inputs"][path] = {
+                "status": status, "before": None if status == "A" else old, "after": new,
+            }
+    # This record qualifies the exact diff in CI. The host needs independent operator approval.
+    with patch.object(prepare.release, "git", git):
+        _, plan_before, plan_target, plan = prepare.maintenance_changes(
+            maintenance, HERO_BASELINE, revision, json.dumps(review).encode(), True)
+    assert (plan_before, plan_target) == (before, target)
     frozen = fixture / "SQLite.db"
     for index, ids in enumerate((before, target)):
         verify_hero_copy(frozen, fixture / "prefixes" / f"prefix-{index}.db", before, ids)
@@ -1174,6 +1190,8 @@ def rehearse_employee_hero(repo, root, fixture):
     finally:
         maintenance.remove_clone(release.command, name)
     verify_hero_copy(frozen, clone, before, target)
+    maintenance.verify_migration(frozen, clone, before, target, plan)
+    assert maintenance.verify_no_data_drift(frozen, clone, plan, target) == 1
     assert (maintenance.digest_file(frozen), maintenance.media_stamp(media)) == original
     assert maintenance.media_stamp(root / maintenance.MEDIA_DIRECTORY) == original[1]
     print(f"Employee hero container rehearsal {HERO_BASELINE[:8]} -> {revision}: "
