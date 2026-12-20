@@ -81,23 +81,33 @@ async function correctionFixture(page: Page, language: string, includeScheduleAc
 async function showScheduleActivity(page: Page) {
   const collapse = page.getByRole("button", { name: "Collapse sidebar", exact: true });
   if (await collapse.isVisible()) {
-    await collapse.focus();
-    await page.keyboard.press("Enter");
+    await collapse.press("Enter");
   }
   const publication = page.getByRole("button", { name: "Expand Publication", exact: true });
-  await publication.focus();
-  await page.keyboard.press("Enter");
+  await publication.press("Enter");
   const trigger = page.getByRole("button", { name: "Open details", exact: true });
-  await trigger.focus();
-  await page.keyboard.press("Enter");
-  return { trigger, activity: page.getByRole("dialog", { name: "Schedule Activity", exact: true }) };
+  await trigger.press("Enter");
+  const activity = page.getByRole("dialog", { name: "Schedule Activity", exact: true });
+  await expect(activity).toBeVisible();
+  return { trigger, activity };
 }
 
 test("manager cannot edit or decide a locked pending correction in the cell or Activity", { tag: "@manager-pc-only" }, async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await correctionFixture(page, "en", false, true);
-  await page.goto("/container/1/graphs/3/edit");
+  const api = "/api/containers/1/graphs/3";
+  const writes: string[] = [];
+  page.on("request", request => {
+    if (new URL(request.url()).pathname.startsWith(api + "/shift-corrections") && request.method() !== "GET")
+      writes.push(request.method());
+  });
+  const [response] = await Promise.all([
+    page.waitForResponse(r => new URL(r.url()).pathname === api + "/shift-corrections" && r.request().method() === "GET"),
+    page.goto("/container/1/graphs/3/edit"),
+  ]);
+  expect(response.status()).toBe(200);
+  expect(await response.json()).toMatchObject([{ id: 1, employeeId: 2, dayOfMonth: 21, status: "pending", isCellLocked: true }]);
   const combined = page.getByRole("button", { name: /Locked cell Pending correction .*day 21/ });
   await expect(combined).toBeVisible();
   await combined.dblclick();
@@ -105,11 +115,21 @@ test("manager cannot edit or decide a locked pending correction in the cell or A
   await expect(page.getByRole("textbox", { name: /day 21$/ })).toHaveCount(0);
   await expect(page.getByRole("dialog", { name: "Review request" })).toHaveCount(0);
   const { activity } = await showScheduleActivity(page);
-  await activity.getByRole("tab", { name: /Shift Corrections/ }).press("Enter");
+  // Wait for this modal to finish taking focus before handing Enter to its keyboard tab.
+  await expect(activity.getByRole("button", { name: "Close", exact: true })).toBeFocused();
+  const tab = activity.getByRole("tab", { name: /Shift Corrections/ });
+  await tab.focus();
+  await expect(tab).toBeFocused();
+  await tab.press("Enter");
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  const row = activity.getByRole("region", { name: "Activity list" }).locator('[data-activity-key="correction:1"]');
+  await row.press("Enter");
+  await expect(row).toHaveAttribute("aria-pressed", "true");
   const detail = activity.getByRole("region", { name: "Activity details" });
   await expect(detail.getByText("Unlock the affected schedule cells first.")).toBeVisible();
   await expect(detail.getByRole("button", { name: "Approve" })).toBeDisabled();
   await expect(detail.getByRole("button", { name: "Reject" })).toBeDisabled();
+  expect(writes).toEqual([]);
 });
 
 test("manager opens an approved correction from its cell and hides it on edit", { tag: "@manager-pc-only" }, async ({ page }) => {
