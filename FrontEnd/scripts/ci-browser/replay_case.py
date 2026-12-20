@@ -1,7 +1,7 @@
 """Replay one browser failure at its original checkout. Diagnostics are never release proof."""
 import argparse
 from dataclasses import dataclass
-from hashlib import file_digest, sha256
+from hashlib import sha256
 from html import escape
 import json
 import os
@@ -95,7 +95,10 @@ def verified_source(ref, archive, expected_digest):
     if not archive.is_file() or archive.stat().st_size > 2 * 1024 ** 3:
         raise ValueError("Original archive missing or larger than the diagnostic reader limit")
     with archive.open("rb") as raw:
-        if file_digest(raw, "sha256").hexdigest() != expected_digest:
+        digest = sha256()
+        for chunk in iter(lambda: raw.read(1024 * 1024), b""):
+            digest.update(chunk)
+        if digest.hexdigest() != expected_digest:
             raise ValueError("Original ZIP digest mismatch")
         with ZipFile(raw) as z:
             prefix = "browser-smoke/" if ref.scope == "smoke" else ""
