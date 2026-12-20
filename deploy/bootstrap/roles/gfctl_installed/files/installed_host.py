@@ -420,7 +420,7 @@ def manifest_artifacts(m):
     known=set()
     for ln in lock.read_text().splitlines():
         if ln and not ln.startswith("#"):
-            x=re.fullmatch(r"([a-zA-Z0-9-]+)==([a-zA-Z0-9.]+) --hash=sha256:([a-f0-9]{64})",ln)
+            x=re.fullmatch(r"([a-zA-Z0-9_-]+)==([a-zA-Z0-9.]+) --hash=sha256:([a-f0-9]{64})",ln)
             need(x is not None,"invalid reviewed wheel pin")
             normalized=x[1].lower().replace("-","_")+"-"+x[2]+"-py3-none-any.whl"
             matched=[n for n in m["files"] if n.lower() in {normalized, normalized.replace("-py3-none-any.whl","-py2.py3-none-any.whl")}]
