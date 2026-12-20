@@ -1,20 +1,65 @@
-name: GF3 full matrix retry lab (non-release)
+name: CI
+
 on:
+  push:
+    branches: [main, master, DEV2, PROD2]
   pull_request:
-    branches: [codex/gf3-ci-retry-lab-base]
-    types: [opened, synchronize, reopened]
+    branches-ignore: [codex/gf3-ci-retry-lab-base]
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Run full regression when no diagnostic profile is selected
+        type: boolean
+        default: true
+      docker_only:
+        description: Run Docker qualification and its backend fixture job
+        type: boolean
+        default: false
+      profile:
+        description: Browser diagnostics project. Leave empty for full regression.
+        type: string
+      shard:
+        description: Optional weighted shard name
+        type: string
+      spec:
+        description: Optional spec filename
+        type: string
+      grep:
+        description: Optional test title pattern
+        type: string
+      repeat:
+        type: number
+        default: 1
+      visuals:
+        description: Collect demonstration screenshots in a diagnostic run
+        type: boolean
+        default: false
+
 permissions:
   contents: read
+
 concurrency:
-  group: gf3-matrix-lab-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
+  group: ci-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/PROD2')) && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/PROD2' }}
+
 env:
-  GF3_FULL: 'true'
+  GF3_FULL: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && (inputs.full || inputs.docker_only)) }}
   GF3_BUILD_ID: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
+  diagnostic:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.profile != '' && !inputs.docker_only }}
+    uses: ./.github/workflows/browser-diagnostics.yml
+    with:
+      profile: ${{ inputs.profile }}
+      shard: ${{ inputs.shard }}
+      spec: ${{ inputs.spec }}
+      grep: ${{ inputs.grep }}
+      repeat: ${{ fromJSON(format('{0}', inputs.repeat)) }}
+      visuals: ${{ format('{0}', inputs.visuals) == 'true' }}
+
   backend:
-    if: (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case')
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.profile == '' }}
     name: Backend tests
     runs-on: ubuntu-24.04
     outputs:
@@ -60,7 +105,7 @@ jobs:
         run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
 
   frontend-test:
-    if: (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case')
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.profile == '' && !inputs.docker_only) }}
     name: Frontend lint and unit tests
     runs-on: ubuntu-24.04
     outputs:
@@ -95,7 +140,7 @@ jobs:
         run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
 
   guard:
-    if: (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case')
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.profile == '' && !inputs.docker_only) }}
     name: Host Guard tests
     runs-on: ubuntu-24.04
     outputs:
@@ -110,7 +155,7 @@ jobs:
         run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
 
   browser-frontend:
-    if: (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case')
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.profile == '' && !inputs.docker_only) }}
     name: Browser frontend build and inventory
     runs-on: ubuntu-24.04
     outputs:
@@ -150,7 +195,7 @@ jobs:
     name: Build and test
     runs-on: ubuntu-24.04
     needs: [backend, frontend-test, guard, browser-frontend]
-    if: ${{ !cancelled() && (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case') }}
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || (inputs.profile == '' && !inputs.docker_only)) }}
     steps:
       - name: Verify required build, test and Guard evidence
         env:
@@ -167,7 +212,7 @@ jobs:
 
   browser-api:
     name: Browser API publish
-    if: (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case')
+    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && inputs.full && !inputs.docker_only) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -187,7 +232,7 @@ jobs:
           if-no-files-found: error
 
   browser-smoke:
-    if: (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case')
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.profile == '' && !inputs.docker_only) }}
     name: Critical browser smoke
     runs-on: ubuntu-24.04
     needs: browser-frontend
@@ -243,7 +288,7 @@ jobs:
 
   browser-shards:
     name: Browser regression (${{ matrix.shard }})
-    if: (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case')
+    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && inputs.full && !inputs.docker_only) }}
     needs: [browser-api, browser-frontend]
     runs-on: ubuntu-24.04
     strategy:
@@ -326,7 +371,7 @@ jobs:
     name: Playwright smoke
     runs-on: ubuntu-24.04
     needs: [browser-smoke, browser-shards]
-    if: ${{ !cancelled() && (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case') }}
+    if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && inputs.full && !inputs.docker_only)) }}
     defaults:
       run:
         working-directory: FrontEnd
@@ -376,7 +421,7 @@ jobs:
   # Only these EF exporters are repeated; the Backend tests job still runs its full suite.
   release-fixtures:
     name: Synthetic release fixtures
-    if: (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case')
+    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && (inputs.full || inputs.docker_only)) }}
     runs-on: ubuntu-24.04
     outputs:
       qualified: ${{ steps.proof.outputs.identity }}
@@ -411,7 +456,7 @@ jobs:
 
   docker:
     name: Docker image
-    if: ${{ !cancelled() && (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case') }}
+    if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && (inputs.full || inputs.docker_only))) }}
     runs-on: ubuntu-24.04
     needs: release-fixtures
 
@@ -804,38 +849,3 @@ jobs:
                       run("docker", "network", "rm", geo_v6)
                   assert cleanup.returncode == 0, "failed to clean up disposable Compose project"
           PY
-
-  lab-audit:
-    name: Audit unchanged full-matrix evidence (non-release)
-    if: ${{ !cancelled() && (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case') }}
-    needs: [verify, playwright-smoke, docker]
-    permissions:
-      contents: read
-      actions: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Require all three real upstream gates
-        env:
-          NATIVE_GATES: ${{ toJSON(needs) }}
-        run: |
-          set -eu
-          jq -e 'length == 3 and all(.[]; .result == "success")' <<<"$NATIVE_GATES"
-      - name: Controlled post-verification interruption (lab only)
-        if: github.run_attempt == 1
-        run: |
-          echo 'Controlled interruption of the laboratory aggregator, after all real GF3 gates succeeded.'
-          exit 24
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Revalidate original run, jobs, immutable artifacts and exact coverage
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -B experiments/ci-retry-lab/audit.py "$RUNNER_TEMP/lab-retry-summary.json"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: matrix-lab-coverage-${{ github.run_id }}-a${{ github.run_attempt }}
-          path: ${{ runner.temp }}/lab-retry-summary.json
-          retention-days: 7
-          if-no-files-found: error

@@ -86,7 +86,7 @@ def limited_list(path, key):
 
 def runmeta(row, run, sha, number):
     need(row["id"] == run and row["event"] == "pull_request" and row["repository"]["full_name"] == REPO
-         and row["head_repository"]["full_name"] == REPO and row["path"] == ".github/workflows/ci.yml"
+         and row["head_repository"]["full_name"] == REPO and row["path"] == ".github/workflows/gf3-ci-matrix-lab.yml"
          and row["head_branch"] == HEAD and row["head_sha"] == sha, "Wrong run, repository, workflow or head")
     prs = row["pull_requests"]
     need(len(prs) == 1 and prs[0]["number"] == number, "Wrong PR")
@@ -231,7 +231,7 @@ def main(out):
     need(now["run_attempt"] == attempt and runmeta(now,run,head,number) == base, "Run advanced while auditing")
     summary = {"non_release":True, "repo":REPO, "run":run, "consumer_attempt":attempt, "origin_attempt":1,
         "pr":number, "head":head, "base":base, "tested_merge":sha, "tree":merge["tree"]["sha"],
-        "workflow_blob":git("rev-parse","HEAD:.github/workflows/ci.yml"), "package_lock_blob":git("rev-parse","HEAD:FrontEnd/package-lock.json"),
+        "workflow_blob":git("rev-parse","HEAD:.github/workflows/gf3-ci-matrix-lab.yml"), "package_lock_blob":git("rev-parse","HEAD:FrontEnd/package-lock.json"),
         "plan_artifact":rows["browser-plan-1"]["id"], "proof":proof_counts, "critical_smoke":smoke_count,
         "browser_cases":case_count,"allowlisted_skips":len(shards.read(shards.DATA/"intentional-skips.json")),
         "artifacts":sorted(bindings,key=lambda r:r["name"]), "jobs":[{"name":n,"source_id":first[n]["id"],

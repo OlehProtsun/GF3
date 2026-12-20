@@ -68,7 +68,7 @@ class Gate(unittest.TestCase):
         p={"number":99,"base":{"sha":"base","ref":audit.BASE,"repo":{"id":audit.REPO_ID}},
            "head":{"sha":"head","ref":audit.HEAD,"repo":{"id":audit.REPO_ID}}}
         d={"id":123,"event":"pull_request","repository":{"full_name":audit.REPO},"head_repository":{"full_name":audit.REPO},
-           "path":".github/workflows/ci.yml","head_branch":audit.HEAD,"head_sha":"head","pull_requests":[p]}
+           "path":".github/workflows/gf3-ci-matrix-lab.yml","head_branch":audit.HEAD,"head_sha":"head","pull_requests":[p]}
         self.assertEqual(audit.runmeta(d,123,"head",99),"base")
         for field,val in (("id",124),("event","push"),("event","pull_request_target"),("head_sha","other"),("head_branch","PROD2"),
                           ("head_repository",{"full_name":"another/repository"}),("pull_requests",[]),("path","untrusted.yml")):
