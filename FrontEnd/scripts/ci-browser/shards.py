@@ -125,7 +125,11 @@ def verify_smoke(discovery, report):
 
 
 def verify(plan_dir, report_dir):
-    current = identity()
+    verify_expected(plan_dir, report_dir, identity())
+
+
+def verify_expected(plan_dir, report_dir, current):
+    """Read-only verifier for an explicitly authenticated original producer identity."""
     manifest = read(plan_dir / "plan.json")
     if manifest["identity"] != current:
         raise ValueError("Test plan belongs to another commit, run or attempt")
