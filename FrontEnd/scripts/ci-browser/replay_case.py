@@ -1,7 +1,7 @@
 """Replay one browser failure at its original checkout. Diagnostics are never release proof."""
 import argparse
 from dataclasses import dataclass
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from html import escape
 import json
 import os
@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from zipfile import BadZipFile, ZipFile
 
 from balance import DELIMITER
 from shards import FRONTEND, SHARDS, identity, inventory, passed, read, write
@@ -87,6 +88,37 @@ def verify_one(report, key):
     return rows[key]
 
 
+def verified_source(ref, archive, expected_digest):
+    """Check original bytes before/after a re-run, without extracting or executing anything."""
+    if not re.fullmatch(r"[a-f0-9]{64}", expected_digest):
+        raise ValueError("Use the SHA-256 printed by GitHub for the original uploaded ZIP")
+    if not archive.is_file() or archive.stat().st_size > 2 * 1024 ** 3:
+        raise ValueError("Original archive missing or larger than the diagnostic reader limit")
+    with archive.open("rb") as raw:
+        if file_digest(raw, "sha256").hexdigest() != expected_digest:
+            raise ValueError("Original ZIP digest mismatch")
+        with ZipFile(raw) as z:
+            prefix = "browser-smoke/" if ref.scope == "smoke" else ""
+
+            def document(name):
+                entries = [e for e in z.infolist() if e.filename == prefix + name]
+                if len(entries) != 1 or entries[0].file_size > 96 * 1024 ** 2:
+                    raise ValueError(f"Missing, duplicate or oversized original {name}")
+                return json.loads(z.read(entries[0]).decode("utf-8-sig"))
+
+            if document("identity.json") != {"identity": [ref.sha, ref.run, ref.attempt], "shard": ref.scope}:
+                raise ValueError("Original report belongs to a different checkout, run, attempt or job")
+            report = document("results.json")
+            key = exact(report, ref)
+            observations = [r for r in inventory(report)[key]["results"] if r.get("status") in BAD]
+            if not observations:
+                raise ValueError("Case had no recorded failure in the original artifact")
+            first = observations[0]
+            return {"purpose": "diagnostic-only", "originalReference": ref.token(), "archiveSha256": expected_digest,
+                    "firstFailure": first["status"], "traceReferencedByFirstFailure": any(
+                        a.get("name") == "trace" for a in first.get("attachments", []))}
+
+
 def html_text(value):
     return escape(" ".join(value.split())[:300]).replace("&#x27;", "&#39;")
 
@@ -104,6 +136,7 @@ def summary(report, scope, env, source):
     if re.fullmatch(r"[1-9][0-9]{0,19}", check):
         lines.append(f"[Original job log]({url}/job/{check}).")
     artifact = env.get("GF3_ARTIFACT_ID", "")
+    digest = ""
     if re.fullmatch(r"[1-9][0-9]{0,19}", artifact):
         lines.append(f"[Original report and available traces, artifact {artifact}]({url}/artifacts/{artifact}).")
         digest = env.get("GF3_ARTIFACT_DIGEST", "").removeprefix("sha256:")
@@ -136,6 +169,10 @@ def summary(report, scope, env, source):
             lines.append("This title cannot be selected exactly. Inspect the original job; no command generated.")
         else:
             lines.extend(["", "~~~text", f"{COMMAND} {token}", "~~~"])
+            if re.fullmatch(r"[a-f0-9]{64}", digest):
+                lines.extend(["Verify the downloaded original ZIP (use its path instead of ORIGINAL.zip):", "~~~text",
+                              f"python -B FrontEnd/scripts/ci-browser/replay_case.py verify-saved {token} ORIGINAL.zip {digest}",
+                              "~~~"])
         count += 1
         if count == 20:
             lines.append("Summary limited to twenty cases; consult the original report for the full list.")
@@ -162,7 +199,7 @@ def play(args, env, report, *, check=True):
     return subprocess.run(
         ["node", "node_modules/@playwright/test/cli.js", "test", "--workers=1", "--retries=0", "--forbid-only", *args],
         cwd=FRONTEND, env={**env, "PLAYWRIGHT_JSON_OUTPUT_FILE": str(report)},
-        check=check, shell=False).returncode
+        check=check, shell=False, stdout=subprocess.DEVNULL if "--list" in args else None).returncode
 
 
 def replay(ref, list_only=False, hosted=False):
@@ -190,12 +227,14 @@ def replay(ref, list_only=False, hosted=False):
         play([*base_args, "--list", "--reporter=json"], env, work / "discovery.json")
         key = exact(read(work / "discovery.json"), ref)
         receipt["selected"] = json.loads(key)
+        print("Selected in", ref.config, ":", ascii(receipt["selected"]), flush=True)
         test_list = work / "case.txt"
         test_list.write_text(selector(key) + "\n", encoding="utf-8")
         args = [*base_args, f"--test-list={test_list}"]
         play([*args, "--list", "--reporter=json"], env, work / "selection.json")
         verify_one(read(work / "selection.json"), key)
         if list_only:
+            current_checkout(ref)
             receipt["state"] = "listed-not-executed"
             return 0
         # A local shard may use an actual backend fixture; never run one against a prior revision's publish.
@@ -207,6 +246,7 @@ def replay(ref, list_only=False, hosted=False):
         row = verify_one(read(work / "results.json"), key)
         if len(row["results"]) != 1 or row["results"][0]["status"] == "skipped":
             raise ValueError("Case did not execute exactly once; no diagnostic result")
+        current_checkout(ref)
         receipt["status"] = row["results"][0]["status"]
         receipt["state"] = "passed-diagnostic-only" if code == 0 and passed(row) else "failed-diagnostic"
         return 0 if receipt["state"] == "passed-diagnostic-only" else 1
@@ -222,6 +262,10 @@ def main(argv=None):
     summarize = subs.add_parser("summarize", help="append an attempt-specific diagnostic card to the failed job")
     summarize.add_argument("scope", choices=sorted(SCOPES))
     summarize.add_argument("report", type=Path)
+    saved = subs.add_parser("verify-saved", help="check the downloaded original attempt artifact, without extraction")
+    saved.add_argument("reference")
+    saved.add_argument("archive", type=Path)
+    saved.add_argument("digest", help="SHA-256 recorded by the original GitHub upload")
     check = subs.add_parser("check", help="check the original SHA and project before preparing a runner")
     check.add_argument("reference")
     check.add_argument("profile", choices=sorted(SHARDS))
@@ -231,6 +275,9 @@ def main(argv=None):
     run.add_argument("--hosted", action="store_true", help=argparse.SUPPRESS)
     args = cli.parse_args(argv)
     try:
+        if args.action == "verify-saved":
+            print(json.dumps(verified_source(Case.parse(args.reference), args.archive, args.digest), indent=2))
+            return 0
         if args.action == "check":
             ref = Case.parse(args.reference)
             if args.profile != ref.profile:
@@ -239,11 +286,14 @@ def main(argv=None):
             return 0
         if args.action == "run":
             return replay(Case.parse(args.reference), args.list_only, args.hosted)
-        data = summary(read(args.report), args.scope, os.environ, identity())
+        stamp = identity()
+        if read(args.report.with_name("identity.json")) != {"identity": stamp, "shard": args.scope}:
+            raise ValueError("Original job report stamp does not match the generating attempt")
+        data = summary(read(args.report), args.scope, os.environ, stamp)
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
             file.write(data)
         return 0
-    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
+    except (ValueError, KeyError, TypeError, OSError, BadZipFile, subprocess.SubprocessError) as error:
         print(f"Exact diagnostic unavailable: {error}", file=sys.stderr)
         return 2
 
