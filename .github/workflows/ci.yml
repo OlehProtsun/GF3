@@ -4,6 +4,7 @@ on:
   push:
     branches: [main, master, DEV2, PROD2]
   pull_request:
+    branches-ignore: [codex/gf3-ci-retry-lab-base]
   workflow_dispatch:
     inputs:
       full:
@@ -256,15 +257,18 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium webkit
       - name: Run and verify critical smoke
+        id: smoke_tests
         run: |
           reports="../GF3.Tests/TestResults/browser-smoke"
           mkdir -p "$reports"
+          python3 scripts/ci-browser/shards.py stamp "$reports" smoke
           export PLAYWRIGHT_JSON_OUTPUT_FILE="$reports/discovery.json"
           npm run test:e2e -- --config=playwright.smoke.config.ts --list --reporter=json
           export PLAYWRIGHT_JSON_OUTPUT_FILE="$reports/results.json"
           npm run test:e2e -- --config=playwright.smoke.config.ts --workers=1 --reporter=line,json
           python3 scripts/ci-browser/shards.py smoke "$reports/discovery.json" "$reports/results.json"
       - if: ${{ !cancelled() }}
+        id: smoke_artifact
         uses: actions/upload-artifact@v4
         with:
           name: browser-smoke-${{ github.run_attempt }}
@@ -272,6 +276,13 @@ jobs:
             GF3.Tests/TestResults/browser-smoke/
             GF3.Tests/TestResults/playwright/
           if-no-files-found: error
+      - name: Link the original smoke failure to an exact diagnostic
+        if: ${{ !cancelled() && steps.smoke_tests.outcome == 'failure' && hashFiles('GF3.Tests/TestResults/browser-smoke/results.json') != '' }}
+        env:
+          GF3_CHECK_ID: ${{ job.check_run_id }}
+          GF3_ARTIFACT_ID: ${{ steps.smoke_artifact.outputs.artifact-id }}
+          GF3_ARTIFACT_DIGEST: ${{ steps.smoke_artifact.outputs.artifact-digest }}
+        run: python3 -B scripts/ci-browser/replay_case.py summarize smoke ../GF3.Tests/TestResults/browser-smoke/results.json
       - id: proof
         run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
 
@@ -317,6 +328,7 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps "$ENGINE"
       - name: Test the assigned browser files
+        id: shard_tests
         run: |
           results="../GF3.Tests/TestResults/browser-report"
           input="../GF3.Tests/TestResults"
@@ -340,12 +352,20 @@ jobs:
           mkdir -p "$results"
           { free -m; df -h .; } > "$results/runner-end.txt"
       - if: ${{ !cancelled() }}
+        id: shard_artifact
         uses: actions/upload-artifact@v4
         with:
           name: browser-report-${{ github.run_attempt }}-${{ matrix.shard }}
           path: GF3.Tests/TestResults/browser-report/
           compression-level: 0
           if-no-files-found: error
+      - name: Link the original shard failure to an exact diagnostic
+        if: ${{ !cancelled() && steps.shard_tests.outcome == 'failure' && hashFiles('GF3.Tests/TestResults/browser-report/results.json') != '' }}
+        env:
+          GF3_CHECK_ID: ${{ job.check_run_id }}
+          GF3_ARTIFACT_ID: ${{ steps.shard_artifact.outputs.artifact-id }}
+          GF3_ARTIFACT_DIGEST: ${{ steps.shard_artifact.outputs.artifact-digest }}
+        run: python3 -B scripts/ci-browser/replay_case.py summarize "$SHARD" ../GF3.Tests/TestResults/browser-report/results.json
 
   playwright-smoke:
     name: Playwright smoke

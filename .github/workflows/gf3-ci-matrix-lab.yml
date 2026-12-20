@@ -1,0 +1,841 @@
+name: GF3 full matrix retry lab (non-release)
+on:
+  pull_request:
+    branches: [codex/gf3-ci-retry-lab-base]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+concurrency:
+  group: gf3-matrix-lab-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+env:
+  GF3_FULL: 'true'
+  GF3_BUILD_ID: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  backend:
+    if: (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case')
+    name: Backend tests
+    runs-on: ubuntu-24.04
+    outputs:
+      qualified: ${{ steps.proof.outputs.identity }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-dotnet10-${{ hashFiles('**/*.csproj', '**/Directory.*.props', '**/NuGet.config', '**/packages.lock.json') }}
+      - run: dotnet restore GF3.Tests/GF3.Tests.csproj
+      - name: Test backend
+        env:
+          FAST_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          filter="Category!=LocalOnly"
+          if [[ "$GF3_FULL" != true ]]; then
+            changed="$RUNNER_TEMP/backend-ci-changed-files.txt"
+            if [[ "$FAST_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$FAST_BASE_SHA" != 0000000000000000000000000000000000000000 ]] &&
+               { git cat-file -e "$FAST_BASE_SHA^{commit}" || git fetch --no-tags --depth=1 origin "$FAST_BASE_SHA"; } &&
+               git diff --no-renames --name-only "$FAST_BASE_SHA" HEAD > "$changed" &&
+               [[ -s "$changed" ]] && ! grep -qEv '^(FrontEnd/|docs/|AGENT\.md$)' "$changed"; then
+              filter="$filter&(FullyQualifiedName~Auth|FullyQualifiedName~DatabaseMigrationStartupTests|FullyQualifiedName~ManagerNotepad|FullyQualifiedName~EmployeePublicSchedules|FullyQualifiedName~ShiftSwap|FullyQualifiedName~ShiftCorrection)"
+              echo "Running targeted backend contract tests for frontend and documentation changes."
+            else
+              echo "Running the full backend suite for backend or unclassified changes."
+            fi
+          fi
+          dotnet test GF3.Tests/GF3.Tests.csproj --configuration Release --no-restore --filter "$filter" --logger "trx;LogFileName=backend.trx" --results-directory "$RUNNER_TEMP/gf3-backend"
+      - name: Record executed backend release scenarios
+        if: env.GF3_FULL == 'true'
+        run: python3 scripts/agent/release_proof.py write backend "$RUNNER_TEMP/gf3-backend/backend.trx" "$RUNNER_TEMP/backend-proof/proof.json"
+      - uses: actions/upload-artifact@v4
+        if: env.GF3_FULL == 'true'
+        with:
+          name: gf3-proof-backend-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/backend-proof/proof.json
+          if-no-files-found: error
+      - id: proof
+        run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
+
+  frontend-test:
+    if: (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case')
+    name: Frontend lint and unit tests
+    runs-on: ubuntu-24.04
+    outputs:
+      qualified: ${{ steps.proof.outputs.identity }}
+    defaults:
+      run:
+        working-directory: FrontEnd
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: FrontEnd/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - if: env.GF3_FULL != 'true'
+        run: npm run test
+      - name: Test and record all frontend release suites
+        if: env.GF3_FULL == 'true'
+        run: |
+          node node_modules/vitest/vitest.mjs list --filesOnly --json "$RUNNER_TEMP/frontend-inventory.json"
+          npm run test -- --reporter=default --reporter=json --outputFile.json "$RUNNER_TEMP/frontend-results.json"
+          python3 ../scripts/agent/release_proof.py write frontend "$RUNNER_TEMP/frontend-results.json" "$RUNNER_TEMP/frontend-proof/proof.json" --inventory "$RUNNER_TEMP/frontend-inventory.json"
+      - uses: actions/upload-artifact@v4
+        if: env.GF3_FULL == 'true'
+        with:
+          name: gf3-proof-frontend-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/frontend-proof/proof.json
+          if-no-files-found: error
+      - id: proof
+        run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
+
+  guard:
+    if: (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case')
+    name: Host Guard tests
+    runs-on: ubuntu-24.04
+    outputs:
+      qualified: ${{ steps.proof.outputs.identity }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test host guard
+        run: python3 -m unittest discover -s deploy/security/tests -v
+      - name: Test browser release evidence validation
+        run: python3 -m unittest discover -s FrontEnd/scripts/ci-browser -v
+      - id: proof
+        run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
+
+  browser-frontend:
+    if: (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case')
+    name: Browser frontend build and inventory
+    runs-on: ubuntu-24.04
+    outputs:
+      qualified: ${{ steps.proof.outputs.identity }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    defaults:
+      run:
+        working-directory: FrontEnd
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: FrontEnd/package-lock.json
+      - run: npm ci
+      - run: npx tsc -b
+      - run: node scripts/playwright-preview.mjs --build
+      - id: plan
+        if: env.GF3_FULL == 'true'
+        run: python3 scripts/ci-browser/shards.py plan ../GF3.Tests/TestResults/browser-plan
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-frontend-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/browser-frontend/
+          if-no-files-found: error
+      - if: env.GF3_FULL == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-plan-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/browser-plan/
+          if-no-files-found: error
+      - id: proof
+        run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: Build and test
+    runs-on: ubuntu-24.04
+    needs: [backend, frontend-test, guard, browser-frontend]
+    if: ${{ !cancelled() && (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case') }}
+    steps:
+      - name: Verify required build, test and Guard evidence
+        env:
+          BACKEND: ${{ needs.backend.outputs.qualified }}
+          FRONTEND: ${{ needs.frontend-test.outputs.qualified }}
+          GUARD: ${{ needs.guard.outputs.qualified }}
+          BUILD: ${{ needs.browser-frontend.outputs.qualified }}
+          DEPENDENCIES: ${{ toJSON(needs) }}
+        run: |
+          jq -e 'all(.[]; .result == "success")' <<< "$DEPENDENCIES"
+          for identity in "$BACKEND" "$FRONTEND" "$GUARD" "$BUILD"; do
+            test "$identity" = "$GF3_BUILD_ID"
+          done
+
+  browser-api:
+    name: Browser API publish
+    if: (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-dotnet10-${{ hashFiles('**/*.csproj', '**/Directory.*.props', '**/NuGet.config', '**/packages.lock.json') }}
+      - run: dotnet publish GF3.WebApi/WebApi.csproj -c Release -p:SkipFrontendBuild=true -o GF3.Tests/TestResults/e2e-web
+      - run: printf '%s\n' "$GF3_BUILD_ID" > GF3.Tests/TestResults/e2e-web/ci-build-id
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-api-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/e2e-web/
+          if-no-files-found: error
+
+  browser-smoke:
+    if: (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case')
+    name: Critical browser smoke
+    runs-on: ubuntu-24.04
+    needs: browser-frontend
+    outputs:
+      qualified: ${{ steps.proof.outputs.identity }}
+    defaults:
+      run:
+        working-directory: FrontEnd
+    env:
+      GF3_E2E_PREBUILT: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: FrontEnd/package-lock.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-frontend-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/browser-frontend
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium webkit
+      - name: Run and verify critical smoke
+        id: smoke_tests
+        run: |
+          reports="../GF3.Tests/TestResults/browser-smoke"
+          mkdir -p "$reports"
+          python3 scripts/ci-browser/shards.py stamp "$reports" smoke
+          export PLAYWRIGHT_JSON_OUTPUT_FILE="$reports/discovery.json"
+          npm run test:e2e -- --config=playwright.smoke.config.ts --list --reporter=json
+          export PLAYWRIGHT_JSON_OUTPUT_FILE="$reports/results.json"
+          npm run test:e2e -- --config=playwright.smoke.config.ts --workers=1 --reporter=line,json
+          python3 scripts/ci-browser/shards.py smoke "$reports/discovery.json" "$reports/results.json"
+      - if: ${{ !cancelled() }}
+        id: smoke_artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-smoke-${{ github.run_attempt }}
+          path: |
+            GF3.Tests/TestResults/browser-smoke/
+            GF3.Tests/TestResults/playwright/
+          if-no-files-found: error
+      - name: Link the original smoke failure to an exact diagnostic
+        if: ${{ !cancelled() && steps.smoke_tests.outcome == 'failure' && hashFiles('GF3.Tests/TestResults/browser-smoke/results.json') != '' }}
+        env:
+          GF3_CHECK_ID: ${{ job.check_run_id }}
+          GF3_ARTIFACT_ID: ${{ steps.smoke_artifact.outputs.artifact-id }}
+          GF3_ARTIFACT_DIGEST: ${{ steps.smoke_artifact.outputs.artifact-digest }}
+        run: python3 -B scripts/ci-browser/replay_case.py summarize smoke ../GF3.Tests/TestResults/browser-smoke/results.json
+      - id: proof
+        run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
+
+  browser-shards:
+    name: Browser regression (${{ matrix.shard }})
+    if: (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case')
+    needs: [browser-api, browser-frontend]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix: ${{ fromJSON(needs.browser-frontend.outputs.matrix) }}
+    defaults:
+      run:
+        working-directory: FrontEnd
+    env:
+      GF3_E2E_PREBUILT: '1'
+      SHARD: ${{ matrix.shard }}
+      PROFILE: ${{ matrix.profile }}
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: FrontEnd/package-lock.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-frontend-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/browser-frontend
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-api-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/e2e-web
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-plan-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/browser-plan
+      - run: npm ci
+      - run: npx playwright install --with-deps "$ENGINE"
+      - name: Test the assigned browser files
+        id: shard_tests
+        run: |
+          results="../GF3.Tests/TestResults/browser-report"
+          input="../GF3.Tests/TestResults"
+          mkdir -p "$results" "$input/e2e-web/wwwroot"
+          test "$(cat "$input/e2e-web/ci-build-id")" = "$GF3_BUILD_ID"
+          cp -a "$input/browser-frontend/." "$input/e2e-web/wwwroot/"
+          python3 scripts/ci-browser/shards.py stamp "$results" "$SHARD"
+          { uname -a; nproc; free -m; df -h .; } > "$results/runner-start.txt"
+          if command -v vmstat >/dev/null; then
+            vmstat -w 15 > "$results/runner-usage.txt" &
+            monitor=$!
+            trap 'kill "$monitor" 2>/dev/null || true' EXIT
+          fi
+          export PLAYWRIGHT_JSON_OUTPUT_FILE="$results/results.json"
+          export PLAYWRIGHT_BLOB_OUTPUT_FILE="$results/blob/$SHARD.zip"
+          npm run test:e2e -- --project "$PROFILE" --test-list "$input/browser-plan/$SHARD.txt" --workers=1 --reporter=line,json,blob
+      - name: Record remaining runner resources
+        if: ${{ !cancelled() }}
+        run: |
+          results="../GF3.Tests/TestResults/browser-report"
+          mkdir -p "$results"
+          { free -m; df -h .; } > "$results/runner-end.txt"
+      - if: ${{ !cancelled() }}
+        id: shard_artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-report-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: GF3.Tests/TestResults/browser-report/
+          compression-level: 0
+          if-no-files-found: error
+      - name: Link the original shard failure to an exact diagnostic
+        if: ${{ !cancelled() && steps.shard_tests.outcome == 'failure' && hashFiles('GF3.Tests/TestResults/browser-report/results.json') != '' }}
+        env:
+          GF3_CHECK_ID: ${{ job.check_run_id }}
+          GF3_ARTIFACT_ID: ${{ steps.shard_artifact.outputs.artifact-id }}
+          GF3_ARTIFACT_DIGEST: ${{ steps.shard_artifact.outputs.artifact-digest }}
+        run: python3 -B scripts/ci-browser/replay_case.py summarize "$SHARD" ../GF3.Tests/TestResults/browser-report/results.json
+
+  playwright-smoke:
+    name: Playwright smoke
+    runs-on: ubuntu-24.04
+    needs: [browser-smoke, browser-shards]
+    if: ${{ !cancelled() && (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case') }}
+    defaults:
+      run:
+        working-directory: FrontEnd
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: FrontEnd/package-lock.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-plan-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/browser-plan
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: browser-report-${{ github.run_attempt }}-*
+          path: GF3.Tests/TestResults/browser-shards
+      - name: Verify complete test coverage and current attempt
+        env:
+          SMOKE: ${{ needs.browser-smoke.outputs.qualified }}
+          DEPENDENCIES: ${{ toJSON(needs) }}
+        run: |
+          python3 scripts/ci-browser/shards.py verify ../GF3.Tests/TestResults/browser-plan ../GF3.Tests/TestResults/browser-shards
+          jq -e 'all(.[]; .result == "success")' <<< "$DEPENDENCIES"
+          test "$SMOKE" = "$GF3_BUILD_ID"
+      - if: ${{ !cancelled() }}
+        run: npm ci
+      - name: Merge browser reports
+        if: ${{ !cancelled() }}
+        env:
+          PLAYWRIGHT_HTML_OUTPUT_DIR: ../GF3.Tests/TestResults/browser-html
+          PLAYWRIGHT_HTML_OPEN: never
+        run: |
+          parent="../GF3.Tests/TestResults"
+          mkdir -p "$parent/browser-blobs"
+          find "$parent/browser-shards" -name '*.zip' -exec cp '{}' "$parent/browser-blobs/" ';'
+          npx playwright merge-reports --reporter=html "$parent/browser-blobs"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-html-${{ github.run_attempt }}
+          path: GF3.Tests/TestResults/browser-html/
+          if-no-files-found: error
+
+  # Separate the synthetic SQLite/media producer from the full backend evidence.
+  # Only these EF exporters are repeated; the Backend tests job still runs its full suite.
+  release-fixtures:
+    name: Synthetic release fixtures
+    if: (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case')
+    runs-on: ubuntu-24.04
+    outputs:
+      qualified: ${{ steps.proof.outputs.identity }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-dotnet10-${{ hashFiles('**/*.csproj', '**/Directory.*.props', '**/NuGet.config', '**/packages.lock.json') }}
+      - name: Test release fixture evidence
+        run: python3 -m unittest discover -s scripts/agent -p 'test_release_fixtures.py' -v
+      - name: Run reviewed synthetic fixture exporters
+        env:
+          GF3_EXPORT_RELEASE_BASELINE_DIRECTORY: ${{ runner.temp }}/release-baseline
+        run: |
+          test ! -e "$GF3_EXPORT_RELEASE_BASELINE_DIRECTORY"
+          dotnet test GF3.Tests/GF3.Tests.csproj --configuration Release --filter 'Category!=LocalOnly&ReleaseFixture=Docker'
+          python3 scripts/agent/release_fixtures.py seal "$GF3_EXPORT_RELEASE_BASELINE_DIRECTORY"
+      - name: Upload fixtures for this attempt
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: gf3-reviewed-prod2-baseline-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-baseline/
+          if-no-files-found: error
+      - id: proof
+        run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
+
+  docker:
+    name: Docker image
+    if: ${{ !cancelled() && (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case') }}
+    runs-on: ubuntu-24.04
+    needs: release-fixtures
+
+    steps:
+      - name: Require this attempt's successful fixture producer
+        env:
+          PRODUCER_RESULT: ${{ needs.release-fixtures.result }}
+          PRODUCER_IDENTITY: ${{ needs.release-fixtures.outputs.qualified }}
+          ARTIFACT_ID: ${{ needs.release-fixtures.outputs.artifact_id }}
+        run: |
+          test "$PRODUCER_RESULT" = success
+          test "$PRODUCER_IDENTITY" = "$GF3_BUILD_ID"
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: gf3-web:ci
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          build-args: GF3_BUILD_ID=${{ env.GF3_BUILD_ID }}
+          cache-from: type=gha,scope=gf3-ci-image
+          cache-to: type=gha,mode=max,scope=gf3-ci-image
+
+      - name: Download synthetic PROD2 migration fixture
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.release-fixtures.outputs.artifact_id }}
+          merge-multiple: true
+          path: GF3.Tests/TestResults/release-baseline
+      - name: Verify the exact fixture identity and inventory
+        run: python3 scripts/agent/release_fixtures.py verify GF3.Tests/TestResults/release-baseline
+
+      - name: Pull stock Nginx image
+        run: |
+          docker pull nginx:stable-alpine
+          docker pull mirror.gcr.io/library/python:3.12-alpine
+
+      - name: Build pinned historical images
+        env:
+          GF3_REHEARSAL_BUILDER: ${{ steps.buildx.outputs.name }}
+        run: python3 -u deploy/security/tests/rehearse_release.py --prepare-images
+
+      - name: Stop the CI BuildKit container before rehearsals
+        env:
+          BUILDER: ${{ steps.buildx.outputs.name }}
+        run: |
+          test -n "$BUILDER"
+          container="buildx_buildkit_${BUILDER}0"
+          docker inspect --format 'Builder {{.Name}} running={{.State.Running}} privileged={{.HostConfig.Privileged}}' "$container"
+          docker buildx stop "$BUILDER"
+          test "$(docker inspect --format '{{.State.Running}}' "$container")" = false
+
+      - name: Rehearse production cutover and rollback
+        run: python3 -u deploy/security/tests/rehearse_release.py --rehearse-images
+
+      - name: Test isolated HTTP and HTTPS ingress
+        run: |
+          python3 - <<'PY'
+          import base64
+          from concurrent.futures import ThreadPoolExecutor
+          import hashlib
+          import http.client
+          import ipaddress
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import secrets
+          import shutil
+          import socket
+          import ssl
+          import subprocess
+          import tempfile
+          import time
+
+          cert_context = ssl.create_default_context()
+          # The certificate and host bindings are disposable and local to this check.
+          cert_context.check_hostname = False
+          cert_context.verify_mode = ssl.CERT_NONE
+          project = "gf3-security-" + secrets.token_hex(5)
+          query_marker = "GF3_TEST_QUERY_" + secrets.token_hex(8)
+          header_marker = "GF3_TEST_HEADER_" + secrets.token_hex(8)
+          password = str(100000 + secrets.randbelow(900000))
+          auth = {"Content-Type": "application/json"}
+
+          def run(*args, capture=False, check=True):
+              result = subprocess.run(args, check=check, text=True, encoding="utf-8",
+                                      capture_output=capture, timeout=180)
+              return result.stdout if capture else result
+
+          def request(port, path, *, tls=False, method="GET", headers=None, body=None):
+              address = ("127.0.0.1", port)
+              connection = (http.client.HTTPSConnection(*address, context=cert_context, timeout=10)
+                            if tls else http.client.HTTPConnection(*address, timeout=10))
+              try:
+                  connection.request(method, path, body, {"Host": "localhost", **(headers or {})})
+                  result = connection.getresponse()
+                  return result.status, {name.lower(): value for name, value in result.getheaders()}, result.read()
+              finally:
+                  connection.close()
+
+          def expect(port, path, expected, **kwargs):
+              status, headers, body = request(port, path, **kwargs)
+              assert status in expected, (path.split("?")[0], status, expected)
+              return headers, body
+
+          def closed(port, host, tls, path="/"):
+              try:
+                  request(port, path, tls=tls, headers={"Host": host})
+              except (http.client.RemoteDisconnected, ConnectionResetError):
+                  return
+              raise AssertionError("unexpected host reached a virtual host")
+
+          def websocket(port, tls, token, connection_token):
+              stream = socket.create_connection(("127.0.0.1", port), timeout=10)
+              if tls:
+                  stream = cert_context.wrap_socket(stream, server_hostname="localhost")
+              key = base64.b64encode(os.urandom(16)).decode()
+              with stream, stream.makefile("rb") as reader:
+                  stream.sendall((
+                      f"GET /api/realtime/presence?id={connection_token}&access_token={token} HTTP/1.1\r\n"
+                      "Host: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                      f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                  ).encode())
+                  assert reader.readline().split()[1] == b"101", "WebSocket upgrade failed"
+                  headers = {}
+                  while line := reader.readline().strip():
+                      name, value = line.decode().split(":", 1)
+                      headers[name.lower()] = value.strip()
+                  expected = base64.b64encode(hashlib.sha1(
+                      (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+                  assert headers.get("sec-websocket-accept") == expected
+                  payload = b'{"protocol":"json","version":1}\x1e'
+                  mask = os.urandom(4)
+                  stream.sendall(bytes((0x81, 0x80 | len(payload))) + mask
+                                 + bytes(value ^ mask[index % 4] for index, value in enumerate(payload)))
+                  frame = reader.read(2)
+                  assert frame[0] == 0x81 and frame[1] < 126, "unexpected SignalR handshake frame"
+                  assert reader.read(frame[1]).split(b"\x1e")[0] == b"{}", "SignalR handshake failed"
+
+          def assert_throttle(headers, body):
+              assert headers["content-type"].split(";")[0] == "application/problem+json"
+              assert int(headers["retry-after"]) > 0
+              assert json.loads(body)["status"] == 429
+
+          def burst(port, tls, path, size):
+              def send(_):
+                  return request(port, path, tls=tls)
+              with ThreadPoolExecutor(max_workers=32) as workers:
+                  responses = list(workers.map(send, range(size)))
+              assert {row[0] for row in responses} == {200, 429}, path
+              for status, headers, body in responses:
+                  if status == 429:
+                      assert headers["x-content-type-options"] == "nosniff"
+                      assert headers["x-frame-options"] == "DENY"
+                      assert headers["referrer-policy"] == "strict-origin-when-cross-origin"
+                      assert ("strict-transport-security" in headers) == tls
+                      assert_throttle(headers, body)
+
+          def assert_logs(log, docker_log, tokens):
+              markers = [("query", query_marker), ("header", header_marker), ("token parameter", "access_token=")]
+              for label, marker in markers + [("bearer", token) for token in tokens]:
+                  assert marker not in log, f"{label} leaked into the access log"
+                  assert marker not in docker_log, f"{label} leaked into the Docker log"
+              entries = [json.loads(line) for line in log.splitlines()]
+              keys = {"ts", "ip", "method", "path", "status", "probe", "vhost", "request_time"}
+              assert entries and all(set(row) == keys for row in entries)
+              assert all(isinstance(row["status"], int) and row["probe"] in (0, 1) for row in entries)
+              assert all("?" not in row["path"] for row in entries)
+              assert any(row["status"] == 444 for row in entries)
+              assert any(row["path"] == "/api/realtime/presence" and row["status"] == 101 for row in entries)
+              assert any(row["path"] == "/.env" and row["status"] == 404 and row["probe"] == 1 for row in entries)
+              assert any(row["path"] == "/login" and row["probe"] == 0 for row in entries)
+              assert any(row["path"] == "/.well-known/gf3-test.txt" and row["probe"] == 0 for row in entries)
+              assert any(row["path"] == "/caf\u00e9.txt" for row in entries)
+              assert any(row["path"] == "<invalid-utf8>" for row in entries)
+              return entries
+
+          with tempfile.TemporaryDirectory(prefix=project) as temporary:
+              deploy = Path(temporary)
+              for name in ("docker-compose.yml", "docker-compose.https.yml"):
+                  shutil.copyfile(Path("deploy", name), deploy / name)
+              shutil.copytree("deploy/nginx", deploy / "nginx")
+              for name in ("nginx", "logs", "state"):
+                  (deploy / "security" / "runtime" / name).mkdir(parents=True)
+              certs = deploy / "certs"
+              certs.mkdir()
+              webroot = deploy / "certbot"
+              challenge = webroot / ".well-known" / "acme-challenge"
+              challenge.mkdir(parents=True)
+              (challenge / "gf3-ci").write_bytes(b"gf3-acme-ci\n")
+              run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                  "-subj", "/CN=localhost", "-keyout", str(certs / "privkey.pem"),
+                  "-out", str(certs / "fullchain.pem"), capture=True)
+              env_file = deploy / ".env"
+              env = [
+                  "GF3_IMAGE=gf3-web:ci", "GF3_SERVER_NAME=localhost", "GF3_HTTP_PORT=127.0.0.1:0",
+                  "GF3_HTTPS_PORT=127.0.0.1:0", f"GF3_DATA_VOLUME={project}-data",
+                  f"GF3_ACME_WEBROOT={webroot.as_posix()}",
+                  "GF3_REQUIRE_EXISTING_DATABASE=false", f"Jwt__SigningKey={secrets.token_hex(48)}",
+                  "GF3_ADMIN_DEVELOPER_PASSWORD=" + secrets.token_hex(24),
+                  f"GF3_BOOTSTRAP_MANAGER_PASSWORD={password}",
+              ]
+              env_file.write_text("\n".join(env) + "\n", encoding="utf-8")
+              base = ("docker", "compose", "-p", project, "--env-file", str(env_file),
+                      "-f", str(deploy / "docker-compose.yml"))
+              https = (*base, "-f", str(deploy / "docker-compose.https.yml"))
+              geo_net = project + "-geo"
+              geo_created = False
+              geo_v6 = project + "-v6"
+              geo_v6_created = False
+              tokens = []
+              try:
+                  run(*base, "create", "--no-build", "--pull", "never")
+                  subnet = run("docker", "network", "inspect", project + "_gf3-internal", "--format",
+                               "{{range .IPAM.Config}}{{println .Subnet}}{{end}}", capture=True).strip()
+                  assert ipaddress.ip_network(subnet).version == 4
+                  env_file.write_text("\n".join([*env, f"GF3_TRUSTED_PROXY_CIDR={subnet}"]) + "\n", encoding="utf-8")
+                  for tls, compose in ((False, base), (True, https)):
+                      run(*compose, "config", "--quiet")
+                      run(*compose, "up", "-d", "--no-build", "--pull", "never", "--force-recreate",
+                          "--wait", "--wait-timeout", "120")
+                      run(*compose, "exec", "-T", "nginx", "nginx", "-t")
+                      port = int(run(*compose, "port", "nginx", "443" if tls else "80", capture=True).rsplit(":", 1)[1])
+                      if tls:
+                          http_port = int(run(*compose, "port", "nginx", "80", capture=True).rsplit(":", 1)[1])
+                          headers, _ = expect(http_port, "/login?from=ci", {301})
+                          assert headers["location"] == "https://localhost/login?from=ci"
+                          closed(http_port, "invalid.example", False)
+                          expect(http_port, "/.env", {404})
+                          headers, proof = expect(http_port, "/.well-known/acme-challenge/gf3-ci", {200})
+                          assert proof == b"gf3-acme-ci\n" and "location" not in headers
+                          expect(http_port, "/.well-known/acme-challenge/missing", {404})
+                          expect(http_port, "/.well-known/acme-challenge/.env", {404})
+                          expect(http_port, "/.well-known/acme-challenge/gf3-ci", {403}, method="POST")
+                      closed(port, "invalid.example", tls)
+                      closed(port, "127.0.0.1", tls)
+                      closed(port, "invalid.example", tls, "http://localhost/login")
+                      expect(port, "/", {405}, tls=tls, method="TRACE")
+                      headers, _ = expect(port, "/api/health", {405}, tls=tls, method="OPTIONS")
+                      assert "GET" in headers["allow"], "OPTIONS did not reach ASP.NET routing"
+                      probes = [
+                          "/.env", "/.ENV.production", "/tmp/%252eenv", "/.git/config", "/.svn/entries",
+                          "/.hg/hgrc", "/.ssh/authorized_keys", "/.aws/config", "/.npmrc",
+                          "/.circleci/config.yml", "/.gitlab-ci.yml", "/.htaccess", "/backup.sql",
+                          "/backup.tar.gz", "/backup.zip", "/dump.sql", "/export.sql", "/database.sql",
+                          "/app/config%252ejson", "/laradock/docker-compose.yml", "/tsconfig.json",
+                          "/info.php", "/app/config.php", "/phpinfo.php", "/host-info.php", "/parameters%252eyml",
+                          "/development.yml", "/wp-content/%252eenv", "/wp-admin/index", "/wp-includes/index",
+                          "/adminer", "/vendor/package", "/a%00b", "/a%2500b", "/MiXeD/%2eEnV",
+                          "/%2e%67%69%74/config", "/%77%70%2d%61%64%6d%69%6e/test",
+                          "/%252e%2545%254e%2556", "/archive%252esql", "/foo%2EPHP",
+                      ]
+                      for path in probes:
+                          expect(port, path, {400, 404}, tls=tls)
+                          if tls:
+                              expect(http_port, path, {400, 404})
+                      expect(port, "/.well-known/gf3-test.txt", {404}, tls=tls)
+                      expect(port, "/caf%C3%A9.txt", {404}, tls=tls)
+                      expect(port, "/invalid-%FF.txt", {400, 404}, tls=tls)
+                      for path in ("/", "/login", "/information", "/employee"):
+                          headers, index = expect(port, path, {200}, tls=tls)
+                          assert "text/html" in headers["content-type"]
+                          assert headers["x-frame-options"] == "DENY"
+                      asset = re.search(rb'["\x27](/assets/[^"\x27]+\.js)["\x27]', index)
+                      assert asset, "SPA asset URL missing"
+                      headers, _ = expect(port, asset[1].decode(), {200}, tls=tls)
+                      assert "javascript" in headers["content-type"]
+                      headers, _ = expect(port, "/sw.js", {200}, tls=tls)
+                      assert "javascript" in headers["content-type"]
+                      _, body = expect(port, "/version.json", {200}, tls=tls)
+                      assert isinstance(json.loads(body), dict)
+                      _, body = expect(port, "/api/health", {200}, tls=tls)
+                      assert json.loads(body)["canConnect"] is True
+                      expect(port, "/login?next=/.env&access_token=" + query_marker, {200}, tls=tls,
+                             headers={"Cookie": "synthetic=" + header_marker, "Referer": "https://test.invalid/" + header_marker,
+                                      "Authorization": "Bearer " + header_marker})
+                      _, body = expect(port, "/api/auth/login", {200}, tls=tls, method="POST", headers=auth,
+                                       body=json.dumps({"username": "manager", "password": password}))
+                      token = json.loads(body)["accessToken"]
+                      tokens.append(token)
+                      bearer = {"Authorization": "Bearer " + token}
+                      _, body = expect(port, "/api/auth/manager-mode", {200}, tls=tls, method="POST",
+                                       headers={**auth, **bearer}, body='{"mode":"pc"}')
+                      token = json.loads(body)["accessToken"]
+                      tokens.append(token)
+                      bearer = {"Authorization": "Bearer " + token}
+                      expect(port, "/api/auth/session", {200}, tls=tls, headers=bearer)
+                      _, body = expect(port, "/api/realtime/presence/negotiate?negotiateVersion=1", {200},
+                                       tls=tls, method="POST", headers=bearer, body=b"")
+                      websocket(port, tls, token, json.loads(body)["connectionToken"])
+                      for _ in range(12):
+                          expect(port, "/login", {200}, tls=tls)
+                      if not tls:
+                          # Stay below the Nginx API rate so .NET's shared IP budget is observable.
+                          for index in range(122):
+                              status, headers, body = request(port, "/api/health", headers={
+                                  "X-Forwarded-For": f"198.51.100.{index + 1}", "X-Forwarded-Proto": "https",
+                                  "X-Forwarded-Host": "invalid.example"})
+                              if status == 429:
+                                  assert 100 <= index < 120 and int(headers["retry-after"]) != 3
+                                  assert_throttle(headers, body)
+                                  break
+                              assert status == 200
+                              time.sleep(0.115)
+                          else:
+                              raise AssertionError("forged XFF bypassed the application quota")
+                          # The forwarded address must reach .NET, since both clients share the same Nginx hop.
+                          forwarded = run(*compose, "exec", "-T", "gf3-app", "curl", "-fsS",
+                                          "-H", "Host: localhost", "--max-time", "5",
+                                          "http://nginx/api/health", capture=True)
+                          assert json.loads(forwarded)["canConnect"] is True
+                      else:
+                          burst(port, tls, "/", 350)
+                          # Use an authenticated budget to distinguish Nginx 429 from .NET's 429.
+                          def api_request(_):
+                              return request(port, "/api/auth/session", tls=True, headers=bearer)
+                          with ThreadPoolExecutor(max_workers=32) as workers:
+                              responses = list(workers.map(api_request, range(150)))
+                          assert {row[0] for row in responses} == {200, 429}
+                          for status, headers, body in responses:
+                              if status == 429:
+                                  assert headers["retry-after"] == "3"
+                                  assert headers["strict-transport-security"]
+                                  assert_throttle(headers, body)
+                      log_dir = deploy / "security" / "runtime" / "logs"
+                      entries = assert_logs((log_dir / "access.jsonl").read_text(encoding="utf-8"),
+                                            run(*compose, "logs", "--no-color", "nginx", capture=True), tokens)
+                      assert not any(row["ip"].startswith("198.51.100.") for row in entries)
+
+                  # A synthetic TEST-NET peer reaches Nginx over an isolated Docker bridge.
+                  nginx_id = run(*https, "ps", "-q", "nginx", capture=True).strip()
+                  run("docker", "network", "create", "--internal", "--subnet", "203.0.113.0/28", geo_net)
+                  geo_created = True
+                  run("docker", "network", "connect", "--ip", "203.0.113.2", geo_net, nginx_id)
+                  geo = deploy / "security" / "runtime" / "nginx"
+
+                  def probe_geo(path, expected, spoof="198.51.100.77"):
+                      for _ in range(12):
+                          result = run("docker", "run", "--rm", "--network", geo_net, "--ip", "203.0.113.3",
+                                       "--entrypoint", "curl", "gf3-web:ci", "-ksS", "-o", "/dev/null", "-w", "%{http_code}",
+                                       "-H", "Host: localhost", "-H", f"X-Forwarded-For: {spoof}", "--max-time", "5",
+                                       "https://203.0.113.2" + path, capture=True)
+                          if result.strip() == expected:
+                              return
+                          time.sleep(0.5)
+                      raise AssertionError(("geo response", path, result, expected))
+
+                  def reload_nginx():
+                      workers = run(*https, "exec", "-T", "nginx", "ps", "-o", "pid,args", capture=True)
+                      assert re.search(r"^\s*\d+\s+nginx: worker process\s*$", workers, re.MULTILINE)
+                      run(*https, "exec", "-T", "nginx", "nginx", "-t")
+                      run(*https, "exec", "-T", "nginx", "nginx", "-s", "reload")
+
+                  (geo / "blocked-test.geo").write_text("203.0.113.3/32 1;\n198.51.100.77/32 1;\n", encoding="ascii")
+                  reload_nginx()
+                  probe_geo("/login", "403")
+                  probe_geo("/.env", "404")
+                  (geo / "allow-test.geo").write_text("203.0.113.3/32 1;\n", encoding="ascii")
+                  reload_nginx()
+                  probe_geo("/login", "200")
+                  probe_geo("/.env", "404")
+                  run("docker", "network", "create", "--internal", "--ipv6", "--subnet",
+                      "2001:db8:6766::/64", geo_v6)
+                  geo_v6_created = True
+                  run("docker", "network", "connect", "--ip6", "2001:db8:6766::2", geo_v6, nginx_id)
+                  result = run("docker", "run", "--rm", "--network", geo_v6, "--ip6", "2001:db8:6766::3",
+                               "--entrypoint", "curl", "gf3-web:ci", "-kfsS", "--max-time", "5",
+                               "-H", "Host: localhost", "https://[2001:db8:6766::2]/api/health", capture=True)
+                  assert json.loads(result)["canConnect"] is True
+                  assert any(row["ip"] == "2001:db8:6766::3" and row["path"] == "/api/health"
+                             for row in map(json.loads, (log_dir / "access.jsonl").read_text(encoding="utf-8").splitlines()))
+                  print("HTTP, HTTPS, ACME, SignalR, PWA, quotas, IPv4/IPv6, safe logs and geo checks passed")
+              finally:
+                  cleanup = run(*https, "down", "--volumes", "--remove-orphans", check=False)
+                  # The isolated bridge may not have been created if an earlier assertion failed.
+                  if geo_created:
+                      run("docker", "network", "rm", geo_net)
+                  if geo_v6_created:
+                      run("docker", "network", "rm", geo_v6)
+                  assert cleanup.returncode == 0, "failed to clean up disposable Compose project"
+          PY
+
+  lab-audit:
+    name: Audit unchanged full-matrix evidence (non-release)
+    if: ${{ !cancelled() && (github.repository == 'OlehProtsun/GF3' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'codex/gf3-ci-retry-lab-base' && github.head_ref == 'codex/gf3-ci-matrix-lab-case') }}
+    needs: [verify, playwright-smoke, docker]
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Require all three real upstream gates
+        env:
+          NATIVE_GATES: ${{ toJSON(needs) }}
+        run: |
+          set -eu
+          jq -e 'length == 3 and all(.[]; .result == "success")' <<<"$NATIVE_GATES"
+      - name: Controlled post-verification interruption (lab only)
+        if: github.run_attempt == 1
+        run: |
+          echo 'Controlled interruption of the laboratory aggregator, after all real GF3 gates succeeded.'
+          exit 24
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Revalidate original run, jobs, immutable artifacts and exact coverage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B experiments/ci-retry-lab/audit.py "$RUNNER_TEMP/lab-retry-summary.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: matrix-lab-coverage-${{ github.run_id }}-a${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lab-retry-summary.json
+          retention-days: 7
+          if-no-files-found: error

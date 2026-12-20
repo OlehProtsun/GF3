@@ -62,3 +62,47 @@ heads; PR or diagnostic runs are intentionally not used for this push calibratio
 
 Rolling this optimization back means reverting just the browser scheduler, history,
 and its tooling/tests together; no changes to releases, profile names or the app.
+
+## Diagnose exactly one failed case (not release qualification)
+
+On a failed **Critical browser smoke** or **Browser regression** job, open the job
+summary. Download the original attempt's linked artifact *before* using any GitHub
+re-run button. Keep it private: Playwright traces may include requests, screenshots
+and fixture data. Check the original ZIP's SHA-256 against the digest shown in the
+summary. The generated `verify-saved` command checks the original downloaded
+ZIP's digest, identity stamp, source attempt and recorded failure without extracting
+or executing anything. It reports whether the failure *references* a trace, not
+that every captured browser event was inspected. Legacy unstamped smoke artifacts
+can't pass this check. If an artifact has expired or disappeared, say so; a later
+trace does not replace the first failure. The original job and attempt links remain separate.
+
+In a **new disposable checkout of the exact reviewed SHA printed in the command**
+(PR merge checkout, not necessarily its branch head), install the package-lock
+dependencies with `npm ci` in FrontEnd and install the matching Playwright browser.
+Never execute unreviewed PR code on your personal workstation or with real credentials.
+From the repository root, paste the generated `replay_case.py run gf3d1.…` command.
+Add `--list-only` to resolve the exact project, config, file and title without running
+the test. Scope, smoke flavor, source run/attempt, tested tree and case identity are
+recorded in a new private `GF3.Tests/TestResults/diagnostic/case-*/receipt.json`.
+Local regression runs build an API from this checkout; real API cases use the
+existing disposable loopback database fixture. Do not reuse a workspace with
+other active test services. Keep the original result, fresh JSON and trace distinct.
+
+On GitHub's separate **Browser diagnostics** workflow, choose a reviewed ref that
+resolves to the *same* SHA, set the original project and paste the reference into
+**exact_case**. Leave other selectors empty and repeat at 1. This optional mode
+never checks out an arbitrary ref and refuses a mismatch before dependency setup.
+This path requires GitHub to accept manual dispatch for this workflow in the
+repository (including default-branch registration). If no dispatchable branch
+points to the exact SHA, use the local exact checkout.
+The original config matters: critical smoke disables service workers and its
+full/short inventory differs from the full regression projects.
+
+Playwright is enumerated first and its actual test-list selection is independently
+checked before starting one worker with zero retries. A zero/extra/changed or
+unrepresentable case is not approximated by a grep. A run, its case reference or a
+locally retained file is **not authenticated release proof** and cannot make red CI
+green. The installed v1 and today's release checks still require complete evidence
+for their required jobs on the actual PROD2 push attempt; this change adds no release
+rerun or cross-attempt PASS reuse. Legacy failures without a summary are not retroactively
+attributed by this tool. Review original logs rather than inventing a missing trace.

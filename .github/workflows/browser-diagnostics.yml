@@ -7,6 +7,9 @@ on:
         description: Playwright project
         type: string
         required: true
+      exact_case:
+        description: Optional gf3d1 reference from a failure summary, at the same checked-out SHA
+        type: string
       shard:
         description: Optional shard name, for example webkit-iphone-x-1
         type: string
@@ -29,6 +32,8 @@ on:
       profile:
         type: string
         required: true
+      exact_case:
+        type: string
       shard:
         type: string
       spec:
@@ -54,12 +59,18 @@ jobs:
       GF3_E2E_PREBUILT: '1'
       GF3_E2E_VISUALS: ${{ inputs.visuals && '1' || '0' }}
       PROFILE: ${{ inputs.profile }}
+      EXACT_CASE: ${{ inputs.exact_case }}
       SHARD: ${{ inputs.shard }}
       SPEC: ${{ inputs.spec }}
       PATTERN: ${{ inputs.grep }}
       REPEAT: ${{ inputs.repeat }}
     steps:
       - uses: actions/checkout@v4
+      - name: Validate exact diagnostic reference before preparing dependencies
+        if: ${{ inputs.exact_case != '' }}
+        run: |
+          [[ -z "$SHARD" && -z "$SPEC" && -z "$PATTERN" && "$REPEAT" == 1 ]]
+          python3 -B FrontEnd/scripts/ci-browser/replay_case.py check "$EXACT_CASE" "$PROFILE"
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
@@ -87,7 +98,11 @@ jobs:
           cd ..
           mkdir -p GF3.Tests/TestResults/e2e-web/wwwroot
           cp -a GF3.Tests/TestResults/browser-frontend/. GF3.Tests/TestResults/e2e-web/wwwroot/
+      - name: Run one exact diagnostic with fresh data and a trace
+        if: ${{ inputs.exact_case != '' }}
+        run: python3 -B FrontEnd/scripts/ci-browser/replay_case.py run "$EXACT_CASE" --hosted
       - name: Run the selected tests
+        if: ${{ inputs.exact_case == '' }}
         working-directory: FrontEnd
         run: |
           input="../GF3.Tests/TestResults"
