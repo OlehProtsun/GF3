@@ -166,4 +166,5 @@ class InstalledConsoleAdapter(LabAdapter):
             return View("Installed journal checkpoints",tuple(Row(e["operation_id"],e["operation_id"][:10],safe(e["phase"]),
                         safe(e.get("checkpoint"))) for e in self.records),self.error or "These are job records, not container logs.")
         view=super().page(name,**opts)
-        return View(view.subtitle,view.rows,"Only installed guest evidence is shown. Missing collectors remain unavailable; no fixture results.")
+        subtitle=("Shared measurements / "+self.state if name=="monitor" and "collector_state" in self.snapshot else view.subtitle)
+        return View(subtitle,view.rows,"Only installed guest evidence is shown. Missing collectors remain unavailable; no fixture results.")

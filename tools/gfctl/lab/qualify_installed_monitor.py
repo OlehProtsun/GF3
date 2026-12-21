@@ -1,7 +1,12 @@
 """Read-only, independent guest-console witness for a genuine 0/1/3 SSH dashboard experiment.
 
-Start actual /usr/local/bin/gfctl dashboard PTYs from the isolated controller, leave each
-on Monitoring; run this on the enrolled guest's independent console in each phase.
+On the enrolled fresh host, start /usr/local/bin/gfctl-v2 dashboard via independent SSH
+PTYs. On an independently service-admitted side-by-side host, start
+/opt/gfctl-v2-tool/current/gfctl dashboard instead. /usr/local/bin/gfctl is the legacy
+v1 menu, never a valid viewer. Tool-placement-only has no live collector and cannot
+qualify. Press M; confirm the "Shared measurements /" marker in each terminal, recording
+a rendition receipt from each controller PTY before and after the sampled phase.
+Run this witness on the independent disposable guest console, not an SSH client.
 Never opens or terminates SSH. Reports observed port-22 connection counts, collector
 ticks/CPU/RSS, worker CPU/RSS and NIC traffic including SSH, not app-layer estimates.
 """
