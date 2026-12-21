@@ -1,0 +1,126 @@
+"""Presentation only: unverified provider data remain unknown."""
+from .model import Row, View, safe
+
+SECTIONS=("Local Storage","Offsite Storage","Backup History","Restore Verification")
+
+
+def _block(doc,key):
+    child=doc.get(key)
+    return child if isinstance(child,dict) else {}
+
+
+def _integer(value):
+    return f"{value:,}" if type(value) is int and value>=0 else "Unknown"
+
+
+def _seconds(value):
+    if type(value) not in (int,float) or not 0<=value<10**9:
+        return "Unknown"
+    if value>=3600:return f"{value/3600:.2f} h"
+    if value>=60:return f"{value/60:.2f} min"
+    return f"{value:.2f}".rstrip("0").rstrip(".")+" s"
+
+
+def _truth(value):
+    return "Yes" if value is True else "No" if value is False else "Unknown"
+
+
+def navigation(section):
+    return [Row("storage-section:"+str(i),key,"Current" if key==section else "Open",
+                "Switch view. No backup, retention or cleanup action runs.")
+            for i,key in enumerate(SECTIONS)]
+
+
+def _forecast(usage,state):
+    """Bounded advisory trend; missing measurements or falling usage give no date."""
+    from gfctl.contracts import utc
+    if state!="observed":return "Unavailable"
+    capacity=usage.get("capacity_bytes")
+    raw=usage.get("growth_samples")
+    if type(capacity) is not int or capacity<=0 or not isinstance(raw,list):return "Unavailable"
+    points={}
+    for point in raw[-30:]:
+        if not isinstance(point,dict):continue
+        used=point.get("used_bytes")
+        if type(used) is not int or not 0<=used<=capacity:continue
+        try:
+            points[utc(point.get("observed_utc"))]=used
+        except ValueError:
+            continue
+    seq=sorted(points.items())
+    if len(seq)<3 or len({v for _,v in seq})<2:return "Unavailable"
+    first,end=seq[0],seq[-1]
+    days=(end[0]-first[0]).total_seconds()/86400
+    rate=(end[1]-first[1])/days if days>=2 else 0
+    if rate<=0 or end[1]!=usage.get("used_bytes"):return "Unavailable"
+    remaining=(capacity-end[1])/rate
+    return f"~{remaining:.1f} days at observed rate" if remaining<=3650 else "Beyond 10 years at observed rate"
+
+
+def offsite_view(doc,section,host):
+    from .storage import quantity
+    visible=doc if isinstance(doc,dict) and doc.get("kind")=="gfctl.offsite-observations" and doc.get("version")==1 else {}
+    state=safe(visible.get("state","unknown"),24)
+    rows=navigation(section)
+    src=_block(visible,"source")
+    use=_block(visible,"usage")
+    hist=_block(visible,"history")
+    verify=_block(visible,"verification")
+    rpo=_block(visible,"rpo")
+    rto=_block(visible,"rto")
+    retention=_block(visible,"retention")
+    rows.extend((
+        Row("offsite-state","Observation state",state,
+            "Cached read-only evidence. Unknown or stale is never rendered as current or zero."),
+        Row("offsite-source","Measured source",safe(src.get("observation"),42),
+            "Declared source: "+safe(src.get("declaration"),32)+". An operator declaration is not capacity evidence."),
+        Row("offsite-as-of","Observed at",safe(visible.get("as_of_utc"),42),
+            "The age of the observation is distinct from the age of a recoverable capture."),
+    ))
+    if section=="Offsite Storage":
+        for key,label in (("used_bytes","Used"),("free_bytes","Available"),("capacity_bytes","Total capacity")):
+            rows.append(Row("offsite-"+key,label,quantity(use.get(key)),"Only measured provider or LAB filesystem data."))
+        rows.extend((
+            Row("offsite-quota-time","Capacity measured",safe(use.get("observed_utc"),42)),
+            Row("offsite-forecast","Capacity forecast",_forecast(use,state),
+                "Advisory linear projection uses at least three measured points spanning two days; no forecast from declarations."),
+            Row("offsite-count","Repository snapshots",_integer(hist.get("snapshot_count")),
+                "Repository snapshots are distinct from verified uploads and the provider's Box snapshots."),
+            Row("physical-offsite","Independent offsite placement",_truth(src.get("physical_offsite_verified")),
+                "Separate virtual guests running on one physical test runner are not geographic proof."),
+        ))
+    elif section=="Backup History":
+        for key,label in (("capture_count","Local captures"),("verified_upload_count","Verified offsite uploads"),
+                          ("snapshot_count","Repository snapshots"),("missed_hours","Missed hourly captures")):
+            rows.append(Row("history-"+key,label,_integer(hist.get(key))))
+        for key,label in (("last_capture_utc","Latest local capture"),("last_verified_upload_utc","Latest verified offsite backup")):
+            rows.append(Row("history-"+key,label,safe(hist.get(key),42)))
+        for i,event in enumerate((hist.get("entries") if isinstance(hist.get("entries"),list) else [])[:50]):
+            if isinstance(event,dict):
+                rows.append(Row("offsite-event-"+str(i),safe(event.get("kind"),26),safe(event.get("at_utc"),42),
+                                safe(event.get("state"),36)))
+        for i,tick in enumerate((use.get("growth_samples") if isinstance(use.get("growth_samples"),list) else [])[:50]):
+            if isinstance(tick,dict):
+                rows.append(Row("offsite-growth-"+str(i),"Capacity history",quantity(tick.get("used_bytes")),
+                                safe(tick.get("observed_utc"),42)))
+        alerts=visible.get("alerts")
+        for i,code in enumerate((alerts if isinstance(alerts,list) else [])[:16]):
+            rows.append(Row("offsite-alert-"+str(i),"Backup alert",safe(code,52),"A missed verified backup is not a successful point."))
+        rows.append(Row("retention-mode","Retention","Audit only" if retention.get("audit_only") is True else "Unknown",
+                        "This screen never forgets or prunes snapshots."))
+    else:
+        rows.extend((
+            Row("verify-stage","Restore verification",safe(verify.get("stage"),35),"Check and actual restoration are distinct."),
+            Row("verify-date","Latest verified restore",safe(verify.get("last_private_restore_utc"),42)),
+            Row("verify-repo-check","Latest repository check",safe(verify.get("last_repo_check_utc"),42)),
+            Row("verify-media","Media included",_truth(verify.get("full_media"))),
+            Row("verify-read","Independent read credentials",_truth(verify.get("independent_read_credentials"))),
+            Row("verify-delete","Writer cannot delete",_truth(verify.get("writer_cannot_delete")),
+                "A direct writable SFTP account is not proof of append-only protection."),
+            Row("rpo-target","RPO target",_seconds(rpo.get("target_seconds")),"Target, not actual recovery point age."),
+            Row("rpo-observed","Age of verified capture",_seconds(rpo.get("verified_capture_age_seconds"))),
+            Row("rto-observed","Measured restore duration",_seconds(rto.get("measured_seconds")),
+                "Scope: "+safe(rto.get("scope"),40)+". Private data restore does not include service recovery."),
+        ))
+    return View(safe(host,28)+" / "+section,tuple(rows),
+                "Read-only. No contact with a provider is initiated by this view. Incomplete evidence stays unknown.")

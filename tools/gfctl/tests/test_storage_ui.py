@@ -56,6 +56,17 @@ class Wire:
         if verb=="storage-show":
             return {**common,"state":"complete","scan_id":SCAN,"objects":objects,
                     "categories":[{"label":"SQLite","status":"protected","allocated_bytes":8192}]}
+        if verb=="offsite-observations":
+            return {"kind":"gfctl.offsite-observations","version":1,"state":"observed",
+                    "usage":{"capacity_bytes":2**31,"used_bytes":2**30,"free_bytes":2**30,
+                    "growth_samples":[{"observed_utc":"2026-12-19T12:00:00Z","used_bytes":2**28},
+                                      {"observed_utc":"2026-12-20T12:00:00Z","used_bytes":2**29},
+                                      {"observed_utc":"2026-12-21T12:00:00Z","used_bytes":2**30}]},
+                    "history":{"snapshot_count":3,"last_verified_upload_utc":"2026-12-21T11:00:00Z"},
+                    "verification":{"last_private_restore_utc":"2026-12-21T09:00:00Z",
+                                    "stage":"private-restore-verified","full_media":True},
+                    "rpo":{"target_seconds":3600,"verified_capture_age_seconds":900},
+                    "rto":{"measured_seconds":108.29,"scope":"private-data-restore"}}
         if verb=="storage-history":
             return {**common,"history":[]}
         if verb=="storage-plan":
@@ -90,9 +101,34 @@ class StorageProjection(TestCase):
         s.choose("storage-select",wire,HOST)
         self.assertEqual(s.selection,{OBJ})
         self.assertEqual(s.review(wire,HOST)["target"]["ids"],[OBJ])
+        s.scan["state"]="partial"
+        self.assertEqual(s.review(wire,HOST)["target"]["ids"],[OBJ])
+        row=next(row for row in s.page().rows if row.key=="estimate-recommended")
+        self.assertEqual(row.value,"Unknown")
+        s.scan["state"]="running"
+        with self.assertRaises(Blocked): s.review(wire,HOST)
+        s.scan["state"]="complete"
         wire.mismatch=True
         with self.assertRaises(Blocked): s.review(wire,HOST)
         self.assertNotIn("apply",[x[0] for x in wire.calls])
+
+    def test_offsite_views_use_cached_evidence_and_never_prepare_cleanup(self):
+        wire=Wire();s=StorageSession()
+        s.choose("storage-section:1",wire,HOST)
+        self.assertEqual([v for v,_ in wire.calls],["offsite-observations"])
+        rows={r.key:r for r in s.page().rows}
+        self.assertEqual(rows["offsite-used_bytes"].value,"1.00 GiB")
+        self.assertIn("~",rows["offsite-forecast"].value)
+        wire("offsite-observations")  # no interactions with a provider here
+        s.choose("storage-section:2",wire,HOST)
+        self.assertIn("3",[r.value for r in s.page().rows if r.key=="history-snapshot_count"])
+        s.choose("storage-section:3",wire,HOST)
+        self.assertIn("private-data-restore",[r.detail.split(".")[0].removeprefix("Scope: ")
+                       for r in s.page().rows if r.key=="rto-observed"])
+        with self.assertRaises(Blocked): s.choose("scan-start",wire,HOST)
+        s.offsite={"kind":"gfctl.offsite-observations","version":1,"state":"unknown"}
+        self.assertIn("Unknown",[r.value for r in s.page().rows if r.key=="rto-observed"])
+        self.assertTrue(all(v=="offsite-observations" for v,_ in wire.calls))
 
     def test_cli_storage_and_exact_read_only_plan(self):
         wire=Wire()
@@ -100,6 +136,8 @@ class StorageProjection(TestCase):
             args=parser()
             reply,code=execute(args.parse_args(["storage","--service","--json"]))
             self.assertEqual((reply["state"],code),("complete",0))
+            reply,code=execute(args.parse_args(["storage","offsite","--service","--json"]))
+            self.assertEqual((reply["kind"],reply["version"],code),("gfctl.offsite-observations",1,0))
             reply,code=execute(args.parse_args(["cleanup","plan","--service","--scan-id",SCAN,"--object-id",OBJ]))
             self.assertEqual((reply["plan"]["target"]["ids"],code),([OBJ],0))
             with self.assertRaises(ValueError):

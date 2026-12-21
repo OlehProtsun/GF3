@@ -1,5 +1,6 @@
 """Read-only presentation of the installed Storage service."""
 from .model import Row, View, safe
+from .storage_offsite import SECTIONS, navigation, offsite_view
 
 UNKNOWN = "Unknown"
 MODES = ("Overview", "What grew", "Protected", "History")
@@ -54,7 +55,7 @@ def storage_view(summary, scan, selection, mode, order, scan_id):
     data=scan if isinstance(scan,dict) else {}
     recommended=object_ids(data)
     progress=data.get("progress") if isinstance(data.get("progress"),dict) else {}
-    rows=[
+    rows=navigation("Local Storage")+[
         Row("scan-start","Analyze storage","Start bounded analysis",
             "Builds a read-only inventory on demand. Opening or refreshing never starts an analysis."),
         Row("scan-cancel","Cancel analysis","Request stop" if scan_id and data.get("state")=="running" else "No active scan",
@@ -143,12 +144,15 @@ class StorageSession:
         self.order="allocated"
         self.host=None
         self.result=None
+        self.section=SECTIONS[0]
+        self.offsite={}
 
     def reset(self):
         self.summary={}
         self.scan={}
         self.selection.clear()
         self.result=None
+        self.offsite={}
 
     def _checked(self,reply,host,scan_id=None):
         from gfctl.core.lab import Blocked
@@ -164,6 +168,9 @@ class StorageSession:
             self.reset()
             self.scan_id=None
             self.host=host
+        if self.section!="Local Storage":
+            self.refresh_offsite(call,host)
+            return
         self.summary=self._checked(call("storage-summary",{}),host)
         candidate=self.summary.get("scan_id")
         if not self.scan_id and isinstance(candidate,str) and fullmatch(r"[a-f0-9]{32}",candidate):
@@ -175,9 +182,26 @@ class StorageSession:
             report=self._checked(call("storage-history",{}),host)
             self.summary={**self.summary,"history":items(report,"history",bound=50)}
 
+    def refresh_offsite(self,call,host):
+        from gfctl.core.lab import Blocked, Dependency
+        self.offsite={}
+        try:
+            observation=call("offsite-observations",{})
+            if (isinstance(observation,dict) and observation.get("kind")=="gfctl.offsite-observations"
+                    and observation.get("version")==1 and observation.get("host_id",host)==host):
+                self.offsite=observation
+        except (Blocked,Dependency,OSError,RuntimeError,ValueError,TypeError,KeyError):
+            return  # Unenrolled or absent evidence is Unknown, never measuring this Box.
+
     def choose(self,key,call,host):
         from gfctl.core.lab import Blocked
         from re import fullmatch
+        if key in {"storage-section:"+str(i) for i in range(len(SECTIONS))}:
+            self.section=SECTIONS[int(key.partition(":")[2])]
+            self.refresh(call,host)
+            return "Storage view updated. No remote storage was contacted."
+        if self.section!="Local Storage":
+            raise Blocked("Offsite views are read-only")
         if key=="scan-start":
             if self.scan.get("state")=="running":
                 raise Blocked("An analysis is already running on this host")
@@ -222,7 +246,7 @@ class StorageSession:
         return ""
 
     def ready(self):
-        return bool(self.scan_id and self.scan.get("state")=="complete" and self.selection
+        return bool(self.section=="Local Storage" and self.scan_id and self.scan.get("state") in {"complete","partial"} and self.selection
                     and self.selection<=set(object_ids(self.scan)))
 
     def review(self,call,host):
@@ -241,4 +265,5 @@ class StorageSession:
         return doc
 
     def page(self):
+        if self.section!="Local Storage":return offsite_view(self.offsite,self.section,self.host)
         return storage_view(self.summary,self.scan,self.selection,self.mode,self.order,self.scan_id)

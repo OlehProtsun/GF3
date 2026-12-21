@@ -21,7 +21,7 @@ GROUPS={
  "ops":"list show attach recheck observe-health","backup":"create list verify restore-plan restore rehearse","offsite":"status upload verify restore-plan restore",
  "rollback":"qualify plan apply","cleanup":"plan apply","maintenance":"status on off","cert":"status","config":"validate",
  "self":"check update rollback","legacy":"inventory compare",
- "storage":"summary scan show cancel history result",
+ "storage":"summary scan show cancel history result offsite",
 }
 SINGLES={"status","dashboard","demo","doctor","drift","rescue","version","help","logs","monitor","history","bootstrap","migrate","postboot","guard"}
 ACTIONS={"ops observe-health":"observe-health","app start":"app-start","app stop":"app-stop","app restart":"app-restart","server reboot":"reboot",

@@ -733,9 +733,9 @@ class GFConsole(App):
             if self.adapter.can_plan(key):
                 self.action_plan()
             else:
-                self.msg("Choose objects from a completed Storage analysis first.")
+                self.msg("Choose proven objects from a finished Storage analysis first.")
             return
-        if key not in {"scan-start","scan-cancel","storage-sort","storage-mode","storage-select"} and not key.startswith("object:"):
+        if key not in {"scan-start","scan-cancel","storage-sort","storage-mode","storage-select"} and not key.startswith(("object:","storage-section:")):
             self.action_detail()
             return
         if not self._service_busy:

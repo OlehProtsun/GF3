@@ -29,6 +29,11 @@ def installed_storage(args,key,call):
                 or target.get("scan_id")!=args.scan_id or target.get("ids")!=expected):
             raise Blocked("cleanup plan does not match the reviewed selection")
         return {"plan":plan,"digest":digest(plan)},0
+    if key=="storage offsite":
+        reply=call("offsite-observations",{})
+        if not (isinstance(reply,dict) and reply.get("kind")=="gfctl.offsite-observations" and reply.get("version")==1):
+            raise Blocked("unsupported offsite observations result")
+        return {"schema_version":1,**reply},0 if reply.get("state")=="observed" else 7
     verb={"storage":"storage-summary","storage summary":"storage-summary",
           "storage scan":"storage-start","storage show":"storage-show",
           "storage cancel":"storage-cancel","storage history":"storage-history",
