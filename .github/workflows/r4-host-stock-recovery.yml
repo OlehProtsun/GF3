@@ -1,0 +1,23 @@
+name: R4 isolated stock GF3 recovered application
+on:
+  push:
+    branches: [codex/gf3-r4-lab-1221-a7]
+    paths: [.github/workflows/r4-host-stock-recovery.yml, tools/gfctl/lab/kvm_disk_loss/**]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  qualification:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-1221-a7'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch two strictly pinned prior synthetic fixture objects
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IBu tools/gfctl/lab/kvm_disk_loss/stock_inputs.py
+      - name: Recover the A-only stock database and authenticated media on a private B volume
+        run: bash tools/gfctl/lab/kvm_disk_loss/prepare.sh
