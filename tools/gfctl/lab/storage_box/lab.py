@@ -156,7 +156,10 @@ def synthetic_preflight():
          and not BASE.exists() and not Path('/opt/gf').exists() and 'Hetzner' not in scalar(Path('/sys/class/dmi/id/sys_vendor')) and
          run('git','-c','safe.directory='+str(W),'-C',W,'branch','--show-current').stdout.strip()==b'codex/gf3-r4-lab-offsite-sftp','refuse nonfresh or unrelated environment')
     run('ip','link','set','lo','up');need(not run('ip','route','show','default').stdout and not run('ip','-6','route','show','default').stdout,'outside route exists')
-    names=[x.name for x in Path('/sys/class/net').iterdir()];need(names==['lo'],'non-loopback external link')
+    # sysfs mount can reflect the parent mount namespace; rtnetlink and the process netns inode measure the current network stack.
+    links=json.loads(run('ip','-j','link','show').stdout);names=[x['ifname'] for x in links]
+    need(names==['lo'] and 'LOOPBACK' in links[0]['flags'] and os.readlink('/proc/self/ns/net')!=os.readlink('/proc/1/ns/net')
+         and run('ip','route','get','192.0.2.1',ok=False).returncode!=0,'non-loopback external link or route in the current network namespace')
     directory(BASE,0o755);directory(PUB,0o755)
     shutil.copyfile(T/'restic-test',RESTIC);RESTIC.chmod(0o755);shutil.copyfile(T/'pkg/usr/bin/rclone',BOX);BOX.chmod(0o755)
     need(sha(RESTIC)=='01143daba61a1dc8afb0cb3d03ba83e6b118f55b6b146b27473a09efc3df13d6','Restic executable differs')
