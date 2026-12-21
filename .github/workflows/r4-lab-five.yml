@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 95
     env:
       GF3_FIVE_RELEASES: '1'
-      GF3_NATIVE_TOOL_SOURCE: 8b021cacc31bb7fa6e44ec04bb4c2672756ff902
+      GF3_NATIVE_TOOL_SOURCE: 11df5916ce31f2bb30568c5d8634a571f5566311
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -21,7 +21,7 @@ jobs:
       - name: Fetch separately pinned operational controller and stock Ansible role
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 8b021cacc31bb7fa6e44ec04bb4c2672756ff902
+          ref: 11df5916ce31f2bb30568c5d8634a571f5566311
           path: product
           persist-credentials: false
       - name: Require actual KVM access and install official host-only tools
@@ -33,6 +33,10 @@ jobs:
           sudo apt-get -q update
           sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage ubuntu-keyring ansible-core python3-pyte
           test -r /usr/share/keyrings/ubuntu-cloudimage-keyring.gpg; test -x /usr/bin/ansible-playbook
+      - name: Exercise remaining root-only volume test in an isolated temporary directory
+        working-directory: product/tools/gfctl
+        run: |
+          sudo env -i PATH=/usr/bin:/bin unshare --net --mount --pid --fork --mount-proc /usr/bin/python3 -IB -c 'import sys,unittest;sys.path[:0]=["tests","."];unittest.main(module=None,argv=["volume","-v","test_installed_volume_enrollment.VolumeEnrollmentTests.test_actual_new_and_restored_synthetic_volumes_require_their_own_prepared_stamps"])'
       - name: Retrieve only original lab artifacts
         env:
           GH_TOKEN: ${{ github.token }}
@@ -50,7 +54,9 @@ jobs:
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted; test ! -e /opt/gf; test -c /dev/kvm
           sudo setfacl -m "u:$(id -un):rw" -- /dev/kvm
-          /usr/bin/python3 -IB -u tools/gfctl/lab/hosted_guest_pilot/controller.py --mode installed-a
+          # Instrument the external admin witness only, preserving all assertions and the immutable product tree.
+          python3 -IB tools/gfctl/lab/hosted_release_chain/diagnostics.py
+          /usr/bin/python3 -IB -u tools/gfctl/lab/hosted_guest_pilot/diagnose_five.py --mode installed-a
       - name: Retain only sanitized individually completed outcomes, never the issuer, keys or guest disk
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
