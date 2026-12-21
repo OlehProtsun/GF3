@@ -10,7 +10,7 @@ DATA=Path("/run/gf3-evening-media")
 PROD="3da3c9d10177e75ceeb9508dcecfe7fd06049492"
 UID="aabbccddeeff00112233445566778899"
 assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("RUNNER_ENVIRONMENT")=="github-hosted" and os.getenv("GITHUB_REPOSITORY")=="OlehProtsun/GF3"
-assert os.environ["GITHUB_REF"] in ("refs/heads/codex/gf3-r4-lab-offline-consumer","refs/heads/codex/gf3-r4-lab-nested-ubuntu")
+assert os.environ["GITHUB_REF"] in ("refs/heads/codex/gf3-r4-lab-offline-consumer","refs/heads/codex/gf3-r4-lab-nested-ubuntu","refs/heads/codex/gf3-r4-lab-native-installed-a")
 assert os.geteuid()!=0 and not Path("/opt/gf").exists()
 def sha(p):
     with p.open("rb") as f: return hashlib.file_digest(f,"sha256").hexdigest()

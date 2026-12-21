@@ -1,54 +1,58 @@
-name: R4 lab stock Ubuntu app reboot and v1 coexistence
+name: R4 lab signed first-writer install and SSH recovery
 on:
   push:
-    branches: [codex/gf3-r4-lab-nested-ubuntu]
+    branches: [codex/gf3-r4-lab-native-installed-a]
 permissions:
   contents: read
   actions: read
 jobs:
-  v1-system-reboot:
-    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-nested-ubuntu'
+  fresh-a:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-native-installed-a'
     runs-on: ubuntu-26.04
     timeout-minutes: 50
+    env:
+      GF3_NATIVE_TOOL_SOURCE: 864b7e52e410a47165103f9fb4256c3a7e7787ee
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Fetch separately pinned operator and prior authenticated tree
+      - name: Fetch separately pinned operational controller and stock Ansible role
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 386a4177457804024a6015316d3ec0d322f726f9
-          fetch-depth: 0
-          path: v1tools
+          ref: 864b7e52e410a47165103f9fb4256c3a7e7787ee
+          path: product
           persist-credentials: false
       - name: Require actual KVM access and install official host-only tools
         run: |
           set -euo pipefail
-          test "$RUNNER_ENVIRONMENT" = github-hosted; test "$GITHUB_REPOSITORY" = OlehProtsun/GF3; test "$GITHUB_REF" = refs/heads/codex/gf3-r4-lab-nested-ubuntu
-          test ! -e /opt/gf; test -c /dev/kvm; test "$(git -C v1tools rev-parse HEAD)" = 386a4177457804024a6015316d3ec0d322f726f9
+          test "$RUNNER_ENVIRONMENT" = github-hosted; test "$GITHUB_REPOSITORY" = OlehProtsun/GF3; test "$GITHUB_REF" = refs/heads/codex/gf3-r4-lab-native-installed-a
+          test ! -e /opt/gf; test -c /dev/kvm; test "$(git -C product rev-parse HEAD)" = "$GF3_NATIVE_TOOL_SOURCE"
+          test -f product/tools/gfctl/lab/kvm_installed_qualification.py
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm; test -r /dev/kvm; test -w /dev/kvm
           sudo apt-get -q update
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage ubuntu-keyring xorriso
-          test -r /usr/share/keyrings/ubuntu-cloudimage-keyring.gpg
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage ubuntu-keyring ansible-core
+          test -r /usr/share/keyrings/ubuntu-cloudimage-keyring.gpg; test -x /usr/bin/ansible-playbook
       - name: Retrieve only original lab artifacts
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -IB tools/gfctl/lab/hosted_clean_r3/prepare.py
-      - name: Issue independent synthetic v1 fixture and two exact signed software generations
+      - name: Stage fully pinned pure Python wheels
         run: |
           set -euo pipefail; umask 077
-          d="$RUNNER_TEMP/gf3-r4-v1-work"; mkdir -m700 "$d"
-          python3 -Bu v1tools/tools/gfctl-install/lab/prepare_fixture.py --work "$d" --iso "$d/v1-fixture.iso" --candidate 386a4177457804024a6015316d3ec0d322f726f9
-      - name: Observe stock GF3 services and signed v2 operator across an actual isolated Ubuntu restart
-        run: python3 -IB -u tools/gfctl/lab/hosted_guest_pilot/controller.py --mode v1
-      - name: Retain only sanitized independently verified observations
+          d="$RUNNER_TEMP/gf3-r4-pinned-wheels"; mkdir -m700 "$d"
+          python3 -m pip --isolated --disable-pip-version-check download --no-deps --only-binary=:all: --require-hashes --dest "$d" -r product/tools/gfctl/requirements-tui.lock
+          test "$(find "$d" -type f -name '*.whl' | wc -l)" = 9
+      - name: Check external identity and native disk, enroll, bootstrap and reattach with two real SSH sessions
+        run: python3 -IB -u tools/gfctl/lab/hosted_guest_pilot/controller.py --mode installed-a
+      - name: Retain only sanitized individually completed outcomes, never the issuer, keys or guest disk
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: r4-genuine-gf3-v1-reboot-${{ github.run_id }}-${{ github.run_attempt }}
+          name: r4-genuine-installed-a-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/gf3-r4-kvm/gf3-reboot.json
-            ${{ runner.temp }}/gf3-r4-kvm/before-reboot.json
-            ${{ runner.temp }}/gf3-r4-kvm/after-reboot.json
+            ${{ runner.temp }}/gf3-r4-kvm/private-image.json
+            ${{ runner.temp }}/gf3-r4-kvm/media-receipt.json
+            ${{ runner.temp }}/gf3-r4-kvm/bootstrap-terminal.json
+            ${{ runner.temp }}/gf3-r4-kvm/watch-terminal.json
           retention-days: 7
           if-no-files-found: warn
