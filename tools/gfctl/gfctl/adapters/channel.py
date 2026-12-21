@@ -13,7 +13,7 @@ SOCKET="/run/gfctl-lab.sock"
 MAX=32768
 FIELDS={"snapshot":(set(),),"capabilities":(set(),),"plan":({"action"},{"action","backup_id"}),
         "apply":({"plan","request_id","confirm"},),"ops":(set(),),"attach":({"id"},),
-        "show":({"id"},),"page":({"id","cursor","limit"},),
+        "show":({"id"},),"recheck-release":({"id"},),"page":({"id","cursor","limit"},),
         "backup-list":(set(),),"backup-verify":({"backup_id"},),"offsite-status":(set(),)}
 
 def read_frame(sock):
@@ -72,6 +72,7 @@ def dispatch(engine, frame, uid, allowed_uids):
         if verb=="plan": return engine.plan(uid,body["action"],body.get("backup_id"))
         if verb=="apply": return engine.submit(uid,body["plan"],body["request_id"],body["confirm"])
         if verb=="show": return engine.read(uid,op_pages.show,body["id"])
+        if verb=="recheck-release":return engine.recheck_release(uid,body["id"])
         if verb=="page": return engine.read(uid,op_pages.page,body["id"],body["cursor"],body["limit"])
         if verb=="attach":  # Compatibility with the previous bounded snapshot API; new clients use page.
             from gfctl.core.op_pages import bounded,resolve

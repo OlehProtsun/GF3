@@ -99,6 +99,85 @@ class InstalledEntry(unittest.TestCase):
             with self.assertRaises(Blocked):broker_dispatch(Mock(),payload)
         self.assertFalse(self.os.runs)
 
+
+    def recovery(self,post_boundary=True):
+        # The boundary performed a single operation, then independent health readback was
+        # unavailable. The issued request ID survives a client that lost the reply.
+        saved=self.os.call
+        flags={"outcome":"unknown","reviews":0}
+        def wrapped(q):
+            if q["verb"]=="status":return ({"phase":"WRITES_MAY_RESUME","writes":"may_resume"} if post_boundary else
+                                           {"phase":"REHEARSING_PRIVATE_COPY","writes":"unchanged"})
+            if q["verb"]=="reconcile":return False
+            if q["verb"]=="no-live-effect":return False
+            if q["verb"]=="review":flags["reviews"]+=1;return flags["outcome"]
+            return saved(q)
+        self.os.call=wrapped;self.os.leave.set()
+        rc,p=self.cmd(["deploy","plan"]);self.assertEqual(rc,0)
+        rc,a=self.cmd(["deploy","apply","--confirm",p["digest"],"--request-id","missing-reply"],p)
+        self.assertEqual(rc,0);self.done()
+        self.assertEqual(self.call("show",{"id":"missing-reply"})["state"],"RECOVERY_REQUIRED")
+        return flags,a,p
+
+    def test_operator_recheck_is_role_checked_fixed_target_and_does_not_repeat(self):
+        f,a,p=self.recovery()
+        for uid in (0,84,177):
+            with self.assertRaises(Blocked):self.call("recheck-release",{"id":"missing-reply"},uid)
+        for payload in ({"id":"missing-reply","confirm":p["digest"]},{"id":"missing-reply","ignore_health":True},{}):
+            with self.assertRaises(Blocked):self.call("recheck-release",payload)
+        self.assertEqual(self.cmd(["ops","recheck","missing-reply","--request-id",a["operation_id"]])[0],2)
+        rc,h=self.cmd(["ops","recheck","missing-reply"]);self.assertEqual((rc,h["state"]),(6,"RECOVERY_REQUIRED"));self.assertEqual(f["reviews"],1)
+        self.assertEqual(h["event"]["writes"],"may_resume")
+        with self.assertRaises(Blocked):self.call("apply",{"request_id":"new-conflicting-request","confirm":p["digest"],"plan":p["plan"]})
+        f["outcome"]="no-effect"
+        self.assertEqual(self.cmd(["ops","recheck",a["operation_id"]])[0],6)  # Cannot downgrade a known writer boundary.
+        f["outcome"]="completed"
+        rc,h=self.cmd(["ops","recheck","--request-id","missing-reply"])
+        self.assertEqual((rc,h["state"]),(0,"RECONCILED"));self.assertEqual(h["event"]["writes"],"may_resume")
+        self.assertEqual(self.cmd(["ops","recheck",a["operation_id"]])[1]["cursor"],h["cursor"])
+        self.assertEqual(f["reviews"],3);self.assertEqual(self.os.runs,["deploy"])
+        self.assertEqual(self.cmd(["deploy","apply","--confirm",p["digest"],"--request-id","missing-reply"],p)[1]["state"],"RECONCILED")
+        self.assertEqual(self.os.runs,["deploy"])
+
+    def test_prewrite_resolution_and_quarantine(self):
+        f,a,_=self.recovery(post_boundary=False)
+        self.s.quarantined=True
+        with self.assertRaises(Blocked):self.call("recheck-release",{"id":a["operation_id"]})
+        self.assertEqual(f["reviews"],0);self.s.quarantined=False;f["outcome"]="no-effect"
+        rc,h=self.cmd(["ops","recheck",a["operation_id"]])
+        self.assertEqual((rc,h["state"]),(3,"FAILED_NO_EFFECT"));self.assertEqual(h["event"]["writes"],"unchanged")
+
+    def test_installed_textual_recheck_by_lost_request_id(self):
+        import asyncio,importlib.util
+        if not importlib.util.find_spec("textual"):self.skipTest("Textual not available")
+        from textual.widgets import Button
+        from gfctl.tui.app import GFConsole
+        f,_,_=self.recovery()
+        # Even if the operation is not in the last 20 job heads, its own attached
+        # verified event page must offer recheck using the lost reply's request ID.
+        def old_op(v,p=None):return [] if v=="ops" else self.call(v,p)
+        u=InstalledConsoleAdapter(old_op);u.attached="missing-reply";u.select("progress")
+        app=GFConsole(u,start="progress",ticking=False)
+        async def interact():
+            async with app.run_test(size=(100,32)) as pilot:
+                async def wait(until):
+                    for _ in range(100):
+                        if until() and not app._service_busy:return
+                        await pilot.pause(.03)
+                    self.fail((app.page,app.flash,u.error,u.latest,f))
+                await wait(u.recovery_release)
+                self.assertEqual(str(app.query_one("#primary",Button).label),"Recheck evidence")
+                await pilot.click("#primary");await wait(lambda:f["reviews"]==1)
+                self.assertTrue(u.recovery_release());self.assertIn("still unverified",u.error)
+                self.assertIn("may have resumed",next(r.value for r in u.page("progress").rows if r.key=="writes"))
+                f["outcome"]="completed"
+                await pilot.pause(.4)  # Textual suppresses a second click during its active animation.
+                await pilot.click("#primary");await wait(lambda:u.latest and u.latest["state"]=="RECONCILED")
+                self.assertFalse(u.recovery_release())
+                self.assertEqual(self.os.runs,["deploy"])
+        asyncio.run(interact())
+
+
 class CIEvidence(unittest.TestCase):
     def setUp(self):
         self.slot={"release":"b"*40,"ci_run_id":123}

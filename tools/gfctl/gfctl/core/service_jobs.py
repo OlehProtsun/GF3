@@ -167,13 +167,17 @@ class DurableService:
         return {"operation_id":op,"request_id":request_id,"state":"ACCEPTED","terminal":False}
 
     def _run(self,engine,uid,op,rid,doc):
-        actor=f"uid-{uid}"; action=doc["action"]; crossed=False; start=time.monotonic()
+        actor=f"uid-{uid}"; action=doc["action"]; crossed=False; may_resume=False; start=time.monotonic()
         def mark(phase,checkpoint,result=None,writes="unchanged",next_action=None):
             with self.db(write=True) as db:
                 return engine._event(db,op,rid,actor,phase,checkpoint=checkpoint,result=result,
                                      writes=writes,next_action=next_action)
         def progress(checkpoint,result=None):
-            return mark("progress",checkpoint,result,writes="unknown")
+            nonlocal may_resume
+            if (ROLE[action]=="release" and checkpoint in ("WRITES_MAY_RESUME","COMPLETED")
+                and type(result) is dict and result.get("root_checkpoint")==checkpoint and result.get("writes")=="may_resume"):
+                may_resume=True
+            return mark("progress",checkpoint,result,writes="may_resume" if may_resume else "unknown")
         try:
             with self.external_lock(action),acquire(self.root,action):
                 self.permit(uid,action); engine.check_plan(doc,actor=actor)
@@ -192,8 +196,18 @@ class DurableService:
                 mark("succeeded","observed-effect",facts,writes=("may_resume" if result.get("writes_may_resume_recorded") is True else "quiesced" if action=="maintenance-on" else "unknown" if action in {"restore","offsite-restore"} else "unchanged"))
         except Exception as exc:
             try:
-                mark("recovery" if crossed else "failed-no-effect","unknown-effect" if crossed else "preflight-refused",
-                     {"action":action,"reason":type(exc).__name__},"unknown" if crossed else "unchanged",
+                # A failed private rehearsal is not a live failure. Only an independent root
+                # receipt + current-state readback can reduce the uncertainty after dispatch.
+                clean = False
+                if crossed and hasattr(engine.adapter,"failed_without_live_effect"):
+                    try:may_resume=may_resume or engine.adapter.writes_may_have_resumed(op) is True
+                    except Exception:pass
+                    if not may_resume:
+                        try:clean=engine.adapter.failed_without_live_effect(op,doc["target"]) is True
+                        except Exception:pass
+                if clean:crossed=False
+                mark("recovery" if crossed else "failed-no-effect","unknown-effect" if crossed else "private-failure-live-unchanged" if clean else "preflight-refused",
+                     {"action":action,"reason":type(exc).__name__},"may_resume" if may_resume else "unknown" if crossed else "unchanged",
                      "inspect independent state; do not replay" if crossed else "review a fresh plan")
             except Exception:
                 # The durable nonterminal intent must block every new conflicting job.
@@ -201,6 +215,43 @@ class DurableService:
         finally:
             with self.mutex:
                 self.active.pop(op,None)
+
+    @staticmethod
+    def past_write_boundary(db,op):
+        # A later readback must never downgrade a durable writer-boundary observation,
+        # even if a different component now incorrectly reports a pre-live failure.
+        import json
+        return any(json.loads(row[0]).get("writes")=="may_resume"
+                   for row in db.execute("SELECT body FROM events WHERE op=?",(op,)))
+
+    def recheck_release(self,uid,identity):
+        """Explicit operator inspection only. Never delegates execute, starts a process, or retries the change."""
+        import json
+        self.permit(uid);op_pages.valid_id(identity)
+        if self.quarantined:raise Recovery("journal quarantined; no release review permitted")
+        with self.mutex,self.db() as db:
+            op=op_pages.resolve(db,identity)
+            if not op:raise Blocked("unknown operation")
+            first=json.loads(db.execute("SELECT body FROM events WHERE op=? ORDER BY seq LIMIT 1",(op,)).fetchone()[0])
+            action=first["result"]["action"]
+            self.permit(uid,action)
+            if ROLE[action]!="release":raise Blocked("recheck applies only to release operations")
+            head=op_pages.show(db,op)
+            if op in self.active or head["state"]!="RECOVERY_REQUIRED":return head
+        engine=self.engine(action);target=first["result"]["target"]
+        with self.external_lock(action),acquire(self.root,action):
+            self.permit(uid,action)
+            try:outcome=engine.adapter.review(op,target)
+            except (Blocked,Dependency,OSError,ValueError):outcome="unknown"
+            confirmed=outcome=="completed";clean=outcome=="no-effect"
+            with self.db(write=True) as db:
+                if clean and self.past_write_boundary(db,op):return op_pages.show(db,op)
+                if op_pages.show(db,op)["state"]=="RECOVERY_REQUIRED" and (confirmed or clean):
+                    journal.append(db,op,dict(request_id=first["request_id"],actor=f"uid-{uid}",boot_id=self.boot,
+                        phase="reconciled" if confirmed else "failed-no-effect",checkpoint="operator-readback-no-replay",
+                        result={"action":action,"completed":bool(confirmed),"live_unchanged":bool(clean)},next_action=None,
+                        writes="unchanged" if clean or action=="release-rehearse" else "quiesced" if action=="maintenance-on" else "may_resume"))
+                return op_pages.show(db,op)
 
     def inspect_interrupted(self):
         """Startup under the unique service lease. Resolve solely by corroboration, never execute."""
@@ -214,8 +265,8 @@ class DurableService:
                 latest=json.loads(raw)
                 if latest["phase"] in op_pages.FINAL: continue
                 intent=json.loads(db.execute("SELECT body FROM events WHERE op=? ORDER BY seq LIMIT 1",(op,)).fetchone()[0])
-                unresolved.append((op,intent))
-        for op,first in unresolved:
+                unresolved.append((op,intent,self.past_write_boundary(db,op)))
+        for op,first,may_resume in unresolved:
             r=first["result"]; action=r["action"]; target=r["target"]
             # Unknown adapter, permission, boot, observer or evidence never implies the job succeeded.
             try:
@@ -229,4 +280,4 @@ class DurableService:
                     phase="reconciled" if confirmed else "recovery",checkpoint="restart-readback",
                     result={"action":action,"confirmed_by_adapter":bool(confirmed)},
                     next_action=None if confirmed else "RECOVERY_REQUIRED: inspect external state; no effect replayed",
-                    writes="unknown"))
+                    writes="may_resume" if may_resume else "unknown"))

@@ -35,7 +35,7 @@ class InstalledConsoleAdapter(LabAdapter):
     def refresh(self):
         super().refresh()
         if not self.snapshot:
-            self._cap_until=0;self.plan=None;self.actions={};self.records=[];self.entries=[];self.copy_ids=[];self.remote_ids=[]
+            self._cap_until=0;self.plan=None;self.actions={};self.records=[];self.entries=[];self.latest=None;self.subject=None;self.cursor=0;self.copy_ids=[];self.remote_ids=[]
             self.error="Service disconnected or identity unknown. No fixture fallback. Inspect the same request after reconnect."
             return
         if "collector_state" in self.snapshot and self.page_id in ("dashboard","monitor","database","containers","diagnostics"):
@@ -72,7 +72,7 @@ class InstalledConsoleAdapter(LabAdapter):
                       (x.get("id") if isinstance(x,dict) else x for x in copies))
                 self.copy_ids=[x for x in keys if isinstance(x,str) and re.fullmatch("gf-[a-f0-9]{32}",x)][:20]
         except (Blocked,Dependency,OSError,RuntimeError,ValueError,TypeError,KeyError):
-            self._cap_until=0;self.actions={};self.copy_ids=[];self.remote_ids=[];self.plan=None;self.state="Disconnected"
+            self._cap_until=0;self.actions={};self.copy_ids=[];self.remote_ids=[];self.plan=None;self.latest=None;self.state="Disconnected"
             self.error="Capabilities or journal unavailable. No action was resubmitted."
 
     def selection(self,row):
@@ -111,6 +111,26 @@ class InstalledConsoleAdapter(LabAdapter):
             or not self.actions.get(d["action"]) or not utc(d["timestamp"])<=datetime.now(timezone.utc)<utc(d["expires_at"])):
             return "Source or plan stale; review again."
         return "" if phrase==p.phrase else "Enter the exact environment, target and plan ID"
+
+    def recovery_release(self):
+        from gfctl.adapters.installed_release import ACTIONS
+        if not self.attached or self.subject!=self.attached or not self.latest or self.latest.get("state")!="RECOVERY_REQUIRED":
+            return False
+        # A lost apply acknowledgement leaves a request ID, not the canonical operation ID.
+        # Reading the bounded ops list alone also silently loses jobs older than its head limit.
+        op=self.latest.get("operation_id")
+        return bool(op and any(e.get("operation_id")==op and (e.get("result") or {}).get("action") in ACTIONS
+                               for e in (*self.entries,*self.records)))
+    def recheck(self):
+        if not self.recovery_release():return
+        try:
+            view=self.call("recheck-release",{"id":self.attached});self.refresh()
+            if view.get("state")=="RECOVERY_REQUIRED":
+                self.error="The outcome is still unverified. No change was repeated. Do not restore an older database."
+            elif view.get("state") in ("RECONCILED","FAILED_NO_EFFECT"):
+                self.error=""
+        except (Blocked,Dependency,OSError,RuntimeError,ValueError):
+            self.error="No new independent release proof. No operation was repeated."
 
     def apply(self,phrase):
         self.error=self.reason(phrase)
@@ -159,8 +179,14 @@ class InstalledConsoleAdapter(LabAdapter):
             return View("Durable operation heads",tuple(Row(e["operation_id"],e["operation_id"][:10],safe(e["phase"]),
                         safe(e.get("checkpoint"))) for e in reversed(self.records)),self.error or "Enter to attach; leaving does not cancel the job.")
         if name in ("progress","failure","success"):
-            return View("Installed job / "+safe(self.attached),tuple(Row("e"+str(e["seq"]),"Event "+str(e["seq"]),
-                        safe(e["phase"]),safe(e["checkpoint"])+" / "+safe(e["timestamp"])) for e in self.entries) or (rows(("awaiting","Request",safe(self.attached),"Awaiting the first verified event page; no outcome assumed.")) if self.attached else ()),
+            entries=tuple(Row("e"+str(e["seq"]),"Event "+str(e["seq"]),safe(e["phase"]),
+                              safe(e["checkpoint"])+" / "+safe(e["timestamp"])) for e in self.entries)
+            state=(self.latest or {}).get("state")
+            summary=rows(("state","Verified job state",state)) if state and self.subject==self.attached else ()
+            if state=="RECOVERY_REQUIRED":
+                summary+=rows(("writes","Write boundary","Writes may have resumed" if any(e.get("writes")=="may_resume" for e in self.entries) else "Not independently resolved",
+                               "Do not repeat the change or restore an older database. Recheck inspects the exact job."))
+            return View("Installed job / "+safe(self.attached),summary+entries or (rows(("awaiting","Request",safe(self.attached),"Awaiting the first verified event page; no outcome assumed.")) if self.attached else ()),
                         self.error or "Last 120 observed events shown. CLI supports any verified cursor.")
         if name=="logs":
             return View("Installed journal checkpoints",tuple(Row(e["operation_id"],e["operation_id"][:10],safe(e["phase"]),

@@ -339,7 +339,7 @@ class GFConsole(App):
                "settings":"Change setting"}.get(self.page)
         primary.display=bool(label) and not confirm
         if label:
-            primary.label=label
+            primary.label="Recheck evidence" if self.installed and self.page=="progress" and self.adapter.recovery_release() else label
         if self.page in ("deploy","server","containers","backups","progress","history"):
             primary.disabled=not (self.demo or (self.operations_client and self.page in ("server","progress","history")) or (self.installed and self.page in ("backups","deploy")))
         else:
@@ -494,7 +494,9 @@ class GFConsole(App):
             if self.page in ("server","containers","deploy","backups"):
                 self.action_plan()
             elif self.page=="progress":
-                self.action_attach()
+                if self.installed and self.adapter.recovery_release():
+                    self._installed_task(self.adapter.recheck,lambda _:None)
+                else:self.action_attach()
             elif self.page=="logs":
                 self.action_source()
             elif self.page=="monitor":

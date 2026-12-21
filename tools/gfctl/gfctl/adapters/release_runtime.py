@@ -4,21 +4,40 @@ No user-provided path, Docker command, compose file, repository, URL or option i
 Ordinary startup, inspect, maintenance and verification all come from the actual signed image.
 """
 from contextlib import closing
-import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
-import stat
 import tempfile
 import time
 from gfctl.contracts import digest
 from gfctl.core import backup,migrations
-from gfctl.core.backup_fs import digest_file, private
+from gfctl.core.backup_fs import digest_file
 from gfctl.core.lab import Blocked
 
 def require(test,reason):
     if not test:raise Blocked(reason)
+
+def media_hashes(volume):
+    """Fingerprint actual bytes; verify_rehearsal expects {relative GIF name: SHA-256}.
+
+    A recovery bundle can contain referenced GIFs only, while a fenced pre-release
+    point includes orphans too. Never infer the checked set from database references.
+    """
+    folder=volume/backup.MEDIA
+    def inventory():
+        result={}
+        for name in backup._media_names(folder):
+            st=backup.regular(folder/name)
+            result[name]=(st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+        return result
+    stamps=inventory();out={}
+    for name in sorted(stamps):
+        size,sha256=digest_file(folder/name)
+        require(size==stamps[name][2],"media size changed while proving the release")
+        out[name]=sha256
+    require(inventory()==stamps,"media inventory changed while proving the release")
+    return out
+
 
 def current_db(path):
     with closing(migrations._open(path)) as db:
@@ -215,11 +234,10 @@ class Runtime:
             require(backup.GIF.fullmatch(entry.name) and entry.is_file() and not entry.is_symlink(),"unexpected rehearsal media")
             os.chown(entry,1654,1654)
         for entry in (clone/backup.DB,clone/backup.MEDIA,clone):os.chown(entry,1654,1654)
-        def media(folder):return {p.name:digest_file(p) for p in (folder/backup.MEDIA).iterdir()}
         self.app_run(new,clone,marker,"migrate",target)
         self.app_run(new,clone,marker,"verify",target)
         result=migrations.verify_rehearsal(before,after,bundle/backup.DB,clone/backup.DB,baseline_schema=old["schema_sha256"],
-                                         before_media=media(bundle),after_media=media(clone),scratch_root=work,quota_bytes=512<<20,timeout=240)
+                                         before_media=media_hashes(bundle),after_media=media_hashes(clone),scratch_root=work,quota_bytes=512<<20,timeout=240)
         require(result.get("allowed") is True and result["targetSchema"]==new["schema_sha256"] and result["risk"]==target["risk"],"qualified clone differs from reviewed release")
         self.app_run(new,clone,marker,"ordinary",target)
         return {"type":"actual GF on new networkless volume","backup_id":bundle.name,"manifest_sha256":full,

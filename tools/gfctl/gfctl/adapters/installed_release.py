@@ -1,6 +1,5 @@
 """Unprivileged release adapter. The peer can request fixed plans, never a unit, command, argument or path."""
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as Pending
-import os
 from pathlib import Path
 import socket
 import stat
@@ -81,6 +80,20 @@ class InstalledRelease:
                 except (Blocked,OSError):continue
                 if s and s.get("phase")!=seen:
                     seen=s["phase"];progress(seen,{"action":self.action,"root_checkpoint":seen,"writes":s.get("writes","unknown")})
+
+    def writes_may_have_resumed(self,op):
+        # This is a conservative boundary, not evidence that the container is healthy or even running.
+        state=self.call({"verb":"status","operation":op})
+        return (type(state) is dict and state.get("phase") in ("WRITES_MAY_RESUME","COMPLETED")
+                and state.get("writes")=="may_resume")
+
+    def failed_without_live_effect(self,op,target):
+        return self.call({"verb":"no-live-effect","action":self.action,"operation":op,"target":target}) is True
+
+    def review(self,op,target):
+        outcome=self.call({"verb":"review","action":self.action,"operation":op,"target":target})
+        if outcome not in ("completed","no-effect","unknown"):raise Blocked("unknown release review outcome")
+        return outcome
 
     def reconcile(self,op,target):
         out=self.call({"verb":"reconcile","action":self.action,"operation":op,"target":target})

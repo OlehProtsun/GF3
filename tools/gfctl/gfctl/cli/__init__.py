@@ -18,7 +18,7 @@ from gfctl.rescue import rescue
 GROUPS={
  "lab":"init","server":"status reboot shutdown power-on","app":"status start stop restart","nginx":"status restart",
  "container":"list show restart","db":"status migrations","deploy":"plan rehearse apply status history",
- "ops":"list show attach observe-health","backup":"create list verify restore-plan restore rehearse","offsite":"status upload verify restore-plan restore",
+ "ops":"list show attach recheck observe-health","backup":"create list verify restore-plan restore rehearse","offsite":"status upload verify restore-plan restore",
  "rollback":"qualify plan apply","cleanup":"plan apply","maintenance":"status on off","cert":"status","config":"validate",
  "self":"check update rollback","legacy":"inventory compare",
 }
@@ -109,7 +109,7 @@ def execute(a):
         raise Invalid("demo never connects to a host or reads a laboratory")
     if a.service and a.lab:
         raise Invalid("select either a local fixture or the fixed Linux lab socket")
-    if a.identifier and not (g=="ops" and c in ("attach","show") or g=="backup" and c in ("verify","restore-plan","restore") or (g,c)==("container","show")):
+    if a.identifier and not (g=="ops" and c in ("attach","show","recheck") or g=="backup" and c in ("verify","restore-plan","restore") or (g,c)==("container","show")):
         raise Invalid("unexpected identifier")
     k=(g or "")+(" "+c if c else "")
     if a.release_fixture is not None and k!="lab init":
@@ -260,6 +260,10 @@ def execute(a):
         raise Blocked("a confirmed --lab directory or explicit --service is required; no target guessed")
     if (g=="ops" and c!="observe-health" or k in {"history","deploy history"}):
         from gfctl.core import op_pages
+        if k=="ops recheck":
+            if not a.service or bool(a.identifier)==bool(a.request_id):raise Invalid("provide one installed release operation or request ID")
+            view=service_call("recheck-release",{"id":a.identifier or a.request_id})
+            return view,{"RECONCILED":0,"SUCCEEDED":0,"FAILED_NO_EFFECT":3,"RECOVERY_REQUIRED":6}.get(view.get("state"),7)
         if k in {"ops attach","ops show"}:
             identity=a.identifier or a.request_id
             if not identity: raise Invalid("operation or request ID required")
