@@ -213,7 +213,7 @@
   changed_when: false
 - name: Check that the normal viewer CLI consumes real recent CPU, memory, GF and SQLite evidence
   ansible.builtin.command:
-    argv: [/usr/sbin/runuser, -u, gfctl-viewer, --, /usr/local/bin/gfctl, --json, monitor]
+    argv: [/usr/sbin/runuser, -u, gfctl-viewer, --, /usr/local/bin/gfctl-v2, --json, monitor]
   register: gfctl_telemetry
   retries: 22
   delay: 3

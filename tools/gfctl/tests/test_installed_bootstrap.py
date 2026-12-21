@@ -171,6 +171,20 @@ class InstallTests(unittest.TestCase):
         self.assertIn("gfctl_approved_plan_sha256",task);self.assertIn("nobody",task)
         self.assertNotIn("host-control-fixture",task)
         self.assertNotIn("gfctl_installed",(BOOT/"site.yml").read_text())
+    def test_role_commands_cannot_route_through_legacy_menu(self):
+        # Inspect actual operative argv (not a comment/README). One missed monitor
+        # invocation made installation of a pristine host run the v1-only name.
+        import re
+        recipe=(ROLE/"tasks/main.yml").read_text(encoding="utf-8")
+        installed=re.findall(r"(?m)^    dest: (/usr/local/bin/gfctl[^\s]*)$",recipe)
+        self.assertEqual(installed,["/usr/local/bin/gfctl-v2"])
+        commands=re.findall(r"(?m)^    argv: \[([^\n]*)\]$",recipe)
+        operator_rows=[r for r in commands if "/usr/local/bin/gfctl" in r]
+        self.assertTrue(any("--json, monitor" in r for r in operator_rows))
+        for row in operator_rows:
+            self.assertIn("--, "+installed[0]+", --json, ",row)
+            self.assertNotRegex(row,r"/usr/local/bin/gfctl(?:,|\s|$)")
+
     def test_signed_optional_distro_packages_are_run_and_arch_bound(self):
         m,_=fixture();pin="e"*64
         row={"name":"acl","version":"2.3.2-1","architecture":"amd64","file":"acl_2.3.2-1_amd64.deb","sha256":"1"*64}
