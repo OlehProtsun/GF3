@@ -40,6 +40,31 @@ jobs:
           sys.path.insert(0,'deploy/security/tests')
           import rehearse_release as r
           r.release.command=r.diagnostic_command
-          with tempfile.TemporaryDirectory() as d:
+          import gfctl_v2_mode_probe as probe, re, sqlite3
+          check=probe.check_private
+          def observe(code, output, mode):
+              if code.strip()!='0':
+                  db=Path(d)/'v2-modes'/'current'/'SQLite.db'
+                  print('Private failure',mode,code.strip(), 'SQLite header',db.read_bytes()[18:20].hex(),
+                        'sidecars',[(ext,Path(str(db)+ext).exists()) for ext in ('-wal','-shm')],
+                        'types',re.findall(r'[A-Za-z]+Exception|SQLite Error [0-9]+|GFCTL_V2_REFUSED [A-Z_]+|attempt to write a readonly database',output)[:10])
+              check(code,output,mode)
+          probe.check_private=observe
+          from contextlib import closing
+          def attempt():
               r.rehearse_dynamic_candidate(Path.cwd(),Path(d)/'candidate',Path(os.environ['RUNNER_TEMP'])/'release-baseline'/'employee-hero')
+          with tempfile.TemporaryDirectory() as d:
+              try: attempt()
+              except RuntimeError as err:
+                  if str(err)!='No verified workerless restore receipt': raise
+              else: raise RuntimeError('Initial failure did not reproduce')
+          old=r.maintenance.checkpoint_for_read_only_health
+          def keeper(path):
+              old(path)
+              if path.parent.name=='current':
+                  with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
+                      print('Host read-only journal',db.execute('PRAGMA journal_mode').fetchone())
+          r.maintenance.checkpoint_for_read_only_health=keeper
+          with tempfile.TemporaryDirectory() as d:
+              attempt()
           PY
