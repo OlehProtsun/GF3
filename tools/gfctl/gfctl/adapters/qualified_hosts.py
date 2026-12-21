@@ -11,11 +11,10 @@ import sqlite3
 import stat
 import subprocess
 import sys
-import tempfile
 from contextlib import closing
 from datetime import datetime, timezone
 
-from gfctl.adapters import cutover_authority
+from gfctl.adapters import cutover_authority, host_fence_channel
 from gfctl.contracts import canonical, digest, utc
 from gfctl.core.host_inventory import validate_console_proof
 from gfctl.core.lab import Blocked, Dependency, Recovery, local_candidate, private_path, sync_dir
@@ -23,9 +22,7 @@ from gfctl.core.lab import Blocked, Dependency, Recovery, local_candidate, priva
 PACKAGED = Path("/usr/share/gfctl-lab/bootstrap")
 ANSIBLE = (Path("/usr/libexec/gfctl-lab/ansible/bin/ansible-playbook"), Path("/usr/bin/ansible-playbook"))
 CUTOVER = Path("/usr/libexec/gfctl-lab/host-operations-v1")
-MOVE_STAGES = ("private_target_verified","source_writers_and_senders_externally_fenced","final_source_point_verified",
-               "target_restored_and_verified","old_routes_and_reboot_fenced","writes_may_resume_recorded",
-               "single_target_writer_and_sender","commit_and_delivery_verified")
+MOVE_STAGES = host_fence_channel.STAGES
 PUBLIC = ("uuid","run","installation_id","volume_id","backup_manifest_sha256","image_digest","fence_authority")
 
 
@@ -139,7 +136,7 @@ def observe(hosts, scenario, root, inert):
             try:
                 # A hash in two operator-owned receipts is not an installed executable
                 # or a live independent control plane. Never execute site code to discover it.
-                admission = move_admission(rows, driver, mod)
+                admission = move_admission(rows, driver, mod, root)
                 data["adapter"]["admission"] = admission
                 data["expires_at"] = min(until, utc(admission["expires_at"])).isoformat()
             except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError):
@@ -166,10 +163,17 @@ def pinned(paths, sha256, module):
     raise Dependency("approved executable was not found at its fixed trusted path; no executor started")
 
 
-def move_admission(rows, driver, module):
+def move_admission(rows, driver, module, root):
     if not sys.platform.startswith("linux") or os.geteuid() == 0:
         raise Dependency("cutover requires the dedicated unprivileged Linux controller")
     pinned((CUTOVER,), driver, module)
+    from gfctl.adapters import host_dispatch
+    if inventory_root(root)!=host_dispatch.INVENTORY:
+        raise Blocked("cutover requires the managed controller inventory")
+    host_dispatch.worker_endpoint()
+    host_fence_channel.protected_endpoint()
+    trusted_code(Path("/usr/bin/ssh"))
+    private_path(proof_path(root,rows[1]["host"]).parent/"id_gfctl_restore_operator")
     return cutover_authority.read_admission(rows, driver)
 
 
@@ -200,15 +204,7 @@ def read_move_records(root, plan, rid, receipt):
                 "source_uuid":receipt["source_uuid"], "destination_uuid":receipt["destination_uuid"],
                 "source_volume":receipt["source_volume"], "destination_volume":receipt["destination_volume"],
                 "fence_authority":receipt["fence_authority"]}
-    expected = (
-        {"private_health":True,"target_writable":False,"target_delivery":False},
-        {"old_writable":False,"old_delivery":False,"old_boot_fenced":True,"independent_fence":True},
-        {"source_quiesced":True,"backup_manifest_sha256":receipt["final_backup_sha256"]},
-        {"backup_manifest_sha256":receipt["final_backup_sha256"],"database_verified":True,"media_verified":True},
-        {"old_route_writable":False,"old_route_delivery":False,"reboot_writable":False},
-        {"durable_boundary":"WRITES_MAY_RESUME","target_writable":False},
-        {"writer":"destination","sender":"destination","old_writable":False},
-        {"independent_commit_observed":True,"delivery_count":1,"old_route_writable":False})
+    expected = host_fence_channel.baseline_gates(receipt["final_backup_sha256"])
     admission = plan["target"]["controller"].get("admission")
     if not isinstance(admission,dict) or not re.fullmatch(r"[a-f0-9]{64}", str(admission.get("authority_key_sha256", ""))):
         raise Recovery("no independently enrolled stage signer was bound to this plan")
@@ -243,45 +239,9 @@ def read_move_records(root, plan, rid, receipt):
     return receipt
 
 
-def bounded_move(exe, tmp, envelope, limit=16384):
-    # Bound output as it is produced; do not first spool potentially unlimited stdout to disk.
-    from selectors import DefaultSelector, EVENT_READ
-    from time import monotonic
-    env={"PATH":"/usr/bin:/bin","HOME":tmp,"TMPDIR":tmp,"LANG":"C.UTF-8"}
-    with tempfile.TemporaryFile(dir=tmp) as stdin:
-        stdin.write(canonical(envelope)); stdin.seek(0)
-        with subprocess.Popen([str(exe),"apply-reviewed-move"],stdin=stdin,stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, env=env, cwd=tmp, shell=False) as proc:
-            try:
-                with DefaultSelector() as selector:
-                    selector.register(proc.stdout,EVENT_READ)
-                    deadline = monotonic()+3600
-                    data = bytearray()
-                    while True:
-                        if not selector.select(max(0,deadline-monotonic())):
-                            raise TimeoutError("no complete cutover receipt")
-                        chunk=os.read(proc.stdout.fileno(), min(4096, limit+1-len(data)))
-                        if not chunk:
-                            break
-                        data.extend(chunk)
-                        if len(data)>limit:
-                            raise ValueError("cutover receipt exceeds limit")
-                    if proc.wait(timeout=max(0,deadline-monotonic())) or not data:
-                        raise ValueError("controller stopped without a reply")
-                    return cutover_authority.unique_json(data)
-            finally:
-                if proc.poll() is None:
-                    proc.kill()
-
-
-def dispatch_move(exe, root, doc, rid):
-    # The separately qualified root-owned controller must independently fence both source write & delivery,
-    # export/verify the final point, switch private routes and verify an external commit + delivery.
-    # This package never substitutes the single-host CutoverLab or a target bootstrap for that authority.
-    envelope = {"protocol":1,"request_id":rid,"plan":doc,"inventory_directory":str(root)}
-    with tempfile.TemporaryDirectory(prefix="gfctl-cutover-") as tmp:
-        receipt = verified_move(bounded_move(exe,tmp,envelope),doc,rid)
-        return read_move_records(root,doc,rid,receipt)
+def dispatch_move(exe,root,doc,rid):
+    from gfctl.adapters.host_dispatch import dispatch
+    return dispatch(exe,root,doc,rid)
 
 
 def ledger(root):
