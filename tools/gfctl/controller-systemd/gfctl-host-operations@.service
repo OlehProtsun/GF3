@@ -1,0 +1,35 @@
+[Unit]
+Description=One separately approved isolated GF host migration
+ConditionFileIsExecutable=/usr/libexec/gfctl-lab/host-operations-v1
+
+[Service]
+Type=exec
+User=gfctl-host-operator
+Group=gfctl-host-operators
+SupplementaryGroups=gfctl-fence-clients
+StateDirectory=gfctl-host-controller
+StateDirectoryMode=0700
+WorkingDirectory=/
+ExecStart=/usr/libexec/gfctl-lab/host-operations-v1 apply-reviewed-move
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+RuntimeMaxSec=3650
+TimeoutStopSec=15
+Restart=no
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
