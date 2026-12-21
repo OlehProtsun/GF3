@@ -1,0 +1,23 @@
+name: R4 isolated restore-role qualification
+on:
+  push:
+    branches: [codex/gf3-r4-host-qualification]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-host-qualification'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Pinned Linux CLI, backup and detached worker contracts
+        working-directory: tools/gfctl
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          python3 -B -m unittest -v tests.test_host_operations tests.test_public_host_commands tests.test_installed_backup
+      - name: Restore one synthetic WAL bundle with real OpenSSH, Unix worker and TLS Restic
+        run: bash tools/gfctl/lab/run_host_restore_transport.sh
