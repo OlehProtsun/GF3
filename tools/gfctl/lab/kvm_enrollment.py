@@ -25,7 +25,7 @@ import uuid
 
 HERE=Path(__file__).resolve().parent
 REPO=HERE.parents[2]
-sys.path[:0]=[str(HERE.parent/"pipeline"),str(HERE.parent)]
+sys.path[:0]=[str(HERE.parent/"pipeline"),str(HERE.parent),str(HERE)]
 import inspect_installed_media as media
 from gfctl.core.host_inventory import validate_console_proof
 from gfctl.core.migrations import schema_stamp

@@ -1111,6 +1111,24 @@ def sudo_denied(name):
     return result.returncode in (0,1) and (result.stdout.strip(),result.stderr.strip()) in {
         pair for line in denied for pair in ((line,b""),(b"",line))}
 
+def peer_access(name,path):
+    # Ubuntu test(1) may report mode bits instead of the kernel's named ACL decision.
+    probe="""import os,pwd,stat,sys
+name,path=sys.argv[1:]
+if not os.getuid()==os.geteuid()==pwd.getpwnam(name).pw_uid or not os.getuid():sys.exit(2)
+mode=os.lstat(path).st_mode
+if path=="/run/docker.sock":
+    if not stat.S_ISSOCK(mode):sys.exit(2)
+else:
+    if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):sys.exit(2)
+    if stat.S_ISDIR(mode) and not os.access(path,os.X_OK):sys.exit(2)
+    os.close(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK))
+print("writable" if os.access(path,os.W_OK) else "denied")
+"""
+    result=execute(["/usr/sbin/runuser","-u",name,"--","/usr/bin/python3","-I","-B","-c",probe,name,str(path)],check=False)
+    if result.returncode or result.stderr or result.stdout not in (b"denied\n",b"writable\n"):return None
+    return result.stdout==b"writable\n"
+
 def verify_peers(m):
     import grp, pwd
     allowed=operator_keys(doc(CONSOLE))
@@ -1118,12 +1136,13 @@ def verify_peers(m):
         record=pwd.getpwnam(n); groups=set(os.getgrouplist(n,record.pw_gid))
         expected=grp.getgrnam("gfctl-operators" if n in allowed else n).gr_gid
         need(record.pw_uid>0 and groups=={expected} and record.pw_gid==expected,"unexpected account privilege")
-        need(execute(["/usr/sbin/runuser","-u",n,"--","/usr/bin/test","-w","/run/docker.sock"],check=False).returncode==1,"direct Docker access")
+        need(peer_access(n,"/run/docker.sock") is False,"direct Docker access")
         if Path("/usr/bin/sudo").exists():
             need(sudo_denied(n),"sudo denial not proven")
     for path,label in ((datadir(m),"source directory"),(datadir(m)/"SQLite.db","source database")):
-        for flag,rc,reason in (("-r",0," read denied"),("-w",1," writable")):
-            need(execute(["/usr/sbin/runuser","-u","gfctl-runner","--","/usr/bin/test",flag,str(path)],check=False).returncode==rc,label+reason)
+        writable=peer_access("gfctl-runner",path)
+        need(writable is not None,label+" read denied")
+        need(writable is False,label+" writable")
     lock=Path("/run/lock/gf3-prod-deploy.lock").lstat()
     need(stat.S_ISREG(lock.st_mode) and lock.st_nlink==1 and lock.st_uid==0 and lock.st_gid==grp.getgrnam("gfctl-runner").gr_gid
          and stat.S_IMODE(lock.st_mode)==0o640,"wrong legacy lock")

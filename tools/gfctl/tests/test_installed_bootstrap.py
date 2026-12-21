@@ -81,6 +81,17 @@ class InstallTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):host.enrolled_writer(m)
             create.assert_not_called()
 
+    def test_peer_kernel_probe_fails_closed_on_missing_or_malformed_result(self):
+        from subprocess import CompletedProcess
+        with patch.object(host,"execute") as run:
+            for rc,out,err,expected in ((0,b"denied\n",b"",False),(0,b"writable\n",b"",True),
+                    (1,b"denied\n",b"",None),(0,b"",b"",None),(0,b"denied\n",b"error",None)):
+                run.return_value=CompletedProcess([],rc,out,err)
+                self.assertIs(host.peer_access("gfctl-runner","/run/docker.sock"),expected)
+                argv=run.call_args.args[0]
+                self.assertEqual(argv[:8],["/usr/sbin/runuser","-u","gfctl-runner","--","/usr/bin/python3","-I","-B","-c"])
+                compile(argv[8],"peer_probe","exec")
+
     def test_sudo_requires_exact_negative_list_for_the_requested_peer(self):
         from subprocess import CompletedProcess
         denied=b"User gfctl-runner is not allowed to run sudo on gf3-lab.\n"
