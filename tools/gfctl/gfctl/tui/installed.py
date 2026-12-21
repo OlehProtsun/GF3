@@ -9,7 +9,7 @@ from gfctl.core.lab import Blocked,Dependency,Recovery
 from .lab import LabAdapter
 from .model import Row, View, rows, safe
 from .postboot import boot_view, dashboard_boot_rows, guard_view
-from .storage import StorageSession, quantity, items as storage_items, object_ids as storage_object_ids
+from .storage import StorageSession, quantity, epoch_display, items as storage_items, object_ids as storage_object_ids
 
 @dataclass(frozen=True)
 class Review:
@@ -183,7 +183,10 @@ class InstalledConsoleAdapter(LabAdapter):
         if not op or self.latest.get("terminal") is True:
             return ""
         try:
-            self.call("storage-cancel",{"id":op})
+            receipt=self.call("storage-cancel",{"id":op})
+            if (not isinstance(receipt,dict) or receipt.get("schema_version")!=1 or receipt.get("kind")!="StorageCancel"
+                    or receipt.get("id")!=op or receipt.get("state")!="cancellation-requested"):
+                raise Blocked("Cancellation did not match the same operation")
             self.refresh()
             return "Cancellation requested. Already removed objects cannot be returned by cancellation."
         except (Blocked,Dependency,OSError,RuntimeError,ValueError,TypeError,KeyError):
@@ -239,7 +242,8 @@ class InstalledConsoleAdapter(LabAdapter):
             if d["action"]=="cleanup":
                 extras+=tuple(Row("cleanup-object-"+str(i),safe(obj.get("label",obj.get("id")),32),
                     quantity(obj.get("allocated_bytes"))+" / "+safe(obj.get("id"),42),
-                    "Age: "+safe(obj.get("age_seconds"),22)+" s. "+safe(obj.get("reason"),94)+" / "+
+                    "Created "+epoch_display(obj.get("created_epoch"))+"; expired "+epoch_display(obj.get("expires_epoch"))+
+                    ". "+safe(obj.get("reason"),94)+" / "+
                     ("Reproducible" if obj.get("recoverable") is True else "Recovery not promised"))
                     for i,obj in enumerate(storage_items(t,"objects",bound=16)))
                 extras+=rows(("cleanup-estimate","Estimated recovery",quantity(t.get("estimated_bytes")),

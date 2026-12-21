@@ -36,6 +36,13 @@ def object_ids(data):
     ))
 
 
+def epoch_display(value):
+    from datetime import datetime, timezone
+    if type(value) is int and 0<=value<4_102_444_800:
+        return datetime.fromtimestamp(value,timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return safe(value,34) if isinstance(value,str) else UNKNOWN
+
+
 def _meter(fs):
     available,total=fs.get("available_bytes"),fs.get("capacity_bytes")
     if type(available) is not int or type(total) is not int or not 0 <= available <= total or total <= 0:
@@ -69,8 +76,9 @@ def storage_view(summary, scan, selection, mode, order, scan_id):
         Row("storage-observed","Latest measurement",safe(available.get("measured_at",data.get("measured_at")),42),
             "Shared filesystem summary; detailed analysis may have been collected at a different time."),
         Row("storage-scan-state","Analysis state",safe(data.get("state","not started"),64),
-            f"Objects: {count(progress.get('objects'))}/{count(progress.get('object_limit'))}; elapsed: {count(progress.get('elapsed_ms'))} ms; "
-            f"thread CPU: {count(progress.get('thread_cpu_ms'))} ms."),
+            f"Objects: {count(progress.get('objects'))}/{count(progress.get('object_limit'))}; "
+            f"elapsed: {count(progress.get('task_elapsed_ms',progress.get('elapsed_ms')))} ms; "
+            f"thread CPU: {count(progress.get('task_thread_cpu_ms',progress.get('thread_cpu_ms')))} ms."),
     ]
     eligible={obj["id"]:obj.get("allocated_bytes") for obj in items(data,"objects")
               if isinstance(obj.get("id"),str) and obj["id"] in recommended}
@@ -92,7 +100,8 @@ def storage_view(summary, scan, selection, mode, order, scan_id):
             f"{_meter(fs)} / {quantity(fs.get('available_bytes'))} available / {count(fs.get('free_inodes'))} free inodes",
             f"Roles: {', '.join(safe(x,24) for x in roles[:8]) or UNKNOWN}. "
             f"Accounted {quantity(fs.get('accounted_allocated_bytes'))}; unaccounted {quantity(fs.get('unaccounted_bytes'))}. "
-            "Available capacity is filesystem-scoped, so shared mount roles are not added."))
+            f"Available change: day {quantity(fs.get('available_delta_day_bytes'),delta=True)}; "
+            f"week {quantity(fs.get('available_delta_week_bytes'),delta=True)}. Shared mount roles are not added."))
     for i,res in enumerate(items(data,"reservations",bound=30) or items(available,"reservations",bound=30)):
         rows.append(Row(f"reserve-{i}",safe(res.get("operation"),22),safe(res.get("state"),32),
             "Estimated cleanup is not counted as available capacity."))
@@ -104,12 +113,19 @@ def storage_view(summary, scan, selection, mode, order, scan_id):
             rows.append(Row(f"reserve-reason-{i}-{j}","Unknown input",safe(why,50),"No space requirement is assumed."))
     if mode=="History":
         for i,event in enumerate(items(data,"history",bound=50) or items(available,"history",bound=50)):
-            rows.append(Row(f"storage-history-{i}",safe(event.get("at",event.get("measured_at")),28),
-                            quantity(event.get("allocated_bytes")),f"{safe(event.get('filesystem'),24)} / {safe(event.get('state'),24)}"))
+            measured=event.get("filesystems") if isinstance(event.get("filesystems"),dict) else {}
+            at=epoch_display(event.get("at",event.get("measured_at")))
+            rows.append(Row(f"storage-history-{i}",at,f"{len(measured)} filesystems",
+                            "Release "+safe(event.get("release"),42)+". A previous boot is not a new scan."))
+            for j,(fs,values) in enumerate(list(measured.items())[:12]):
+                if isinstance(values,list) and len(values)==2:
+                    rows.append(Row(f"storage-history-{i}-{j}",safe(fs,26),
+                                    quantity(values[0])+" available / "+count(values[1])+" free inodes",at))
     else:
         key="delta_release_bytes" if order=="growth" or mode=="What grew" else "allocated_bytes"
         for i,cat in enumerate(_order(items(data,"categories"),key)):
             status=STATES.get(cat.get("status"),UNKNOWN)
+            if cat.get("anomalous_growth") is True:status+=" / unusual growth"
             if mode=="Protected" and cat.get("status") not in {"protected","unknown"}:
                 continue
             rows.append(Row(f"category-{i}",safe(cat.get("label"),28),
@@ -173,8 +189,10 @@ class StorageSession:
             return
         self.summary=self._checked(call("storage-summary",{}),host)
         candidate=self.summary.get("scan_id")
-        if not self.scan_id and isinstance(candidate,str) and fullmatch(r"[a-f0-9]{32}",candidate):
+        if isinstance(candidate,str) and fullmatch(r"[a-f0-9]{32}",candidate) and candidate!=self.scan_id:
             self.scan_id=candidate  # Attach read-only; never start a second scan.
+            self.scan={}
+            self.selection.clear()  # A newer scan is a different object-review context.
         if self.scan_id and self.scan.get("state") in {None,"running"}:
             self.scan=self._checked(call("storage-show",{"id":self.scan_id}),host,self.scan_id)
             self.selection.intersection_update(object_ids(self.scan))
@@ -215,7 +233,10 @@ class StorageSession:
         if key=="scan-cancel":
             if not self.scan_id or self.scan.get("state")!="running":
                 raise Blocked("No active Storage scan to cancel")
-            self._checked(call("storage-cancel",{"id":self.scan_id}),host,self.scan_id)
+            receipt=call("storage-cancel",{"id":self.scan_id})
+            if (not isinstance(receipt,dict) or receipt.get("schema_version")!=1 or receipt.get("kind")!="StorageCancel"
+                    or receipt.get("id")!=self.scan_id or receipt.get("state") not in {"cancellation-requested","cancelled","complete","partial","failed"}):
+                raise Blocked("Storage cancellation was not acknowledged")
             self.scan=self._checked(call("storage-show",{"id":self.scan_id}),host,self.scan_id)
             return "Cancellation requested; revisit the verified scan state."
         if key=="storage-sort":

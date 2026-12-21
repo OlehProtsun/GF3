@@ -26,6 +26,7 @@ class Wire:
         self.apply=None
         self.request_id=None
         self.mismatch=False
+        self.scan_cancelled=False
 
     def plan(self,ids):
         return record("OperationPlan",id="d"*32,action="cleanup",host_id=HOST,environment="lab",
@@ -53,8 +54,12 @@ class Wire:
         if verb=="storage-start":
             self.started=True
             return {**common,"scan_id":SCAN,"state":"running"}
+        if verb=="storage-cancel":
+            if data!={"id":SCAN}: raise Blocked("unexpected cancellation scope")
+            self.scan_cancelled=True
+            return {"schema_version":1,"kind":"StorageCancel","id":SCAN,"state":"cancellation-requested"}
         if verb=="storage-show":
-            return {**common,"state":"complete","scan_id":SCAN,"objects":objects,
+            return {**common,"state":"cancelled" if self.scan_cancelled else "complete","scan_id":SCAN,"objects":objects,
                     "categories":[{"label":"SQLite","status":"protected","allocated_bytes":8192}]}
         if verb=="offsite-observations":
             return {"kind":"gfctl.offsite-observations","version":1,"state":"observed",
@@ -129,6 +134,14 @@ class StorageProjection(TestCase):
         s.offsite={"kind":"gfctl.offsite-observations","version":1,"state":"unknown"}
         self.assertIn("Unknown",[r.value for r in s.page().rows if r.key=="rto-observed"])
         self.assertTrue(all(v=="offsite-observations" for v,_ in wire.calls))
+
+    def test_cancel_checks_exact_ack_and_separately_reads_the_same_scan(self):
+        wire=Wire();s=StorageSession()
+        s.refresh(wire,HOST);s.choose("scan-start",wire,HOST)
+        s.choose("scan-cancel",wire,HOST)
+        self.assertEqual(s.scan["state"],"cancelled")
+        self.assertEqual(wire.calls[-2:],[("storage-cancel",{"id":SCAN}),("storage-show",{"id":SCAN})])
+        self.assertEqual(s.selection,set())
 
     def test_cli_storage_and_exact_read_only_plan(self):
         wire=Wire()
