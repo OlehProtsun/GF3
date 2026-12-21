@@ -273,7 +273,9 @@ class MonitorPilot(unittest.IsolatedAsyncioTestCase):
                     if a.snapshot:break
                     await pilot.pause(.05)
                 self.assertEqual(a.snapshot["collector_tick"],1)
-                app.activate("monitor");await pilot.pause(.1)
+                await pilot.press("m");await pilot.pause(.1)
+                self.assertEqual(app.page,"monitor")
+                self.assertTrue(app.view.subtitle.startswith("Shared measurements / "))
                 self.assertTrue(any(row.key=="cpu_percent" and "19.25" in row.value for row in app.view.rows))
                 with r.sources(cpu=41.5):
                     r.writer.next.clear();r.writer.tick()

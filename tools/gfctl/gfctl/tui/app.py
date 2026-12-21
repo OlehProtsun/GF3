@@ -75,7 +75,7 @@ class Help(ModalScreen):
                          "Space  Pause/follow observations. The underlying job continues.\n"
                          "X  Expand panel. I  Show detail at compact width.\n"
                          "P  Prepare an allowed DEMO plan; never apply by shortcut.\n"
-                         "T  Detach/attach. H  Browse history. L  Container logs.\n"
+                         "T  Detach/attach. H  Browse history. L  Container logs. M  Monitoring.\n"
                          "F  Inject a DEMO failure for an active simulated job.\n"
                          "Q  Close this observer. Esc  Back/cancel.", markup=False)
             yield Button("Back",id="help_back")
@@ -96,7 +96,7 @@ class GFConsole(App):
         Binding("x","expand","Expand"), Binding("n","navigation","Navigate"),
         Binding("i","detail","Details"), Binding("p","plan","Prepare"),
         Binding("t","attach","Attach"), Binding("f","fault","Demo failure"),
-        Binding("l","logs","Logs"), Binding("h","history","History"),
+        Binding("l","logs","Logs"), Binding("h","history","History"), Binding("m","monitor","Monitoring"),
         Binding("c","source","Source"), Binding("w","window","Time range"),
     ]
 
@@ -360,7 +360,7 @@ class GFConsole(App):
         hint={"logs":" / Search  C Source  Space Pause","monitor":" W Range  Space Pause",
               "progress":" T Attach/detach","confirm":" Esc Cancel","settings":" Enter Change",
               "server":" Enter Inspect","containers":" L Logs","deploy":" P Plan","backups":" Enter Inspect"}.get(self.page," I Details")
-        self.query_one("#shortcuts",Static).update(Text("N Menu  |"+hint+"  |  ? Help  |  Q Quit",no_wrap=True,overflow="crop"))
+        self.query_one("#shortcuts",Static).update(Text("N Menu  |  M Monitor  |"+hint+"  |  ? Help  |  Q Quit",no_wrap=True,overflow="crop"))
         self.query_one("#job_badge",Static).update(Text(badge,no_wrap=True,overflow="crop"))
 
     def row_prompt(self,row):
@@ -682,6 +682,9 @@ class GFConsole(App):
             self.window=(self.window+1)%3
             self._frozen_view=None
             self.redraw()
+
+    def action_monitor(self):
+        self.activate("monitor")
 
     def action_logs(self):
         row=self.selected()
