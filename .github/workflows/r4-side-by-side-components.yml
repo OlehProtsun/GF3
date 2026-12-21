@@ -1,0 +1,36 @@
+name: R4 isolated side-by-side operator components
+on:
+  push:
+    branches: [codex/gf3-r4-v1-entrypoint]
+permissions:
+  contents: read
+jobs:
+  signed-components:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-v1-entrypoint'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Real Linux atomic slot and wrapper tests; no production host
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted; test ! -e /opt/gf
+          sudo -H python3 -I -S -B tools/gfctl-install/tests/test_operator_placement.py -v
+      - name: Verify the two signed input packages and isolated input tree
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/r4-v1-inputs.XXXXXXXX")
+          python3 -B tools/gfctl-install/lab/prepare_fixture.py --work "$work" --iso "$work/v1.iso" --candidate "$GITHUB_SHA" --tree-only
+          for slot in prior candidate; do
+            p="$work/v1-iso-tree/$slot/gfctl-r4.pyz"
+            openssl pkeyutl -verify -rawin -pubin -inkey "$work/v1-iso-tree/trust/publisher.pem" -in "$p" -sigfile "$p.sig"
+            ident=$(python3 -I -S -B "$p" identity)
+            python3 -I -S -B tools/gfctl-install/verify_clean.py "$p" --sha256 "$(sha256sum "$p" | cut -d' ' -f1)" --source "$(jq -er .source <<< "$ident")" --openssl /usr/bin/openssl
+          done
+          test -z "$(find "$work/v1-iso-tree" \( -name '*.private' -o -name '*.key' \) -print)"
+          test "$(find "$work/v1-iso-tree/trust" -type f | wc -l)" = 3
+          echo "Component and public media proof only: no installed VM or reboot claimed."
