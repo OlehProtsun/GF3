@@ -164,16 +164,22 @@ def backups(root, conf, now):
     """Small sealed manifest metadata only. Never hash copies or start a restore on a view/tick."""
     work = root / "work"
     i = read_private(work/"installed-backups.json", limit=262144)
-    if (not isinstance(i,dict) or i.get("format") != 1 or i.get("host_id")!=conf["host_id"] or i.get("instance")!=conf["instance"] or
+    if (not isinstance(i,dict) or type(i.get('format')) is not int or i.get('format') not in (1,2) or i.get("host_id")!=conf["host_id"] or i.get("instance")!=conf["instance"] or
         not isinstance(i.get("copies"),dict) or not isinstance(i.get("sources"),dict) or i["copies"].keys()!=i["sources"].keys()):
         return {}
-    count = len(i["copies"])
-    out = {"backup_indexed_count":reading(count,now)}
-    if count > 64:
-        return out  # No unbounded scan; partial is explicit.
+    from gfctl.adapters.backup_catalog import header
+    try:cat=header(i)
+    except (ValueError,TypeError):return {}
+    count=len(i['copies'])+cat['total_archived']
+    out={'backup_indexed_count':reading(count,now)}
+    chosen=i['copies'].items();pointer=i.get('latest_capture')
+    if pointer is not None:
+        if type(pointer) is not dict or set(pointer)!={'id','manifest_sha256','captured_at'} or not isinstance(pointer['id'],str) or i['copies'].get(pointer['id'])!=pointer['manifest_sha256']:return out
+        chosen=[(pointer['id'],pointer['manifest_sha256'])]
+    elif count>64:return out  # No unbounded scan or speculative freshness.
     latest = None
     budget = 1 << 20
-    for key,pin in i["copies"].items():
+    for key,pin in chosen:
         if not re.fullmatch(r"gf-[a-f0-9]{32}", key) or not re.fullmatch(r"[a-f0-9]{64}", str(pin)):
             return out
         p = private_path(work/"installed-vault"/key/"manifest.json")
@@ -190,12 +196,14 @@ def backups(root, conf, now):
             return out
         stamp=epoch(m.get("captured_at"))
         if (m.get("kind")!="BackupManifest" or m.get("backup_id")!=key or stamp is None or stamp>now
+            or (pointer is not None and m.get('captured_at')!=pointer['captured_at'])
             or src.get("host_id")!=conf["host_id"] or src.get("instance")!=conf["instance"]
             or m.get("compatibility",{}).get("release")!=src.get("release")
             or m.get("compatibility",{}).get("image_digest")!=src.get("image_digest")):
             return out
         latest=stamp if latest is None else max(latest,stamp)
-    out["backup_retained_count"]=reading(count,now)
+    # A pointer proves the latest retained object, never all older archived payloads. Indexed count is a different fact.
+    if pointer is None or count<=1:out['backup_retained_count']=reading(count,now)
     if latest is not None:
         out["backup_age_s"]=reading(round(now-latest,1),now)
     # This proves retained manifest metadata only, never restore_age or fresh offsite health.

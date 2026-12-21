@@ -6,6 +6,7 @@ import re
 from gfctl.adapters.installed_volume import require, resolve_volume
 from gfctl.adapters.offsite_lab import OffsiteLab
 from gfctl.core import backup
+from gfctl.adapters import backup_catalog
 from gfctl.core.backup_fs import digest_file, mkdir, private
 from gfctl.adapters import installed_identity
 from gfctl.core.lab import Blocked, atomic_json, read_private
@@ -38,17 +39,18 @@ class InstalledBackup:
             return {"format": 1, "host_id": marker["host_id"], "instance": marker["instance"],
                     "generation": 0, "last_operation": None, "copies": {}, "sources": {}}
         value = read_private(self.path)
-        require(type(value.get("format")) is int and value["format"] == 1
+        require(type(value.get("format")) is int and value["format"] in (1,2)
                 and value.get("instance") == marker["instance"] and value.get("host_id") == marker["host_id"]
                 and isinstance(value.get("copies"), dict) and isinstance(value.get("sources"), dict)
                 and value["copies"].keys() == value["sources"].keys(), "foreign or incomplete installed backup ledger")
+        backup_catalog.header(value)
         return value
 
     def _copy(self, index, key):
-        require(valid_id(key) and key in index["copies"], "unknown backup from this enrolled GF3 lab")
-        pin = index["copies"][key]
+        require(valid_id(key), "unknown backup from this enrolled GF3 lab")
+        try:pin,identity=backup_catalog.entry(self.work,index,key)
+        except (ValueError,OSError) as exc:raise Blocked("unknown or damaged backup from this enrolled GF3 lab") from exc
         d = backup.verify(self.vault / key, expected_digest=pin)
-        identity = index["sources"][key]
         require(d["backup_id"] == key and identity["host_id"] == index["host_id"] and
                 identity["instance"] == index["instance"] and identity["release"] == d["compatibility"]["release"]
                 and identity["image_digest"] == d["compatibility"]["image_digest"],
@@ -89,6 +91,7 @@ class InstalledBackup:
         i = self._index()
         require(target == self.target(action, installed_identity.identity(self.root)), "installed target changed")
         if action == "backup":
+            backup_catalog.reserve(i)  # safe-stop prior to capture if the qualified horizon is reached
             volume = resolve_volume(self.root)
             require(volume.identity == target["source_identity"], "selected workload changed")
             def guard():
@@ -116,6 +119,7 @@ class InstalledBackup:
                         "application_started": False, "restore_tested": False,
                         "note": "Materialization alone is not GF3 health or offsite restore evidence."}
         i.update(generation=i["generation"]+1, last_operation=op, last_target=target, last_evidence=evidence)
+        if action=='backup':backup_catalog.compact(self.work,i)
         atomic_json(self.path, i)
         return evidence
 
@@ -133,9 +137,8 @@ class InstalledBackup:
             return all(digest_file(private(restored / f["name"])) == (f["size"], f["sha256"]) for f in doc["files"])
         return True
 
-    def list_copies(self):
-        i = self._index()
-        return {"source": "installed GF3 lab ledger; not a new verification", "copies": sorted(i["copies"])}
+    def list_copies(self,page=0):
+        return backup_catalog.page(self.work,self._index(),page)
 
     def verify_copy(self, backup_id):
         d, pin = self._copy(self._index(), backup_id)

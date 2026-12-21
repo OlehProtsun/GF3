@@ -14,7 +14,7 @@ MAX=32768
 FIELDS={"snapshot":(set(),),"capabilities":(set(),),"plan":({"action"},{"action","backup_id"}),
         "apply":({"plan","request_id","confirm"},),"ops":(set(),),"attach":({"id"},),
         "show":({"id"},),"recheck-release":({"id"},),"page":({"id","cursor","limit"},),
-        "backup-list":(set(),),"backup-verify":({"backup_id"},),"offsite-status":(set(),),"offsite-observations":(set(),)}
+        "backup-list":(set(),),"backup-page":({"number"},),"backup-verify":({"backup_id"},),"offsite-status":(set(),),"offsite-observations":(set(),)}
 
 FIELDS.update({"storage-summary":(set(),),"storage-start":(set(),),"storage-show":({"id"},),"storage-cancel":({"id"},),
  "storage-plan":({"scan_id","ids"},),"storage-history":(set(),),"storage-result":({"id"},)})
@@ -100,9 +100,11 @@ def dispatch(engine, frame, uid, allowed_uids):
         if verb=="offsite-observations":
             from gfctl.adapters.offsite_observations import cached
             return cached(engine.root)  # fixed private cache only; no journal, network or provider probes
-        if verb in {"backup-list","backup-verify","offsite-status"}:
+        if verb in {"backup-list","backup-page","backup-verify","offsite-status"}:
             from gfctl.adapters.installed_backup import installed_backend
-            adapter=installed_backend(engine.root,verb,backup_id=body.get("backup_id"))
+            if verb=='backup-page' and (type(body['number']) is not int or not 0<=body['number']<=1024):raise Blocked('invalid backup history page')
+            adapter=installed_backend(engine.root,'backup-list' if verb=='backup-page' else verb,backup_id=body.get("backup_id"))
+            if verb=='backup-page':return adapter.list_copies(body['number'])
             if verb=="offsite-status": return adapter.status()
             if verb=="backup-list": return adapter.list_copies()
             return adapter.verify_copy(body["backup_id"])
