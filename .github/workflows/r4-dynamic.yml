@@ -1,0 +1,45 @@
+name: R4 isolated dynamic image
+on:
+  push:
+    branches: [codex/gf3-r4-lab-1221-a7]
+    paths: [.github/workflows/r4-dynamic.yml]
+permissions:
+  contents: read
+jobs:
+  modes:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-1221-a7'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      PIN: 2a6832bf9f811fa21f4a0d866597973e542a0ce4
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.PIN }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build candidate and export reviewed synthetic fixtures
+        env:
+          GF3_EXPORT_RELEASE_BASELINE_DIRECTORY: ${{ runner.temp }}/release-baseline
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$PIN"
+          docker pull nginx:stable-alpine
+          docker build --quiet -t gf3-web:ci --label "org.opencontainers.image.revision=$PIN" --build-arg "GF3_BUILD_ID=$PIN-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" . &
+          build=$!
+          dotnet test GF3.Tests/GF3.Tests.csproj --configuration Release --filter 'Category!=LocalOnly&ReleaseFixture=Docker'
+          wait "$build"
+      - name: Inspect compiled EF and verify refusal and private-mode receipts
+        run: |
+          python3 -Bu - <<'PY'
+          import sys, tempfile, os
+          from pathlib import Path
+          sys.path.insert(0,'deploy/security/tests')
+          import rehearse_release as r
+          r.release.command=r.diagnostic_command
+          with tempfile.TemporaryDirectory() as d:
+              r.rehearse_dynamic_candidate(Path.cwd(),Path(d)/'candidate',Path(os.environ['RUNNER_TEMP'])/'release-baseline'/'employee-hero')
+          PY
