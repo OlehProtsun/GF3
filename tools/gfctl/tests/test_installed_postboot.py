@@ -40,7 +40,7 @@ def host():
 
 class GuardState(unittest.TestCase):
     def test_initial_pending_requires_genuine_deadline(self):
-        for now,outcome in ((10,"first_scheduled"),(309,"first_scheduled"),(310,"first_dispatch"),(316,"missed")):
+        for now,outcome in ((10,"first_scheduled"),(309,"first_scheduled"),(310,"first_dispatch"),(360,"first_dispatch"),(376,"missed")):
             with self.subTest(now=now):self.assertEqual(tick(now),outcome)
         for sched,now,outcome in (((10*M,0,0,60*M,True),50,"unverified"),((10*M,0,0,60*M,True),380,"missed"),
           ((10*M,7920*M,0,60*M,True),300,"unverified"),((10*M,7920*M,0,60*M,True),400,"missed"),
@@ -60,14 +60,16 @@ class GuardState(unittest.TestCase):
         due=(10*M,615*M,start,60*M,True); exec_=(start,exit_)
         self.assertEqual(tick(316,last=done,latest=done,schedule=due,execution=exec_),"completed")
         self.assertEqual(tick(619,last=done,schedule=due,execution=exec_),"completed")
-        self.assertEqual(tick(621,last=done,latest=done,schedule=due,execution=exec_),"missed")
+        self.assertEqual(tick(621,last=done,latest=done,schedule=due,execution=exec_),"completed")
+        self.assertEqual(tick(681,last=done,latest=done,schedule=due,execution=exec_),"missed")
         self.assertEqual(tick(316,latest=done,schedule=due,execution=exec_),"unverified")
         self.assertEqual(tick(316,service=IDLE|{"ActiveState":"activating"},schedule=(10*M,0,start,60*M,True),execution=(start,0)),"running")
         self.assertEqual(tick(680,service=IDLE|{"ActiveState":"activating"},schedule=(10*M,0,start,60*M,True),execution=(start,0)),"missed")
         later=(10*M,918*M,615*M,60*M,True)
         self.assertEqual(tick(620,last=done,schedule=later,execution=(615*M,618*M)),"unverified")
         self.assertEqual(tick(920,last=done,schedule=later,execution=(615*M,618*M)),"unverified")
-        self.assertEqual(tick(924,last=done,schedule=later,execution=(615*M,618*M)),"missed")
+        self.assertEqual(tick(924,last=done,schedule=later,execution=(615*M,618*M)),"unverified")
+        self.assertEqual(tick(984,last=done,schedule=later,execution=(615*M,618*M)),"missed")
         skip={"monotonic_usec":617*M,"outcome":"skipped"}
         self.assertEqual(tick(620,last=done,latest=skip,schedule=later,execution=(615*M,618*M)),"skipped")
         self.assertEqual(tick(620,last=done,schedule=later,execution=(0,0),service=IDLE|{"Result":"exec-condition"}),"skipped")
@@ -219,7 +221,7 @@ class BackupMetadata(unittest.TestCase):
 
 def synthetic_snapshot(now, **overrides):
     pending={"guard_cycle":"first_scheduled","guard_timer_state":"active","guard_timer_boot":"enabled","guard_service_state":"inactive",
-             "guard_next_at":utc(now+240),"guard_details":{"journal":"unavailable","runs":[],"scan":None,"systemd_result":"success"},
+             "guard_next_at":utc(now+240),"guard_due_by":utc(now+305),"guard_details":{"journal":"unavailable","runs":[],"scan":None,"systemd_result":"success"},
              "kernel_active":"7.0.0-48-generic","kernel_installed_count":2,"kernel_installed":["7.0.0-22-generic","7.0.0-48-generic"],
              "reboot_required":"not_requested","systemd_state":"running","systemd_failed_count":0,"systemd_failed_units":[],
              "docker_state":"active","docker_boot":"enabled","containerd_state":"active","nginx_unit_state":"active",
@@ -237,6 +239,12 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(p["failures"],[]);self.assertIsNone(p["guard"]["guard_last_completed_at"]["value"])
         self.assertEqual(p["signals"]["systemd_failed_units"]["value"],[])
         self.assertEqual(p["signals"]["swap_total_bytes"]["value"],0)
+        boundary=synthetic_snapshot(n,guard_next_at=utc(n),guard_due_by=utc(n+65))
+        self.assertEqual(guard_report(boundary,now=n)["cycle"],"first_dispatch")
+        self.assertEqual(guard_report(boundary,now=n+7)["cycle"],"first_dispatch")
+        closed=synthetic_snapshot(n,guard_next_at=utc(n-60),guard_due_by=utc(n+5))
+        self.assertEqual(guard_report(closed,now=n+9)["cycle"],"unverified")
+        self.assertEqual(guard_report(synthetic_snapshot(n,guard_next_at=None),now=n)["cycle"],"unverified")
         self.assertEqual(postboot_report(a|{"collector_state":"stale"},now=n)["state"],"unknown")
         self.assertEqual(postboot_report(a|{"collector_state":None},now=n)["state"],"unknown")
         self.assertEqual(postboot_report(synthetic_snapshot(n,guard_cycle="missed"),now=n)["state"],"failed")

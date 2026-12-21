@@ -24,7 +24,7 @@ BIND = ("host_id","instance","machine_id","run_id")
 APP = ("app_state","app_restart_count","app_restart_policy","https_reachable","gf3_db_health","private_health",
        "proxy_health","containers_running","app_memory_bytes","app_cpu_one_core_percent")
 SYSTEM = ("systemd_state","systemd_failed_count","systemd_failed_units","guard_cycle","guard_last_completed_at",
-          "guard_completed_age_s","guard_last_trigger_at","guard_next_at","guard_details","guard_service_state","guard_timer_state",
+          "guard_completed_age_s","guard_last_trigger_at","guard_next_at","guard_due_by","guard_details","guard_service_state","guard_timer_state",
           *(k for k in SPECS if SPECS[k].source in {"systemd.unit","systemd.unit_file"}))
 KERNEL = ("kernel_active","kernel_installed_count","kernel_installed")
 AUTO_BACKUPS = ("auto_backup_age_s","auto_backup_latest_at","auto_backup_count","auto_backup_inventory")
@@ -134,7 +134,7 @@ class Collector:
                 v=sample(name,raw.get(name),now)
                 # Old Guard schedules/outcome and "reboot not requested" may never masquerade
                 # as the current guard/deadline. Historical counters may still be marked stale.
-                if (name not in ("guard_cycle","guard_next_at","guard_last_trigger_at","reboot_required")
+                if (name not in ("guard_cycle","guard_next_at","guard_due_by","guard_last_trigger_at","reboot_required")
                     and v["value"] is None and (prev:=self.values.get(name,{})).get("value") is not None):
                     v=dict(prev,quality="stale",error="source_unavailable")
                 self.values[name]=v

@@ -21,7 +21,9 @@ does not manufacture live status. `/usr/local/bin/gfctl` can still be the legacy
   signals are not inferred from loopback or file presence.
 - Agreement on current Guard startup requires the real monotonic schedule loaded by
   systemd (`OnActiveSec=5min` and `OnUnitInactiveSec=5min`). A blank last success
-  while the first run is genuinely scheduled is normal. After a missed deadline or
+  while the first run is genuinely scheduled is normal. The reported next time is
+  the earliest monotonic elapse; the dispatch deadline also allows systemd's actual
+  coalescing accuracy window. After a missed deadline or
   observed failure it is not green; an exit code of zero or a timer trigger without
   a current, corresponding Guard completion does not prove a scan. A contention/condition
   skip is reported separately. Readings are automatic and boot-bound.

@@ -237,9 +237,15 @@ def guard_signals(conf, boot, now, mono, units):
         v["guard_last_completed_at"]=reading(utc(last["at"]),now)
         v["guard_completed_age_s"]=reading(round(max(0,mono-last["monotonic_usec"]/1e6),1),now)
     if schedule:
-        _,due,trigger,_,_=schedule
+        activated,due,trigger,accuracy,cadence=schedule
         if 0<due<=round(mono*1e6)+86400_000_000 and t.get("ActiveState")=="active":
             v["guard_next_at"]=reading(utc(now+due/1e6-mono),now)
+            if cadence:
+                deadline=due+accuracy+g.SLACK
+                if trigger==0:
+                    deadline=min(deadline,activated+g.CADENCE+accuracy+g.SLACK)
+                if deadline>=due:
+                    v["guard_due_by"]=reading(utc(now+deadline/1e6-mono),now)
         if 0<trigger<=round(mono*1e6):
             v["guard_last_trigger_at"]=reading(utc(now+trigger/1e6-mono),now)
     return v

@@ -18,7 +18,7 @@ HOST_FIELDS=("kernel_active","kernel_installed_count","kernel_installed","reboot
              "cpu_percent","ram_used_percent","ram_available_bytes","ram_total_bytes",
              "swap_total_bytes","swap_used_bytes","disk_available_bytes","disk_free_percent","inode_available_count")
 GUARD_FIELDS=("guard_timer_state","guard_timer_boot","guard_service_state","guard_cycle","guard_last_trigger_at",
-              "guard_last_completed_at","guard_completed_age_s","guard_next_at","guard_details")
+              "guard_last_completed_at","guard_completed_age_s","guard_next_at","guard_due_by","guard_details")
 FIRST_BACKUP_LIMIT = 2*3600  # 2 missed hourly publications, not a restored/off-host promise.
 
 CYCLE_LABELS={
@@ -52,6 +52,14 @@ def guard_report(view, *, now=None):
     now=time.time() if now is None else now
     host,s=installed_signals(view,GUARD_FIELDS,now)
     cycle=value(s,"guard_cycle"); details=value(s,"guard_details")
+    next_at=epoch(value(s,"guard_next_at"));due_by=epoch(value(s,"guard_due_by"))
+    if cycle in {"first_scheduled","first_dispatch"}:
+        # Even a fresh cache can straddle the observed due time between collector ticks.
+        # Do not keep saying "scheduled in the future"; do not invent a missed run either.
+        if next_at is None or due_by is None or due_by<next_at or value(s,"guard_last_completed_at") is not None or now>due_by:
+            cycle="unverified"
+        elif now>=next_at:
+            cycle="first_dispatch"
     # Stale/foreign cache must not assert current freshness or leak earlier boot history.
     scan=(details or {}).get("scan")
     source_rows={}
