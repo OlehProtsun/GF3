@@ -1,0 +1,3 @@
+#!/bin/sh
+# Fixed side-by-side entry. Neither PATH nor the working directory selects the program.
+exec /usr/bin/python3 -I -S -B /opt/gfctl-v2-tool/current/client.py "$@"

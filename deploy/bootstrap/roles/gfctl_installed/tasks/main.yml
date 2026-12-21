@@ -182,7 +182,7 @@
 - name: Install operator CLI after enrolled package passes self-check
   ansible.builtin.copy:
     src: gfctl-installed
-    dest: /usr/local/bin/gfctl
+    dest: /usr/local/bin/gfctl-v2
     owner: root
     group: root
     mode: '0755'
@@ -230,18 +230,18 @@
   failed_when: gfctl_telemetry.rc not in [0, 7]
 - name: Exercise every real operator socket as its distinct SSH account identity
   ansible.builtin.command:
-    argv: [/usr/sbin/runuser, -u, "{{ item }}", --, /usr/local/bin/gfctl, --json, ops, list]
+    argv: [/usr/sbin/runuser, -u, "{{ item }}", --, /usr/local/bin/gfctl-v2, --json, ops, list]
   loop: "{{ gfctl_peers }}"
   changed_when: false
 - name: Prove viewer cannot even plan application mutations
   ansible.builtin.command:
-    argv: [/usr/sbin/runuser, -u, gfctl-viewer, --, /usr/local/bin/gfctl, --json, app, restart]
+    argv: [/usr/sbin/runuser, -u, gfctl-viewer, --, /usr/local/bin/gfctl-v2, --json, app, restart]
   register: gfctl_denied_role
   failed_when: gfctl_denied_role.rc != 3
   changed_when: false
 - name: Prove outsider cannot open the installed service at all
   ansible.builtin.command:
-    argv: [/usr/sbin/runuser, -u, nobody, --, /usr/local/bin/gfctl, --json, ops, list]
+    argv: [/usr/sbin/runuser, -u, nobody, --, /usr/local/bin/gfctl-v2, --json, ops, list]
   register: gfctl_denied_outsider
   failed_when: gfctl_denied_outsider.rc not in [3,4]
   changed_when: false

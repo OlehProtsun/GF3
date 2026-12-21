@@ -785,9 +785,13 @@ def admission(m):
     # Fresh guest must not turn a preexisting privileged account/unit/key/home or directory into ours.
     # An interrupted install is reviewed from the independent VM console; no blind ownership takeover.
     import grp, pwd
+    # A fresh writer never adopts a host with an existing v1 operator menu;
+    # the distinct R4 tool-only package can coexist without touching v1.
+    v1_menu=Path("/usr/local/bin/gfctl")
+    need(not (v1_menu.exists() or v1_menu.is_symlink()),"existing v1 menu: independent handover required")
     here=ETC/"installed-enrollment.json"
     fixed=[ETC,Path("/usr/libexec/gfctl-lab"), Path("/opt/gfctl-lab"),Path("/var/lib/gfctl-lab"),
-           Path("/usr/local/bin/gfctl"),Path("/etc/polkit-1/rules.d/60-gfctl-lab.rules"),
+           Path("/usr/local/bin/gfctl-v2"),Path("/etc/polkit-1/rules.d/60-gfctl-lab.rules"),
            Path("/etc/tmpfiles.d/gfctl-lab.conf"),Path("/run/lock/gf3-prod-deploy.lock"),RUN]
     units=["gfctl-lab.socket","gfctl-lab.service","gfctl-lab-app.service","gfctl-lab-nginx.service","gfctl-lab-observe.service","gfctl-lab-observe.timer","gfctl-lab-monitor.service"]
     fixed += [Path("/etc/systemd/system")/x for x in units]

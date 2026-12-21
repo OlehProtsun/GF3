@@ -1,0 +1,176 @@
+"""Independent contract tests. Mock admissions are NOT installed GF3 qualification."""
+import contextlib
+import copy
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+import unittest
+from unittest import mock
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+import build
+import client
+import payload
+import slots
+
+
+def miniature(source="a"*40, extra_core=None, dependency_edit=None):
+    """Fixed names but tiny artificial wheels; this does not certify real dependencies."""
+    base={"gfctl/cli/__init__.py":b"","gfctl/tui/installed.py":b"",**(extra_core or {})}
+    core="gfctl-2.0.0-py3-none-any.whl"
+    files={"assets/gfctl":b"#!/bin/sh\nexit 1\n","assets/client.py":b"# test\n",
+           "assets/run-verified":b"# test\n","assets/README.uk.md":b"test\n",
+           "deploy/bootstrap/controller.py":b"# test\n","deploy/bootstrap/worker@.service":b"[Unit]\n",
+           "wheels/"+core:build.zipbytes(base)}
+    lock=[]
+    for i,name in enumerate(["textual",*[f"project{x}" for x in range(8)]]):
+        b=build.zipbytes({name+"/__init__.py":str(i).encode()})
+        lock.append(name+"==1.0 --hash=sha256:"+payload.sha(b))
+        files["wheels/"+name+"-1.0-py3-none-any.whl"]=b
+    files["assets/requirements-tui.lock"]=("\n".join(lock)+"\n").encode()
+    if dependency_edit: dependency_edit(files)
+    manifest={"format":1,"kind":"GF3-R4-OPERATOR-LAB","source":source,"core_wheel":core,
+              "hashes":{n:payload.sha(b) for n,b in files.items()},"bootstrap":"not invoked","production":False}
+    return build.zipbytes({**files,"bundle.json":payload.compact(manifest)})
+
+
+def admission():
+    return {"vm":{"machine":"2"*64,"not_after":1300},"witness":{"expires":1290,"issued":1000,
+            "schema":"20261218000000_Base"},"v1":{"active":{"sha":"a"*40},"app":{"health":"healthy"},
+            "proxy":{"image":"sha256:"+"4"*64},"guard":{"gf3-guard.timer":{"active":True}}}}
+
+
+class ManifestTests(unittest.TestCase):
+    def test_exact_package_requires_core_tui_and_bootstrap(self):
+        manifest,files=payload.unpack(miniature())
+        self.assertIn("lib/gfctl/cli/__init__.py",files)
+        self.assertIn("deploy/bootstrap/worker@.service",files)
+        self.assertEqual(len([s for s in files if s.startswith("wheels/")]),10)
+        self.assertFalse(manifest["production"])
+
+    def test_reject_member_corruption_even_with_valid_container(self):
+        raw=payload.files(miniature(),2**20,100);raw["assets/client.py"]+=b"x"
+        with self.assertRaisesRegex(payload.Refused,"receipt"):payload.unpack(build.zipbytes(raw))
+
+    def test_changed_dependency_still_fails_after_making_new_manifest(self):
+        edit=lambda f:f.update({"wheels/textual-1.0-py3-none-any.whl":build.zipbytes({"textual/__init__.py":b"1"})})
+        with self.assertRaisesRegex(payload.Refused,"offline wheel"):payload.unpack(miniature(dependency_edit=edit))
+
+    def test_extra_dependency_refused(self):
+        edit=lambda f:f.update({"wheels/extra-1.0-py3-none-any.whl":b"extra"})
+        with self.assertRaisesRegex(payload.Refused,"offline wheel"):payload.unpack(miniature(dependency_edit=edit))
+
+    def test_missing_dependency_refused(self):
+        with self.assertRaisesRegex(payload.Refused,"offline wheel"):
+            payload.unpack(miniature(dependency_edit=lambda f:f.pop("wheels/textual-1.0-py3-none-any.whl")))
+
+    def test_pure_wheel_never_installs_startup_or_native_or_escape(self):
+        for name in ("local.pth","vendor/sitecustomize.py","foo.data/x","pkg.ext.pyd","../out","/out","a//b"):
+            with self.subTest(name=name),self.assertRaises(payload.Refused):payload.unpack(miniature(extra_core={name:b"x"}))
+
+    def test_fail_closed_symlink_and_case_duplicates(self):
+        a=io.BytesIO()
+        with zipfile.ZipFile(a,"w") as archive:
+            link=zipfile.ZipInfo("trick");link.create_system=3;link.external_attr=(stat.S_IFLNK|0o777)<<16
+            archive.writestr(link,"target")
+        for b in (a.getvalue(),build.zipbytes({"READ":"a".encode(),"read":b"b"})):
+            with self.assertRaises(payload.Refused):payload.files(b,1024,10)
+
+    def test_case_collisions_across_wheels_refused(self):
+        with self.assertRaises(payload.Refused):payload.unpack(miniature(extra_core={"TeXtUaL/__init__.py":b"x"}))
+
+    def test_denies_invalid_ttl_and_untrusted_state(self):
+        a=admission()
+        with self.assertRaisesRegex(payload.Refused,"time bound"):
+            slots.plan(Path("not-used"),miniature(),a,"place",1121,1000,lambda p:b"")
+        with mock.patch.object(slots,"current",return_value=(None,None)):
+            doc=slots.plan(Path("not-used"),miniature(),a,"place",1100,1000,lambda p:b"")
+        self.assertFalse(any(doc[k] for k in ("service_start","writer_activation","database_restore","v1_replacement")))
+        self.assertEqual(doc["v1_snapshot"]["at"],1000)
+
+    def test_inactive_client_is_not_a_live_metric(self):
+        a=admission()
+        with mock.patch.object(slots,"current",return_value=(None,None)):
+            p=slots.plan(Path("."),miniature(),a,"place",1100,1000,lambda p:b"")
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc=client.observation(["--json","status"],{"source":"a"*40},{"v1_snapshot":p["v1_snapshot"]},"unavailable")
+        result=json.loads(out.getvalue());self.assertEqual(rc,0)
+        self.assertFalse(result["writer_connected"]);self.assertFalse(result["live"])
+        self.assertIn("CPU",result["unknown_live"])
+
+    def test_build_rejects_symbolic_git_reference(self):
+        with self.assertRaisesRegex(ValueError,"exact commit"):build.raw(Path("."),"HEAD")
+
+
+@unittest.skipUnless(sys.platform=="linux" and os.geteuid()==0 if hasattr(os,"geteuid") else False,
+                     "uses real Linux flock, ownership, atomic pointer and fsync; requires isolated root")
+class RootSlotTests(unittest.TestCase):
+    def setUp(self):
+        # Trusted parents are required by the product; a world-writable /tmp
+        # must never be treated as a protected operator installation prefix.
+        self.tmp=tempfile.TemporaryDirectory(prefix=".gfctl-slot-test-",dir=Path.home())
+        self.addCleanup(self.tmp.cleanup);self.base=Path(self.tmp.name);self.home=self.base/"operator"
+        self.pack=miniature();self.clock=lambda:1000
+        self.v1=self.base/"unchanged-v1";self.v1.write_bytes(b"v1-nonempty-test-bytes")
+        self.files=set(self.base.iterdir())
+        self.load=lambda p:p.read_bytes()
+        self.admit=lambda _:admission()
+
+    def action(self,action,body=None):
+        body=body or self.pack
+        plan=slots.plan(self.home,body,admission(),action,1100,1000,self.load)
+        key=payload.sha(payload.compact(plan))
+        result=slots.apply(self.home,body,b"unit-sig",action,1100,key,self.clock,self.admit,self.load)
+        self.assertEqual(self.v1.read_bytes(),b"v1-nonempty-test-bytes")
+        return key,result
+
+    def test_first_install_repeat_fresh_plan_and_withdraw(self):
+        approval,result=self.action("place")
+        self.assertEqual(result["result"],"TOOL_PLACED")
+        repeat=slots.apply(self.home,self.pack,b"unit-sig","place",1100,approval,self.clock,self.admit,self.load)
+        self.assertEqual(repeat["result"],"ALREADY_APPLIED")
+        self.assertEqual(self.action("place")[1]["result"],"NO_CHANGE")
+        self.assertEqual(self.action("tool-rollback")[1]["result"],"TOOL_WITHDRAWN_USE_UNCHANGED_V1")
+        self.assertIsNone(slots.current(self.home)[1]["slot"])
+        self.assertEqual(set(self.base.iterdir()),self.files|{self.home})
+
+    def test_new_candidate_and_tool_rollback_select_previous_exact_slot(self):
+        self.action("place");self.action("place",miniature("b"*40))
+        _,r=self.action("tool-rollback",miniature("b"*40))
+        self.assertEqual(r["slot"],payload.sha(self.pack))
+        self.assertEqual(slots.current(self.home)[1]["source"],"a"*40)
+
+    def test_changes_during_staging_are_not_published(self):
+        p=slots.plan(self.home,self.pack,admission(),"place",1100,1000,self.load)
+        count=0
+        def drift(_):
+            nonlocal count
+            count+=1;a=admission()
+            if count>=3:a["v1"]["app"]["health"]="starting"
+            return a
+        with self.assertRaisesRegex(payload.Refused,"baseline changed"):
+            slots.apply(self.home,self.pack,b"unit-sig","place",1100,payload.sha(payload.compact(p)),self.clock,drift,self.load)
+        self.assertEqual(slots.current(self.home),(None,None));self.assertEqual(self.v1.read_bytes(),b"v1-nonempty-test-bytes")
+
+    def test_invalid_confirmation_does_not_create_directory(self):
+        with self.assertRaisesRegex(payload.Refused,"consent"):
+            slots.apply(self.home,self.pack,b"unit-sig","place",1100,"1"*64,self.clock,self.admit,self.load)
+        self.assertFalse(self.home.exists())
+
+    def test_unmanaged_foreign_additions_and_changed_old_files_refuse(self):
+        self.action("place");p=self.home/"foreign";p.write_bytes(b"old operator")
+        with self.assertRaisesRegex(payload.Refused,"unknown placement"):slots.current(self.home)
+        p.unlink();gen,s=slots.current(self.home)
+        bad=self.home/("slot-"+s["slot"])/"gfctl";bad.chmod(0o600);bad.write_bytes(b"changed")
+        with self.assertRaisesRegex(payload.Refused,"slot bytes"):slots.validate_current(self.home,gen,s,self.load)
+
+
+if __name__=="__main__":unittest.main()

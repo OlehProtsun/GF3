@@ -1,0 +1,23 @@
+#!/bin/sh
+# Independently authenticated bootstrap, mounted read-only. Source only from a
+# reviewed release channel, NOT by first executing a downloaded package.
+set -eu
+package=/mnt/gfctl-offline/gfctl-r4.pyz
+key=/etc/gfctl-r4/trust/publisher.pem
+export PATH=/usr/bin:/bin LC_ALL=C OPENSSL_CONF=/dev/null
+# Do not execute code from a path that another account can replace between
+# authentication and use. stat without -L distinguishes a final symlink.
+for p in / /mnt /mnt/gfctl-offline /etc /etc/gfctl-r4 /etc/gfctl-r4/trust; do
+    [ ! -L "$p" ] && [ -d "$p" ] && [ "$(/usr/bin/stat -c '%u' -- "$p")" = 0 ] || exit 3
+    mode=$(/usr/bin/stat -c '%a' -- "$p")
+    [ $((0$mode & 022)) -eq 0 ] || exit 3
+done
+for p in "$package" "$package.sig" "$key"; do
+    [ ! -L "$p" ] && [ -f "$p" ] && [ "$(/usr/bin/stat -c '%u:%h' -- "$p")" = 0:1 ] || exit 3
+    mode=$(/usr/bin/stat -c '%a' -- "$p")
+    [ $((0$mode & 022)) -eq 0 ] || exit 3
+done
+/usr/bin/env -i PATH="$PATH" LC_ALL=C OPENSSL_CONF=/dev/null /usr/bin/openssl \
+    pkeyutl -verify -rawin -pubin -inkey "$key" -in "$package" -sigfile "$package.sig" >/dev/null || exit 3
+exec /usr/bin/env -i PATH="$PATH" LC_ALL=C HOME=/nonexistent \
+    /usr/bin/python3 -I -S -B "$package" "$@"
