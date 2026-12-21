@@ -91,11 +91,12 @@ def scan(root,marker,cat,event,update,*,inventory=None,wall=4,cpu=1.5,budget=180
         def visitor(fd,base_mount,depth):
             nonlocal objects_seen,saw,alloc,logical,partial,known
             if over():partial=True;return
+            objects_seen+=1
+            if objects_seen%32==0:update(objects_seen);time.sleep(.006)
             st=os.fstat(fd);d=devkey(st.st_dev); key=(st.st_dev,st.st_ino)
             if mount_id(fd)!=base_mount:partial=True;return
             if key in uniq:return
-            uniq.add(key);objects_seen+=1;known=True
-            if objects_seen%32==0:update(objects_seen);time.sleep(.006)
+            uniq.add(key);known=True
             if stat.S_ISLNK(st.st_mode):partial=True;return
             if stat.S_ISREG(st.st_mode):
                 saw+=1;alloc+=st.st_blocks*512;logical+=st.st_size;collected_byfs[d]=collected_byfs.get(d,0)+st.st_blocks*512
@@ -135,8 +136,22 @@ def scan(root,marker,cat,event,update,*,inventory=None,wall=4,cpu=1.5,budget=180
     data=loc["data"];work=root/"work"
     for k,path in [("sqlite",data/"SQLite.db"),("wal",data/"SQLite.db-wal"),("wal",data/"SQLite.db-shm"),("wal",data/"SQLite.db-journal"),
         ("media",data/"communication-gifs"),("backups",work/"installed-vault"),("backups",data/"backups"),("backups",loc["release-backups"]),
-        ("deploy",loc["rehearsal"]),("releases",Path("/mnt/gfctl-offline/r4-releases")),("gfctl-temp",cat.objects),("app-logs",Path("/var/log/gfctl-lab")),
-        ("journal",Path("/var/log/journal")),("packages",Path("/var/cache/apt/archives"))]:walk(k,path)
+        ("deploy",loc["rehearsal"]),("releases",Path("/opt/gfctl-v2-tool/slots")),("releases",Path("/etc/gfctl-v2/release-active.json")),
+        ("gfctl-temp",cat.objects),("app-logs",Path("/var/log/gfctl-lab")),("app-logs",Path("/var/log/nginx")),
+        ("journal",Path("/var/log/journal")),("journal",Path("/run/log/journal")),("packages",Path("/var/cache/apt/archives")),
+        ("packages",Path("/boot")),("packages",Path("/usr/lib/modules"))]:walk(k,path)
+    # Do not re-count Docker's blocks if the enrolled root-owned log aliases an already observed inode.
+    dlog=docker.get("app_log",{});logs=rows["app-logs"]
+    if isinstance(dlog,dict) and set(dlog)=={"dev","inode","logical","allocated"} and all(type(v) is int and v>=0 for v in dlog.values()):
+        key=(dlog["dev"],dlog["inode"]);logs["enrolled_docker_file_log"]="measured"
+        if key not in uniq:
+            uniq.add(key);dev=devkey(key[0]);collected_byfs[dev]=collected_byfs.get(dev,0)+dlog["allocated"]
+            logs["logical_bytes"]=(logs["logical_bytes"] or 0)+dlog["logical"];logs["allocated_bytes"]=(logs["allocated_bytes"] or 0)+dlog["allocated"]
+    else:logs["enrolled_docker_file_log"]="unavailable or journal driver"
+    logs["coverage"]="partial" if logs["allocated_bytes"] is not None else "unknown";logs["reason"]="Enrolled GF3 and Nginx log roots plus only the verified active GF3 file log when available. Rotated/other container logs may be inaccessible; no direct deletion."
+    rows["packages"]["reason"]="Ubuntu package cache and kernel/module files are protected; use a separately reviewed distro package-management plan, never Storage deletion."
+    rows["journal"]["reason"]="journald files are protected; review the system journal retention policy separately. No vacuum or restart is run."
+    rows["releases"]["reason"]="Owned software slots and active release metadata are protected; signed GF3 image layers are not added into the filesystem sum."
     verified=cat.inspect()
     r=rows["gfctl-temp"];r["reclaimable_bytes"]=sum(x["allocated_bytes"] or 0 for x in verified if x["selectable"])
     r["status"]="recommended" if any(x["selectable"] for x in verified) else "review";r["reason"]="Only worker-owned, expired, superseded cache objects with recorded provenance are selectable."
@@ -160,7 +175,8 @@ def scan(root,marker,cat,event,update,*,inventory=None,wall=4,cpu=1.5,budget=180
     docker_top=[]
     for k in ("images","build-cache","containers","volumes"):
         val=docker.get("kinds",{}).get(k,{}) if type(docker) is dict else {}
-        rows[k]["reason"]="Docker inactive or bounded authorized inventory unavailable. No activation, layer summing, prune or volume deletion."
+        rows[k]["daemon_state"]="active" if docker.get("active") is True else "inactive" if docker.get("active") is False else "unknown"
+        rows[k]["reason"]="Docker is inactive; no socket was opened and no inventory was started." if rows[k]["daemon_state"]=="inactive" else "Bounded authorized inventory unavailable. No activation, layer summing, prune or volume deletion."
         if val.get("coverage") in ("inventory","partial") and type(val.get("count")) is int:
             rows[k].update(coverage="partial",observed_count=val["count"],inventory_lower_bound=bool(val.get("lower_bound")),
               reason="Authenticated active daemon: bounded inventory, not attributable filesystem blocks. Docker references and persistent volumes are never removed.")
