@@ -6,7 +6,10 @@ def sha(f):
  with f.open('rb') as z:return hashlib.file_digest(z,'sha256').hexdigest()
 def proc(a,data=None,deadline=60,nothrow=False):
  z=subprocess.run(a,input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=deadline)
- if z.returncode and not nothrow:raise RuntimeError('command refused '+Path(a[0]).name+' rc='+str(z.returncode))
+ if z.returncode and not nothrow:
+  # Never dump container env, authentication payloads or DB content.
+  public=z.stderr.decode(errors='replace')[-600:] if len(a)>3 and a[3] in ('pull','start','create','load') else ''
+  raise RuntimeError('command refused '+Path(a[0]).name+' rc='+str(z.returncode)+' '+public)
  return z
 def dock(*argv,data=None,t=60,soft=False):return proc(['/usr/bin/docker','--host','unix:///run/docker.sock',*map(str,argv)],data,t,soft)
 import importlib.util
@@ -30,7 +33,16 @@ with tarfile.open(archive,'r:') as tar:
  man=obj(pd);cfg=obj(cf);assert man['config']['digest']==cf and pd!=cf and cfg['config']['Labels']['org.opencontainers.image.revision']==s and len(man['layers'])==len(cfg['rootfs']['diff_ids'])==r['layers']
 assert not dock('image','inspect',pinned,soft=True).returncode==0
 print('GF3_RESULT native-stock-import-start',flush=True)
-dock('image','load','--input',archive,t=480)
+store=os.environ['GF3_NATIVE_STORE'];assert store in ('snapshotter','classic')
+if store=='snapshotter':
+ dock('image','load','--input',archive,t=480);transport='docker-load-original-oci'
+else:
+ import importlib.util
+ spec2=importlib.util.spec_from_file_location('distribution',p/'distribution.py');dist=importlib.util.module_from_spec(spec2);spec2.loader.exec_module(dist)
+ with dist.exact_pull_source(archive,pd,man) as requested:
+  dock('pull','--platform','linux/amd64',pinned,t=480)
+  assert requested=={pd,cf,*[layer['digest'] for layer in man['layers']]}
+ transport='native-engine-pull-exact-manifest-from-no-egress-loopback-of-same-OCI-bytes'
 print('GF3_RESULT native-stock-import-finished',flush=True)
 if dock('image','inspect',pinned,soft=True).returncode:
  print('GF3_RESULT plain-load-retained-no-repository-pin requiring-separate-verified-transport-no-tag-fallback=true',flush=True)
@@ -38,13 +50,13 @@ if dock('image','inspect',pinned,soft=True).returncode:
 identity=host.image(m);seen=[]
 print('GF3_RESULT production-identity-rules '+json.dumps(host.receipt_image(identity),sort_keys=True),flush=True)
 
-for x in (ref,pinned):
+for x in ((ref,pinned) if store=='snapshotter' else (cf,pinned)):
  im=json.loads(dock('image','inspect',x).stdout);assert len(im)==1;im=im[0];rid=im['Id'];seen.append(rid)
  assert rid in (pd,cf) and im['Os']=='linux' and im['Architecture']=='amd64' and len(im.get('RepoDigests') or [])>0 and pinned in im['RepoDigests']
  assert im['RootFS']['Layers']==cfg['rootfs']['diff_ids'] and all(im['Config'][k]==cfg['config'][k] for k in ('Entrypoint','WorkingDir','User','Healthcheck','Labels'))
  if rid==pd:assert im.get('Descriptor',{}).get('digest')==pd
  elif im.get('Descriptor'):assert im['Descriptor']['digest']==pd
-assert len(set(seen))==1;print('GF3_RESULT clean-OCI-import exact_source='+s+' fresh-hosted-Ubuntu-26.04-engine=true official-OCI-content-digests-verified=true no-inference-of-OCI-publisher-signatures platform='+pd+' config='+cf+' native_runtime_image_id='+rid+' full_ordered_diff_chain=true prior_images=0',flush=True)
+assert len(set(seen))==1 and identity['id_semantics']==('descriptor-platform-id' if store=='snapshotter' else 'config-id-match');print('GF3_RESULT clean-OCI-import exact_source='+s+' fresh-hosted-Ubuntu-26.04-engine=true official-OCI-content-digests-verified=true no-inference-of-OCI-publisher-signatures platform='+pd+' config='+cf+' native_runtime_image_id='+rid+' full_ordered_diff_chain=true prior_images=0',flush=True)
 f=p/'seed/SQLite.db';base=p/'seed/communication-gifs';assert f.is_file() and base.is_dir()
 fixture=json.loads((p/'fixture.json').read_text());assert sha(f)==fixture['database_sha256']
 with contextlib.closing(sqlite3.connect(f.resolve().as_uri()+'?mode=ro&immutable=1',uri=True)) as c:
@@ -55,8 +67,8 @@ home=Path('/var/lib/gfctl-clean-oci-validation');assert not home.exists();home.m
 import shutil
 data=home/'synthetic';shutil.copytree(p/'seed',data)
 uid=1654
-for m in [data,*data.rglob('*')]:
- assert not m.is_symlink() and (m.is_file() or m.is_dir());os.chown(m,uid,uid);m.chmod(0o700 if m.is_dir() else 0o600)
+for entry in [data,*data.rglob('*')]:
+ assert not entry.is_symlink() and (entry.is_file() or entry.is_dir());os.chown(entry,uid,uid);entry.chmod(0o700 if entry.is_dir() else 0o600)
 markers=home/'public-enrollment';markers.mkdir(mode=0o755);markers.chmod(0o755);ticket=secrets.token_hex(16)
 for f,body in ((markers/'generation','v2'),(markers/'volume',ticket),(data/'.gfctl-volume-id',ticket)):
  assert not f.exists();f.write_text(body+'\n');f.chmod(0o444);assert f.stat().st_uid==0
@@ -113,7 +125,7 @@ with contextlib.closing(sqlite3.connect((data/'SQLite.db').as_uri()+'?mode=ro',u
  assert c.execute('pragma integrity_check').fetchall()==[('ok',)] and not c.execute('pragma foreign_key_check').fetchall() and c.execute('select count(*) from __EFMigrationsHistory').fetchone()==(90,)
 print('GF3_RESULT clean-runtime-stopped sole-test-container-not-running=true EF90-integrity-FK-verified=true',flush=True)
 
-receipt=dict(format='gfctl-clean-oci-hosted-netns/1',scope_note='real fresh Ubuntu 26.04 hosted VM; daemon in private process/network namespaces; not a NIC-free guest or installed v2',hosted_machine_had_runner_uplink=True,workload_had_external_route=False,protected_runner_artifact_digest='02804ec3fee9eeecd1b5ec2fd2b7cef2ba028e2a0eea9995174ec26c59b48bc8',producer_artifact_id=17447070793,scope='disposable-lab-only',release_eligible=False,product_sha=s,product_tree=r['source_tree'],producer_run_id=r['run_id'],producer_attempt=r['attempt'],producer_workflow_sha=r['workflow_sha'],archive_sha256=r['sha256'],platform_digest=pd,config_digest=cf,runtime_image_id=identity['runtime_image_id'],id_semantics=identity['id_semantics'],rootfs_chain_sha256=identity['rootfs_chain_sha256'],container_id=cid,consumer_vm_uuid=Path('/sys/class/dmi/id/product_uuid').read_text().strip(),consumer_machine_id=Path('/etc/machine-id').read_text().strip(),health_200=True,html_equals_archive=True,actual_js_bytes=len(js),authenticated_gif_verified=True,ef_entry_count=90,integrity_ok=True,fk_violations=0,no_external_route=all(not proc(['ip',fam,'route','show','default']).stdout.strip() for fam in ('-4','-6')),producer_signature_verified=True)
+receipt=dict(format='gfctl-clean-oci-hosted-netns/1',scope_note='real fresh Ubuntu 26.04 hosted VM; daemon in private process/network namespaces; not a NIC-free guest or installed v2',hosted_machine_had_runner_uplink=True,workload_had_external_route=False,protected_runner_artifact_digest='02804ec3fee9eeecd1b5ec2fd2b7cef2ba028e2a0eea9995174ec26c59b48bc8',producer_artifact_id=17447070793,scope='disposable-lab-only',release_eligible=False,docker_store=store,docker_transport=transport,product_sha=s,product_tree=r['source_tree'],producer_run_id=r['run_id'],producer_attempt=r['attempt'],producer_workflow_sha=r['workflow_sha'],archive_sha256=r['sha256'],platform_digest=pd,config_digest=cf,runtime_image_id=identity['runtime_image_id'],id_semantics=identity['id_semantics'],rootfs_chain_sha256=identity['rootfs_chain_sha256'],container_id=cid,consumer_vm_uuid=Path('/sys/class/dmi/id/product_uuid').read_text().strip(),consumer_machine_id=Path('/etc/machine-id').read_text().strip(),health_200=True,html_equals_archive=True,actual_js_bytes=len(js),authenticated_gif_verified=True,ef_entry_count=90,integrity_ok=True,fk_violations=0,no_external_route=all(not proc(['ip',fam,'route','show','default']).stdout.strip() for fam in ('-4','-6')),producer_signature_verified=True)
 assert receipt['no_external_route'];print('GF3_RESULT R4-clean-receipt '+json.dumps(receipt,sort_keys=True,separators=(',',':')),flush=True)
 
 (p/'hosted-receipt.json').write_text(json.dumps(receipt,sort_keys=True,indent=2)+'\n')

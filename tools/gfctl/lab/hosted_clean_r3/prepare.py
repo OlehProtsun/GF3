@@ -67,6 +67,6 @@ with closing(sqlite3.connect(f)) as db:
 (dest/"manager-name").write_text(a);(dest/"manager-password").write_text(pw)
 (dest/"fixture.json").write_text(json.dumps(dict(database_sha256=sha(f),original_gif_sha256=sha(gf))))
 assert not list(seed.glob('SQLite.db-*'))
-for src,name in [(HERE/"runtime.py","runtime.py"),(HERE/"bridge.py","create-proxy-bridge.py"),(REPO/"deploy/bootstrap/roles/gfctl_installed/files/installed_host.py","installed_host.py")]:
+for src,name in [(HERE/"distribution.py","distribution.py"),(HERE/"runtime.py","runtime.py"),(HERE/"bridge.py","create-proxy-bridge.py"),(REPO/"deploy/bootstrap/roles/gfctl_installed/files/installed_host.py","installed_host.py")]:
     shutil.copyfile(src,dest/name)
 print("Pinned stock image, original artifact receipts and fresh private synthetic fixture prepared; no secrets exported.")
