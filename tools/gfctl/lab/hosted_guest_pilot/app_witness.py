@@ -27,7 +27,9 @@ def drive(s,proof,action,label):
             need(child.poll() is None,"app terminal closed at "+tag)
             if select.select([master],[],[],.3)[0]:
                 data=os.read(master,65536);need(data,"stock terminal EOF at "+tag);stream.feed(decoder.decode(data))
-        raise ValueError("app screen did not show "+tag)
+        terms=("Review action","Installed LAB","Available / plan first","Service refused","No qualified","Stale","Denied",
+               "request finishes","unavailable","Apply to lab","Exact confirmation","app-stop","app-start","app-restart","gf3-app","healthy")
+        raise ValueError("app screen did not show "+tag+" facts="+str({t:output().count(t) for t in terms}))
     def click(text):
         found=[(y+1,l.index(text)+max(1,len(text)//2)) for y,l in enumerate(screen.display) if text in l]
         need(len(found)==1,"one exact stationary UI target required")
@@ -36,8 +38,12 @@ def drive(s,proof,action,label):
     try:
         wait(lambda o:"Server management" in o and "LAB SERVICE" in o,"actual-installed-dashboard")
         click("Server management")
-        wait(lambda o:"server capabilities" in o and label in o and "Review action" in o,"server-page")
-        click(label)
+        # The sidebar and button paint before the first asynchronous capabilities reply.
+        wait(lambda o:"server capabilities" in o and "Review action" in o and
+             any(0<=line.find(label)<70 and "Available / plan first" in line for line in screen.display),"server-page")
+        # The highlighted first item is repeated in the inspector. Click only its table cell.
+        (y,x),=[(y+1,l.index(label)+2) for y,l in enumerate(screen.display) if 0<=l.find(label)<70 and "Available / plan first" in l]
+        os.write(master,f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m".encode())
         review=wait(lambda o:"Exact confirmation: LAB lab-a/gf3-app " in o and action in o and "Apply to lab" in o,"review-"+action)
         phrase=re.search(r"Exact confirmation: (LAB lab-a/gf3-app [a-f0-9]{32})(?![a-f0-9])",review)
         need(phrase,"confirmation missing")
