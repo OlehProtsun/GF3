@@ -233,6 +233,13 @@ with p.open('a') as f:f.write(line+'\\n')
                             with contextlib.closing(sqlite3.connect(local.resolve().as_uri()+'?mode=ro',uri=True)) as db:
                                 r=db.execute('SELECT digest,result IS NULL FROM operations WHERE id=?',('first-'+ident['run'],)).fetchone()
                                 if r:locked={'plan_sha256':r[0],'terminal_missing':bool(r[1]),'active_hosts':[h[0] for h in db.execute('SELECT host FROM active_hosts WHERE id=?',('first-'+ident['run'],)) if h[0] in ('lab-a','lab-b')]}
+                                if r and db.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='attempt_diagnostics'").fetchone()[0]==1:
+                                    detail=db.execute("SELECT detail FROM attempt_diagnostics WHERE id=? AND digest=?",('first-'+ident['run'],r[0])).fetchone()
+                                    if detail and len(detail[0])<1024:
+                                        sys.path.insert(0,str(root/'tools/gfctl'))
+                                        from gfctl.core.install_attempt import validated
+                                        safe=validated(json.loads(detail[0]))
+                                        if safe:locked['attempt_diagnostic']=safe
                         rez=ssh('sudo -n /usr/bin/python3 -IB - '+uid+' '+b1+' '+ident['run'],80,False,stdin=(H/'guest_failed_install.py').read_bytes())
                         if rez.returncode==0:
                             summary=json.loads(rez.stdout);summary.update(stage=stage,requested_tool=rev,controller_claim=locked)
