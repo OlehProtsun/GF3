@@ -18,13 +18,26 @@ class Suite(unittest.TestCase):
  def setUp(self):
     self.home=Path(self.enterContext(tempfile.TemporaryDirectory()));self.home.chmod(0o700)
     self.m={k:uuid.uuid4().hex for k in h.FIELDS};self.m.update(host_id="lab-a",scenario="new")
-    self.c={"offsite_network_sha256":"a"*64};self.p={"kind":"gfctl-hourly-complete/1","binding":{k:self.m[k] for k in h.FIELDS},
-      "repository_id":REPO,"network_grant_sha256":"a"*64,"cadence_seconds":3600,"capture":"full-dr","retention":h.DEFAULT.copy(),"allow_automatic_deletion":False}
+    self.c={"offsite_network_sha256":"a"*64,"offsite_legacy_scope_sha256":"f"*64};self.p={"kind":"gfctl-hourly-complete/1","binding":{k:self.m[k] for k in h.FIELDS},
+      "repository_id":REPO,"network_grant_sha256":"a"*64,"cadence_seconds":3600,"capture":"full-dr","legacy_scope_sha256":"f"*64,"retention":h.DEFAULT.copy(),"allow_automatic_deletion":False}
     self.cap={"action":"backup","backup":BID,"stage":"CREATED","full_media":True,"manifest_digest":PIN,"captured_at":t(-7300)}
     self.upl={"action":"offsite-upload","verification":"VERIFIED","backup":BID,"snapshot":SID,"manifest":PIN,"full_media":True,"captured_at":t(-7300)}
     self.restore={"action":"offsite-restore","stage":"VERIFIED","backup":BID,"snapshot":SID,"manifest":PIN,"private_volume":"independent-"+"4"*32,"full_media":True,"duration_seconds":3.2}
  def ev(self,r,when):return {"phase":"succeeded","checkpoint":"observed-effect","timestamp":t(when),"result":r}
  def policy(self,p):return h.schedule_policy(p,self.m,self.c,{"repository_id":REPO})
+ def test_a_separate_subfolder_and_operator_statement_do_not_isolate_a_delete_capable_v1(self):
+    binding=self.p["binding"];x={"kind":"gfctl-legacy-scope/1","binding":binding,"legacy_repository_id":"2"*64,"new_repository_id":REPO,
+        "observed_utc":t(-100),"legacy_backup_utc":t(-7200),"legacy_principal":"scoped-subaccount","v1_new_namespace_rejected":True,
+        "v1_backup_read_verified":True,"v1_schedule_preserved":True,"primary_has_provider_main_credentials":False,
+        "primary_has_new_writable_sftp":False,"transition":"separately-approved-credential-change","approval_id":"9"*64}
+    review={"approval_id":x["approval_id"],"new_repository_id":REPO,"legacy_repository_id":x["legacy_repository_id"],"transition":x["transition"],
+            "main_account_absent_on_primary":True,"legacy_schedule_preserved":True}
+    c={"legacy_scope_owner_review":review};self.assertEqual(h.legacy_boundary(x,c,binding,REPO,NOW),x)
+    for k,bad in (("primary_has_provider_main_credentials",True),("v1_new_namespace_rejected",False),("v1_schedule_preserved",False),
+       ("v1_backup_read_verified",False),("legacy_repository_id",REPO),("legacy_principal","main"),("observed_utc",t(-32*86400)),
+       ("legacy_backup_utc",t(-2*86400)),("approval_id","0"*64),("transition","unapproved")):
+        with self.subTest(field=k),self.assertRaises(Blocked):h.legacy_boundary({**x,k:bad},c,binding,REPO,NOW)
+    with self.assertRaises(Blocked):h.legacy_boundary(x,{},binding,REPO,NOW)
  def test_exact_signed_policy_only(self):
     self.assertEqual(self.policy(self.p),self.p)
     for k,value in (("allow_automatic_deletion",True),("repository_id","e"*64),("cadence_seconds",600),("capture","regular-dr"),
