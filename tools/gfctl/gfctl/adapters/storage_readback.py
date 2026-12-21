@@ -9,14 +9,32 @@ RESOURCES={
  "images":"/v1.44/images/json?all=0",
  "volumes":"/v1.44/volumes",
  "build-cache":"/v1.44/system/df?type=build-cache"}
+class _BudgetExpired(BaseException):
+    pass
+def limited_read(rt,which):
+    # This process receives one fixed request on a socket-activated root broker; do not extend expensive probes past the caller's deadline.
+    import signal,threading
+    need(which in ("storage-docker-view","storage-protected-images") and threading.current_thread() is threading.main_thread()
+         and signal.getitimer(signal.ITIMER_REAL)==(0.0,0.0),"dedicated bounded read worker required")
+    def timeout(*_):raise _BudgetExpired()
+    old=signal.signal(signal.SIGALRM,timeout);signal.setitimer(signal.ITIMER_REAL,1.35 if which=="storage-docker-view" else 3.2)
+    try:return inventory(rt) if which=="storage-docker-view" else protected(rt)
+    except _BudgetExpired as ex:raise Blocked("bounded root observation expired; no data or mutation claimed") from ex
+    finally:
+        signal.setitimer(signal.ITIMER_REAL,0);signal.signal(signal.SIGALRM,old)
 def daemon_active():
     # A connection to an inactive socket-activated daemon could start Docker: do not make that connection.
-    return subprocess.run(["/usr/bin/systemctl","--system","is-active","--quiet","docker.service"],stdin=subprocess.DEVNULL,
-      stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False,timeout=.45,env={"PATH":"/usr/bin:/bin","LANG":"C"}).returncode==0
+    rc=subprocess.run(["/usr/bin/systemctl","--system","is-active","--quiet","docker.service"],stdin=subprocess.DEVNULL,
+      stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False,timeout=.45,env={"PATH":"/usr/bin:/bin","LANG":"C"}).returncode
+    need(rc in (0,3),"Docker unit state unavailable");return rc==0
 def remaining(due):
     n=due-time.monotonic();need(n>.015,"Docker observation time limit reached");return min(n,.35)
-def fixed_get(kind,due):
-    path=RESOURCES[kind];ctl=Path("/run/docker.sock");mode=ctl.lstat()
+def fixed_get(kind,due,*,enrolled_id=None):
+    if kind=="enrolled-log":
+        need(type(enrolled_id) is str and re.fullmatch("[0-9a-f]{64}",enrolled_id),"no independently authenticated application id")
+        path="/v1.44/containers/"+enrolled_id+"/json"
+    else:path=RESOURCES[kind]
+    ctl=Path("/run/docker.sock");mode=ctl.lstat()
     need(ctl.parent.resolve(strict=True)==Path("/run") and stat.S_ISSOCK(mode.st_mode) and mode.st_uid==0 and not mode.st_mode&0o007,"untrusted Docker listener")
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as s:
         s.settimeout(remaining(due));s.connect(str(ctl))
@@ -54,6 +72,22 @@ def project(kind,raw,salt):
         used=[r.get("Size") for r in rows if r.get("Shared") is False and r.get("InUse") is False]
         if all(type(x) is int and x>=0 for x in used):z["reported_nonshared_logical_bytes"]=sum(used)
     return z
+def enrolled_log(rt,due):
+    # Only the independently signed GF3 instance, and then only its private regular logfile metadata.
+    remaining(due);s=rt.active();need(s is not None,"no current instance");m=rt.signed(s);cid=rt.h.c_id(m)
+    row=fixed_get("enrolled-log",due,enrolled_id=cid);need(row.get("Id")==cid and row.get("HostConfig",{}).get("LogConfig",{}).get("Type")=="json-file","non-file or unknown Docker log driver")
+    root=Path("/var/lib/docker");folder=root/"containers"/cid;expected=folder/(cid+"-json.log")
+    need(row.get("LogPath")==str(expected) and root.resolve(strict=True)==root,"not the enrolled fixed Docker log namespace")
+    from gfctl.core.storage_objects import mount_id
+    fd=os.open(root,os.O_PATH|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        separate=mount_id(fd)
+        for part in ("containers",cid,cid+"-json.log"):
+            old=fd;fd=os.open(part,os.O_PATH|os.O_NOFOLLOW,dir_fd=old);os.close(old)
+            stat_=os.fstat(fd);need(mount_id(fd)==separate and not stat.S_ISLNK(stat_.st_mode) and stat_.st_uid==0,"uncertain Docker log identity")
+        need(stat.S_ISREG(stat_.st_mode) and stat_.st_nlink==1,"uncertain Docker log type")
+        return {"dev":stat_.st_dev,"inode":stat_.st_ino,"logical":stat_.st_size,"allocated":stat_.st_blocks*512}
+    finally:os.close(fd)
 def inventory(rt):
     need(rt.base["host_id"]=="lab-a" and rt.base["scenario"]=="new","no root inventory on another role")
     due=time.monotonic()+1.15;z={"active":False,"kinds":{}}
@@ -71,6 +105,8 @@ def inventory(rt):
     for kind in RESOURCES:
         try:z["kinds"][kind]=project(kind,fixed_get(kind,due),rt.base["instance"])
         except (ValueError,TypeError,KeyError,OSError,http.client.HTTPException,Blocked):z["kinds"][kind]={"coverage":"unknown","count":None}
+    try:z["app_log"]=enrolled_log(rt,due)
+    except (ValueError,TypeError,KeyError,OSError,RuntimeError,subprocess.SubprocessError,http.client.HTTPException):pass
     return z
 def protected(rt):
     """Fixed identity/signed set only. No shell, path, selector, pull, image write, or lock recursion."""

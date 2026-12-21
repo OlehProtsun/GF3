@@ -291,8 +291,8 @@ def dispatch(rt,req):
     require(type(req) is dict,"invalid root request")
     c=Controller(rt);kind=req.get("verb")
     if kind in ("storage-docker-view","storage-protected-images") and set(req)=={"verb"}:
-        from gfctl.adapters.storage_readback import inventory,protected
-        return inventory(rt) if kind=="storage-docker-view" else protected(rt)
+        from gfctl.adapters.storage_readback import limited_read
+        return limited_read(rt,kind)
     if kind=="status" and set(req)=={"verb","operation"}:return c.status(req["operation"])
     if kind=="offers" and set(req)=={"verb"}:
         with shared_lock("deploy"):
