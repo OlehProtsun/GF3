@@ -44,7 +44,10 @@
         var declared = Sources.ToDictionary(x => Path.GetFullPath(Path.Combine(project, x.ItemSpec)), x => x, pathComparer);
         var original = new List<Microsoft.Build.Framework.ITaskItem>();
         var copies = new List<Microsoft.Build.Framework.ITaskItem>();
-        var outDir = Path.GetFullPath(Path.Combine(project, IntermediateDirectory, "gf3-enrolled-migrations"));
+        // MSBuild still supplies backslash-separated relative properties on Unix.
+        // TaskItem.FullPath normalizes separators; the filesystem API does not.
+        var intermediate = IntermediateDirectory.Replace((char)92, Path.DirectorySeparatorChar);
+        var outDir = Path.GetFullPath(Path.Combine(project, intermediate, "gf3-enrolled-migrations"));
         var sourceDir = Path.Combine(project, "Migrations");
         var pathComparison = Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         if (outDir.StartsWith(sourceDir + Path.DirectorySeparatorChar, pathComparison))
@@ -106,6 +109,8 @@
                 var replacement = new TaskItem(output);
                 item.CopyMetadataTo(replacement);
                 replacement.SetMetadata("Link", "Migrations/" + name);
+                if (!pathComparer.Equals(output, replacement.GetMetadata("FullPath")) || !File.Exists(replacement.GetMetadata("FullPath")))
+                    throw new InvalidDataException("Compiler item does not resolve to its materialized path: " + name);
                 original.Add(item);
                 copies.Add(replacement);
             }
