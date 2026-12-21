@@ -16,6 +16,9 @@ FIELDS={"snapshot":(set(),),"capabilities":(set(),),"plan":({"action"},{"action"
         "show":({"id"},),"recheck-release":({"id"},),"page":({"id","cursor","limit"},),
         "backup-list":(set(),),"backup-verify":({"backup_id"},),"offsite-status":(set(),)}
 
+FIELDS.update({"storage-summary":(set(),),"storage-start":(set(),),"storage-show":({"id"},),"storage-cancel":({"id"},),
+ "storage-plan":({"scan_id","ids"},),"storage-history":(set(),),"storage-result":({"id"},)})
+
 def read_frame(sock):
     data=bytearray()
     while len(data)<=MAX:
@@ -66,6 +69,20 @@ def dispatch(engine, frame, uid, allowed_uids):
             raise Blocked("selection is not accepted for this operation")
     if isinstance(engine,DurableService):
         engine.permit(uid)
+        if verb.startswith("storage-"):
+            from gfctl.adapters.storage_cleanup import result
+            st=getattr(engine,"storage",None)
+            if st is None:raise Blocked("no installed storage observer; no fixture fallback")
+            if verb=="storage-summary":return st.summary()
+            if verb=="storage-start":return st.start(uid)
+            if verb=="storage-show":return st.show(body["id"])
+            if verb=="storage-history":return st.history()
+            if verb=="storage-cancel":return st.cancel(uid,body["id"])
+            if verb=="storage-result":return result(st,uid,body["id"])
+            if verb=="storage-plan":
+                engine.permit(uid,"cleanup")
+                return engine.plan(uid,"cleanup",{"scan_id":body["scan_id"],"ids":st.confirm_options(body["scan_id"],body["ids"])})
+            raise Blocked("unknown storage verb")
         if verb=="snapshot": return engine.snapshot()
         if verb=="capabilities": return engine.capabilities(uid)
         if verb=="ops": return engine.read(uid,op_pages.recent)

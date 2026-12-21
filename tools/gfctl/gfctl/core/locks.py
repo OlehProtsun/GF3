@@ -8,7 +8,7 @@ from gfctl.core.lab import Blocked, private_path
 ORDER = ("host-change", "db-media", "proxy-guard", "sealed-storage")
 _GROUPS = {
     "deploy": ORDER[:3], "backup": ORDER[:2], "restore": ORDER[:3], "rollback": ORDER[:3],
-    "cleanup": ORDER[:2], "maintenance": ORDER[:3], "self-update": (ORDER[0],),
+    "move": ORDER, "migration": ORDER, "migrate": ORDER, "cleanup": ORDER, "maintenance": ORDER[:3], "self-update": (ORDER[0],),
     "self-rollback": (ORDER[0],), "guard": (ORDER[2],), "certbot": (ORDER[0], ORDER[2]),
     "timer": (ORDER[0],), "maintenance-on": ORDER[:3], "maintenance-off": ORDER[:3], "power-on": ORDER[:3], "app-start": ORDER[:3], "app-stop": ORDER[:3], "app-restart": ORDER[:3],
     "container-restart": ORDER[:3], "nginx-restart": (ORDER[0], ORDER[2]),

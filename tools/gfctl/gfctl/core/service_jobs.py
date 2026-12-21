@@ -18,6 +18,7 @@ ROLE={"app-start":"operate","app-stop":"operate","app-restart":"operate",
       "backup":"backup","restore":"restore","offsite-upload":"backup","offsite-verify":"backup","offsite-restore":"restore"}
 # The verification action intentionally holds no capability to mutate application data.
 ROLE["observe-health"]="operate"
+ROLE["cleanup"]="storage-cleanup"
 ROLE.update(dict.fromkeys(("deploy","rollback","release-rehearse","maintenance-on","maintenance-off"),"release"))
 
 class DurableService:
@@ -103,7 +104,8 @@ class DurableService:
 
     @staticmethod
     def selection(doc):
-        return doc["target"].get("backup_id")
+        t=doc["target"]
+        return {"scan_id":t.get("scan_id"),"ids":t.get("ids")} if doc.get("action")=="cleanup" else t.get("backup_id")
 
     def read(self,uid,method,*args):
         self.permit(uid)
@@ -270,7 +272,7 @@ class DurableService:
             r=first["result"]; action=r["action"]; target=r["target"]
             # Unknown adapter, permission, boot, observer or evidence never implies the job succeeded.
             try:
-                engine=self.engine(action,target.get("backup_id"))
+                engine=self.engine(action,self.selection({"action":action,"target":target}))
                 with self.external_lock(action),acquire(self.root,action):
                     confirmed=engine.adapter.reconcile(op,target)
             except Exception:
