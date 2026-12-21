@@ -30,7 +30,7 @@ jobs:
           import sys,unittest,os,json,time,io,contextlib
           import textual
           from pathlib import Path
-          suite=unittest.defaultTestLoader.discover('tests',top_level_dir='.')
+          suite=unittest.defaultTestLoader.loadTestsFromNames(['tests.'+p.stem for p in sorted(Path('tests').glob('test_*.py'))])
           class Evidence(unittest.TestResult):
               def startTest(self,test):
                   super().startTest(test)

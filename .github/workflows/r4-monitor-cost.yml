@@ -9,7 +9,12 @@ jobs:
   ssh-cost:
     if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-1221-a7'
     runs-on: ubuntu-26.04
-    timeout-minutes: 8
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        viewers: [0, 1, 3]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -18,13 +23,13 @@ jobs:
         working-directory: tools/gfctl
         run: |
           python3 -B -c 'import os,wheel_backend; print(wheel_backend.build_wheel(os.environ["RUNNER_TEMP"]))'
-          echo "897aef504ff126e74fcafc45c0f5c741a81190b58c87fd305d379264f5910dbb  $RUNNER_TEMP/gfctl-2.0.0-py3-none-any.whl" | sha256sum --check -
+          echo "bf7f618ae288a9250504b75430708b4e4da502fe6e348e47acbdc315b600a60f  $RUNNER_TEMP/gfctl-2.0.0-py3-none-any.whl" | sha256sum --check -
       - name: Assemble wheel and exact locked optional dependencies
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get -q update
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends python3-venv openssh-server
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends python3-venv openssh-server iptables
           test -x /usr/sbin/sshd
           test ! -e /opt/gfctl-lab && test ! -e /usr/local/bin/gfctl-v2 && test ! -e /run/gfctl-lab.sock
           ! id gfctl-runner >/dev/null 2>&1 && ! id gfctlview >/dev/null 2>&1
@@ -46,24 +51,29 @@ jobs:
           sudo useradd --system --no-create-home --user-group --shell /usr/sbin/nologin gfctl-runner
           sudo useradd --create-home --user-group --shell /bin/sh --password NP --groups gfctl-operators gfctlview
       - name: Test release, fencing, cache freshness and postboot invariants as nonroot
+        if: matrix.viewers == 0
         working-directory: tools/gfctl
         run: |
           /opt/gfctl-lab/verified/bin/python -B -m unittest -q tests.test_installed_release_dataplane tests.test_installed_release_controller tests.test_install_attempt tests.test_installed_bootstrap tests.test_installed_monitor tests.test_monitoring tests.test_monitoring_receipts tests.test_monitoring_proc tests.test_installed_postboot tests.test_startup_mode_receipts tests.test_storage_worker
-      - name: Measure 0, 1, 3 real SSH terminals in a sealed network namespace
+      - name: Measure ${{ matrix.viewers }} real SSH terminals for 900 seconds
         shell: bash
+        env:
+          LAB_VIEWERS: ${{ matrix.viewers }}
         run: |
           set -euo pipefail
-          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 LAB_SHA="$GITHUB_SHA" timeout -k 6 150 unshare --net --pid --fork --mount-proc /bin/bash -ec '
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 LAB_SHA="$GITHUB_SHA" timeout -k 6 1050 unshare --net --pid --fork --mount --mount-proc /bin/bash -ec '
+            mount -t tmpfs -o mode=0755,size=64m tmpfs /run
+            install -d -m 755 /run/sshd
             ip link set lo up
             test -z "$(ip route show default)"
-            exec /opt/gfctl-lab/verified/bin/python -I -B /opt/gfctl-lab/cost.py trial
-          ' | tee "$RUNNER_TEMP/receipt.json"
-          /usr/bin/python3 -I -c 'import json,sys;d=json.load(open(sys.argv[1]));assert [x["ssh_viewers"] for x in d["rows"]]==[0,1,3]' "$RUNNER_TEMP/receipt.json"
+            exec /opt/gfctl-lab/verified/bin/python -I -B /opt/gfctl-lab/cost.py trial "$1"
+          ' -- "$LAB_VIEWERS" | tee "$RUNNER_TEMP/receipt.json"
+          /usr/bin/python3 -I -c 'import json,sys;d=json.load(open(sys.argv[1]));r,=d["rows"];assert r["ssh_viewers"]==int(sys.argv[2]) and r["elapsed_s"]>=900' "$RUNNER_TEMP/receipt.json" "$LAB_VIEWERS"
           sha256sum "$RUNNER_TEMP/receipt.json"
       - name: Retain sanitized metrics only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: r4-monitor-component-cost
+          name: r4-monitor-component-cost-${{ matrix.viewers }}-ssh
           path: ${{ runner.temp }}/receipt.json
           retention-days: 7
           if-no-files-found: error

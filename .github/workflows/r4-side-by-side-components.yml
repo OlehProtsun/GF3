@@ -1,0 +1,74 @@
+name: R4 isolated side-by-side operator components
+on:
+  push:
+    branches: [codex/gf3-r4-lab-1221-a7]
+    paths:
+      - .github/workflows/r4-side-by-side-components.yml
+      - tools/gfctl-install/lab/**
+permissions:
+  contents: read
+  actions: read
+env:
+  CANDIDATE_SHA: 8b021cacc31bb7fa6e44ec04bb4c2672756ff902
+  PRIOR_SHA: ca5a38e27824f4906d551e205374fde1194e4538
+  LEGACY_MENU_SHA: 386a4177457804024a6015316d3ec0d322f726f9
+jobs:
+  signed-components:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-1221-a7'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build and verify signed packages from exact Git objects
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$CANDIDATE_SHA" != "$PRIOR_SHA"
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/r4-side-by-side.XXXXXXXX")
+          printf 'R4_COMPONENT_WORK=%s\n' "$work" >> "$GITHUB_ENV"
+          git -C candidate show "$LEGACY_MENU_SHA:tools/gfctl-install/lab/v1-menu.gz" | gzip -dc > "$work/v1-menu"
+          printf '%s  %s\n' 582200f62900359d7e7593ba430c3d35ce10129e47842826bd585bab9b7b995a "$work/v1-menu" | sha256sum --check
+          git -C candidate diff --exit-code "$PRIOR_SHA" "$CANDIDATE_SHA" -- tools/gfctl/requirements-tui.lock
+          python3 -m pip --isolated --disable-pip-version-check download --no-deps --only-binary=:all: --require-hashes \
+            --dest "$work/wheels" -r candidate/tools/gfctl/requirements-tui.lock
+          openssl genpkey -algorithm ED25519 -out "$work/publisher.private"
+          openssl pkey -in "$work/publisher.private" -pubout -out "$work/publisher.pem"
+          for pair in "prior:$PRIOR_SHA" "candidate:$CANDIDATE_SHA"; do
+            slot=${pair%%:*}
+            rev=${pair#*:}
+            p="$work/$slot.pyz"
+            python3 -I -S -B candidate/tools/gfctl-install/build.py --repo candidate --revision "$rev" --wheels "$work/wheels" --out "$p"
+            openssl pkeyutl -sign -rawin -inkey "$work/publisher.private" -in "$p" -out "$p.sig"
+            openssl pkeyutl -verify -rawin -pubin -inkey "$work/publisher.pem" -in "$p" -sigfile "$p.sig"
+            python3 -I -S -B candidate/tools/gfctl-install/verify_clean.py "$p" \
+              --sha256 "$(sha256sum "$p" | cut -d' ' -f1)" --source "$rev" --openssl /usr/bin/openssl
+          done
+          rm "$work/publisher.private"
+      - name: Exercise atomic tool lifecycle and real local and SSH terminals
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test ! -e /opt/gf && test ! -e /opt/gfctl-v2-tool && test ! -e /usr/local/bin/gfctl
+          test -x /usr/sbin/sshd
+          sudo -H /usr/bin/python3 -I -S -B candidate/tools/gfctl-install/tests/test_operator_placement.py -v
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin GFCTL_PTY_ISOLATED=only-private-runner-mount \
+            GFCTL_COMPONENT_USER="$(id -un)" unshare --net --mount --pid --uts --fork --mount-proc --propagation private \
+            /bin/sh -ec '
+              for path in /opt /run /usr/local/bin /var/backups /var/lib /var/log; do
+                mount -t tmpfs -o size=192M,mode=0755 gfctl-side-by-side "$path"
+              done
+              mount -t sysfs -o ro,nosuid,nodev,noexec sysfs /sys
+              hostname gfctl-side-by-side
+              ip link set lo up
+              exec /usr/bin/python3 -I -S -B "$@"
+            ' sh "$PWD/tools/gfctl-install/lab/pty_component.py" "$R4_COMPONENT_WORK" "$PRIOR_SHA" "$CANDIDATE_SHA"
