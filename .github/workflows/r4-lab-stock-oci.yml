@@ -1,0 +1,54 @@
+name: R4 lab stock OCI export
+on:
+  push:
+    branches: [codex/gf3-r4-lab-release-oci-controls]
+permissions:
+  contents: read
+jobs:
+  export-stock:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-release-oci-controls'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 6
+      - name: Build exact app controls sequentially on one runner with the stock Dockerfile
+        run: python3 -IB tools/gfctl/lab/export_serial_stock_oci.py
+      - name: Retain the baseline stock image for private lab qualification only
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-lab-stock-baseline-oci-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gf3-r4-serial-oci/baseline/
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 2
+      - name: Retain the first stock image for private lab qualification only
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-lab-stock-first-oci-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gf3-r4-serial-oci/first/
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 2
+      - name: Retain the second stock image for private lab qualification only
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-lab-stock-second-oci-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gf3-r4-serial-oci/second/
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 2
+      - name: Retain the control stock image for private lab qualification only
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-lab-stock-control-oci-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gf3-r4-serial-oci/control/
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 2
