@@ -20,7 +20,7 @@ jobs:
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm; test -r /dev/kvm; test -w /dev/kvm
           sudo apt-get -q update
           sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage ubuntu-keyring
-      - name: Measure sealed Debian-engine network without starting any workload
+      - name: Measure private container endpoint before, during and after a harmless sleep process
         run: python3 -IB -u tools/gfctl/lab/hosted_guest_pilot/controller.py --mode base
       - name: Retain only structural IPAM result
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

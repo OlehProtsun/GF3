@@ -146,7 +146,7 @@ print(json.dumps(dict(host=socket.gethostname(),console=p('/etc/gf3-qemu-attache
                 clean=re.findall(r'File "<stdin>", line ([0-9]{1,4})',z.stderr.decode(errors='replace'))
                 print('safe fixed native probe lines',clean,flush=True)
                 raise RuntimeError('neutral native IPAM fixture failed; no app or writer invoked')
-            doc=json.loads(z.stdout);require(doc['uuid']==uid and doc['boot']==b1 and doc['empty_daemon_original'] and doc['no_start'],'guest outcome not bound')
+            doc=json.loads(z.stdout);require(doc['uuid']==uid and doc['boot']==b1 and doc['empty_daemon_original'] and doc['no_GF3_or_real_application'] and [r['state'] for r in doc['created_running_exited']]==['created','running','exited'],'guest outcome not bound')
             (d/'native-ipam.json').write_text(json.dumps(doc,indent=2,sort_keys=True)+'\n')
             print('GF3_ENGINE_IPAM',json.dumps(doc,sort_keys=True),flush=True)
             return
