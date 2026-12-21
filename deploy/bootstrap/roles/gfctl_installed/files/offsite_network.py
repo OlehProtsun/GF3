@@ -62,6 +62,37 @@ def grant(h,requested=None):
     out=public(m,c,doc,doc["offsite"],pin)
     return out,doc["offsite"]
 
+def selected(m,c,w,body,sha):
+    """The B ticket must name the same independent A disk and repository as its network grant."""
+    from gfctl.adapters.independent_restic import ticket
+    need(m["host_id"]=="lab-b" and m["scenario"] in ("disk-loss","planned-move") and
+         set(body)=={"kind","binding","network_grant_sha256","selection"} and body["kind"]=="gfctl-offsite-selection/1"
+         and body["binding"]=={k:m[k] for k in BASE_FIELDS} and re.fullmatch(r"[a-f0-9]{64}",sha)
+         and c.get("offsite_selection_sha256")==sha and re.fullmatch(r"[a-f0-9]{64}",str(body["network_grant_sha256"]))
+         and body["network_grant_sha256"]==c.get("offsite_network_sha256") and w==c.get("offsite"),
+         "recovery selection is not bound to this separately admitted target and network")
+    d=ticket(body["selection"],c,w)
+    need(d["source_host"]=="lab-a" and d["source_disk_uuid"]==w["source_disk_uuid"] and d["manifest"]==m["backup_manifest_sha256"]
+         and d["release"]==m["release"] and d["image_digest"]==m["image_digest"],"initial recovery selection differs from the enrolled source, backup or release")
+    return d
+
+def stage_selection(h,pin):
+    m=h.guest();c=h.doc(h.CONSOLE);p=h.MEDIA/"offsite-selection.json";s=h.MEDIA/"offsite-selection.json.sig"
+    h.trusted(p,bounded=8192);h.trusted(s,bounded=16384)
+    need(hashlib.sha256(p.read_bytes()).hexdigest()==pin and c.get("offsite_selection_sha256")==pin,"reviewed recovery selection changed")
+    result=h.execute(["/usr/bin/gpgv","--homedir",str(h.TRUST),"--keyring",str(h.TRUST/"publisher.gpg"),
+                      "--status-fd","1",str(s),str(p)])
+    h.verified_signature(result.stdout.decode("ascii"),m["signer"])
+    # The public network grant is separately authenticated; do not adopt any endpoint or credential from this selection.
+    _,w=grant(h,c.get("offsite_network_sha256"));need(h.doc(h.ETC/"offsite-lab.json")==w,"storage grant is not installed")
+    d=selected(m,c,w,h.doc(p),pin)
+    dest=h.ETC/"offsite-recovery.json"
+    if dest.exists() or dest.is_symlink():
+        st=h.trusted(dest,bounded=8192)
+        need(h.doc(dest)==d and stat.S_IMODE(st.st_mode)==0o644,"refuse to overwrite a different enrolled recovery ticket")
+    else:seal_public(h,dest,(json.dumps(d,sort_keys=True,separators=(",",":"))+"\n").encode(),0o644)
+    return {"status":"initial-private-recovery-selection-staged","backup_id":d["backup_id"],"restore_started":False,"writer_enabled":False}
+
 def already_public(h,dest,source,mode):
     h.trusted(dest.parent,directory=True)
     if not dest.exists() and not dest.is_symlink():return False
@@ -147,6 +178,8 @@ def main(args):
     h=load_host()
     if len(args)==2 and args[0]=="stage-public" and re.fullmatch(r"[a-f0-9]{64}",args[1]):
         return stage_public(h,args[1])
+    if len(args)==2 and args[0]=="stage-selection" and re.fullmatch(r"[a-f0-9]{64}",args[1]):
+        return stage_selection(h,args[1])
     if len(args)==2 and args[0]=="record" and re.fullmatch(r"[a-f0-9]{64}",args[1]):
         d=check_grant(h,args[1])
         # Do not place the public relay record until a transient unit positively observes the exact
