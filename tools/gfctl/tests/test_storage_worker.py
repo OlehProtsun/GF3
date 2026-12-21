@@ -136,4 +136,22 @@ class ActualReleaseFloor(unittest.TestCase):
         z=reservations([f],m,c,e)[2];self.assertEqual(z["state"],"insufficient");self.assertGreaterEqual(z["filesystems"][0]["min_free_inodes"],2078)
         f["free_inodes"]=32768;f["available_bytes"]=80<<30;next(x for x in c if x["id"]=="sqlite")["logical_bytes"]=385<<20
         z=reservations([f],m,c,e)[2];self.assertEqual(z["state"],"insufficient");self.assertTrue(z["policy_blockers"])
+class DailyEvidence(unittest.TestCase):
+    def test_exact_capture_pointer_stays_bounded_after_ten_days_without_deleting_snapshots(self):
+        from gfctl.adapters.storage_capacity import head_selection
+        copies={"gf-"+("%032x"%i):"a"*64 for i in range(300)};k=list(copies)[-1];t="2026-12-20T14:00:00Z"
+        idx={"copies":copies,"sources":{k:{}}, "latest_capture":{"id":k,"manifest_sha256":copies[k],"captured_at":t}}
+        self.assertEqual(head_selection(idx),([(k,copies[k])],t));self.assertEqual(len(copies),300)
+        with self.assertRaises(Blocked):head_selection({**idx,"latest_capture":{**idx["latest_capture"],"manifest_sha256":"b"*64}})
+        with self.assertRaises(Blocked):head_selection({"copies":copies})
+    def test_legacy_small_catalog_and_changed_disks(self):
+        from gfctl.adapters.storage_capacity import head_selection
+        from gfctl.core.storage_scan import changed_mounts
+        self.assertEqual(head_selection({"copies":{"gf-"+"a"*32:"b"*64}}),([("gf-"+"a"*32,"b"*64)],None))
+        old={"staging":"a","backups":"a","data":"b","restore":"b"}
+        ids={"a":"x","b":"y"};fs={"a":{"identity_token":"x"},"b":{"identity_token":"y"}}
+        self.assertFalse(changed_mounts("backup",old,{**old,"data":"c"},ids,fs,"boot","boot"))
+        self.assertTrue(changed_mounts("backup",old,{**old,"backups":"b"},ids,fs,"boot","boot"))
+        self.assertTrue(changed_mounts("restore",old,old,{**ids,"b":"replaced"},fs,"boot","boot"))
+        self.assertTrue(changed_mounts("backup",old,old,ids,fs,"prior","new"))
 if __name__=="__main__":unittest.main()

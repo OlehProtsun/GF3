@@ -33,7 +33,7 @@ class Storage:
     def base(self,m):
         fs,mapping,s,stamp=self._capacity(m);cats=[scan.row(k) for k in scan.CATS]
         return {"schema_version":1,"kind":"StorageSummary","host_id":m["host_id"],"environment":"lab","instance":m["instance"],"measurement_boot":self.boot,"measured_at":stamp,
-         "scan_id":None,"state":"not-scanned","progress":{"objects":0,"object_limit":1800},"filesystems":fs,"categories":cats,"objects":[],"history":[],
+         "scan_id":None,"state":"not-scanned","progress":{"objects":0,"object_limit":1800},"filesystems":fs,"filesystem_bindings":mapping,"categories":cats,"objects":[],"history":[],
          "reservations":scan.reservations(fs,mapping,cats),"notices":["No automatic cleanup. Only explicit, superseded private gfctl cache entries may be selected."],
          "monitor_capacity":s,"capacity_measured_at":stamp,"automatic_cleanup":False}
     def summary(self):
@@ -51,7 +51,11 @@ class Storage:
             out["capacity_measured_at"]=stamp;out["monitor_capacity"]=s
             out["filesystems"]=[{**prior.get(f["id"],{}),**f,"accounting_measured_at":out["measured_at"]} for f in fs]
             ff={f["id"]:f for f in fs}
+            identities={f["id"]:f.get("identity_token") for f in fs}
             for forecast in out["reservations"]:
+                if scan.changed_mounts(forecast["operation"],out.get("filesystem_bindings"),mapping,identities,prior,out.get("measurement_boot"),self.boot):
+                    forecast.update(state="unknown",filesystems=[],missing=["Filesystem enrollment, identity or boot changed since this analysis; analyze again."],
+                                    policy_blockers=[],cleanup_credit_bytes=0);continue
                 for r in forecast["filesystems"]:
                     f=ff.get(r["filesystem"])
                     if not f:
@@ -124,11 +128,13 @@ class Storage:
                 for name,cut,maxage in (("day",86400,129600),("week",604800,777600),("release",None,None)):
                     b=before_release if cut is None else next((x for x in reversed(last) if cut<=t-x["at"]<=maxage),None)
                     prior=b and b.get("filesystems",{}).get(fs["id"])
-                    visible=type(prior) is list and len(prior)==2 and all(type(v) is int for v in prior)
+                    visible=(type(prior) is list and len(prior)==2 and all(type(v) is int for v in prior) and fs.get("identity_token") is not None
+                             and b.get("filesystem_identities",{}).get(fs["id"])==fs["identity_token"])
                     fs["available_delta_"+name+"_bytes"]=fs["available_bytes"]-prior[0] if visible else None
                     fs["inode_delta_"+name]=fs["free_inodes"]-prior[1] if visible else None
             aggregate={"at":t,"release":release,"scan_id":sid,"categories":{c["id"]:c["allocated_bytes"] if c["coverage"]=="complete" else None for c in content["categories"]},
-                       "filesystems":{f["id"]:[f["available_bytes"],f["free_inodes"]] for f in content["filesystems"]}}
+                       "filesystems":{f["id"]:[f["available_bytes"],f["free_inodes"]] for f in content["filesystems"]},
+                       "filesystem_identities":{f["id"]:f.get("identity_token") for f in content["filesystems"]}}
             # At most one durable aggregate per hour, plus a changed release boundary; retain 8+ days even under heavy use.
             if last and t//3600==last[-1]["at"]//3600 and release==last[-1]["release"]:last=last[:-1]
             last=(last+[aggregate])[-200:];atomic_json(self.cat.home/"history.json",last)
