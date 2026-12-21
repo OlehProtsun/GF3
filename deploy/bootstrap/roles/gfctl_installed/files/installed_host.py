@@ -1102,6 +1102,15 @@ def admission(m):
         else: raise Refused("reserved group already exists")
     return {"admitted":"new-disposable"}
 
+def sudo_denied(name):
+    # Ubuntu 26.04 sudo -l -U can return zero for both grants and denials.
+    result=execute(["/usr/bin/sudo","-n","-l","-U",name],check=False)
+    node=platform.node()
+    denied={f"User {name} is not allowed to run sudo on {host}.".encode("ascii")
+            for host in (node,node.split(".")[0]) if host}
+    return result.returncode in (0,1) and (result.stdout.strip(),result.stderr.strip()) in {
+        pair for line in denied for pair in ((line,b""),(b"",line))}
+
 def verify_peers(m):
     import grp, pwd
     allowed=operator_keys(doc(CONSOLE))
@@ -1111,7 +1120,7 @@ def verify_peers(m):
         need(record.pw_uid>0 and groups=={expected} and record.pw_gid==expected,"unexpected account privilege")
         need(execute(["/usr/sbin/runuser","-u",n,"--","/usr/bin/test","-w","/run/docker.sock"],check=False).returncode==1,"direct Docker access")
         if Path("/usr/bin/sudo").exists():
-            need(execute(["/usr/bin/sudo","-n","-l","-U",n],check=False).returncode==1,"effective sudo grant")
+            need(sudo_denied(n),"sudo denial not proven")
     for path,label in ((datadir(m),"source directory"),(datadir(m)/"SQLite.db","source database")):
         for flag,rc,reason in (("-r",0," read denied"),("-w",1," writable")):
             need(execute(["/usr/sbin/runuser","-u","gfctl-runner","--","/usr/bin/test",flag,str(path)],check=False).returncode==rc,label+reason)
@@ -1177,7 +1186,7 @@ def packages(m, approved_digest):
 def main(argv):
     if len(argv)==2 and argv[0]=="enroll-writer":
         need(match(argv[1],HEX),"exact operator approval required")
-        m=guest();sealed(m);volume(m);docker_local();return enrolled_writer(m,approve=argv[1])
+        m=guest();sealed(m);volume(m);docker_local();verify_peers(m);return enrolled_writer(m,approve=argv[1])
     if len(argv)==2 and argv[0]=="provision":
         need(match(argv[1],HEX),"exact installed manifest digest required")
         m=guest();need(receipt(m)["manifest_sha256"]==argv[1],"newly approved candidate required")
@@ -1190,7 +1199,11 @@ def main(argv):
     if verb in {"stage-check","stage-ready"}:return staging_state(m,verb=="stage-ready")
     if verb=="qualify":return receipt(m)
     if verb=="admission":return admission(m)
-    if verb=="verify-peers":return verify_peers(m)
+    if verb=="verify-peers":
+        checks=verify_peers(m)
+        if any(os.path.lexists(p) for p in (ETC/"writer-boundary.json",RUN/"writer-permit.json")):
+            checks.update(enrolled_writer(m))
+        return checks
     if verb=="preflight":return {**preflight(m),"operator_keys":operator_keys(doc(CONSOLE)),"manifest_sha256":hashlib.sha256((MEDIA/MANIFEST).read_bytes()).hexdigest()}
     if verb in {"observe","observe-periodic"}:
         # Journal still refreshes when Docker failed to start. Do not query or wake its socket.

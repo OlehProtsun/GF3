@@ -59,6 +59,35 @@ class PublicHostEntry(unittest.TestCase):
     def move(self):
         return ["migrate","--from","lab-a","--to","lab-b","--controller-dir",str(self.root)]
 
+    def test_bootstrap_lookup_never_dispatches_or_releases_an_uncertain_writer(self):
+        from gfctl.core import install_attempt
+        from unittest.mock import Mock
+        args=["bootstrap","--host","lab-a","--controller-dir",str(self.root),"--request-id","first"]
+        code,doc,_=public(*args)
+        self.assertEqual((code,doc["request_id"],doc["host"],doc["state"],doc["writer_status"]),
+                         (7,"first","lab-a","UNKNOWN","not inferred"))
+        self.assertFalse((self.root/"host-requests.sqlite").exists())
+        detail={"stage":"verify-peers","event":"failed","rc":3,"unit":None,"reason":"peer-lock"}
+        run=Mock(side_effect=install_attempt.AttemptFailure(detail))
+        with self.assertRaises(Recovery):bridge.once(self.root,"first","a"*64,["lab-a"],lambda:None,run)
+        for _ in range(2):
+            code,doc,_=public(*args)
+            self.assertEqual((code,doc["state"],doc["diagnostic"],doc["locked_hosts"]),(6,"RECOVERY_REQUIRED",detail,["lab-a"]))
+        with self.assertRaises(Blocked):bridge.once(self.root,"second","b"*64,["lab-a"],lambda:None,run)
+        run.assert_called_once()
+
+    def test_bootstrap_lookup_verifies_original_terminal_scope(self):
+        proof=self.proofs["lab-a"]
+        receipt=dict(host_id="lab-a",run_id=proof["run"],installation_id=proof["installation_id"],
+            volume_id=proof["volume_id"],image_digest=proof["image_digest"],service="gfctl-lab.socket",
+            generation="v2",approved_plan_sha256="a"*64,status="installed",private_healthy=True,proxy_healthy=True,container_id="b"*64)
+        bridge.once(self.root,"done","a"*64,["lab-a"],lambda:None,lambda:receipt)
+        args=["bootstrap","--host","lab-a","--controller-dir",str(self.root),"--request-id","done"]
+        code,doc,_=public(*args)
+        self.assertEqual((code,doc["state"],doc["receipt"]),(0,"VERIFIED_COMPLETED",receipt))
+        proof["volume_id"]="vol-"+"c"*32;self.write("lab-a")
+        self.assertNotEqual(public(*args)[0],0)
+
     def test_public_bootstrap_all_scenarios_are_valid_typed_plans(self):
         for scenario in SCENARIOS:
             with self.subTest(scenario=scenario):

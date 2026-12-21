@@ -207,6 +207,9 @@ def bootstrap(a):
          applied.get("run_id")==c["run"] and applied.get("volume_id")==c["volume_id"] and applied.get("image_digest")==r["oci_platform_digest"] and
          applied.get("approved_plan_sha256")==plan["consent"]["review_digest"] and re.fullmatch(r"[a-f0-9]{64}",applied.get("container_id","")),
          "no real stock terminal first-writer result")
+    attached=run([*cli,"--request-id",rid])
+    need(attached["state"]=="VERIFIED_COMPLETED" and attached["request_id"]==rid and attached["receipt"]=={k:v for k,v in applied.items() if k not in ("schema_version","timestamp")}
+         and attached["locked_hosts"]==[],"read-only bootstrap reattachment differs from terminal receipt")
     m.put(s/"bootstrap-terminal.json",m.raw(applied))
     return {"scope":"first-writer installed in synthetic guest; no reboot or release operation asserted",
             "status":"INSTALLED_PRIVATE_BASELINE","vm_uuid":q["vm_uuid"],"boot_id":f["boot_id"],
