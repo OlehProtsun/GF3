@@ -184,6 +184,27 @@ def snapshots(tmp):
             print(layout,rows[layout],flush=True)
     need(len(set(v["catalogSHA"] for v in rows.values()))==1 and len(set(v["sourceFiles"] for v in rows.values()))==1,"Compiled catalogs/file count across layouts differ")
     save(tmp/"three.json",rows)
+def warm_chain(tmp):
+    # Restore the *generated executable graph*, not just its referenced Web API.
+    # The real rehearsal below still restores from the local offline cache only.
+    from xml.sax.saxutils import escape
+    no_credentials()
+    with tempfile.TemporaryDirectory(dir=tmp,prefix="warm-actual-ef-graph-") as t:
+        w=Path(t);ref=escape(str(ROOT/"GF3.WebApi/WebApi.csproj"))
+        (w/"GfctlGeneratedLab.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+             '<TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings>'
+             '<Nullable>enable</Nullable><OutputType>Exe</OutputType></PropertyGroup><ItemGroup>'
+             '<ProjectReference Include="'+ref+'" /></ItemGroup></Project>',encoding="utf-8")
+        run(w,["dotnet","restore","--artifacts-path",str(w/"isolated-artifacts"),"--source","https://api.nuget.org/v3/index.json","-p:NuGetAudit=false","-v:q"],300)
+        graphs=[json.loads(path.read_bytes()) for path in (w/"isolated-artifacts").rglob("project.assets.json")]
+        owned=[d for d in graphs if d.get("project",{}).get("restore",{}).get("projectName")=="GfctlGeneratedLab"]
+        need(len(owned)==1,"Exact generated executable restore graph not found")
+        d=owned[0];sources=d["project"]["restore"]["sources"]
+        need(set(sources)=={"https://api.nuget.org/v3/index.json"},"Qualification package source differs")
+        found=[(name,dep) for name,dep in d["libraries"].items() if name.split("/")[0].lower()=="microsoft.extensions.fileproviders.physical"]
+        need(len(found)==1 and found[0][1].get("type")=="package" and found[0][1].get("sha512"),"Missing exact official synthetic dependency")
+        save(tmp/"generated-graph-source.json",{"source":next(iter(sources)),"package":found[0][0],"sha512":found[0][1]["sha512"],"localOnlyDuringRealRehearsal":True})
+        print("Warmed exact synthetic runtime graph:",found[0][0])
 def dynamic(tmp):
     no_credentials()
     e={"GIT_CONFIG_COUNT":"2","GIT_CONFIG_KEY_0":"core.autocrlf","GIT_CONFIG_VALUE_0":"false","GIT_CONFIG_KEY_1":"core.eol","GIT_CONFIG_VALUE_1":"crlf"}
@@ -202,7 +223,7 @@ def dynamic(tmp):
     final={"scope":"Isolated compiler and real synthetic EF comparisons only; not release authorization","product":PRODUCT,"parent":PARENT,
       "threeActualCatalogs":json.loads((tmp/"three.json").read_bytes()),"originalUnixPathCounterexample":json.loads((tmp/"original-path-negative.json").read_bytes()),"authenticSourceArtifact":ART,"syntheticFixtureArchive":ZIP,
       "originalHistoricalBase":historical.BASE,"originalHistoricalHero":historical.HERO,"realSyntheticEF":out,"historyPinsUnchanged":True,
-      "originalValidatorUnchanged":True,"normalizationOfOtherMigrations":False,"productionAuthorized":False}
-    save(tmp/"qualification.json",final);print("Actual 89â†’90, 90â†’91, 91â†’92, 89â†’92, 92â†’102, 102â†’152, 90â†’190 and no-op 190â†’190 databases and media verified. Non-release.")
+      "originalValidatorUnchanged":True,"generatedGraphSource":json.loads((tmp/"generated-graph-source.json").read_bytes()),"normalizationOfOtherMigrations":False,"productionAuthorized":False}
+    save(tmp/"qualification.json",final);print("Actual 89Ã¢â€ â€™90, 90Ã¢â€ â€™91, 91Ã¢â€ â€™92, 89Ã¢â€ â€™92, 92Ã¢â€ â€™102, 102Ã¢â€ â€™152, 90Ã¢â€ â€™190 and no-op 190Ã¢â€ â€™190 databases and media verified. Non-release.")
 if __name__=="__main__":
-    cli=argparse.ArgumentParser(description=__doc__);cli.add_argument("verb",choices=("fetch","path-control","snapshots","dynamic"));a=cli.parse_args();{"fetch":fetch,"path-control":path_control,"snapshots":snapshots,"dynamic":dynamic}[a.verb](boot())
+    cli=argparse.ArgumentParser(description=__doc__);cli.add_argument("verb",choices=("fetch","path-control","snapshots","warm-chain","dynamic"));a=cli.parse_args();{"fetch":fetch,"path-control":path_control,"snapshots":snapshots,"warm-chain":warm_chain,"dynamic":dynamic}[a.verb](boot())

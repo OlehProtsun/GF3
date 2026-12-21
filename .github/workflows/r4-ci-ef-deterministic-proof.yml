@@ -36,6 +36,8 @@ jobs:
         run: python3 -B tools/gfctl/lab/check_legacy_compiler_inputs.py
       - name: Compile real application three times and require the unchanged 90-identity gate
         run: python3 -B scripts/agent/linux_ef_positive.py snapshots
+      - name: Warm exact generated executable graph from the official package feed
+        run: python3 -B scripts/agent/linux_ef_positive.py warm-chain
       - name: Exercise one hundred new compiled migrations against real isolated database copies
         run: python3 -B scripts/agent/linux_ef_positive.py dynamic
       - uses: actions/upload-artifact@v4
