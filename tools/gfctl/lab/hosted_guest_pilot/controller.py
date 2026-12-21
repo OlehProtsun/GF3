@@ -1,0 +1,146 @@
+"""One fresh GitHub-hosted QEMU instance. Nothing in this module accepts a production host."""
+import argparse, base64, concurrent.futures, contextlib, datetime, hashlib, io, json, os, re, secrets, shutil, socket, subprocess, sys, tarfile, threading, time, urllib.parse, urllib.request, uuid
+from pathlib import Path
+from contextlib import closing
+H=Path(__file__).resolve().parent
+R=H.parents[3]
+PIN="741e1ab25fcb95f06aecb29d56c28fadb4e78a5f8fede058c52daa9f5e03cff5"
+IMG_SHA="3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0"
+UPSTREAM="https://cloud-images.ubuntu.com/releases/26.04/release-20261212/"
+def require(x,s):
+    if not x: raise RuntimeError(s)
+def digest(p):
+    with p.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+def run(a,seconds=180,capture=False,stdin=None,check=True):
+    return subprocess.run(list(map(str,a)),stdin=subprocess.DEVNULL if stdin is None else None,input=stdin,stdout=subprocess.PIPE if capture else None,stderr=subprocess.PIPE if capture else None,timeout=seconds,check=check)
+def safe_get(url,out,lim):
+    with urllib.request.urlopen(urllib.request.Request(url,headers={"User-Agent":"GF3-ephemeral-Ubuntu-LAB/1"}),timeout=120) as a, out.open('xb') as f:
+        require(a.geturl()==url,'official download redirected')
+        n=0
+        while b:=a.read(1<<20):
+            n+=len(b);require(n<=lim,'input too large');f.write(b)
+    require(n>0,'empty official download')
+def jobroot():
+    require(os.environ.get("GITHUB_REPOSITORY")=="OlehProtsun/GF3" and os.environ.get("GITHUB_REF")=="refs/heads/codex/gf3-r4-lab-nested-ubuntu" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and os.geteuid()!=0,'isolated owner workflow and nonroot runner required')
+    d=Path(os.environ["RUNNER_TEMP"])/"gf3-r4-kvm"
+    require(d.parent==Path("/home/runner/work/_temp") and not Path("/opt/gf").exists(),'unexpected host layout')
+    return d
+def inputs(d):
+    require(shutil.disk_usage(d).free>8500<<20,'less than 8.5 GiB free before preparing nested runner')
+    host=Path("/usr/share/keyrings/ubuntu-cloudimage-keyring.gpg")
+    require(host.is_file(),'Ubuntu package cloud-image keyring missing')
+    for s in ("SHA256SUMS","SHA256SUMS.gpg"):safe_get(UPSTREAM+s,d/s,1<<20)
+    g=run(["gpgv","--keyring",host,"--status-fd","1",d/"SHA256SUMS.gpg",d/"SHA256SUMS"],capture=True)
+    require("[GNUPG:] VALIDSIG D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81 " in g.stdout.decode(),'Canonical cloud image signature mismatch')
+    fname="ubuntu-26.04-server-cloudimg-amd64.img"
+    require([l for l in (d/"SHA256SUMS").read_text().splitlines() if l.endswith(" *"+fname)]==[IMG_SHA+" *"+fname],'signed Canonical image revision changed')
+    safe_get(UPSTREAM+fname,d/fname,1250<<20);require(digest(d/fname)==IMG_SHA,'Canonical image bytes mismatch')
+    meta=json.loads((H/"verified-packages.json").read_bytes()); rows=meta["packages"]
+    require(len(rows)==29 and meta["sha256_plan"]==PIN and hashlib.sha256(json.dumps([{k:v for k,v in x.items() if k!='file'} for x in rows],separators=(',',':'),sort_keys=True).encode()).hexdigest()==PIN,'original authenticated Ubuntu plan mismatch')
+    pkg=d/"debs";pkg.mkdir()
+    def get(row):
+        path=row["path"]
+        require(row["arch"] in ("amd64","all") and re.fullmatch(r'pool/[a-zA-Z0-9/%._:+~-]+[.]deb',path) and '..' not in path and re.fullmatch(r'[a-zA-Z0-9%._:+~-]+[.]deb',row['file']),'bad package path')
+        out=pkg/row['file'];safe_get("https://archive.ubuntu.com/ubuntu/"+urllib.parse.quote(path,safe="/+~._-"),out,row['bytes'])
+        require(out.stat().st_size==row['bytes'] and digest(out)==row['sha256'],'Ubuntu pool hash mismatch')
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:list(pool.map(get,rows))
+    with tarfile.open(d/'ubuntu-debs.tar','x:') as t:
+        for x in rows:t.add(pkg/x['file'],arcname=x['file'],recursive=False)
+        t.add(H/"verified-packages.json",arcname="verified-packages.json",recursive=False)
+    print("Canonical QEMU base authenticated, same exact 29-pkg native Ubuntu inputs rehashed",flush=True)
+def console(sock,cmd,params=None):
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(8);s.connect(str(sock));f=s.makefile('rwb',buffering=0);json.loads(f.readline());f.write(b'{"execute":"qmp_capabilities","id":1}\n')
+        while json.loads(f.readline()).get("id")!=1:pass
+        f.write((json.dumps({"execute":cmd,"arguments":params or {},"id":2})+'\n').encode())
+        while True:
+            z=json.loads(f.readline())
+            if z.get("id")==2:
+                require("return" in z,"QMP command failed");return z['return']
+def start(d):
+    def protected(p,body):p.write_text(body);p.chmod(0o600)
+    key=d/'id_ssh'; hk=d/'host_ssh'
+    for k in (key,hk):run(['ssh-keygen','-q','-t','ed25519','-N','','-f',k])
+    hkpublic=hk.with_suffix('.pub').read_text().strip().split(); hostkey=' '.join(hkpublic[:2])
+    nonce=secrets.token_hex(4); name='gf3ev-adoption-'+nonce; uid=str(uuid.uuid4())
+    mac='52:54:00:'+':'.join(secrets.token_hex(1) for _ in range(3)); port=24911
+    with socket.socket() as test:test.bind(('127.0.0.1',port))
+    protected(d/'known_hosts',f'[127.0.0.1]:{port} {hostkey}\n')
+    cfg={"hostname":name,"preserve_hostname":False,"manage_etc_hosts":True,"disable_root":True,"ssh_pwauth":False,"ssh_keys":{"ed25519_private":hk.read_text(),"ed25519_public":hostkey},"package_update":False,"package_upgrade":False,"ssh_quiet_keygen":True,"ssh":{"emit_keys_to_console":False},"no_ssh_fingerprints":True,
+         "users":[{"name":"gfctl-lab","shell":"/bin/bash","lock_passwd":True,"sudo":"ALL=(ALL) NOPASSWD:ALL","ssh_authorized_keys":[key.with_suffix('.pub').read_text().strip()]}],
+         "write_files":[{"path":"/etc/gf3-qemu-attached","owner":"root:root","permissions":"0444","content":uid+"\n"}]}
+    protected(d/'user-data','#cloud-config\n'+json.dumps(cfg)+'\n');protected(d/'meta',json.dumps({'instance-id':uid,'local-hostname':name}))
+    net={"version":2,"ethernets":{"lab0":{"match":{"macaddress":mac},"set-name":"lab0","optional":True,"dhcp4":False,"dhcp6":False,"accept-ra":False,"link-local":[],"addresses":["192.0.2.15/24"]}}}
+    protected(d/'net',json.dumps(net))
+    run(["cloud-localds","--network-config",d/'net',d/'seed.iso',d/'user-data',d/'meta'])
+    parent=d/'ubuntu-26.04-server-cloudimg-amd64.img';disk=d/'os.qcow2'
+    run(['qemu-img','create','-f','qcow2','-F','qcow2','-b',parent,disk,'12G'])
+    # Digital input set contains test-only data and no workstation secret. Private per-run synthetic credentials never leave this job.
+    i=d/'cd';i.mkdir()
+    before=Path(os.environ['RUNNER_TEMP'])/'gf3-r3-hosted-input'
+    for n in ('seed','manager-name','manager-password','fixture.json','offhost-oci.json','offhost-oci.json.sig','producer.json','issuer.gpg','installed-oci-manifest.json','installed-oci-config.json','application.oci.tar'):
+        src=before/n
+        if src.is_dir():shutil.copytree(src,i/n)
+        else:os.link(src,i/n)
+    shutil.copyfile(H/'guest_install_debs.py',i/'guest_install_debs.py');os.link(d/'ubuntu-debs.tar',i/'ubuntu-debs.tar')
+    run(['genisoimage','-quiet','-R','-J','-V','GF3TEST','-o',d/'input.iso',i])
+    # Persistent OS and two read-only CDs, no shared directory, no graphics, no tap or bridge into the facility network.
+    q=d/'qmp'; cmd=['qemu-system-x86_64','-name',name,'-machine','q35,accel=kvm','-cpu','host','-uuid',uid,'-smp','2','-m','2560',
+        '-display','none','-nodefaults','-no-user-config','-monitor','none','-serial','file:'+str(d/'guest.serial'),'-qmp','unix:'+str(q)+',server=on,wait=off',
+        '-drive','file='+str(disk)+',if=virtio,format=qcow2','-device','virtio-scsi-pci,id=scsi0']
+    for id_,p in [('seed',d/'seed.iso'),('media',d/'input.iso')]:
+        cmd+=['-drive',f'file={p},if=none,id={id_},format=raw,media=cdrom,readonly=on','-device',f'scsi-cd,drive={id_},bus=scsi0.0']
+    netdev=f'user,id=g0,restrict=on,net=192.0.2.0/24,host=192.0.2.2,dhcpstart=192.0.2.15,hostfwd=tcp:127.0.0.1:{port}-192.0.2.15:22'
+    cmd+=['-netdev',netdev,'-device','virtio-net-pci,netdev=g0,mac='+mac,'-sandbox','on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny']
+    def ssh(command,limit=15,check=True):
+        return run(['ssh','-F','/dev/null','-p',port,'-i',key,'-oBatchMode=yes','-oStrictHostKeyChecking=yes','-oIdentitiesOnly=yes','-oIdentityAgent=none','-oHostKeyAlgorithms=ssh-ed25519','-oGlobalKnownHostsFile=/dev/null','-oUserKnownHostsFile='+str(d/'known_hosts'),'-oConnectTimeout=3','-oClearAllForwardings=yes','gfctl-lab@127.0.0.1',command],seconds=limit,capture=True,check=check)
+    def waitssh(old=None):
+        for i_ in range(120):
+            require(vm.poll() is None,'QEMU exited early')
+            z=ssh('cat /proc/sys/kernel/random/boot_id',check=False)
+            if z.returncode==0:
+                v=z.stdout.decode().strip()
+                if re.fullmatch('[a-z0-9-]{36}',v) and v!=old:
+                    x=ssh('sudo cloud-init status --wait',limit=130,check=False)
+                    require(x.returncode in (0,2),'Cloud-init did not finish')
+                    return v
+            time.sleep(2)
+        raise TimeoutError('No pinned SSH response')
+    def fields():
+        script=f"sudo /bin/bash -c 'set -eu; test \"$(hostname)\" = {name}; test \"$(cat /etc/gf3-qemu-attached)\" = {uid}; test \"$(cat /sys/class/dmi/id/product_uuid)\" = {uid}; test -z \"$(ip -4 route show default)\"; test -z \"$(ip -6 route show default)\"; test -z \"$(findmnt -rn -t 9p,virtiofs,vboxsf,cifs,nfs,nfs4 -o TARGET)\"; . /etc/os-release; test \"$VERSION_ID\" = 26.04; test -z \"$(ip -o -4 addr show dev lab0 scope global | grep -v 192.0.2.15/24)\"; cat /etc/machine-id'"
+        z=ssh(script);m=z.stdout.decode().strip();require(re.fullmatch('[a-f0-9]{32}',m),'bad guest identity');return m
+    def proof(boot):
+        k=console(q,'query-kvm');require(k.get('enabled') and k.get('present'),'no real hardware acceleration')
+        disks=console(q,'query-block');files={x['inserted']['file']:x['inserted']['ro'] for x in disks if 'inserted' in x}
+        require(files=={str(disk):False,str(d/'seed.iso'):True,str(d/'input.iso'):True},'unexpected hypervisor block device')
+        n=console(q,'human-monitor-command',{'command-line':'info network'});require('g0' in n and 'type=user' in n and n.count('type=nic')==1,'unknown QEMU net inventory')
+        return {"kind":"gf3-ephemeral-qemu/1","vm_uuid":uid,"machine_id":fields(),"host_key":hostkey,"port":port,"serial_console":True,"shared_mounts":0,"egress_denied":True,"guest_address":"192.0.2.15","qmp_path":str(q),"host_netdev":netdev,"disks":files,"boot_id":boot,"accel":"KVM","firmware_console_independent":True}
+    with (d/'qemu.log').open('wb') as log:
+        vm=subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=log,stderr=log)
+        try:
+            b1=waitssh();pr=proof(b1);(d/'host-proof.json').write_text(json.dumps(pr))
+            shell=f"sudo bash -ec 'test ! -e /opt/gf; install -m 0755 -d /run/gf3-evening-media; mount -t iso9660 -o ro,nosuid,nodev,noexec /dev/disk/by-label/GF3TEST /run/gf3-evening-media; GF3_TEST_NONCE={nonce} python3 -IB /run/gf3-evening-media/guest_install_debs.py /run/gf3-evening-media/ubuntu-debs.tar --start-lab-docker'"
+            a=ssh(shell,600,False)
+            if a.returncode:print((a.stdout+a.stderr).decode(errors='replace')[-1600:],flush=True);raise RuntimeError('guest refused pinned package prep')
+            print(a.stdout.decode(errors='replace')[-1000:],flush=True)
+            stable={"firmware":pr['vm_uuid'],"machine_id":pr['machine_id'],"boot1":b1,"image_id":IMG_SHA,"sealed_debs":PIN,"no_external_route":True,"no_shared_fs":True,"hypervisor":'KVM/QEMU',"private_ssh":True}
+            # Only reboot the proven single-use VM over its console-bound pinned SSH session, never the outer runner.
+            ssh('sudo systemctl reboot',limit=20,check=False)
+            b2=waitssh(b1);pr2=proof(b2);require(pr['machine_id']==pr2['machine_id'],'guest identity changed on boot')
+            z=ssh("sudo bash -ec 'set -eu; test \"$(systemctl is-active docker)\" = active; test \"$(docker ps -aq | wc -l)\" = 0; docker version --format \"{{.Server.Version}}\"; docker compose version'",limit=40)
+            stable.update(boot2=b2,reboot_survived=True,empty_native_Docker_after_reboot=True,versions=z.stdout.decode().strip().splitlines(),scope='empty Ubuntu analogue only, not a GF3 service or a side-by-side installation')
+            (d/'host-proof.json').write_text(json.dumps(pr2))
+            (d/'guest-base-receipt.json').write_text(json.dumps(stable,indent=2)+'\n');print(json.dumps(stable),flush=True)
+        finally:
+            if vm.poll() is None:
+                try:ssh("sudo systemctl poweroff",limit=10,check=False);vm.wait(45)
+                except (OSError,ValueError,subprocess.TimeoutExpired):vm.terminate();vm.wait(15)
+            if not (d/'guest-base-receipt.json').exists():
+                s=(d/'guest.serial')
+                if s.is_file():
+                    tail=s.read_text(errors='replace')[-24000:].splitlines()
+                    # Never leak cloud-init SSH/private keys or workload data.
+                    print("serial received",len(tail),"lines; indicators:",[(v,any(v in x for x in tail)) for v in ('login:','Reached target','Failed','panic','No bootable')],flush=True)
+                print((d/'qemu.log').read_text(errors='replace')[-1200:],flush=True)
+if __name__=='__main__':
+    os.umask(0o077);t=jobroot();t.mkdir();inputs(t);start(t)

@@ -1,0 +1,39 @@
+name: R4 lab nested Ubuntu reboot pilot
+on:
+  push:
+    branches: [codex/gf3-r4-lab-nested-ubuntu]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  nested-ubuntu:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-nested-ubuntu'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Require actual KVM access and install official host-only tools
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted; test "$GITHUB_REPOSITORY" = OlehProtsun/GF3; test "$GITHUB_REF" = refs/heads/codex/gf3-r4-lab-nested-ubuntu
+          test ! -e /opt/gf; test -c /dev/kvm
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          test -r /dev/kvm; test -w /dev/kvm
+          sudo apt-get -q update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage ubuntu-keyring
+          test -r /usr/share/keyrings/ubuntu-cloudimage-keyring.gpg
+      - name: Retrieve only original lab artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB tools/gfctl/lab/hosted_clean_r3/prepare.py
+      - name: Boot independently fenced Ubuntu without a guest uplink and reboot it
+        run: python3 -IB -u tools/gfctl/lab/hosted_guest_pilot/controller.py
+      - name: Retain sanitized base reboot receipt, never credentials, guest data or disks
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-genuine-qemu-reboot-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gf3-r4-kvm/guest-base-receipt.json
+          retention-days: 7
+          if-no-files-found: error

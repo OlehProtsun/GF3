@@ -1,0 +1,300 @@
+{
+  "bytes": 133390666,
+  "count": 29,
+  "packages": [
+    {
+      "arch": "amd64",
+      "bytes": 39366,
+      "file": "acl_2.3.2-2_amd64.deb",
+      "filename": "acl_2.3.2-2_amd64.deb",
+      "package": "acl",
+      "path": "pool/main/a/acl/acl_2.3.2-2_amd64.deb",
+      "sha256": "74bb8008be63c1deb1cd9e9ebde8189a762962a6cc4e0a36d4943380ed46a15f",
+      "version": "2.3.2-2"
+    },
+    {
+      "arch": "amd64",
+      "bytes": 97542,
+      "file": "apache2-utils_2.4.66-2ubuntu2.10_amd64.deb",
+      "filename": "apache2-utils_2.4.66-2ubuntu2.10_amd64.deb",
+      "package": "apache2-utils",
+      "path": "pool/main/a/apache2/apache2-utils_2.4.66-2ubuntu2.10_amd64.deb",
+      "sha256": "2edccdc5974484d5f7f62f13de98bfd3d94248affec19c25eea0c7f251b68b11",
+      "version": "2.4.66-2ubuntu2.10"
+    },
+    {
+      "arch": "amd64",
+      "bytes": 93338,
+      "file": "libaprutil1t64_1.6.3-3ubuntu3.1_amd64.deb",
+      "filename": "libaprutil1t64_1.6.3-3ubuntu3.1_amd64.deb",
+      "package": "libaprutil1t64",
+      "path": "pool/main/a/apr-util/libaprutil1t64_1.6.3-3ubuntu3.1_amd64.deb",
+      "sha256": "6b4e3aab702b0a3b71767bdf93c7f625196170774ad5724c0e9314bea4cafaa8",
+      "version": "1.6.3-3ubuntu3.1"
+    },
+    {
+      "arch": "amd64",
+      "bytes": 109322,
+      "file": "libapr1t64_1.7.6-3_amd64.deb",
+      "filename": "libapr1t64_1.7.6-3_amd64.deb",
+      "package": "libapr1t64",
+      "path": "pool/main/a/apr/libapr1t64_1.7.6-3_amd64.deb",
+      "sha256": "7c1f4005fc41adfba1ce1a000a10fbf3a87f83c0c98525ab76a5483e9147192c",
+      "version": "1.7.6-3"
+    },
+    {
+      "arch": "amd64",
+      "bytes": 28053704,
+      "file": "containerd_2.2.2-0ubuntu1.2_amd64.deb",
+      "filename": "containerd_2.2.2-0ubuntu1.2_amd64.deb",
+      "package": "containerd",
+      "path": "pool/main/c/containerd-app/containerd_2.2.2-0ubuntu1.2_amd64.deb",
+      "sha256": "0ae213a9640206f12edb11cf0aa7fd90f42de0a22a73883f06da002e4381eecc",
+      "version": "2.2.2-0ubuntu1.2"
+    },
+    {
+      "arch": "all",
+      "bytes": 178204,
+      "file": "python3-dnspython_2.8.0-1ubuntu1.1_all.deb",
+      "filename": "python3-dnspython_2.8.0-1ubuntu1.1_all.deb",
+      "package": "python3-dnspython",
+      "path": "pool/main/d/dnspython/python3-dnspython_2.8.0-1ubuntu1.1_all.deb",
+      "sha256": "e0a31729ee247990d63b548837c64c8cf883d2a5098f47328dbaed7d8de08398",
+      "version": "2.8.0-1ubuntu1.1"
+    },
+    {
+      "arch": "all",
+      "bytes": 39430,
+      "file": "nginx-common_1.28.3-2ubuntu1.16_all.deb",
+      "filename": "nginx-common_1.28.3-2ubuntu1.16_all.deb",
+      "package": "nginx-common",
+      "path": "pool/main/n/nginx/nginx-common_1.28.3-2ubuntu1.16_all.deb",
+      "sha256": "d416e96913951c9edb1985c023ac9276bb374313e331fd3770f14c38c1c20047",
+      "version": "1.28.3-2ubuntu1.16"
+    },
+    {
+      "arch": "amd64",
+      "bytes": 619110,
+      "file": "nginx_1.28.3-2ubuntu1.16_amd64.deb",
+      "filename": "nginx_1.28.3-2ubuntu1.16_amd64.deb",
+      "package": "nginx",
+      "path": "pool/main/n/nginx/nginx_1.28.3-2ubuntu1.16_amd64.deb",
+      "sha256": "2349ef2034f51ca9c85d8663358aacbaeed65de35e78c50cf876b0d6a30a713b",
+      "version": "1.28.3-2ubuntu1.16"
+    },
+    {
+      "arch": "amd64",
+      "bytes": 15602,
+      "file": "pkexec_127-2ubuntu1.1_amd64.deb",
+      "filename": "pkexec_127-2ubuntu1.1_amd64.deb",
+      "package": "pkexec",
+      "path": "pool/main/p/policykit-1/pkexec_127-2ubuntu1.1_amd64.deb",
+      "sha256": "13cee770b506148abff92aafbbb364e203807a61b7548fa9aca3e1d72827b002",
+      "version": "127-2ubuntu1.1"
+    },
+    {
+      "arch": "amd64",
+      "bytes": 9827920,
+      "file": "runc_1.4.0-0ubuntu1_amd64.deb",
+      "filename": "runc_1.4.0-0ubuntu1_amd64.deb",
+      "package": "runc",
+      "path": "pool/main/r/runc-app/runc_1.4.0-0ubuntu1_amd64.deb",
+      "sha256": "7282e0d92acb54eefb57f84849ab8b0102fdc5a64459a95194101718b283ceff",
+      "version": "1.4.0-0ubuntu1"
+    },
+    {
+      "arch": "all",
+      "bytes": 143396,
+      "file": "python3-pkg-resources_78.1.1-0.1ubuntu0.26.04.1_all.deb",
+      "filename": "python3-pkg-resources_78.1.1-0.1ubuntu0.26.04.1_all.deb",
+      "package": "python3-pkg-resources",
+      "path": "pool/main/s/setuptools/python3-pkg-resources_78.1.1-0.1ubuntu0.26.04.1_all.deb",
+      "sha256": "43c7804b7ef61c4fcbf39b6d337aca0bf7d2352b53f6ef973fc9453323d574ee",
+      "version": "78.1.1-0.1ubuntu0.26.04.1"
+    },
+    {
+      "arch": "all",
+      "bytes": 662010,
+      "file": "python3-setuptools_78.1.1-0.1ubuntu0.26.04.1_all.deb",
+      "filename": "python3-setuptools_78.1.1-0.1ubuntu0.26.04.1_all.deb",
+      "package": "python3-setuptools",
+      "path": "pool/main/s/setuptools/python3-setuptools_78.1.1-0.1ubuntu0.26.04.1_all.deb",
+      "sha256": "4ec5c45ad8eb71cc948b86f289ae3e83c8e4b16f825bb1be9a4dd4d857d74598",
+      "version": "78.1.1-0.1ubuntu0.26.04.1"
+    },
+    {
+      "arch": "amd64",
+      "bytes": 961592,
+      "file": "sudo_1.9.17p2-1ubuntu3.3_amd64.deb",
+      "filename": "sudo_1.9.17p2-1ubuntu3.3_amd64.deb",
+      "package": "sudo",
+      "path": "pool/main/s/sudo/sudo_1.9.17p2-1ubuntu3.3_amd64.deb",
+      "sha256": "e5e484682d61442247fca73f30b93553e9b029473ec1fc60eb632437fc09ce7d",
+      "version": "1.9.17p2-1ubuntu3.3"
+    },
+    {
+      "arch": "all",
+      "bytes": 1382370,
+      "file": "ansible-core_2.20.1-1ubuntu0.1_all.deb",
+      "filename": "ansible-core_2.20.1-1ubuntu0.1_all.deb",
+      "package": "ansible-core",
+      "path": "pool/universe/a/ansible-core/ansible-core_2.20.1-1ubuntu0.1_all.deb",
+      "sha256": "6b68e18f64ed32312e927a7f658863ee263f933d943e7c03981fee60b4f97104",
+      "version": "2.20.1-1ubuntu0.1"
+    },
+    {
+      "arch": "amd64",
+      "bytes": 16772840,
+      "file": "docker-buildx_0.30.1-0ubuntu1_amd64.deb",
+      "filename": "docker-buildx_0.30.1-0ubuntu1_amd64.deb",
+      "package": "docker-buildx",
+      "path": "pool/universe/d/docker-buildx/docker-buildx_0.30.1-0ubuntu1_amd64.deb",
+      "sha256": "96f1bf0fb16cefcd9063c2034b949383e46b1b47c26a376e3a569e42ffdf281e",
+      "version": "0.30.1-0ubuntu1"
+    },
+    {
+      "arch": "amd64",
+      "bytes": 14760138,
+      "file": "docker-compose-v2_2.40.3+ds1-0ubuntu1_amd64.deb",
+      "filename": "docker-compose-v2_2.40.3+ds1-0ubuntu1_amd64.deb",
+      "package": "docker-compose-v2",
+      "path": "pool/universe/d/docker-compose-v2/docker-compose-v2_2.40.3+ds1-0ubuntu1_amd64.deb",
+      "sha256": "fb8bbea5614c65cbdf426a7fd13bfeaf0f777a8f4d62758fbbfa4f051be330da",
+      "version": "2.40.3+ds1-0ubuntu1"
+    },
+    {
+      "arch": "amd64",
+      "bytes": 35510476,
+      "file": "docker.io_29.1.3-0ubuntu4.1_amd64.deb",
+      "filename": "docker.io_29.1.3-0ubuntu4.1_amd64.deb",
+      "package": "docker.io",
+      "path": "pool/universe/d/docker.io-app/docker.io_29.1.3-0ubuntu4.1_amd64.deb",
+      "sha256": "7a77548bd669f232ec8852092623303be32c55538401ff047b4d1e0bb5ea721d",
+      "version": "29.1.3-0ubuntu4.1"
+    },
+    {
+      "arch": "amd64",
+      "bytes": 8824188,
+      "file": "containernetworking-plugins_1.1.1+ds1-3build2_amd64.deb",
+      "filename": "containernetworking-plugins_1.1.1+ds1-3build2_amd64.deb",
+      "package": "containernetworking-plugins",
+      "path": "pool/universe/g/golang-github-containernetworking-plugins/containernetworking-plugins_1.1.1+ds1-3build2_amd64.deb",
+      "sha256": "38b2fa4462e05d5abc3c08a54e7399b011a154c64b3d5fc39b571e62a0612631",
+      "version": "1.1.1+ds1-3build2"
+    },
+    {
+      "arch": "all",
+      "bytes": 46378,
+      "file": "golang-github-containers-common_0.66.0+ds2-3_all.deb",
+      "filename": "golang-github-containers-common_0.66.0+ds2-3_all.deb",
+      "package": "golang-github-containers-common",
+      "path": "pool/universe/g/golang-github-containers-common/golang-github-containers-common_0.66.0+ds2-3_all.deb",
+      "sha256": "88ca25147d181b88b062e9344255ee9c2f800e3dc7e3d9c952909d93d07caaf8",
+      "version": "0.66.0+ds2-3"
+    },
+    {
+      "arch": "all",
+      "bytes": 34714,
+      "file": "golang-github-containers-image_5.38.0+ds2-2_all.deb",
+      "filename": "golang-github-containers-image_5.38.0+ds2-2_all.deb",
+      "package": "golang-github-containers-image",
+      "path": "pool/universe/g/golang-github-containers-image/golang-github-containers-image_5.38.0+ds2-2_all.deb",
+      "sha256": "f46e9b45ce54f6f98223fb3ff2803595ccb70e1e1fdaf3015b835dd281017bb9",
+      "version": "5.38.0+ds2-2"
+    },
+    {
+      "arch": "all",
+      "bytes": 1429504,
+      "file": "python3-pip-whl_25.1.1+dfsg-1ubuntu2_all.deb",
+      "filename": "python3-pip-whl_25.1.1+dfsg-1ubuntu2_all.deb",
+      "package": "python3-pip-whl",
+      "path": "pool/universe/p/python-pip/python3-pip-whl_25.1.1+dfsg-1ubuntu2_all.deb",
+      "sha256": "ee08bb36dcd86a0e0aa96611d4da8b87a3253c8220b535def261e91631bb47bd",
+      "version": "25.1.1+dfsg-1ubuntu2"
+    },
+    {
+      "arch": "all",
+      "bytes": 1416206,
+      "file": "python3-pip_25.1.1+dfsg-1ubuntu2_all.deb",
+      "filename": "python3-pip_25.1.1+dfsg-1ubuntu2_all.deb",
+      "package": "python3-pip",
+      "path": "pool/universe/p/python-pip/python3-pip_25.1.1+dfsg-1ubuntu2_all.deb",
+      "sha256": "644e86f631605c3166df44b458815cfce1746d6278773b575b5365cbe804d894",
+      "version": "25.1.1+dfsg-1ubuntu2"
+    },
+    {
+      "arch": "all",
+      "bytes": 26052,
+      "file": "python3-resolvelib_1.2.1-2_all.deb",
+      "filename": "python3-resolvelib_1.2.1-2_all.deb",
+      "package": "python3-resolvelib",
+      "path": "pool/universe/p/python-resolvelib/python3-resolvelib_1.2.1-2_all.deb",
+      "sha256": "82435709f872458975b2604d48d558cb7833fa56010037512e82d01690dda861",
+      "version": "1.2.1-2"
+    },
+    {
+      "arch": "amd64",
+      "bytes": 1032,
+      "file": "python3-venv_3.14.3-0ubuntu2_amd64.deb",
+      "filename": "python3-venv_3.14.3-0ubuntu2_amd64.deb",
+      "package": "python3-venv",
+      "path": "pool/universe/p/python3-defaults/python3-venv_3.14.3-0ubuntu2_amd64.deb",
+      "sha256": "17a2d766fd1d46b7ab2a8b0f7bb576f3956ea001f9ab58ec79ea8983cd85c13f",
+      "version": "3.14.3-0ubuntu2"
+    },
+    {
+      "arch": "amd64",
+      "bytes": 5356,
+      "file": "python3.14-venv_3.14.4-1ubuntu0.2_amd64.deb",
+      "filename": "python3.14-venv_3.14.4-1ubuntu0.2_amd64.deb",
+      "package": "python3.14-venv",
+      "path": "pool/universe/p/python3.14/python3.14-venv_3.14.4-1ubuntu0.2_amd64.deb",
+      "sha256": "cad2456bf3cb57cb18d2c82b48b549e5b4ac6eee9b3e14e65334209387e3d0ae",
+      "version": "3.14.4-1ubuntu0.2"
+    },
+    {
+      "arch": "amd64",
+      "bytes": 3438470,
+      "file": "restic-rest-server_0.14.0-1_amd64.deb",
+      "filename": "restic-rest-server_0.14.0-1_amd64.deb",
+      "package": "restic-rest-server",
+      "path": "pool/universe/r/restic-rest-server/restic-rest-server_0.14.0-1_amd64.deb",
+      "sha256": "a679ba8046ea50c84a7792c6005d23307b7c1e1616bd8bd6dce6e754b114c1dc",
+      "version": "0.14.0-1"
+    },
+    {
+      "arch": "all",
+      "bytes": 1174260,
+      "file": "python3-setuptools-whl_78.1.1-0.1ubuntu0.26.04.1_all.deb",
+      "filename": "python3-setuptools-whl_78.1.1-0.1ubuntu0.26.04.1_all.deb",
+      "package": "python3-setuptools-whl",
+      "path": "pool/universe/s/setuptools/python3-setuptools-whl_78.1.1-0.1ubuntu0.26.04.1_all.deb",
+      "sha256": "bf9654fba7a4b8c11bf1ac853c3cce86deb2917d181f07d6a2faf69c03c78b4f",
+      "version": "78.1.1-0.1ubuntu0.26.04.1"
+    },
+    {
+      "arch": "amd64",
+      "bytes": 7700242,
+      "file": "skopeo_1.21.0~pre1-2build1_amd64.deb",
+      "filename": "skopeo_1.21.0~pre1-2build1_amd64.deb",
+      "package": "skopeo",
+      "path": "pool/universe/s/skopeo/skopeo_1.21.0~pre1-2build1_amd64.deb",
+      "sha256": "eff0ae56b5e95802696e114c013a3045b67a2c9d6807aaf84d102bd601161330",
+      "version": "1.21.0~pre1-2build1"
+    },
+    {
+      "arch": "all",
+      "bytes": 27904,
+      "file": "python3-wheel_0.46.3-2_all.deb",
+      "filename": "python3-wheel_0.46.3-2_all.deb",
+      "package": "python3-wheel",
+      "path": "pool/universe/w/wheel/python3-wheel_0.46.3-2_all.deb",
+      "sha256": "d56ff540ffdbbe8dea7a85c406a37adb5022c32240d643e7919fa8d8ae74b545",
+      "version": "0.46.3-2"
+    }
+  ],
+  "purpose": "verified Canonical package bytes; not an enrolled package-set or installation proof",
+  "resolution_vm_uuid": "a249ec75-a369-49ca-931b-94077a7204cf",
+  "schema": 1,
+  "sha256_plan": "741e1ab25fcb95f06aecb29d56c28fadb4e78a5f8fede058c52daa9f5e03cff5"
+}
