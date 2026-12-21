@@ -161,6 +161,14 @@ class RootSlotTests(unittest.TestCase):
         self.assertEqual(same["result"],"ALREADY_APPLIED");self.assertEqual(self.action("uninstall",upgraded)[1]["result"],"NO_CHANGE")
         self.assertEqual(self.action("place",upgraded)[1]["result"],"TOOL_PLACED");self.assertTrue((self.home/"current/gfctl").is_file())
 
+    def test_explicit_uninstall_removes_legacy_initial_withdrawal_stub(self):
+        self.action("place");self.action("tool-rollback")
+        self.assertTrue((self.home/"current/gfctl").is_file())
+        _,r=self.action("uninstall")
+        self.assertEqual(r["result"],"TOOL_UNINSTALLED");self.assertFalse((self.home/"current/gfctl").exists())
+        gen,st=slots.current(self.home);slots.validate_current(self.home,gen,st,self.load)
+        self.assertEqual(st["previous"],payload.sha(self.pack));self.assertEqual(self.action("uninstall")[1]["result"],"NO_CHANGE")
+
     def test_uninstall_on_absent_tool_never_creates_anything(self):
         self.assertEqual(self.action("uninstall")[1]["result"],"NO_CHANGE");self.assertFalse(self.home.exists())
 
