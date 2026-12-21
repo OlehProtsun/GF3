@@ -84,7 +84,7 @@ def start(d,mode):
     protected(d/'net',json.dumps(net))
     run(["cloud-localds","--network-config",d/'net',d/'seed.iso',d/'user-data',d/'meta'])
     parent=d/'ubuntu-26.04-server-cloudimg-amd64.img';disk=d/'os.qcow2'
-    run(['qemu-img','create','-f','qcow2','-F','qcow2','-b',parent,disk,'12G'])
+    run(['qemu-img','create','-f','qcow2','-F','qcow2','-b',parent,disk,'24G' if os.environ.get('GF3_FIVE_RELEASES')=='1' else '12G'])
     # Digital input set contains test-only data and no workstation secret. Private per-run synthetic credentials never leave this job.
     i=d/'cd';i.mkdir()
     before=Path(os.environ['RUNNER_TEMP'])/'gf3-r3-hosted-input'
@@ -228,6 +228,9 @@ with p.open('a') as f:f.write(line+'\\n')
                 if not five:stages.append(('watch-over-two-ssh','watch-terminal.json'))
                 for stage,path in stages:
                     z=run(['/usr/bin/python3','-IB','-u',qualified,stage,*args],seconds=2040 if stage=='bootstrap-fresh-a' else 540,check=False)
+                    if stage=='bootstrap-fresh-a':
+                        free=ssh("df --output=avail -B1 / | tail -1",15,False).stdout.strip()
+                        if free.isdigit():print('Remaining root bytes after importing authenticated stock slots and bootstrap attempt',int(free),flush=True)
                     if z.returncode:
                         # We do not rerun or release a durable claim. Independently observe only, then shut down this disposable VM.
                         import sqlite3
