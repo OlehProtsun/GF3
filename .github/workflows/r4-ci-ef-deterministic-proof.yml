@@ -1,0 +1,44 @@
+name: R4 deterministic EF compiler qualification
+on:
+  push:
+    branches: [codex/gf3-r4-ci-ef-build-proof]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  qualify:
+    name: Three compiled layouts and real synthetic EF migrations
+    if: ${{ github.repository_id == '1086715477' && github.ref == 'refs/heads/codex/gf3-r4-ci-ef-build-proof' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-dotnet10-${{ hashFiles('**/*.csproj', '**/Directory.*.props', '**/NuGet.config', '**/packages.lock.json') }}
+          restore-keys: nuget-${{ runner.os }}-dotnet10-
+      - name: Authenticate unchanged original synthetic fixture
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/agent/linux_ef_positive.py fetch
+      - name: Warm reviewed application's packages
+        run: dotnet restore GF3.WebApi/WebApi.csproj --source https://api.nuget.org/v3/index.json -p:NuGetAudit=false -v:q
+      - name: Check targeted MSBuild replacement and fail-closed controls
+        run: python3 -B tools/gfctl/lab/check_legacy_compiler_inputs.py
+      - name: Compile real application three times and require the unchanged 90-identity gate
+        run: python3 -B scripts/agent/linux_ef_positive.py snapshots
+      - name: Exercise one hundred new compiled migrations against real isolated database copies
+        run: python3 -B scripts/agent/linux_ef_positive.py dynamic
+      - uses: actions/upload-artifact@v4
+        with:
+          name: r4-ef-qualification-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gf3-ef-qualified/qualification.json
+          retention-days: 7
+          if-no-files-found: error
