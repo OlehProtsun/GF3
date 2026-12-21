@@ -22,6 +22,14 @@ assert names==["gf3-gf3-app-1","gf3-nginx-1"]
 for c in arr:
     assert re.fullmatch("[a-f0-9]{64}",c["Id"]) and re.fullmatch("sha256:[a-f0-9]{64}",c["Image"])
     assert c["HostConfig"]["RestartPolicy"]["Name"]=="unless-stopped"
+# Admit the exact non-published bridge route before any external HTTPS sample.
+proxy=arr[1];keys=proxy['NetworkSettings']['Networks']
+assert list(keys)==['gf3_gf3-internal'] and keys['gf3_gf3-internal']['IPAddress']=='172.29.76.3'
+network=json.loads(cmd(['docker','network','inspect','gf3_gf3-internal']).stdout)[0]
+assert network['Driver']=='bridge' and network['Internal'] is True and keys['gf3_gf3-internal']['NetworkID']==network['Id']
+assert [x['Subnet'] for x in network['IPAM']['Config'] if ':' not in x['Subnet']]==['172.29.76.0/24']
+assert not any((proxy['HostConfig'].get('PortBindings') or {}).values())
+assert not any((proxy['NetworkSettings'].get('Ports') or {}).values())
 def closure():
     date=field("uptime","-s")
     return date

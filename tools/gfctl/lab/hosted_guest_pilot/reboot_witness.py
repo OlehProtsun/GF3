@@ -9,14 +9,14 @@ def ssh_args(h,key,known):
     assert 1024<h["port"]<65536 and known.read_text().strip()==f"[127.0.0.1]:{h['port']} {h['host_key']}" and key.is_file()
     return ["ssh","-F","/dev/null","-p",str(h["port"]),"-i",str(key),"-oBatchMode=yes","-oStrictHostKeyChecking=yes","-oIdentitiesOnly=yes","-oIdentityAgent=none","-oHostKeyAlgorithms=ssh-ed25519","-oGlobalKnownHostsFile=/dev/null","-oUserKnownHostsFile="+str(known),"-oConnectTimeout=2","-oServerAliveInterval=3","-oServerAliveCountMax=1"]
 def health(args,ctx,explain=False):
-    # The GF3 test HTTPS listener is bound ONLY to guest loopback. Perform TLS and parse HTTP on the independent controller.
+    # The stock proxy stays on a nonpublished Docker internal bridge, inside its already independently fenced guest.
     parent,child=socket.socketpair();child.set_inheritable(False);parent.settimeout(4.0)
     p=None
     try:
-        p=subprocess.Popen([*args,"-W","127.0.0.1:18443","gfctl-lab@127.0.0.1"],stdin=child,stdout=child,stderr=subprocess.DEVNULL,close_fds=True)
+        p=subprocess.Popen([*args,"-W","172.29.76.3:443","gfctl-lab@127.0.0.1"],stdin=child,stdout=child,stderr=subprocess.DEVNULL,close_fds=True)
         child.close()
         with ctx.wrap_socket(parent,server_hostname=DEFAULT_UI) as tls:
-            tls.sendall(f"GET /api/health HTTP/1.1\r\nHost: {DEFAULT_UI}:18443\r\nConnection: close\r\n\r\n".encode())
+            tls.sendall(f"GET /api/health HTTP/1.1\r\nHost: {DEFAULT_UI}\r\nConnection: close\r\n\r\n".encode())
             h=http.client.HTTPResponse(tls);h.begin();data=h.read(2049);assert len(data)<=2048
             match=h.status==200 and json.loads(data)=={"status":"ok","canConnect":True}
             if explain and not match:print("External TLS authenticated but GF3 response did not confirm DB",{"http_status":h.status,"length":len(data)},flush=True)
@@ -51,14 +51,14 @@ def cycle(h,key,known,nonce,probe,reboot):
 def c(*a):return subprocess.run(a,capture_output=True,timeout=12,check=False)
 n=sys.argv[1]
 ca='/root/gf3-v1-qual-'+n+'/tls/lab-ca.pem'
-curl=c('curl','--noproxy','*','--silent','--max-time','5','-o','/dev/null','-w','%{http_code}','--cacert',ca,'--resolve','gf3-v1-lab.invalid:18443:127.0.0.1','https://gf3-v1-lab.invalid:18443/api/health')
+curl=c('curl','--noproxy','*','--silent','--max-time','5','-o','/dev/null','-w','%{http_code}','--cacert',ca,'--resolve','gf3-v1-lab.invalid:443:172.29.76.3','https://gf3-v1-lab.invalid/api/health')
 log=c('docker','logs','--tail','50','gf3-nginx-1');l=(log.stdout+log.stderr).lower()
 app=c('docker','exec','gf3-gf3-app-1','curl','--noproxy','*','--silent','--max-time','5','-o','/dev/null','-w','%{http_code}','http://127.0.0.1:8080/api/health')
 ng=c('docker','exec','gf3-nginx-1','nginx','-t')
 ports=c('docker','port','gf3-nginx-1','443/tcp')
 print(json.dumps(dict(guest_curl_rc=curl.returncode,guest_curl_http=curl.stdout[:3].decode(errors='replace'),direct_GF3_http=app.stdout[:3].decode(errors='replace'),
-    proxy_config_test=ng.returncode,publish_is_expected=ports.stdout.strip()==b'127.0.0.1:18443',proxy_container_log_flags={k.decode():k in l for k in (b'emerg',b'permission denied',b'no such file',b'upstream',b'cannot load certificate')},
-    listening_on_expected_port=b'127.0.0.1:18443' in c('ss','-ltn').stdout)))
+    proxy_config_test=ng.returncode,no_port_published=not ports.stdout.strip(),proxy_container_log_flags={k.decode():k in l for k in (b'emerg',b'permission denied',b'no such file',b'upstream',b'cannot load certificate')},
+    no_host_https_listener=b'127.0.0.1:18443' not in c('ss','-ltn').stdout)))
 """
         d=remote(args,"sudo -n /usr/bin/python3 -IB - "+nonce,stdin=diag,timeout=28,check=False)
         if d.returncode==0:print("Passive preboot lab diagnostics",json.loads(d.stdout),flush=True)
@@ -99,6 +99,7 @@ print(json.dumps(dict(guest_curl_rc=curl.returncode,guest_curl_http=curl.stdout[
                 source=after["checkout"],container_ids=after["container_ids"],images=after["image_ids"],restart_policies=after["restart"],starts_before=before["starts"],starts_after=after["starts"],
                 services=after["services"],app_health=after["app_health"],tls_observed_by_external_controller=True,pinned_test_CA=True,HTTPS_via_pinned_SSH_only=True,
                 guard=guard,db_integrity=after["integrity"],FK_errors=after["fk"],EF_count=after["schema_rows"],EF_head=after["schema_head"],media=after["media"],
+                private_https_path='pinned SSH direct TCP to the fixed, enrolled private Docker bridge address; not a public endpoint',no_host_port_published=True,
                 manual_start_after_reboot=False,stop_requested_to_first_verified_https_secs=round(first_ok,3),
                 failed_probe_start_span_secs=round(misses[-1]-misses[0],3) if len(misses)>1 else 0,
                 outage_upper_bound_secs=round(first_ok,3),polls=samples,
