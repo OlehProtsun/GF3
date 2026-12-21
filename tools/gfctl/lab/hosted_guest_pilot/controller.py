@@ -215,6 +215,13 @@ with p.open('a') as f:f.write(line+'\\n')
                 console(q,'blockdev-change-medium',{'id':'ctrl-cd','filename':str(signed),'format':'raw','read-only-mode':'read-only'})
                 expected_extra[str(signed)]=True
                 updated=proof(b1);require(updated['machine_id']==pr['machine_id'] and updated['disks']=={**pr['disks'],str(signed):True},'unexpected change after hot inserting independent signed disc')
+                staged=ssh('sudo -n /usr/bin/python3 -IB - '+uid+' '+b1+' '+media['manifest_sha256'],95,False,stdin=(H/'guest_attach_media.py').read_bytes())
+                if staged.returncode:
+                    last=staged.stderr.decode(errors='replace').splitlines()[-1:]
+                    raise RuntimeError('kernel optical stage refused: '+str(last)[:180])
+                positive=json.loads(staged.stdout)
+                require(positive['status']=='PINNED_READ_ONLY_MEDIUM_STAGED' and positive['manifest_sha256']==media['manifest_sha256'] and not positive['persisted_in_fstab'],'wrong guest optical receipt')
+                print('Kernel observed native read-only GF3CTL in the same authenticated VM',positive['optical_block'],flush=True)
                 args=['--state',state,'--qmp-proof',d/'host-proof.json','--guest-facts',d/'volume-facts.json']
                 for stage,path in [('bootstrap-fresh-a','bootstrap-terminal.json'),('watch-over-two-ssh','watch-terminal.json')]:
                     run(['/usr/bin/python3','-IB','-u',qualified,stage,*args],seconds=2040 if stage=='bootstrap-fresh-a' else 540)
