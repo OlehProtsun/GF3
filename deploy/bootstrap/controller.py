@@ -162,13 +162,27 @@ def _ansible(host, scenario, proof_path, executable, d, *, installed=False, requ
         if rc or not (t/"attestation.json").is_file() or (t/"attestation.json.duplicate").exists():
             raise Recovery("installation was dispatched; changed state is possible; no verified terminal receipt")
         receipt = read_private(t/"attestation.json")
-        expected = {"status":"installed", "host_id":host, "run_id":proof["run"], "installation_id":proof["installation_id"],
-                    "volume_id":proof["volume_id"], "image_digest":proof["image_digest"], "service":"gfctl-lab.socket",
-                    "generation":"v2", "private_healthy":True, "proxy_healthy":True, "approved_plan_sha256":approval}
-        if not isinstance(receipt,dict) or any(type(receipt.get(k)) is not type(v) or receipt.get(k)!=v for k,v in expected.items()) \
-                or not re.fullmatch(r"[a-f0-9]{64}", str(receipt.get("container_id",""))):
-            raise Recovery("install receipt does not identify this approved private service, disk, image and plan")
-        return {**expected,"container_id":receipt["container_id"]}
+        return verified_terminal(receipt,host,scenario,proof,approval)
+
+
+def verified_terminal(receipt,host,scenario,proof,approval):
+    from gfctl.core.lab import Recovery
+    expected={"host_id":host,"run_id":proof["run"],"installation_id":proof["installation_id"],
+              "volume_id":proof["volume_id"],"image_digest":proof["image_digest"],"service":"gfctl-lab.socket",
+              "generation":"v2","approved_plan_sha256":approval}
+    if host=="lab-a" and scenario=="new":
+        expected.update(status="installed",private_healthy=True,proxy_healthy=True)
+    elif host=="lab-b" and scenario in ("planned-move","disk-loss") and re.fullmatch(r"[a-f0-9]{64}",str(proof.get("backup_manifest_sha256",""))):
+        expected.update(status="staged-restore-only",scenario=scenario,backup_manifest_sha256=proof["backup_manifest_sha256"],
+                        application_started=False,writer_enabled=False,restore_completed=False)
+    else:
+        raise Recovery("wrong host, scenario or backup for the bootstrap receipt")
+    if (type(receipt) is not dict or set(receipt)!=set(expected)|{"container_id"} or
+        any(type(receipt.get(k)) is not type(v) or receipt[k]!=v for k,v in expected.items()) or
+        type(receipt.get("container_id")) is not str or not re.fullmatch(r"[a-f0-9]{64}",receipt["container_id"])):
+        raise Recovery("bootstrap receipt does not identify this approved host, disk, image, plan and scope")
+    return {**expected,"container_id":receipt["container_id"]}
+
 
 
 if __name__ == "__main__":

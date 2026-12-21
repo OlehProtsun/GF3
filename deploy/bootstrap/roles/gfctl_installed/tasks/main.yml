@@ -11,12 +11,14 @@
   ansible.builtin.assert:
     that:
       - verified.host_id == gfctl_host_id and verified.vm_uuid == gfctl_vm_uuid and verified.run_id == gfctl_run_id
+      - (gfctl_host_id == 'lab-a' and gfctl_scenario == 'new') or (gfctl_host_id == 'lab-b' and gfctl_scenario in ['planned-move','disk-loss'])
       - verified.installation_id == gfctl_installation_id and verified.volume_id == gfctl_volume_id
       - verified.backup_manifest_sha256 == gfctl_backup_manifest_sha256 and verified.scenario == gfctl_scenario
       - verified.image_digest == gfctl_image_digest
       - gfctl_offline_artifacts | selectattr('name','equalto','installed-manifest.json') | map(attribute='sha256') | list == [verified.manifest_sha256]
 - name: Bind identities, not user-supplied paths or unit strings
   ansible.builtin.set_fact:
+    gfctl_private_target: "{{ gfctl_host_id == 'lab-b' and gfctl_scenario in ['planned-move','disk-loss'] }}"
     gfctl_pinned: "{{ gfctl_local_check.stdout | trim | from_json }}"
     gfctl_peers: [gfctl-operator, gfctl-viewer, gfctl-backup-operator, gfctl-restore-operator]
 - name: Require that first install cannot adopt foreign destinations or privileged users
@@ -111,7 +113,9 @@
   loop: [/etc/gfctl-v2, /etc/gfctl-v2/docker-cli, /usr/libexec/gfctl-lab, /var/lib/gfctl-lab]
 - name: Store positive independently bound guest registration
   vars:
-    role_map: "{{ dict([(gfctl_uids.results[0].stdout, ['view','operate','release']), (gfctl_uids.results[1].stdout, ['view']), (gfctl_uids.results[2].stdout, ['view','backup']), (gfctl_uids.results[3].stdout, ['view','restore'])]) }}"
+    role_map: >-
+      {{ dict([(gfctl_uids.results[1].stdout, ['view']), (gfctl_uids.results[3].stdout, ['view','restore'])])
+         if gfctl_private_target else dict([(gfctl_uids.results[0].stdout, ['view','operate','release']), (gfctl_uids.results[1].stdout, ['view']), (gfctl_uids.results[2].stdout, ['view','backup']), (gfctl_uids.results[3].stdout, ['view','restore'])]) }}
     reg:
       host_id: "{{ gfctl_host_id }}"
       vm_uuid: "{{ gfctl_vm_uuid }}"
@@ -164,6 +168,7 @@
     - {src: "{{ role_path }}/../gfctl/files/gfctl-lab.socket", dst: /etc/systemd/system/gfctl-lab.socket}
     - {src: gfctl-lab-tmpfiles.conf, dst: /etc/tmpfiles.d/gfctl-lab.conf}
     - {src: gfctl-lab.rules, dst: /etc/polkit-1/rules.d/60-gfctl-lab.rules}
+  when: not gfctl_private_target or item.dst in ['/etc/systemd/system/gfctl-lab.service','/etc/systemd/system/gfctl-lab.socket','/etc/tmpfiles.d/gfctl-lab.conf']
 - name: Authenticate role and materialize an existing digest, never pull or synthesize the database
   ansible.builtin.command:
     argv: [/usr/bin/python3, -I, -B, /usr/libexec/gfctl-lab/installed_host.py, provision, "{{ gfctl_pinned.manifest_sha256 }}"]
@@ -173,6 +178,7 @@
   ansible.builtin.command:
     argv: [/usr/bin/setfacl, -m, "u:gfctl-proxy:r--", --, /etc/gfctl-v2/lab-tls.key]
   changed_when: false
+  when: not gfctl_private_target
 - name: Create only designated host-lock and volatile observation directory
   ansible.builtin.command:
     argv: [/usr/bin/systemd-tmpfiles, --create, /etc/tmpfiles.d/gfctl-lab.conf]
@@ -188,6 +194,12 @@
     owner: root
     group: root
     mode: '0755'
+- name: Stage a private restore-only target; never select the new-writer tasks for B
+  ansible.builtin.include_tasks: restore-private.yml
+  when: gfctl_private_target
+- name: Finish the restore-only role before any writer command
+  ansible.builtin.meta: end_host
+  when: gfctl_private_target
 - name: Refuse to start a recovery or replacement writer without external fencing and one-owner transfer
   ansible.builtin.assert:
     that: [ "gfctl_scenario == 'new' and gfctl_host_id == 'lab-a'" ]
