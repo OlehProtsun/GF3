@@ -35,6 +35,18 @@ class ArchivedCaseTests(unittest.TestCase):
     def test_exact_merge_and_original_failed_job_plus_both_producers(self):
         self.assertEqual(a.source_contract(self.ref,self.run,self.commit,self.jobs),{"failure":20,"frontend":21,"api":22})
 
+    def test_expanded_diagnostic_is_bound_to_real_dispatched_branch_job_and_build(self):
+        ref = replace(self.ref, event="workflow_dispatch", scope="webkit-laptop-5")
+        job = dict(self.jobs[0],name="Browser regression (webkit-laptop-5)")
+        run = dict(self.run,event="workflow_dispatch",head_branch=a.LAB_BRANCH,head_sha=ref.sha)
+        self.assertEqual(a.source_contract(ref,run,self.commit,[job,*self.jobs[1:]])["failure"],20)
+        for changes in ({"head_branch":"PROD2"}, {"head_branch":"codex/another-branch"}):
+            with self.assertRaisesRegex(ValueError,"wall-clock experiment branch"):
+                a.source_contract(ref,dict(run,**changes),self.commit,[job,*self.jobs[1:]])
+        with self.assertRaisesRegex(ValueError,"Missing exact-attempt job"):
+            a.source_contract(ref,run,self.commit,self.jobs)
+        with self.assertRaises(ValueError):replace(ref,event="push").token()
+
     def test_changed_provenance_does_not_run(self):
         for field,value in (("id",101),("event","push"),("run_attempt",2),("path",".github/workflows/other.yml"),
                              ("head_sha","d"*40),("head_repository",{"id":1,"full_name":"another/repo"})):

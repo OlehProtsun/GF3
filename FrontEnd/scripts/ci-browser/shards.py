@@ -11,6 +11,10 @@ DATA = Path(__file__).parent
 SHARDS = {"webkit-iphone-x": 4, "webkit-laptop": 4, "chromium": 2, "mobile-chrome": 2}
 
 
+LAB_BRANCH = "codex/gf3-r4-ci-wall-lab"
+LAB_SHARDS = {"webkit-iphone-x": 5, "webkit-laptop": 5, "chromium": 3, "mobile-chrome": 3}
+
+
 def selected_shards(env=None):
     """The release layout stays literal above; only a specific laboratory dispatch may override it."""
     env = os.environ if env is None else env
@@ -18,10 +22,10 @@ def selected_shards(env=None):
     if mode == "off":
         return SHARDS
     if not (mode in ("control", "optimized") and env.get("GITHUB_REPOSITORY_ID") == "1086715477"
-            and env.get("GITHUB_REF") == "refs/heads/codex/gf3-r4-ci-wall-lab"
+            and env.get("GITHUB_REF") == "refs/heads/" + LAB_BRANCH
             and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and env.get("GF3_FULL") == "true"):
         raise ValueError("Invalid wall-clock laboratory scope")
-    return SHARDS if mode == "control" else {"webkit-iphone-x": 5, "webkit-laptop": 5, "chromium": 3, "mobile-chrome": 3}
+    return SHARDS if mode == "control" else LAB_SHARDS
 
 
 def read(path):

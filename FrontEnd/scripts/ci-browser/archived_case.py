@@ -13,8 +13,8 @@ import sys
 import time
 from zipfile import ZipFile, BadZipFile
 
-from replay_case import BAD, Case, REPO, exact, selector, verified_source, verify_one
-from shards import inventory, passed
+from replay_case import BAD, Case, LAB_ONLY, REPO, exact, selector, verified_source, verify_one
+from shards import LAB_BRANCH, inventory, passed
 
 REPO_ID = 1086715477
 API = "repos/" + REPO
@@ -38,6 +38,9 @@ def source_contract(ref, run, commit, jobs):
     need(run["path"] == ".github/workflows/ci.yml" and str(run["id"]) == ref.run
          and str(run["run_attempt"]) == ref.attempt and run["event"] == ref.event,
          "Not the named original canonical CI attempt")
+    if ref.scope in LAB_ONLY:
+        need(ref.event == "workflow_dispatch" and ref.full == "true" and run.get("head_branch") == LAB_BRANCH,
+             "A laboratory-only failure must come from the exact wall-clock experiment branch")
     head = run["head_sha"]
     need(commit["sha"] == ref.sha and (head == ref.sha or (ref.event == "pull_request"
          and len(commit["parents"]) == 2 and commit["parents"][1]["sha"] == head)),

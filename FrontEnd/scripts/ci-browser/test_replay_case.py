@@ -75,6 +75,15 @@ class ExactDiagnosticTests(unittest.TestCase):
             replay.summary(self.report, "smoke", {**env, "GITHUB_REPOSITORY": "other/repo"},
                            [self.ref.sha, self.ref.run, self.ref.attempt])
 
+    def test_extra_shard_card_only_for_actual_optimized_dispatch(self):
+        env = dict(self.env,GITHUB_REPOSITORY_ID="1086715477", GITHUB_REF="refs/heads/codex/gf3-r4-ci-wall-lab",
+                   GITHUB_EVENT_NAME="workflow_dispatch",GF3_WALL_LAB="optimized")
+        source=[self.ref.sha,self.ref.run,self.ref.attempt]
+        target=replace(self.ref,scope="webkit-iphone-x-5",event="workflow_dispatch")
+        self.assertIn(target.token(), replay.summary(self.report,target.scope,env,source))
+        for bad in (dict(env,GF3_WALL_LAB="control"),dict(env,GITHUB_REF="refs/heads/PROD2")):
+            with self.assertRaises(ValueError):replay.summary(self.report,target.scope,bad,source)
+
     def test_no_fake_case_for_successful_data_or_incomplete_run(self):
         source = [self.ref.sha, self.ref.run, self.ref.attempt]
         msg = replay.summary(result(status="passed"), "smoke", self.env, source)

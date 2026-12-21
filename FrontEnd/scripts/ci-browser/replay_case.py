@@ -13,11 +13,13 @@ import tempfile
 from zipfile import BadZipFile, ZipFile
 
 from balance import DELIMITER
-from shards import FRONTEND, SHARDS, identity, inventory, passed, read, write
+from shards import FRONTEND, SHARDS, LAB_SHARDS, identity, inventory, passed, read, selected_shards, write
 
 ROOT = FRONTEND.parent
 REPO = "OlehProtsun/GF3"
-SCOPES = {"smoke", *(f"{p}-{n}" for p, count in SHARDS.items() for n in range(1, count + 1))}
+CANONICAL = {"smoke", *(f"{p}-{n}" for p, count in SHARDS.items() for n in range(1, count + 1))}
+LAB_ONLY = {f"{p}-{n}" for p, count in LAB_SHARDS.items() for n in range(1, count + 1)} - CANONICAL
+SCOPES = CANONICAL | LAB_ONLY
 BAD = {"failed", "timedOut", "interrupted"}
 BASE = f"https://github.com/{REPO}/actions/runs"
 COMMAND = "python -B FrontEnd/scripts/ci-browser/replay_case.py run"
@@ -39,6 +41,7 @@ class Case:
         if not (re.fullmatch(r"[a-f0-9]{40}", self.sha)
                 and all(re.fullmatch(r"[1-9][0-9]{0,19}", x) for x in (self.run, self.attempt))
                 and self.event in {"push", "pull_request", "workflow_dispatch"} and self.scope in SCOPES
+                and (self.scope not in LAB_ONLY or (self.event == "workflow_dispatch" and self.full == "true"))
                 and self.profile in SHARDS and self.full in {"true", "false"}
                 and (self.profile in {"chromium", "mobile-chrome", "webkit-iphone-x"} if self.scope == "smoke"
                      else self.scope.rsplit("-", 1)[0] == self.profile)
@@ -129,6 +132,8 @@ def html_text(value):
 def summary(report, scope, env, source):
     if env.get("GITHUB_REPOSITORY") != REPO or scope not in SCOPES:
         raise ValueError("Unsupported repository or browser scope")
+    if scope in LAB_ONLY and (env.get("GF3_WALL_LAB") != "optimized" or selected_shards(env) != LAB_SHARDS):
+        raise ValueError("A laboratory-only shard needs its actual optimized dispatch")
     sha, run, attempt = source
     if not re.fullmatch(r"[1-9][0-9]{0,19}", run) or not re.fullmatch(r"[1-9][0-9]{0,19}", attempt):
         raise ValueError("Invalid original run or attempt")
