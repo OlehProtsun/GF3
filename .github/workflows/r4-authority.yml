@@ -1,0 +1,59 @@
+name: R4 isolated Linux fence authority
+on:
+  push:
+    branches: [codex/gf3-r4-lab-1221-a7]
+    paths: [.github/workflows/r4-authority.yml, tools/gfctl/lab/authority_lab.py]
+permissions:
+  contents: read
+env:
+  CANDIDATE_SHA: 11df5916ce31f2bb30568c5d8634a571f5566311
+jobs:
+  authority:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-1221-a7'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: candidate
+          persist-credentials: false
+      - name: Verify the fence client and controller across Linux process boundaries
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test ! -e /etc/gfctl-lab-fence
+          test ! -e /var/lib/gfctl-host-controller
+          test ! -e /run/gfctl-lab-fence
+          test ! -e /run/gfctl-host-controller
+          test ! -e /opt/gf
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C \
+            unshare --net --mount --pid --uts --fork --mount-proc --propagation private \
+            /bin/sh -eu -c '
+              mount --no-mtab -t tmpfs -o size=32M,mode=0755 gfctl-authority /run
+              mkdir /run/etc-upper /run/etc-work
+              mount --no-mtab -t overlay -o lowerdir=/etc,upperdir=/run/etc-upper,workdir=/run/etc-work gfctl-authority /etc
+              mount --no-mtab -t tmpfs -o size=16M,mode=0755 gfctl-authority /var/lib
+              hostname gfctl-authority
+              ip link set lo up
+              getent passwd gfctl-host-operator >/dev/null && exit 1
+              getent group gfctl-host-operators >/dev/null && exit 1
+              getent passwd 23171 >/dev/null && exit 1
+              getent group 23171 >/dev/null && exit 1
+              printf "%s\n" "gfctl-host-operator:x:23171:23171:gfctl lab:/nonexistent:/usr/sbin/nologin" >> /etc/passwd
+              printf "%s\n" "gfctl-host-operators:x:23171:" >> /etc/group
+              install -m 0644 "$1" /run/authority_lab.py
+              cp -r "$2/gfctl" /run/gfctl
+              chmod -R go-w /run/gfctl
+              exec /usr/bin/python3 -I -S -B /run/authority_lab.py "$3"
+            ' sh "$PWD/tools/gfctl/lab/authority_lab.py" "$PWD/candidate/tools/gfctl" "$CANDIDATE_SHA" \
+              | tee "$RUNNER_TEMP/r4-authority.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-authority
+          path: ${{ runner.temp }}/r4-authority.json
+          retention-days: 7
