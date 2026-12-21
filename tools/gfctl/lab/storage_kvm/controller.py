@@ -82,7 +82,8 @@ def inputs(d,product):
     (media/"wheels.json").write_text(json.dumps({p.name:sha(p) for p in wheels.glob("*.whl")},sort_keys=True))
     for name in ("guest.py","fixture_worker.py"):shutil.copyfile(HERE/name,media/name)
     roles=product/"deploy/bootstrap/roles"
-    for name,parent in (("gfctl-installed","gfctl_installed"),("gfctl-lab.service","gfctl"),("gfctl-lab.socket","gfctl")):
+    for name,parent in (("gfctl-installed","gfctl_installed"),("gfctl-lab.service","gfctl"),("gfctl-lab.socket","gfctl"),
+                        ("gfctl-lab-monitor.service","gfctl_installed")):
         shutil.copyfile(roles/parent/"files"/name,media/name)
     cmd("genisoimage","-quiet","-R","-J","-uid","0","-gid","0","-file-mode","0400",
         "-dir-mode","0555","-V","GF3STORETEST","-o",d/"inputs.iso",media)
@@ -258,12 +259,23 @@ class Lab:
             self.save(screen_context=lines[:18])
             raise
 
-    def row(self,index):
+    def row(self,index,caption):
         self.key("Home")
         for _ in range(index):self.key("Down")
+        self.screen(lambda x: caption in "\n".join(line[124:] for line in x.splitlines()),
+                    "keyboard did not highlight the requested inspector row: "+caption, 6)
         self.key("Enter")
 
     def exercise(self):
+        # The stock collector is independent of viewers: prove its real two-host-signal cache before
+        # judging whether the installed TUI will permit even a read-only analysis.
+        def live():
+            snap,_=self.tool("status",actor="labreader",codes=(0,7))
+            sig=snap.get("signals",{}).get("ram_total_bytes",{})
+            key=snap.get("signals",{}).get("disk_available_bytes",{})
+            return snap if snap.get("collector_state")=="live" and snap.get("collector_tick",0)>=2 and type(sig.get("value")) is int and type(key.get("value")) is int else None
+        observed=wait(live,18,"stock systemd collector never provided a live independent measurement")
+        self.save(checkpoint="real-stock-socket-and-live-collector",stock_collector_tick=observed["collector_tick"])
         # Service initially runs the exact unmodified daemon with no workload/guard activation.
         st,_=self.tool("storage","summary",actor="labreader")
         need(st["state"]=="not-scanned" and st.get("automatic_cleanup") is False,"unexpected stock analyzer service state")
@@ -282,7 +294,9 @@ class Lab:
         untouched,_=self.tool("storage","summary",actor="labreader")
         need(untouched["state"]=="not-scanned" and untouched.get("scan_id") is None,"watcher unexpectedly started a scan")
         need(not self.tool("ops","list")[0]["operations"],"read-only navigation started a job")
-        self.row(4)
+        self.row(4,"Analyze storage")
+        self.screen(lambda x:"Started one bounded analysis" in x or "partial" in x or "running" in x,
+                    "analyze did not report a real request via the installed dashboard",10)
         def done():
             value,status=self.tool("storage","summary",actor="labreader",codes=(0,7))
             return (value,status) if value["state"] in ("partial","complete") else None
@@ -314,9 +328,9 @@ class Lab:
         # cannot use the exact legitimate operator plan, even when supplied that test plan.
         _,cross_status=self.tool("cleanup","apply","--confirm",probe["digest"],"--request-id",secrets.token_hex(16),
                                  actor="labreader",codes=(3,),data=json.dumps(probe["plan"]).encode())
-        self.row(8)
+        self.row(8,"Select recommended")
         self.screen(lambda x:"1 selected / 1 eligible" in x,"operator could not explicitly select the exact partial-scan object")
-        self.row(9)
+        self.row(9,"Review cleanup")
         phrase=re.compile(r"Exact confirmation:\s+(LAB lab-a/storage [a-f0-9]{32})")
         review=self.screen(lambda x:bool(phrase.search(x)) and "explicitly selected" in x,
                            "actual TUI failed to render risk/actor/exact selection before confirmation")
@@ -326,7 +340,7 @@ class Lab:
         before=read(self.root("witness"))
         need(before["cache"]==pre_guard["cache"] and before["receipts"]==0 and not self.tool("ops","list")[0]["operations"],
              "cancelled exact review changed storage or submitted a job")
-        self.row(9)
+        self.row(9,"Review cleanup")
         review=self.screen(lambda x:bool(phrase.search(x)) and "explicitly selected" in x,
                            "second exact review was not available")
         confirm=phrase.search(review)[1]

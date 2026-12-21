@@ -145,7 +145,7 @@ def prep(ctx):
     cmd("runuser","-u","gfctl-runner","--",VENV/"bin/python","-IB","-m","gfctl.adapters.linux_lab","init-state")
     shim=Path("/usr/local/bin/gfctl-v2")
     write(shim,(MEDIA/"gfctl-installed").read_bytes(),0o755)
-    for name in ("gfctl-lab.service","gfctl-lab.socket"):
+    for name in ("gfctl-lab.service","gfctl-lab.socket","gfctl-lab-monitor.service"):
         write(UNIT/name,(MEDIA/name).read_bytes())
     controlled=CONTROL/"control.json"
     CONTROL.mkdir(mode=0o755)
@@ -189,7 +189,7 @@ def prep(ctx):
     write(controlled,{"ctx":ctx,"device":str(dev),"root":str(root),"files":files,
           "operator_uid":op,"reader_uid":reader,"runner_uid":runner.pw_uid,"launcher_sha256":sha(shim)})
     cmd("systemctl","daemon-reload")
-    cmd("systemctl","start","gfctl-lab.socket")
+    cmd("systemctl","start","gfctl-lab.socket","gfctl-lab-monitor.service")
     print(json.dumps({"kind":"sole-test-device","dev":str(dev),"serial":ctx["serial"],
                       "ext4":True,"size":SIZE,"scratch_is_not_root":True,"egress":False,
                       "wheel_sha256":next(v for k,v in json.loads((MEDIA/"wheels.json").read_bytes()).items() if k.startswith("gfctl-"))},
