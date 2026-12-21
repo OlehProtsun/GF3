@@ -1,4 +1,4 @@
-name: R4 lab nested Ubuntu reboot pilot
+name: R4 lab stock Ubuntu app reboot and v1 coexistence
 on:
   push:
     branches: [codex/gf3-r4-lab-nested-ubuntu]
@@ -6,34 +6,49 @@ permissions:
   contents: read
   actions: read
 jobs:
-  nested-ubuntu:
+  v1-system-reboot:
     if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-nested-ubuntu'
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          persist-credentials: false
+      - name: Fetch separately pinned operator and prior authenticated tree
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 386a4177457804024a6015316d3ec0d322f726f9
+          fetch-depth: 0
+          path: v1tools
           persist-credentials: false
       - name: Require actual KVM access and install official host-only tools
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted; test "$GITHUB_REPOSITORY" = OlehProtsun/GF3; test "$GITHUB_REF" = refs/heads/codex/gf3-r4-lab-nested-ubuntu
-          test ! -e /opt/gf; test -c /dev/kvm
-          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
-          test -r /dev/kvm; test -w /dev/kvm
+          test ! -e /opt/gf; test -c /dev/kvm; test "$(git -C v1tools rev-parse HEAD)" = 386a4177457804024a6015316d3ec0d322f726f9
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm; test -r /dev/kvm; test -w /dev/kvm
           sudo apt-get -q update
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage ubuntu-keyring
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage ubuntu-keyring xorriso
           test -r /usr/share/keyrings/ubuntu-cloudimage-keyring.gpg
       - name: Retrieve only original lab artifacts
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -IB tools/gfctl/lab/hosted_clean_r3/prepare.py
-      - name: Boot independently fenced Ubuntu without a guest uplink and reboot it
-        run: python3 -IB -u tools/gfctl/lab/hosted_guest_pilot/controller.py
-      - name: Retain sanitized base reboot receipt, never credentials, guest data or disks
+      - name: Issue independent synthetic v1 fixture and two exact signed software generations
+        run: |
+          set -euo pipefail; umask 077
+          d="$RUNNER_TEMP/gf3-r4-v1-work"; mkdir -m700 "$d"
+          python3 -Bu v1tools/tools/gfctl-install/lab/prepare_fixture.py --work "$d" --iso "$d/v1-fixture.iso" --candidate 386a4177457804024a6015316d3ec0d322f726f9
+      - name: Observe stock GF3 services and signed v2 operator across an actual isolated Ubuntu restart
+        run: python3 -IB -u tools/gfctl/lab/hosted_guest_pilot/controller.py --mode v1
+      - name: Retain only sanitized independently verified observations
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: r4-genuine-qemu-reboot-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/gf3-r4-kvm/guest-base-receipt.json
+          name: r4-genuine-gf3-v1-reboot-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/gf3-r4-kvm/gf3-reboot.json
+            ${{ runner.temp }}/gf3-r4-kvm/before-reboot.json
+            ${{ runner.temp }}/gf3-r4-kvm/after-reboot.json
           retention-days: 7
-          if-no-files-found: error
+          if-no-files-found: warn

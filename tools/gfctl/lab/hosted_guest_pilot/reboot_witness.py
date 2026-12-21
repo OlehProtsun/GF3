@@ -37,7 +37,7 @@ def guest_probe(args,guest_script,expect,with_guard):
 def cycle(h,key,known,nonce,probe,reboot):
     args=ssh_args(h,key,known);assert re.fullmatch('[a-f0-9]{8}',nonce)
     # Copy only the fresh public test CA (never its private key). Restrict server-side filename to this enrolled fixture.
-    cert=remote(args,"sudo -n cat /root/gf3-adoption-"+nonce+"/tls/lab-ca.pem").stdout.decode("ascii")
+    cert=remote(args,"sudo -n cat /root/gf3-v1-qual-"+nonce+"/tls/lab-ca.pem").stdout.decode("ascii")
     assert len(cert)<8192 and cert.count("BEGIN CERTIFICATE")==1 and "PRIVATE" not in cert
     ctx=ssl.create_default_context(cadata=cert);ctx.minimum_version=ssl.TLSVersion.TLSv1_2
     before=guest_probe(args,probe,h["vm_uuid"],False);assert before["boot"]==h["boot_id"] and health(args,ctx)

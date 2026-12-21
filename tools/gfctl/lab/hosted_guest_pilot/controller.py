@@ -57,7 +57,17 @@ def console(sock,cmd,params=None):
             z=json.loads(f.readline())
             if z.get("id")==2:
                 require("return" in z,"QMP command failed");return z['return']
-def start(d):
+def start(d,mode):
+    require(mode in ('base','v1','installed-a'),'unexpected native scenario')
+    v1=Path(os.environ['RUNNER_TEMP'])/'gf3-r4-v1-work'
+    second=v1/'v1-fixture.iso'
+    slots={}
+    if mode=='v1':
+        receipt=(v1/'v1-control/iso.sha256').read_text().strip()
+        require(second.is_file() and not second.is_symlink() and digest(second)==receipt,'wrong sealed second v1 input')
+        slots['v1']=second
+    expected_extra={}
+
     def protected(p,body):p.write_text(body);p.chmod(0o600)
     key=d/'id_ssh'; hk=d/'host_ssh'
     for k in (key,hk):run(['ssh-keygen','-q','-t','ed25519','-N','','-f',k])
@@ -83,17 +93,19 @@ def start(d):
         if src.is_dir():shutil.copytree(src,i/n)
         else:os.link(src,i/n)
     shutil.copyfile(H/'guest_install_debs.py',i/'guest_install_debs.py');os.link(d/'ubuntu-debs.tar',i/'ubuntu-debs.tar')
-    run(['genisoimage','-quiet','-R','-J','-V','GF3TEST','-o',d/'input.iso',i])
+    run(['genisoimage','-quiet','-R','-J','-uid','0','-gid','0','-file-mode','0400','-dir-mode','0555','-V','GF3TEST','-o',d/'input.iso',i])
     # Persistent OS and two read-only CDs, no shared directory, no graphics, no tap or bridge into the facility network.
     q=d/'qmp'; cmd=['qemu-system-x86_64','-name',name,'-machine','q35,accel=kvm,smbios-entry-point-type=64','-cpu','host','-uuid',uid,'-smp','2','-m','2560',
         '-display','none','-nodefaults','-no-user-config','-monitor','none','-serial','file:'+str(d/'guest.serial'),'-qmp','unix:'+str(q)+',server=on,wait=off',
         '-drive','file='+str(disk)+',if=virtio,format=qcow2','-device','virtio-scsi-pci,id=scsi0']
-    for id_,p in [('seed',d/'seed.iso'),('media',d/'input.iso')]:
+    for id_,p in [('seed',d/'seed.iso'),('media',d/'input.iso'),*slots.items()]:
         cmd+=['-drive',f'file={p},if=none,id={id_},format=raw,media=cdrom,readonly=on','-device',f'scsi-cd,drive={id_},bus=scsi0.0']
+    if mode=='installed-a':
+        cmd+=['-drive','if=none,id=ctrl,media=cdrom,readonly=on','-device','scsi-cd,id=ctrl-cd,drive=ctrl,bus=scsi0.0']
     netdev=f'user,id=g0,restrict=on,ipv6=off,net=192.0.2.0/24,host=192.0.2.2,dhcpstart=192.0.2.15,hostfwd=tcp:127.0.0.1:{port}-192.0.2.15:22'
     cmd+=['-netdev',netdev,'-device','virtio-net-pci,netdev=g0,mac='+mac,'-sandbox','on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny']
-    def ssh(command,limit=15,check=True):
-        return run(['ssh','-F','/dev/null','-p',port,'-i',key,'-oBatchMode=yes','-oStrictHostKeyChecking=yes','-oIdentitiesOnly=yes','-oIdentityAgent=none','-oHostKeyAlgorithms=ssh-ed25519','-oGlobalKnownHostsFile=/dev/null','-oUserKnownHostsFile='+str(d/'known_hosts'),'-oConnectTimeout=3','-oClearAllForwardings=yes','gfctl-lab@127.0.0.1',command],seconds=limit,capture=True,check=check)
+    def ssh(command,limit=15,check=True,stdin=None):
+        return run(['ssh','-F','/dev/null','-p',port,'-i',key,'-oBatchMode=yes','-oStrictHostKeyChecking=yes','-oIdentitiesOnly=yes','-oIdentityAgent=none','-oHostKeyAlgorithms=ssh-ed25519','-oGlobalKnownHostsFile=/dev/null','-oUserKnownHostsFile='+str(d/'known_hosts'),'-oConnectTimeout=3','-oClearAllForwardings=yes','gfctl-lab@127.0.0.1',command],seconds=limit,capture=True,check=check,stdin=stdin)
     def waitssh(old=None):
         for i_ in range(120):
             require(vm.poll() is None,'QEMU exited early')
@@ -122,7 +134,7 @@ print(json.dumps(dict(host=socket.gethostname(),console=p('/etc/gf3-qemu-attache
     def proof(boot):
         k=console(q,'query-kvm');require(k.get('enabled') and k.get('present'),'no real hardware acceleration')
         disks=console(q,'query-block');files={x['inserted']['file']:x['inserted']['ro'] for x in disks if 'inserted' in x}
-        require(files=={str(disk):False,str(d/'seed.iso'):True,str(d/'input.iso'):True},'unexpected hypervisor block device')
+        require(files=={str(disk):False,str(d/'seed.iso'):True,str(d/'input.iso'):True,**{str(v):True for v in slots.values()},**expected_extra},'unexpected hypervisor block device')
         n=console(q,'human-monitor-command',{'command-line':'info network'});require('g0' in n and 'type=user' in n and n.count('type=nic')==1,'unknown QEMU net inventory')
         return {"kind":"gf3-ephemeral-qemu/1","vm_uuid":uid,"machine_id":fields(),"host_key":hostkey,"port":port,"serial_console":True,"shared_mounts":0,"egress_denied":True,"guest_address":"192.0.2.15","qmp_path":str(q),"host_netdev":netdev,"disks":files,"boot_id":boot,"accel":"KVM","firmware_console_independent":True}
     with (d/'qemu.log').open('wb') as log:
@@ -138,6 +150,37 @@ p=Path('/etc/fstab');assert 'GF3TEST' not in p.read_text()
 with p.open('a') as f:f.write('\nLABEL=GF3TEST /run/gf3-evening-media iso9660 ro,nosuid,nodev,noexec,nofail 0 0\n')
 '''))
 
+            if mode=='v1':
+                extra="sudo -n /usr/bin/python3 -IB -"
+                persist2=ssh(extra,stdin=b"""import pathlib,subprocess
+p=pathlib.Path('/etc/fstab')
+assert 'GF3_R4_V1' not in p.read_text()
+dst=pathlib.Path('/run/gfctl-v1-fixture');dst.mkdir(mode=0o755)
+line='LABEL=GF3_R4_V1 /run/gfctl-v1-fixture iso9660 ro,nosuid,nodev,nofail 0 0'
+subprocess.run(['/usr/bin/mount','-t','iso9660','-o','ro,nosuid,nodev','/dev/disk/by-label/GF3_R4_V1',str(dst)],check=True)
+with p.open('a') as f:f.write(line+'\\n')
+""")
+                script=R/'v1tools/tools/gfctl-install/lab/side_by_side.py'
+                args=['--work',v1,'--host-proof',d/'host-proof.json','--port',str(port),'--user','gfctl-lab','--identity',key,'--known-hosts',d/'known_hosts']
+                first=run([sys.executable,'-Bu',script,'--phase','before',*args],seconds=1400,check=False)
+                # The stock first writer may already work even if later software placement failed.
+                # Independently gated partial proof is useful; do not pretend the separate installer passed.
+                sys.path.insert(0,str(H))
+                from reboot_witness import cycle
+                receipt=cycle(pr,key,d/'known_hosts',nonce,H/'guest_readback.py',lambda:ssh('sudo systemctl reboot',20,False))
+                b2=waitssh(b1);pr2=proof(b2)
+                require(b2==receipt['new_boot'] and pr2['machine_id']==pr['machine_id'],'wrong independent second boot')
+                (d/'host-proof.json').write_text(json.dumps(pr2))
+                (d/'gf3-reboot.json').write_text(json.dumps(receipt,sort_keys=True,indent=2)+'\n')
+                print('GF3_RESULT isolated trusted HTTPS and stock Guard recovered after real guest OS reboot',receipt['stop_requested_to_first_verified_https_secs'],receipt['elapsed_to_guard_observed_secs'],flush=True)
+                require(first.returncode==0,'stock GF3 reboot witnessed but preboot v2 operator placement did not finish')
+                run([sys.executable,'-Bu',script,'--phase','after',*args],seconds=800)
+                for n in ('before-reboot.json','after-reboot.json'):
+                    shutil.copyfile(v1/'v1-control'/n,d/n)
+                return
+            if mode=='installed-a':
+                from pathlib import Path as _Path
+                raise RuntimeError('enrollment continuation must be supplied before this mode can run')
             stable={"firmware":pr['vm_uuid'],"machine_id":pr['machine_id'],"boot1":b1,"image_id":IMG_SHA,"sealed_debs":PIN,"no_external_route":True,"no_shared_fs":True,"hypervisor":'KVM/QEMU',"private_ssh":True}
             # Only reboot the proven single-use VM over its console-bound pinned SSH session, never the outer runner.
             ssh('sudo systemctl reboot',limit=20,check=False)
@@ -158,4 +201,5 @@ with p.open('a') as f:f.write('\nLABEL=GF3TEST /run/gf3-evening-media iso9660 ro
                     print("serial received",len(tail),"lines; indicators:",[(v,any(v in x for x in tail)) for v in ('login:','Reached target','Failed','panic','No bootable')],flush=True)
                 print((d/'qemu.log').read_text(errors='replace')[-1200:],flush=True)
 if __name__=='__main__':
-    os.umask(0o077);t=jobroot();t.mkdir();inputs(t);start(t)
+    os.umask(0o077);p=argparse.ArgumentParser();p.add_argument('--mode',choices=('base','v1','installed-a'),default='base');a=p.parse_args()
+    t=jobroot();t.mkdir();inputs(t);start(t,a.mode)
