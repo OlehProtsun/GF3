@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import sqlite3
 import stat
 import time
 from gfctl.adapters.channel import peer_uid,read_frame,send_frame
@@ -149,8 +150,9 @@ class Controller:
                 test=rt.rehearsal(old,new,pack,work,"initial",t)
                 # Revalidate the exact source, including app ID, signed image, EF and healthy proxy after the private rehearsal.
                 require(rt.peek(action)==state,"source changed during private qualification")
+            latch={"operation":op,"approved":approved,"boot_id":rt.boot,"release":old["release"],"target":new["release"]}
             if action!="release-rehearse":
-                h.creation(rt.inflight,{"operation":op,"approved":approved,"boot_id":rt.boot,"release":old["release"],"target":new["release"]})
+                h.creation(rt.inflight,latch)
                 if action!="maintenance-off":
                     self.changed(op,"STOPPING_EXACT_WRITER","unknown")
                     h.dock("stop","--time","20",rid,timeout=45)
@@ -189,9 +191,13 @@ class Controller:
             result={"action":action,"release":new["release"],"image_digest":t["platform_digest"],"container_id":rid,
                     "volume_id":t["volume_id"],"schema_sha256":t["schema_sha256"],"writes_may_resume_recorded":boundary,
                     "rollback_database_restored":False,"pre_release":final,"private_qualification":test}
+            if action!="release-rehearse":require(h.doc(rt.inflight)==latch,"release fence changed before terminal publication")
             h.creation(work/"complete.json",{"target":t,"boot_id":rt.boot,"result":result})
-            if action!="release-rehearse":synced_remove(h,rt.inflight)
             self.changed(op,"COMPLETED","may_resume" if boundary else "quiesced" if action=="maintenance-on" else "unchanged")
+            # The separately fsynced checkpoint and state pointer must precede releasing the writer fence.
+            if action!="release-rehearse":
+                require(h.doc(rt.inflight)==latch,"release fence changed during terminal publication")
+                synced_remove(h,rt.inflight)
             return result
 
     def approval(self,op,t):
@@ -216,50 +222,65 @@ class Controller:
         return (fresh["target"]==t and fresh["current"]==plan["current"]
                 and all(plan["preconditions"].get(k)==v for k,v in fresh["preconditions"].items()))
 
-    def review(self,action,op,t):
-        """Optional operator-requested closure of *our* journal/fence, under the legacy host lock.
-        No start/stop, database open for write, name lookup fallback, or reset of someone else's latch.
-        Before WRITES_MAY_RESUME a refusal with verified unchanged current state is distinguished.
-        """
+    def writer_evidence(self,action,op,t):
+        """Strict read-only positive evidence shared by automatic inspection and explicit locked recovery."""
         rt=self.rt;h=self.h;work=self.job(op)
-        if self.reconcile(action,op,t):return "completed"
-        if self.failed_without_live_effect(action,op,t):return "no-effect"
-        if action not in ("deploy","rollback") or not os.path.lexists(rt.inflight):return "unknown"
-        phase=self.status(op)
-        if not phase or phase["phase"] not in ("WRITES_MAY_RESUME","COMPLETED") or phase["writes"]!="may_resume":return "unknown"
+        if action not in ("deploy","rollback"):return None
         a=self.approval(op,t);approved=a["approval_digest"]
         latch={"operation":op,"approved":approved,"boot_id":rt.boot,"release":t["from_release"],"target":t["release"]}
-        if (t["action"]!=action or t["set_sha256"]!=rt.checksum or t["boot_id"]!=rt.boot or h.doc(rt.inflight)!=latch
-            or os.path.lexists(rt.maintenance)):return "unknown"
+        if (t["action"]!=action or t["set_sha256"]!=rt.checksum or t["boot_id"]!=rt.boot
+            or os.path.lexists(rt.maintenance)):return None
         intent=h.doc(work/"start-intent.json")
         if (intent["operation"]!=op or intent["approved"]!=approved or intent["target_sha256"]!=digest(t)
-            or intent["boot_id"]!=rt.boot):return "unknown"
+            or intent["boot_id"]!=rt.boot):return None
         s=rt.active()
-        if not s or s["release"]!=t["release"]:return "unknown"
+        if not s or s["release"]!=t["release"]:return None
         m=rt.signed(s);expected=h.writer_identity(m,rt.boot,approved)
-        if h.doc(h.ETC/"writer-boundary.json")!=expected or h.doc(h.RUN/"writer-permit.json")!=expected:return "unknown"
+        if h.doc(h.ETC/"writer-boundary.json")!=expected or h.doc(h.RUN/"writer-permit.json")!=expected:return None
         # live() independently checks both HTTPS/DB and Docker health, enrolled volume, no other
         # running container and no legacy writer. The read-only EF connection includes the WAL.
         rid,identity,running,healthy=rt.live(s)
         if (not running or not healthy or rid!=intent["container_id"] or identity["runtime_image_id"]!=t["runtime_image_id"]
-            or identity["platform_digest"]!=t["platform_digest"] or s["schema_sha256"]!=t["schema_sha256"]):return "unknown"
+            or identity["platform_digest"]!=t["platform_digest"] or s["schema_sha256"]!=t["schema_sha256"]):return None
         schema,ids=rt.schema()
-        if schema!=t["schema_sha256"] or ids!=[row["id"] for row in profile_catalog(rt,s)["migrations"]]:return "unknown"
+        if schema!=t["schema_sha256"] or ids!=[row["id"] for row in profile_catalog(rt,s)["migrations"]]:return None
         from gfctl.adapters.installed_ci import verify_slot
-        if verify_slot(h,rt.base,s)!=t["qualification_lane"]:return "unknown"
+        if verify_slot(h,rt.base,s)!=t["qualification_lane"]:return None
         final=intent["pre_release"];q=intent["private_qualification"]
+        if (type(final) is not dict or set(final)!={"backup_id","manifest_sha256"} or
+            not re.fullmatch(r"[a-f0-9]{64}",str(final.get("manifest_sha256",""))) or type(q) is not dict):
+            return None
         if (h.doc(work/"pre-release.json")!=final or not re.fullmatch("gf-[0-9a-f]{32}",final["backup_id"])
             or q["backup_id"]!=final["backup_id"] or q["manifest_sha256"]!=final["manifest_sha256"]
-            or q["target_schema"]!=schema or q["target_history"]!=migrations.history_stamp(ids)):return "unknown"
+            or q["target_schema"]!=schema or q["target_history"]!=migrations.history_stamp(ids)):return None
         manifest=backup.verify(rt.vault/final["backup_id"],final["manifest_sha256"])
         if (manifest["backup_type"]!="pre-release" or manifest["backup_id"]!=final["backup_id"]
-            or manifest["compatibility"]["release"]!=t["from_release"] or manifest["compatibility"]["image_digest"]!=t["from_image"]):return "unknown"
+            or manifest["compatibility"]["release"]!=t["from_release"] or manifest["compatibility"]["image_digest"]!=t["from_image"]):return None
         result={"action":action,"release":s["release"],"image_digest":t["platform_digest"],"container_id":rid,
                 "volume_id":t["volume_id"],"schema_sha256":schema,"writes_may_resume_recorded":True,
                 "rollback_database_restored":False,"pre_release":final,"private_qualification":q}
-        complete={"target":t,"boot_id":rt.boot,"result":result}
+        return {"target":t,"boot_id":rt.boot,"result":result},latch
+
+    def review(self,action,op,t):
+        """Explicit bounded recovery; may finish only immutable receipts and this specific operation's fence."""
+        rt=self.rt;h=self.h;work=self.job(op)
+        if self.reconcile(action,op,t):return "completed"
+        if self.failed_without_live_effect(action,op,t):return "no-effect"
+        if not os.path.lexists(rt.inflight):return "unknown"
+        if action in ("maintenance-on","maintenance-off"):
+            if not self.terminal(action,op,t,accept_own_latch=True):return "unknown"
+            a=self.approval(op,t)
+            wanted={"operation":op,"approved":a["approval_digest"],"boot_id":rt.boot,"release":t["from_release"],"target":t["release"]}
+            require(h.doc(rt.inflight)==wanted,"maintenance fence changed during readback")
+            synced_remove(h,rt.inflight);return "completed"
+        phase=self.status(op)
+        if not phase or phase["phase"] not in ("WRITES_MAY_RESUME","COMPLETED") or phase["writes"]!="may_resume":return "unknown"
+        witness=self.writer_evidence(action,op,t)
+        if not witness:return "unknown"
+        complete,latch=witness
+        if h.doc(rt.inflight)!=latch:return "unknown"
         if os.path.lexists(work/"complete.json"):
-            if h.doc(work/"complete.json")!=complete:return "unknown"
+            if digest(h.doc(work/"complete.json"))!=digest(complete):return "unknown"
         else:h.creation(work/"complete.json",complete)
         # A previous collector may have disappeared after the immutable checkpoint was fsynced
         # but before its state pointer was published. Never overwrite another checkpoint.
@@ -274,20 +295,49 @@ class Controller:
         synced_remove(h,rt.inflight)
         return "completed"
 
-    def reconcile(self,action,op,t):
-        rt=self.rt;h=self.h;p=self.job(op)/"complete.json"
-        if os.path.lexists(rt.inflight) or not os.path.lexists(p):return False
+    def terminal(self,action,op,t,*,accept_own_latch=False):
+        rt=self.rt;h=self.h;work=self.job(op);p=work/"complete.json"
+        if not os.path.lexists(p) or (os.path.lexists(rt.inflight) and not accept_own_latch):return False
+        approval=self.approval(op,t);approved=approval["approval_digest"]
+        if t.get("action")!=action or t.get("boot_id")!=rt.boot or t.get("set_sha256")!=rt.checksum:return False
+        if accept_own_latch and h.doc(rt.inflight)!={"operation":op,"approved":approved,"boot_id":rt.boot,"release":t["from_release"],"target":t["release"]}:return False
+        cp=h.doc(work/"checkpoint-09-completed.json");phase=self.status(op)
+        expected_writes="quiesced" if action=="maintenance-on" else "unchanged" if action=="release-rehearse" else "may_resume"
+        if (type(cp) is not dict or set(cp)!={"phase","writes","utc"} or cp.get("phase")!="COMPLETED" or
+            cp.get("writes")!=expected_writes or cp!=phase):return False
+        timestamp=utc(cp["utc"])
+        if not utc(approval["plan"]["timestamp"])<=timestamp<=datetime.now(timezone.utc):return False
         rec=h.doc(p)
-        if rec.get("target")!=t or rec["boot_id"]!=rt.boot or t.get("action")!=action:return False
+        if rec.get("target")!=t or rec["boot_id"]!=rt.boot or set(rec)!={"target","boot_id","result"}:return False
+        if action in ("deploy","rollback"):
+            witness=self.writer_evidence(action,op,t)
+            return bool(witness and digest(witness[0])==digest(rec))
         s=rt.active();q=rec["result"];rid,identity,running,ok=rt.live(s)
+        if (q.get("action")!=action or q.get("release")!=t["release"] or q.get("image_digest")!=t["platform_digest"] or
+            q.get("volume_id")!=t["volume_id"] or q.get("schema_sha256")!=t["schema_sha256"] or q.get("container_id")!=rid or
+            rid!=t["from_container"] or q.get("rollback_database_restored") is not False or q.get("pre_release") is not None):return False
+        schema,ids=rt.schema()
         if action=="release-rehearse":
             ql=q["private_qualification"]
-            return (running and ok and rid==t["from_container"] and s["release"]==t["from_release"] and ql["target_schema"]==t["schema_sha256"]
-                    and backup.manifest_digest(rt.vault/ql["backup_id"])==ql["manifest_sha256"])
-        schema,ids=rt.schema()
-        return (rid==q["container_id"] and s["release"]==t["release"] and schema==t["schema_sha256"]
-                and ids==[m["id"] for m in profile_catalog(rt,s)["migrations"]] and identity["platform_digest"]==t["platform_digest"]
-                and (not running and os.path.lexists(rt.maintenance) if action=="maintenance-on" else running and ok and not os.path.lexists(rt.maintenance)))
+            if not (running and ok and s["release"]==t["from_release"] and schema==t["before_schema"] and
+                migrations.history_stamp(ids)==t["before_history"] and q.get("writes_may_resume_recorded") is False and
+                ql["target_schema"]==t["schema_sha256"] and re.fullmatch("gf-[0-9a-f]{32}",str(ql.get("backup_id","")))):return False
+            point=backup.verify(rt.vault/ql["backup_id"],ql["manifest_sha256"])
+            return point["backup_type"]=="regular-dr" and point["backup_id"]==ql["backup_id"] and point["compatibility"]["release"]==t["from_release"]
+        if (s["release"]!=t["release"] or schema!=t["schema_sha256"] or ids!=[m["id"] for m in profile_catalog(rt,s)["migrations"]] or
+            identity["platform_digest"]!=t["platform_digest"] or identity["runtime_image_id"]!=t["runtime_image_id"] or
+            q.get("private_qualification") is not None):return False
+        if action=="maintenance-on":
+            return not running and q.get("writes_may_resume_recorded") is False and h.doc(rt.maintenance)=={
+                    "boot_id":rt.boot,"set_sha256":rt.checksum,"release":s["release"],"operation":op}
+        grant=h.writer_identity(rt.signed(s),rt.boot,approved)
+        return bool(action=="maintenance-off" and running and ok and not os.path.lexists(rt.maintenance) and
+                    q.get("writes_may_resume_recorded") is True and h.doc(h.ETC/"writer-boundary.json")==grant and h.doc(h.RUN/"writer-permit.json")==grant)
+
+    def reconcile(self,action,op,t):
+        # Startup readback must stay read-only and refuse missing, corrupted or foreign evidence.
+        try:return self.terminal(action,op,t)
+        except (OSError,sqlite3.Error,ValueError,TypeError,KeyError,IndexError,RuntimeError):return False
 
 def profile_catalog(rt,slot):
     from gfctl.adapters.release_runtime import profile

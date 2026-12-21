@@ -106,6 +106,18 @@ class ReleaseData(unittest.TestCase):
         self.assertEqual([x for d,x in self.modes if d==self.src],["verify"])
         self.assertEqual([x for d,x in self.modes if d!=self.src],["migrate","verify","ordinary"]*2)
 
+    def test_apply_never_clears_fence_before_durable_terminal_pointer(self):
+        p=self.plan();h=self.rt.h;work=self.jobs/("f"*32);saved=h.publish
+        def fail_pointer(path,data,mode):
+            if path.name=="state.json" and data["phase"]=="COMPLETED":raise OSError("blocked terminal fsync")
+            return saved(path,data,mode)
+        with patch.object(h,"publish",side_effect=fail_pointer),self.assertRaisesRegex(OSError,"terminal fsync"):
+            self.apply_in_synthetic_volume(p)
+        self.assertTrue((work/"complete.json").is_file());self.assertTrue((work/"checkpoint-09-completed.json").is_file())
+        self.assertNotEqual(h.doc(work/"state.json")["phase"],"COMPLETED")
+        self.assertTrue(self.rt.inflight.is_file());self.assertEqual(h.doc(self.rt.inflight)["operation"],"f"*32)
+        self.assertEqual(len(self.starts),1)
+
     def test_same_size_corruption_on_private_copy_rejects_before_stopping(self):
         self.corrupt="private";p=self.plan()
         with self.assertRaisesRegex(migrations.Blocked,"Media inventory missing or changed"):self.apply_in_synthetic_volume(p)
@@ -200,6 +212,36 @@ class ReleaseData(unittest.TestCase):
         self.assertFalse(complete["rollback_database_restored"])
         bundle=self.vault/complete["pre_release"]["backup_id"]
         self.assertFalse((bundle/MEDIA/("b"*32+".gif")).exists())
+        def automatic():
+            with patch("gfctl.adapters.release_broker.profile_catalog",return_value=self.cat),patch("gfctl.adapters.installed_ci.verify_slot",return_value="test-only"):
+                return self.ctrl.reconcile("deploy",op,target)
+        self.assertTrue(automatic())
+        work=self.jobs/op
+        # The latch is already removed. Neither a plausible terminal marker nor current healthy
+        # service alone is sufficient to bless this exact caller's previous attempt.
+        for path,fields in (
+            (work/"approved.json",{"approval_digest":"0"*64}),
+            (self.jobs/("consent-"+p["id"]+".json"),{"operation":"e"*32}),
+            (h.ETC/"writer-boundary.json",{"approved":"1"*64}),
+            (h.RUN/"writer-permit.json",{"approved":"1"*64}),
+            (work/"start-intent.json",{"boot_id":"some-other-boot"}),
+            (work/"pre-release.json",{"manifest_sha256":"0"*64}),
+            (work/"checkpoint-09-completed.json",{"utc":"2000-01-01T00:00:00Z"}),
+            (work/"state.json",{"phase":"WRITES_MAY_RESUME"}),
+            (work/"complete.json",{"result":{**complete,"writes_may_resume_recorded":1}}),
+        ):
+            with self.subTest(path=path.name):
+                saved=path.read_bytes()
+                try:
+                    h.publish(path,{**h.doc(path),**fields})
+                    self.assertFalse(automatic());self.assertEqual(reviewed(),"unknown");self.assertEqual(self.serial,1)
+                finally:path.write_bytes(saved)
+        photo=bundle/MEDIA/(KEY+".gif");saved=photo.read_bytes()
+        try:
+            photo.write_bytes(saved[:-1]+bytes([saved[-1]^1]))
+            self.assertFalse(automatic());self.assertEqual(reviewed(),"unknown")
+        finally:photo.write_bytes(saved)
+        self.assertTrue(automatic());self.assertEqual(self.serial,1)
 
     def test_private_refusal_requires_single_use_receipt_and_same_plan(self):
         self.corrupt="private";p=self.plan();op="f"*32

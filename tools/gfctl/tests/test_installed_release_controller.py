@@ -121,6 +121,11 @@ class InstalledEntry(unittest.TestCase):
 
     def test_operator_recheck_is_role_checked_fixed_target_and_does_not_repeat(self):
         f,a,p=self.recovery()
+        self.roles[98]={"view","release"}
+        for ident in ("missing-reply",a["operation_id"]):
+            with self.assertRaises(Blocked):self.call("recheck-release",{"id":ident},98)
+        self.assertEqual(f["reviews"],0)
+        self.assertEqual(self.call("show",{"id":"missing-reply"})["state"],"RECOVERY_REQUIRED")
         for uid in (0,84,177):
             with self.assertRaises(Blocked):self.call("recheck-release",{"id":"missing-reply"},uid)
         for payload in ({"id":"missing-reply","confirm":p["digest"]},{"id":"missing-reply","ignore_health":True},{}):

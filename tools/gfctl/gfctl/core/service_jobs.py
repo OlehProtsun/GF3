@@ -232,8 +232,9 @@ class DurableService:
         self.permit(uid);op_pages.valid_id(identity)
         if self.quarantined:raise Recovery("journal quarantined; no release review permitted")
         with self.mutex,self.db() as db:
-            op=op_pages.resolve(db,identity)
-            if not op:raise Blocked("unknown operation")
+            actor=f"uid-{uid}"
+            op=op_pages.resolve(db,identity,actor)
+            if not op:raise Blocked("unknown operation or not the original operator")
             first=json.loads(db.execute("SELECT body FROM events WHERE op=? ORDER BY seq LIMIT 1",(op,)).fetchone()[0])
             action=first["result"]["action"]
             self.permit(uid,action)
@@ -247,6 +248,7 @@ class DurableService:
             except (Blocked,Dependency,OSError,ValueError):outcome="unknown"
             confirmed=outcome=="completed";clean=outcome=="no-effect"
             with self.db(write=True) as db:
+                if op_pages.resolve(db,identity,actor)!=op:raise Blocked("original reviewer binding changed")
                 if clean and self.past_write_boundary(db,op):return op_pages.show(db,op)
                 if op_pages.show(db,op)["state"]=="RECOVERY_REQUIRED" and (confirmed or clean):
                     journal.append(db,op,dict(request_id=first["request_id"],actor=f"uid-{uid}",boot_id=self.boot,
