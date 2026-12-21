@@ -151,6 +151,7 @@ def plan(home,package,admission,action,expires,now,loader):
         need(before is not None,"no active tool to roll back")
         target=s["previous"]
         if target:inspect_slot(home,target,loader)
+    unchanged=before==target and (action!="uninstall" or s is None or s["action"]=="uninstall")
     return {"format":1,"scope":"disposable-v1-coexist-tool-only","action":action,"before":gen,
             "installed_before":before,"target":target,"invoked":ident,"source":m["source"],
             "host":admission["vm"],"witness":admission["witness"],"baseline_sha256":sha(compact(admission["v1"])),
@@ -158,7 +159,7 @@ def plan(home,package,admission,action,expires,now,loader):
                "release":admission["v1"]["active"]["sha"],"app_health":admission["v1"]["app"]["health"],
                "proxy_runtime_id":admission["v1"]["proxy"]["image"],"guard_timer_active":
                admission["v1"]["guard"]["gf3-guard.timer"]["active"],"last_verified_ef":admission["witness"]["schema"]},
-            "expires":expires,"unchanged":before==target,"service_start":False,"writer_activation":False,
+            "expires":expires,"unchanged":unchanged,"service_start":False,"writer_activation":False,
             "application_restart":False,"database_restore":False,"v1_replacement":False}
 
 
@@ -189,11 +190,14 @@ def apply(home,package,sig,action,expires,receipt,now,admit,loader):
         p=observe()
         need(sha(compact(p))==receipt,"host or pointer changed before placement")
         before=p["installed_before"];target=p["target"]
+        # An older first-install rollback selected a launcher stub. A later explicit
+        # uninstall removes it while preserving provenance of its original signed slot.
+        origin=before if before is not None else (current(home)[1] or {}).get("previous")
         if action=="place":
             m,files=slot(home,package,sig,loader)
         else:
-            m,files=inspect_slot(home,target or before,loader)
-        state={"format":1,"receipt":receipt,"slot":target,"previous":before,"machine":p["host"]["machine"],
+            m,files=inspect_slot(home,target or origin,loader)
+        state={"format":1,"receipt":receipt,"slot":target,"previous":origin if action=="uninstall" else before,"machine":p["host"]["machine"],
                "source":m["source"],"action":action,"v1_snapshot":p["v1_snapshot"]}
         gen="gen-"+receipt;dest=home/gen
         members={"gfctl":files["gfctl"],"client.py":files["client.py"],"state.json":compact(state)+b"\n"}
