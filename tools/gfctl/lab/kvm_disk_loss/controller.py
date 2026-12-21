@@ -95,7 +95,7 @@ class VM:
         run('mkfs.ext4','-q','-F','-U',self.disk,'-L','GFDR'+role.upper(),self.data)
     def start(self,auth=False):
         require(self.p is None,'one domain only');cmd=['qemu-system-x86_64','-name',self.name,'-machine','q35,accel=kvm,smbios-entry-point-type=64','-cpu','host',
-            '-uuid',self.vm,'-smp','1','-m','1152' if self.role=='b' else '896','-display','none','-nodefaults','-no-user-config','-monitor','none',
+            '-uuid',self.vm,'-smp','1','-m','896','-display','none','-nodefaults','-no-user-config','-monitor','none',
             '-serial','file:'+str(self.d/'serial'),' -qmp'.strip(),'unix:'+str(self.q)+',server=on,wait=off','-pidfile',str(self.pidfile),
             '-drive',f'file={self.root},if=none,id=osdrive,format=qcow2','-device','virtio-blk-pci,drive=osdrive,serial=os'+self.serial,
             '-drive',f'file={self.data},if=none,id=datadrive,format=raw','-device','virtio-blk-pci,drive=datadrive,serial='+self.serial,'-device','virtio-scsi-pci,id=scsi0']
@@ -118,7 +118,13 @@ class VM:
         return z
     def wait(self):
         for _ in range(75):
-            require(self.p.poll() is None,self.role+' domain exited unexpectedly')
+            if self.p.poll() is not None:
+                rows=(self.d/'vm.log').read_text(errors='replace').splitlines()[-7:]
+                # QEMU hypervisor stderr never contains cloud-init inputs, passwords, private key bytes or guest files.
+                for row in rows:
+                    if row.startswith(('qemu-system','setpriv:','sudo:','ip:')):print('hypervisor:',row[:450],flush=True)
+                cin=Path('/sys/fs/cgroup/memory.events');print('exit',self.p.returncode,'oom',cin.read_text().splitlines() if cin.is_file() else None,flush=True)
+                raise RuntimeError(self.role+' domain exited unexpectedly')
             z=self.ssh('cat /proc/sys/kernel/random/boot_id',check=False,timeout=7)
             if z.returncode==0 and re.fullmatch('[a-f0-9-]{36}',z.stdout.decode().strip()):
                 z=self.ssh('sudo -n cloud-init status --wait',check=False,timeout=120);require(z.returncode in (0,2),'cloud-init did not finish')
