@@ -71,13 +71,17 @@ class InstallTests(unittest.TestCase):
     def test_final_peer_check_requires_both_records_and_the_approved_plan(self):
         m,_=fixture();boot="11111111-2222-4333-8444-555555555555";pin="1"*64
         grant=host.writer_identity(m,boot,pin)
-        with patch.object(host,"guest",return_value=m),patch.object(host,"verify_peers",side_effect=lambda m:{}), \
+        with patch.object(host,"guest",return_value=m),patch.object(host,"verify_peers",side_effect=lambda m:{}) as check_peers, \
                 patch.object(host.Path,"read_text",return_value=boot),patch.object(host,"creation") as create,patch.object(host,"doc") as read:
             read.side_effect=FileNotFoundError()
             with self.assertRaises(FileNotFoundError):host.main(["verify-writer",pin])
             read.side_effect=None;read.return_value=grant
             with self.assertRaises(host.Refused):host.main(["verify-writer","2"*64])
+            check_peers.reset_mock()
             self.assertTrue(host.main(["verify-writer",pin])["writer_enrolled_for_current_boot"])
+            check_peers.assert_called_once_with(m)
+            check_peers.side_effect=host.Refused("peer access changed")
+            with self.assertRaises(host.Refused):host.main(["verify-writer",pin])
             create.assert_not_called()
         play=(ROLE/"tasks/main.yml").read_text()
         self.assertLess(play.index("verify-peers]"),play.index("enroll-writer,"))

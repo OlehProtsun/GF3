@@ -14,7 +14,8 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix:
-        viewers: [0, 1, 3]
+        # Only the zero-viewer job failed before measurement. Retain the independent live windows.
+        viewers: ${{ fromJSON(contains(github.event.head_commit.message, '[zero-window]') && '[0]' || '[0,1,3]') }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

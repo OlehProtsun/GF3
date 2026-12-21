@@ -9,7 +9,7 @@ permissions:
   contents: read
   actions: read
 env:
-  CANDIDATE_SHA: 8b021cacc31bb7fa6e44ec04bb4c2672756ff902
+  CANDIDATE_SHA: 11df5916ce31f2bb30568c5d8634a571f5566311
   PRIOR_SHA: ca5a38e27824f4906d551e205374fde1194e4538
   LEGACY_MENU_SHA: 386a4177457804024a6015316d3ec0d322f726f9
 jobs:
@@ -64,8 +64,8 @@ jobs:
           sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin GFCTL_PTY_ISOLATED=only-private-runner-mount \
             GFCTL_COMPONENT_USER="$(id -un)" unshare --net --mount --pid --uts --fork --mount-proc --propagation private \
             /bin/sh -ec '
-              for path in /opt /run /usr/local/bin /var/backups /var/lib /var/log; do
-                mount -t tmpfs -o size=192M,mode=0755 gfctl-side-by-side "$path"
+              for path in /opt /usr/local/bin /var/backups /var/lib /var/log /run; do
+                mount --no-mtab -t tmpfs -o size=192M,mode=0755 gfctl-side-by-side "$path"
               done
               hostname gfctl-side-by-side
               ip link set lo up

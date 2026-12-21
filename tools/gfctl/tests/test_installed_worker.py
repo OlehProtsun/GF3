@@ -206,7 +206,7 @@ class WatchAndObservation(unittest.TestCase):
             a={"state":"running","container_id":"a"*64,**ids,"started_at":"2026-12-19T13:00:00.0Z","healthy":True}
             doc={"format":2,"app":a,"proxy_healthy":True,"observed_monotonic_ns":time.monotonic_ns()}
             with self.subTest(mode=mode),tempfile.TemporaryDirectory() as td,patch.object(mod,"SAMPLE_COUNT",1),patch.object(mod,"boot_id",return_value="boot"):
-                r=Path(td);(r/"work").mkdir();op=InstalledApp(r)
+                r=Path(td);(r/"work").mkdir(mode=0o700);op=InstalledApp(r)
                 with patch.object(op,"live",return_value=doc),patch.object(op,"fresh_after",return_value=doc):
                     target=op.target("observe-health",{"host_id":"lab-a","instance":"x"})
                     result=op.execute_job("observe-health","op",target,lambda *a:None)
