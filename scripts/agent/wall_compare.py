@@ -73,10 +73,15 @@ def compare(control,optimized):
     check(standards(control)==standards(optimized),"Different source or functional coverage")
     before,after=split(control),split(optimized)
     materials=build_comparison(control,optimized)
+    x,y=control["verifiedDockerfileInputs"],optimized["verifiedDockerfileInputs"]
+    check(set(x)==set(y) and len(x)==9, "Dockerfile input scope mismatch")
+    covered=all(x[tag]["exactMatch"] and y[tag]["exactMatch"] and x[tag]["observed"] == y[tag]["observed"] for tag in x)
+    stock=control["stockPulls"] == optimized["stockPulls"] and len(control["stockPulls"])==2
     return {"scope":"non-release CI observation; affected Docker and browser scheduling together",
        "controlURL":control["runURL"],"optimizedURL":optimized["runURL"],"source":standards(control),
        "times":{k:delta(v,after[k]) for k,v in before.items()},"dockerInputs":materials,
-       "everyDockerBaseProvedEqual":all(row["baseIdentity"]=="match" for row in materials),
+       "everyDockerBaseProvedEqual":covered and all(row["baseIdentity"]=="match" for row in materials),
+       "sameStockRehearsalImages":stock,"identicalSyntheticFixtureBytes":control["fixturePayloadDigest"]==optimized["fixturePayloadDigest"],
        "limitations":["One serial, nonrandomized A/B pair on different hosted runners. CPU, caches, registry and networking vary.",
              "Build IDs intentionally differ per run. Immutable base materials do not prove all transitive package downloads identical.",
              "Observed elapsed time is not a service-level guarantee or proof for a PROD2 push.",

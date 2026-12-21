@@ -17,6 +17,7 @@ from archived_case import api, check_upload, check_file, fetch, read_member, art
 from replay_case import Case
 from shards import inventory, passed
 from release_proof import receipt_gaps
+from wall_inputs import git_inputs, job_stock
 
 REPO_ID=1086715477
 BRANCH="codex/gf3-r4-ci-wall-lab"
@@ -131,7 +132,9 @@ def record(n,mode,sha,cache):
          "cases":len(seen),"skips":len(seen_skips),"caseFingerprint":digest_keys(seen),
          "skipFingerprint":digest_keys([json.dumps([k,v],ensure_ascii=False) for k,v in seen_skips.items()]),
          "smoke":len(sm),"smokeFingerprint":digest_keys(sm),"layers":counts,"fixtureFiles":len(fixtures["files"]),
-         "docker":inputs,"dockerHistoricalWorkerSec":round(done["duration_ns"]/1e9,3),"jobs":timeline,"artifactProofs":records}
+         "docker":inputs,"verifiedDockerfileInputs":git_inputs(ROOT,inputs["images"]),"stockPulls":job_stock(js["Docker image"]["id"]),
+         "fixturePayloadDigest":hashlib.sha256(json.dumps(fixtures["files"],sort_keys=True,separators=(",",":")).encode()).hexdigest(),
+         "dockerHistoricalWorkerSec":round(done["duration_ns"]/1e9,3),"jobs":timeline,"artifactProofs":records}
 
 def main():
     cli=ArgumentParser(description=__doc__);cli.add_argument("run",type=int);cli.add_argument("mode",choices=LAYOUT)
