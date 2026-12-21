@@ -1,0 +1,57 @@
+name: R4 isolated live monitor cost
+on:
+  push:
+    branches: [codex/gf3-r4-monitor-qualification]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ssh-cost:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-monitor-qualification'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Assemble wheel and exact locked optional dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x /usr/sbin/sshd
+          test ! -e /opt/gfctl-lab && test ! -e /usr/local/bin/gfctl-v2 && test ! -e /run/gfctl-lab.sock
+          ! id gfctl-runner >/dev/null 2>&1 && ! id gfctlview >/dev/null 2>&1
+          sudo install -d -m 755 /opt/gfctl-lab /run/sshd
+          sudo /usr/bin/python3 -m venv /opt/gfctl-lab/verified
+          mkdir -p "$RUNNER_TEMP/r4-wheels"
+          /usr/bin/python3 -I -B -c 'import sys; sys.path.insert(0,"tools/gfctl"); import wheel_backend; wheel_backend.build_wheel(sys.argv[1])' "$RUNNER_TEMP/r4-wheels"
+          if test -f .github/r4-monitor-lab/wheelhouse.zip; then
+            /usr/bin/unzip -q .github/r4-monitor-lab/wheelhouse.zip -d "$RUNNER_TEMP/r4-wheels"
+          else
+            /opt/gfctl-lab/verified/bin/python -I -m pip --isolated download --index-url https://pypi.org/simple --no-deps --only-binary=:all: --require-hashes -r tools/gfctl/requirements-tui.lock -d "$RUNNER_TEMP/r4-wheels"
+          fi
+          sudo /opt/gfctl-lab/verified/bin/python -I -m pip --isolated install --no-index --no-deps --find-links "$RUNNER_TEMP/r4-wheels" --require-hashes -r tools/gfctl/requirements-tui.lock
+          sudo /opt/gfctl-lab/verified/bin/python -I -m pip --isolated install --no-index --no-deps "$RUNNER_TEMP"/r4-wheels/gfctl-*.whl
+          sudo install -m 755 deploy/bootstrap/roles/gfctl_installed/files/gfctl-installed /usr/local/bin/gfctl-v2
+          sudo install -m 644 .github/r4-monitor-lab/cost.py /opt/gfctl-lab/cost.py
+          sudo groupadd --system gfctl-operators
+          sudo useradd --system --no-create-home --user-group --shell /usr/sbin/nologin gfctl-runner
+          sudo useradd --create-home --user-group --shell /bin/sh --password NP --groups gfctl-operators gfctlview
+      - name: Measure 0, 1, 3 real SSH terminals in a sealed network namespace
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 LAB_SHA="$GITHUB_SHA" timeout -k 6 150 unshare --net --pid --fork --mount-proc /bin/bash -ec '
+            ip link set lo up
+            test -z "$(ip route show default)"
+            exec /opt/gfctl-lab/verified/bin/python -I -B /opt/gfctl-lab/cost.py trial
+          ' | tee "$RUNNER_TEMP/receipt.json"
+          /usr/bin/python3 -I -c 'import json,sys;d=json.load(open(sys.argv[1]));assert [x["ssh_viewers"] for x in d["rows"]]==[0,1,3]' "$RUNNER_TEMP/receipt.json"
+          sha256sum "$RUNNER_TEMP/receipt.json"
+      - name: Retain sanitized metrics only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-monitor-component-cost
+          path: ${{ runner.temp }}/receipt.json
+          retention-days: 7
+          if-no-files-found: error
