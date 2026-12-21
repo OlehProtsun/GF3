@@ -21,7 +21,7 @@ on:
         description: Optional weighted shard name
         type: string
       spec:
-        description: Optional spec filename
+        description: Optional spec filename or archived gf3d1 failure reference
         type: string
       grep:
         description: Optional test title pattern
@@ -47,6 +47,9 @@ env:
 
 jobs:
   diagnostic:
+    permissions:
+      contents: read
+      actions: read
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.profile != '' && !inputs.docker_only }}
     uses: ./.github/workflows/browser-diagnostics.yml
     with:
