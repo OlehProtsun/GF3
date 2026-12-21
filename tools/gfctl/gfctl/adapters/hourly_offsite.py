@@ -10,7 +10,7 @@ from pathlib import Path
 from gfctl.contracts import digest
 from gfctl.core.lab import Blocked, atomic_json, private_path, read_private
 from gfctl.core.locks import file_lock
-from gfctl.adapters.installed_identity import PROFILE, WITNESS, guest, trusted_file
+from gfctl.adapters.installed_identity import PROFILE, WITNESS, guest, hourly_registry, trusted_file
 
 HOME=Path("/var/lib/gfctl-lab-hourly")
 POLICY=Path("/etc/gfctl-v2/offsite-hourly.json")
@@ -54,8 +54,8 @@ def schedule_policy(doc,m,c,network):
          "unreviewed or foreign hourly backup policy")
     tiers(doc["retention"]);return doc
 
-def installed_policy():
-    conf=guest();c=json.loads(trusted_file(WITNESS));buf=trusted_file(POLICY);p=json.loads(buf)
+def installed_policy(*,hourly=False):
+    conf=hourly_registry() if hourly else guest();c=json.loads(trusted_file(WITNESS));buf=trusted_file(POLICY);p=json.loads(buf)
     # This file was installed byte-for-byte from a signed source. Compare it to the independent console again on every tick.
     need(hashlib.sha256(buf).hexdigest()==c.get("offsite_hourly_sha256"),"hourly policy is not independently pinned")
     m={**conf,"scenario":"new",**{k:c[k] for k in ("installation_id","volume_id")}}
@@ -107,7 +107,7 @@ def tick(home,policy,call,now):
         need(s["phase"] in ("observe-capture","observe-transfer"),"unknown scheduler phase")
         show=call("show",{"id":s["request_id"]})
         if show.get("state")=="UNKNOWN" and not show.get("operation_id"):
-            return {"status":"unknown-acceptance-no-replay","slot":s["slot"]}
+            return {"status":"unknown-acceptance-no-replay","slot":s["slot"],"request_id":s["request_id"]}
         need(show.get("request_id")==s["request_id"] and re.fullmatch("[0-9a-f]{32}",str(show.get("operation_id")))
              and s["operation_id"] in (None,show["operation_id"]),"observation changed identity")
         if not show.get("terminal"):return {"status":"waiting","slot":s["slot"]}
@@ -129,7 +129,7 @@ def tick(home,policy,call,now):
 def main(args):
     import pwd
     need(sys.platform=="linux" and os.geteuid()==pwd.getpwnam("gfctl-backup-operator").pw_uid and not args,"fixed nonroot backup peer required")
-    p=installed_policy(); started=time.monotonic()
+    p=installed_policy(hourly=True); started=time.monotonic()
     while time.monotonic()-started<180:
         d=tick(HOME,p,service_call,datetime.now(timezone.utc))
         if d["status"] in ("complete","already-verified","unknown-acceptance-no-replay"):

@@ -1202,7 +1202,7 @@ def verify_dynamic_v2_modes(root, image_id, baseline, candidate, proof, frozen, 
                             *, pending_base, pending_file, pending_schema):
     """Only on the isolated Linux Docker runner. Pending and wrong-digest are DIFFERENT cases."""
     from gfctl.core import migrations
-    from gfctl_v2_mode_probe import check_refusal, check_private
+    from gfctl_v2_mode_probe import check_refusal, check_private, check_logging
     root.mkdir(mode=0o700)
     enrolled = root/"enrolled-generation"
     enrolled.write_text("v2\n", encoding="ascii")
@@ -1256,7 +1256,7 @@ def verify_dynamic_v2_modes(root, image_id, baseline, candidate, proof, frozen, 
         try:
             release.command("docker","create","--name",name,"--pull","never","--network","none","--read-only",
                 "--cap-drop","ALL","--security-opt","no-new-privileges","--pids-limit","128","--memory","1g",
-                "--tty","--log-driver","local","--log-opt","max-size=1m","--log-opt","max-file=1",
+                "--tty","--log-driver","local","--log-opt","max-size=1m","--log-opt","max-file=1","--log-opt","compress=false",
                 "--user",f"{uid}:{gid}","--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=32m",
                 "--health-interval","1s","--health-timeout","4s","--mount",mount,
                 "--mount",f"type=bind,src={enrolled},dst=/run/gfctl/enrolled-generation,readonly",
@@ -1265,6 +1265,7 @@ def verify_dynamic_v2_modes(root, image_id, baseline, candidate, proof, frozen, 
             observed,=release.docker_json("container","inspect",name)
             if observed["Image"] != image_id or observed["HostConfig"]["NetworkMode"] != "none":
                 raise RuntimeError("Rehearsal container identity or isolation differs")
+            check_logging(observed["HostConfig"]["LogConfig"])
             release.command("docker","start",name)
             if reason is None and mode in ("health","ordinary"):
                 # Long-running successes are verified through health, NEVER docker wait timeout.

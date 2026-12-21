@@ -11,7 +11,7 @@ KIND="gfctl.offsite-observations"
 CACHE="offsite-observations-v1.json"
 STORAGE=Path("/run/gfctl-offsite-independent")
 PUB=Path("/etc/gfctl-lab-trust/storage-observer.gpg")
-ALERTS={"hourly-not-enrolled","no-verified-hourly-backup","missed-hourly-backup","clock-or-record-invalid",
+ALERTS={"hourly-policy-invalid","hourly-not-enrolled","no-verified-hourly-backup","missed-hourly-backup","clock-or-record-invalid",
         "observer-cache-missing","observer-cache-stale","journal-unavailable","storage-observation-not-enrolled",
         "storage-unreachable","storage-observation-stale","storage-observation-invalid","retention-insufficient-evidence"}
 def utc(t):
@@ -152,10 +152,11 @@ def provider_observation(conf,c):
 
 def refresh(conf,root,now=None):
     from gfctl.core import journal
-    from gfctl.adapters.hourly_offsite import installed_policy
+    from gfctl.adapters.hourly_offsite import installed_policy,POLICY
     now=now or datetime.now(timezone.utc);p=root/"work"/CACHE
     try:previous=cached(root,now,require_fresh=False)["usage"]["growth_samples"]
     except Exception:previous=[]
+    expected=os.path.lexists(POLICY)
     try:pol=installed_policy()
     except Exception:pol=None
     bad=False
@@ -164,7 +165,8 @@ def refresh(conf,root,now=None):
     try:
         with journal.connect(root) as db:
             rows=(json.loads(row[0]) for row in db.execute("SELECT body FROM events WHERE json_extract(body,'$.phase')='succeeded' ORDER BY seq"))
-            d=observe(rows,now,scheduled=pol is not None,provider=ext,prior_samples=previous,limits=(pol or {}).get("retention"))
+            d=observe(rows,now,scheduled=pol is not None or expected,provider=ext,prior_samples=previous,limits=(pol or {}).get("retention"))
+        if expected and pol is None:d['state']='blocked';d['alerts'].append('hourly-policy-invalid')
         if bad:d['state']='blocked';d["alerts"]=[k for k in d["alerts"] if k!="storage-observation-not-enrolled"]+["storage-observation-invalid"]
     except Exception:
         d=unknown("journal-unavailable");d.update(state="blocked",as_of_utc=stamp(now))

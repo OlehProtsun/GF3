@@ -48,6 +48,17 @@ class AttemptTests(unittest.TestCase):
         self.assertIsNone(self.extract("ready",raw,rc=True,no_log=True)["rc"])
         self.assertEqual(self.extract("other","sensitive",task_name="secret user",unreachable=True),
                          {"stage":"unclassified","rc":3,"reason":None,"event":"unreachable","unit":None})
+    def test_peer_preflight_precedes_permit_and_rechecks_after_start(self):
+        role=(ROOT/"deploy/bootstrap/roles/gfctl_installed/tasks/main.yml").read_text(encoding="utf-8")
+        first,last=[i for i,line in enumerate(role.splitlines()) if "verify-peers]" in line]
+        grant,=[i for i,line in enumerate(role.splitlines()) if "enroll-writer," in line]
+        self.assertTrue(first<grant<last)
+        for stage in ("peer-preflight","verify-peers"):
+            for reason,label in attempt.REASONS.items():
+                if label.startswith("peer-"):
+                    raw=json.dumps({"format":1,"status":"BLOCKED","reason":reason})
+                    self.assertEqual(self.extract(stage,raw)["reason"],label)
+                    self.assertIsNone(self.extract(stage,raw,no_log=True)["reason"])
     def test_only_exact_unit_for_only_known_loop(self):
         self.assertEqual(self.extract("start-services","private",other={"item":"gfctl-lab-app.service"})["unit"],"gfctl-lab-app.service")
         self.assertIsNone(self.extract("start-services","private",other={"item":"sensitive path"})["unit"])

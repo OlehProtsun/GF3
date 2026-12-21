@@ -8,6 +8,22 @@ SPEC=importlib.util.spec_from_file_location("gfctl_mode_probe",PATH)
 probe=importlib.util.module_from_spec(SPEC);SPEC.loader.exec_module(probe)
 
 class Receipts(unittest.TestCase):
+    def test_single_file_logs_are_bounded_and_uncompressed(self):
+        opts={"max-file":"1","max-size":"1m","compress":"false"}
+        probe.check_logging({"Type":"local","Config":opts})
+        for change in ({"compress":"true"},{"compress":None},{"max-size":"2m"},{"max-file":"2"}):
+            with self.subTest(change=change),self.assertRaises(RuntimeError):
+                probe.check_logging({"Type":"local","Config":{**opts,**change}})
+        with self.assertRaises(RuntimeError):
+            probe.check_logging({"Type":"none","Config":opts})
+
+    def test_installed_private_runs_preserve_two_mib_limit(self):
+        from gfctl.adapters.release_runtime import Runtime
+        args=Runtime.run_options()
+        self.assertEqual(args[args.index("--log-driver")+1],"local")
+        self.assertEqual([args[i+1] for i,v in enumerate(args) if v=="--log-opt"],
+                         ["max-size=2m","max-file=1","compress=false"])
+
     def test_nonzero_alone_wrong_reason_double_receipt_and_environment_errors_never_pass(self):
         want="MIGRATIONS_PENDING";line="GFCTL_V2_REFUSED "+want
         for code,text in [(125,"docker not found"),(1,line),(78,"user not permitted"),(78,"GFCTL_V2_REFUSED SCHEMA_MISMATCH"),(78,line+"\n"+line)]:

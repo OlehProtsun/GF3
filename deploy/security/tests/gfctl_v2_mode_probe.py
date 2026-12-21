@@ -2,6 +2,14 @@
 import json
 
 
+def check_logging(log):
+    # The local driver defaults to compression, which requires at least two files.
+    options = log.get("Config", {})
+    if log.get("Type") != "local" or any(options.get(k) != v for k, v in
+            (("max-size", "1m"), ("max-file", "1"), ("compress", "false"))):
+        raise RuntimeError("Unexpected rehearsal log rotation policy")
+
+
 def check_refusal(code, text, reason):
     # The application emits one fixed line, before hosted services. Docker errors
     # (125), timeouts, permission failures and arbitrary nonzero exits are NOT evidence.

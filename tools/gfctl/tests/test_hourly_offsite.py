@@ -47,6 +47,21 @@ class Suite(unittest.TestCase):
     for k,bad in (('user','u123456'),('user','u990000-sub1'),('listen','0.0.0.0:8443'),('root','legacy'),('root','gfctl-v2/../legacy'),
                   ('port',443),('host','127.0.0.1'),('identity','/secure/../unreviewed')):
         with self.subTest(field=k),self.assertRaises(ValueError):render(**{**base,k:bad})
+ def test_hourly_peer_can_validate_policy_but_never_impersonate_runner(self):
+    from gfctl.adapters import installed_identity as identity
+    from types import SimpleNamespace
+    import sys
+    peer=SimpleNamespace(pw_name="gfctl-backup-operator")
+    profile={"roles":{"82":["view","backup"]}}
+    with patch.dict(sys.modules,{"pwd":SimpleNamespace(getpwuid=lambda uid:peer)}),patch.object(sys,"platform","linux"), \
+         patch.object(os,"geteuid",return_value=82,create=True),patch.object(identity,"_verified_registry",return_value=profile) as verify:
+        self.assertEqual(identity.hourly_registry(),profile)
+        verify.assert_called_once_with(verify_vm=True)
+        with self.assertRaises(Blocked):identity.guest()
+        profile["roles"]["82"]=["view"]
+        with self.assertRaises(Blocked):identity.hourly_registry()
+        peer.pw_name="gfctl-viewer";profile["roles"]["82"].append("backup")
+        with self.assertRaises(Blocked):identity.hourly_registry()
  def test_exact_signed_policy_only(self):
     self.assertEqual(self.policy(self.p),self.p)
     for k,value in (("allow_automatic_deletion",True),("repository_id","e"*64),("cadence_seconds",600),("capture","regular-dr"),

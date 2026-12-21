@@ -39,6 +39,18 @@ def _current_registry(*, verify_vm):
     import pwd
     if os.geteuid()==0 or pwd.getpwuid(os.geteuid()).pw_name!="gfctl-runner":
         raise Blocked("requires the installed unprivileged GF lab service account")
+    return _verified_registry(verify_vm=verify_vm)
+
+def hourly_registry():
+    import pwd
+    if sys.platform!="linux" or os.geteuid()==0 or pwd.getpwuid(os.geteuid()).pw_name!="gfctl-backup-operator":
+        raise Blocked("requires the installed backup peer")
+    conf=_verified_registry(verify_vm=True)
+    if "backup" not in conf["roles"].get(str(os.geteuid()),[]):
+        raise Blocked("backup role revoked")
+    return conf
+
+def _verified_registry(*,verify_vm):
     conf=json.loads(trusted_file(PROFILE)); proof=json.loads(trusted_file(WITNESS))
     if type(conf) is not dict or set(conf)!=KEYS or type(proof) is not dict:
         raise Blocked("unknown fixed disposable registry")

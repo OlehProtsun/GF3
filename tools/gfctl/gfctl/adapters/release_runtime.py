@@ -141,7 +141,7 @@ class Runtime:
     def run_options():
         return ["--pull","never","--network","none","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges:true",
                 "--user","1654:1654","--pids-limit","192","--memory","1g","--memory-swap","1g","--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=48m",
-                "--workdir","/app","--log-driver","local","--log-opt","max-size=2m","--log-opt","max-file=1"]
+                "--workdir","/app","--log-driver","local","--log-opt","max-size=2m","--log-opt","max-file=1","--log-opt","compress=false"]
 
     def app_run(self,slot,folder,marker,mode,target):
         h=self.h;m=self.signed(slot);h.image(m); h.trusted(marker,bounded=64)

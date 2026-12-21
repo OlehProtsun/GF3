@@ -21,7 +21,7 @@ class CallbackModule(CallbackBase):
         rc=data.get("rc") if not private else None
         doc={"event":event,"stage":stage,"rc":rc if type(rc) is int and 0<=rc<=255 else None,"reason":None,"unit":None}
         if stage=="start-services" and not private and data.get("item") in spec["units"]:doc["unit"]=data["item"]
-        if not private and stage in {"qualify-media","admission","preflight","provision","enroll-writer","ready","verify-peers","restore-verify","restore-idle","packages"}:
+        if not private and stage in {"qualify-media","admission","preflight","provision","enroll-writer","ready","peer-preflight","verify-peers","restore-verify","restore-idle","packages"}:
             raw=data.get("stdout")
             if isinstance(raw,str) and len(raw)<=4096:
                 try:obj=json.loads(raw)

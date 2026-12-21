@@ -1112,9 +1112,9 @@ def verify_peers(m):
         need(execute(["/usr/sbin/runuser","-u",n,"--","/usr/bin/test","-w","/run/docker.sock"],check=False).returncode==1,"direct Docker access")
         if Path("/usr/bin/sudo").exists():
             need(execute(["/usr/bin/sudo","-n","-l","-U",n],check=False).returncode==1,"effective sudo grant")
-    for path in (datadir(m),datadir(m)/"SQLite.db"):
-        for flag,rc in (("-r",0),("-w",1)):
-            need(execute(["/usr/sbin/runuser","-u","gfctl-runner","--","/usr/bin/test",flag,str(path)],check=False).returncode==rc,"unsafe source privilege")
+    for path,label in ((datadir(m),"source directory"),(datadir(m)/"SQLite.db","source database")):
+        for flag,rc,reason in (("-r",0," read denied"),("-w",1," writable")):
+            need(execute(["/usr/sbin/runuser","-u","gfctl-runner","--","/usr/bin/test",flag,str(path)],check=False).returncode==rc,label+reason)
     lock=Path("/run/lock/gf3-prod-deploy.lock").lstat()
     need(stat.S_ISREG(lock.st_mode) and lock.st_nlink==1 and lock.st_uid==0 and lock.st_gid==grp.getgrnam("gfctl-runner").gr_gid
          and stat.S_IMODE(lock.st_mode)==0o640,"wrong legacy lock")

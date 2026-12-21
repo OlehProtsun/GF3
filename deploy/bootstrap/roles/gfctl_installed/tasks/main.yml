@@ -207,6 +207,10 @@
   ansible.builtin.assert:
     that: [ "gfctl_scenario == 'new' and gfctl_host_id == 'lab-a'" ]
     fail_msg: "Target staged only. Source fencing, private restore verification and external cutover adapter are required; no destination writer or completion receipt."
+- name: Verify peer isolation before granting any writer permit
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, -B, /usr/libexec/gfctl-lab/installed_host.py, verify-peers]
+  changed_when: false
 - name: Persist the exact write-resumption boundary before the first possible application write
   ansible.builtin.command:
     argv: [/usr/bin/python3, -I, -B, /usr/libexec/gfctl-lab/installed_host.py, enroll-writer, "{{ gfctl_approved_plan_sha256 }}"]
