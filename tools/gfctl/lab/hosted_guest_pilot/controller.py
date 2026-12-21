@@ -66,7 +66,7 @@ def start(d):
     mac='52:54:00:'+':'.join(secrets.token_hex(1) for _ in range(3)); port=24911
     with socket.socket() as test:test.bind(('127.0.0.1',port))
     protected(d/'known_hosts',f'[127.0.0.1]:{port} {hostkey}\n')
-    cfg={"hostname":name,"preserve_hostname":False,"manage_etc_hosts":True,"disable_root":True,"ssh_pwauth":False,"ssh_keys":{"ed25519_private":hk.read_text(),"ed25519_public":hostkey},"package_update":False,"package_upgrade":False,"ssh_quiet_keygen":True,"ssh":{"emit_keys_to_console":False},"no_ssh_fingerprints":True,
+    cfg={"hostname":name,"preserve_hostname":False,"prefer_fqdn_over_hostname":False,"fqdn":name+".invalid","manage_etc_hosts":True,"disable_root":True,"ssh_pwauth":False,"ssh_keys":{"ed25519_private":hk.read_text(),"ed25519_public":hostkey},"package_update":False,"package_upgrade":False,"ssh_quiet_keygen":True,"ssh":{"emit_keys_to_console":False},"no_ssh_fingerprints":True,
          "users":[{"name":"gfctl-lab","shell":"/bin/bash","lock_passwd":True,"sudo":"ALL=(ALL) NOPASSWD:ALL","ssh_authorized_keys":[key.with_suffix('.pub').read_text().strip()]}],
          "write_files":[{"path":"/etc/gf3-qemu-attached","owner":"root:root","permissions":"0444","content":uid+"\n"}]}
     protected(d/'user-data','#cloud-config\n'+json.dumps(cfg)+'\n');protected(d/'meta',json.dumps({'instance-id':uid,'local-hostname':name}))
@@ -85,7 +85,7 @@ def start(d):
     shutil.copyfile(H/'guest_install_debs.py',i/'guest_install_debs.py');os.link(d/'ubuntu-debs.tar',i/'ubuntu-debs.tar')
     run(['genisoimage','-quiet','-R','-J','-V','GF3TEST','-o',d/'input.iso',i])
     # Persistent OS and two read-only CDs, no shared directory, no graphics, no tap or bridge into the facility network.
-    q=d/'qmp'; cmd=['qemu-system-x86_64','-name',name,'-machine','q35,accel=kvm','-cpu','host','-uuid',uid,'-smp','2','-m','2560',
+    q=d/'qmp'; cmd=['qemu-system-x86_64','-name',name,'-machine','q35,accel=kvm,smbios-entry-point-type=64','-cpu','host','-uuid',uid,'-smp','2','-m','2560',
         '-display','none','-nodefaults','-no-user-config','-monitor','none','-serial','file:'+str(d/'guest.serial'),'-qmp','unix:'+str(q)+',server=on,wait=off',
         '-drive','file='+str(disk)+',if=virtio,format=qcow2','-device','virtio-scsi-pci,id=scsi0']
     for id_,p in [('seed',d/'seed.iso'),('media',d/'input.iso')]:
@@ -107,8 +107,18 @@ def start(d):
             time.sleep(2)
         raise TimeoutError('No pinned SSH response')
     def fields():
-        script=f"sudo /bin/bash -c 'set -eu; test \"$(hostname)\" = {name}; test \"$(cat /etc/gf3-qemu-attached)\" = {uid}; test \"$(cat /sys/class/dmi/id/product_uuid)\" = {uid}; test -z \"$(ip -4 route show default)\"; test -z \"$(ip -6 route show default)\"; test -z \"$(findmnt -rn -t 9p,virtiofs,vboxsf,cifs,nfs,nfs4 -o TARGET)\"; . /etc/os-release; test \"$VERSION_ID\" = 26.04; test -z \"$(ip -o -4 addr show dev lab0 scope global | grep -v 192.0.2.15/24)\"; cat /etc/machine-id'"
-        z=ssh(script);m=z.stdout.decode().strip();require(re.fullmatch('[a-f0-9]{32}',m),'bad guest identity');return m
+        # Record typed kernel observations for specific refusal diagnosis, not arbitrary logs or credentials.
+        script="sudo -n python3 -IB -c "+__import__('shlex').quote("""import json,subprocess,pathlib,socket
+def get(*a):return subprocess.run(a,capture_output=True,check=False,text=True).stdout.strip()
+p=pathlib.Path
+print(json.dumps(dict(host=socket.gethostname(),console=p('/etc/gf3-qemu-attached').read_text().strip(),dmi=p('/sys/class/dmi/id/product_uuid').read_text().strip().lower(),os=__import__('platform').freedesktop_os_release().get('VERSION_ID'),machine=p('/etc/machine-id').read_text().strip(),net=get('ip','-j','-4','addr','show'),default4=get('ip','-4','route','show','default'),default6=get('ip','-6','route','show','default'),shared=get('findmnt','-rn','-t','9p,virtiofs,vboxsf,cifs,nfs,nfs4','-o','TARGET'),virt=get('systemd-detect-virt','--vm'))))""")
+        obs=json.loads(ssh(script).stdout)
+        actual={x['ifname']: [(y.get('local'),y.get('prefixlen')) for y in x.get('addr_info',[]) if y.get('family')=='inet'] for x in json.loads(obs['net'])}
+        checks={'hostname':obs['host']==name,'console_uuid':obs['console']==uid,'dmi_uuid':obs['dmi']==uid,'Ubuntu26':obs['os']=='26.04','machine_id':bool(re.fullmatch('[a-f0-9]{32}',obs['machine'])),'IPv4_default_absent':not obs['default4'],'IPv6_default_absent':not obs['default6'],'no_shared_fs':not obs['shared'],'pinned_private_nic':actual.get('lab0')==[('192.0.2.15',24)],'KVM':obs['virt']=='kvm'}
+        if not all(checks.values()):
+            print('External enrollment mismatch',checks,'firmware_expected',uid,'firmware_read_back',obs['dmi'],'actual_net',actual,'kernel_hypervisor',obs['virt'],'actual_distro',obs['os'],'hostname',obs['host'],flush=True)
+            raise RuntimeError('guest console/identity/dedicated interface not qualified')
+        return obs['machine']
     def proof(boot):
         k=console(q,'query-kvm');require(k.get('enabled') and k.get('present'),'no real hardware acceleration')
         disks=console(q,'query-block');files={x['inserted']['file']:x['inserted']['ro'] for x in disks if 'inserted' in x}
