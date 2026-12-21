@@ -1,6 +1,5 @@
 import copy
 from dataclasses import replace
-from hashlib import sha256
 import json
 from pathlib import Path
 import tempfile
@@ -24,6 +23,14 @@ class ArchivedCaseTests(unittest.TestCase):
             (22,"Browser API publish","success")]]
         self.art={"id":31,"workflow_run":{"id":99,"repository_id":a.REPO_ID,"head_repository_id":a.REPO_ID},
                   "name":"browser-api-1","size_in_bytes":123,"expired":False,"digest":"sha256:"+"d"*64}
+
+    def test_native_upload_binds_exact_job_archive_id_and_digest(self):
+        lines=("2026-01-01T00:00:00Z SHA256 digest of uploaded artifact zip is "+"d"*64+"\n"
+               "2026-01-01T00:00:01Z Artifact browser-api-1.zip successfully finalized. Artifact ID 31")
+        a.upload_match(lines,self.art)
+        for bad in (lines.replace("ID 31","ID 32"),lines.replace("d"*64,"a"*64),lines+"\n"+lines,
+                    lines.splitlines()[-1],lines.replace("browser-api-1","browser-api-2")):
+            with self.assertRaises(ValueError): a.upload_match(bad,self.art)
 
     def test_exact_merge_and_original_failed_job_plus_both_producers(self):
         self.assertEqual(a.source_contract(self.ref,self.run,self.commit,self.jobs),{"failure":20,"frontend":21,"api":22})
