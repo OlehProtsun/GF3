@@ -38,6 +38,15 @@ class Suite(unittest.TestCase):
        ("legacy_backup_utc",t(-2*86400)),("approval_id","0"*64),("transition","unapproved")):
         with self.subTest(field=k),self.assertRaises(Blocked):h.legacy_boundary({**x,k:bad},c,binding,REPO,NOW)
     with self.assertRaises(Blocked):h.legacy_boundary(x,{},binding,REPO,NOW)
+ def test_provider_broker_never_accepts_main_account_wildcard_or_legacy_path(self):
+    from gfctl.adapters.storage_broker import render
+    base=dict(host='u123456.your-storagebox.de',port=23,user='u123456-sub7',identity='/secure/provider.key',known_hosts='/secure/known_hosts',
+              root='gfctl-v2',listen='192.0.2.13:8443',cert='/secure/tls.crt',key='/secure/tls.key',htpasswd='/secure/http.auth',config='/secure/rclone.conf',binary='/usr/bin/rclone')
+    config,cmd=render(**base)
+    self.assertIn('known_hosts_file = /secure/known_hosts',config);self.assertEqual(cmd[-2:],['--append-only','--private-repos']);self.assertIn('tls1.3',cmd)
+    for k,bad in (('user','u123456'),('user','u990000-sub1'),('listen','0.0.0.0:8443'),('root','legacy'),('root','gfctl-v2/../legacy'),
+                  ('port',443),('host','127.0.0.1'),('identity','/secure/../unreviewed')):
+        with self.subTest(field=k),self.assertRaises(ValueError):render(**{**base,k:bad})
  def test_exact_signed_policy_only(self):
     self.assertEqual(self.policy(self.p),self.p)
     for k,value in (("allow_automatic_deletion",True),("repository_id","e"*64),("cadence_seconds",600),("capture","regular-dr"),
@@ -122,6 +131,21 @@ class Suite(unittest.TestCase):
     for delta,name in ((-5000,"storage-observation-stale"),(-60,"storage-unreachable")):
         bad=o.observe([],NOW,provider={**d,"observed_utc":t(delta),"reachable":False})
         self.assertIn(name,bad["alerts"]);self.assertIsNone(bad["usage"]["used_bytes"])
+ def test_independent_signed_observer_can_supply_B_data_RTO_without_claiming_cutover(self):
+    report={"reachable":True,"observed_utc":t(-1),"used_bytes":42,"capacity_bytes":1024,"free_bytes":950,
+     "snapshot_count":1,"complete_inventory":True,"snapshots":[{"snapshot":SID,"captured_at":t(-89),"verified":True,"restore_tested":True,"held":False}],
+     "private_drill":{"snapshot":SID,"completed_utc":t(-10),"duration_seconds":3.4,"scope":"new-private-data-destination","full_media":True,
+                      "independent_key_used":True,"source_unavailable":True},
+     "credential_exercise":{"scope":"isolated-sftp-broker-canary","completed_utc":t(-11),"reader_new_file_refused":True,"producer_raw_sftp_absent":True,
+                      "producer_overwrite_refused":True,"producer_delete_absent_canary_refused":True}}
+    d=o.observe([],NOW,provider=report)
+    self.assertEqual(d["availability"]["state"],"reachable");self.assertEqual(d["verification"]["last_private_restore_utc"],t(-10))
+    self.assertEqual(d["rto"],{"scope":"private-data-restore","measured_seconds":3.4});self.assertTrue(d["verification"]["independent_read_credentials"])
+    self.assertTrue(d["verification"]["writer_cannot_delete"]);self.assertFalse(d["source"]["physical_offsite_verified"])
+    bad=copy.deepcopy(report);bad["private_drill"]["snapshot"]="9"*64
+    with self.assertRaises(Blocked):o.observe([],NOW,provider=bad)
+    bad=copy.deepcopy(report);bad["private_drill"]["scope"]="production_rto"
+    with self.assertRaises(Blocked):o.observe([],NOW,provider=bad)
  def test_public_read_is_cache_only_fixed_shape_or_safe_unknown(self):
     root=self.home;w=root/"work";w.mkdir(mode=0o700)
     data=o.observe([self.ev(self.cap,-7290),self.ev(self.upl,-100)],NOW,scheduled=True)
