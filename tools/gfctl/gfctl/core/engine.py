@@ -96,7 +96,7 @@ class Engine:
             "action":action,"environment":"lab","host_id":m["host_id"],"current":current,
             "target":target,
             "preconditions":{"legacy_executor":m["legacy_executor"],"network":m["network"],"current_digest":digest(current),**extra},
-            "risks":["changes only the stated target in the isolated lab; inspect before retrying an unknown result"],
+            "risks":(self.adapter.risks() if hasattr(self.adapter,"risks") else ["changes only the stated target in the isolated lab; inspect before retrying an unknown result"]),
             "policy":{"protocol":PROTOCOL,"adapter":type(self.adapter).__name__,"rollback":"never replace the current database; recovery copies require a new verified volume"},
             "consent":{"actor":actor,"single_use":True},
         }

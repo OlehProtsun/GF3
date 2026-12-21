@@ -341,10 +341,10 @@ class GFConsole(App):
         if label:
             primary.label=label
         if self.page in ("deploy","server","containers","backups","progress","history"):
-            primary.disabled=not (self.demo or (self.operations_client and self.page in ("server","progress","history")) or (self.installed and self.page=="backups"))
+            primary.disabled=not (self.demo or (self.operations_client and self.page in ("server","progress","history")) or (self.installed and self.page in ("backups","deploy")))
         else:
             primary.disabled=False
-        if self.installed and self.page in ("server","backups"):
+        if self.installed and self.page in ("server","backups","deploy"):
             selected=self.selected()
             primary.disabled=not (selected and self.adapter.can_plan(selected.key))
         alt.display=not confirm
@@ -428,7 +428,7 @@ class GFConsole(App):
     @on(OptionList.OptionHighlighted,"#data")
     def select_detail(self):
         self.update_detail()
-        if self.installed and self.page in ("server","backups") and self._mounted_ui:
+        if self.installed and self.page in ("server","backups","deploy") and self._mounted_ui:
             selected=self.selected()
             self.query_one("#primary",Button).disabled=not (selected and self.adapter.can_plan(selected.key))
 
@@ -438,7 +438,7 @@ class GFConsole(App):
 
     @on(OptionList.OptionSelected,"#data")
     def choose_row(self,event):
-        if self.page in ("server","containers","backups"):
+        if self.page in ("server","containers","backups") or (self.installed and self.page=="deploy"):
             self.action_plan()
         elif self.page=="settings":
             self.pref()
@@ -569,7 +569,7 @@ class GFConsole(App):
                     elif not p:self.msg(self.adapter.error)
                 self._installed_task(lambda:self.adapter.request_plan(row.key),then)
                 return
-            if (self.page=="server" or (self.installed and self.page=="backups")) and row and self.adapter.request_plan(row.key):
+            if (self.page=="server" or (self.installed and self.page in ("backups","deploy"))) and row and self.adapter.request_plan(row.key):
                 self._source_of_plan=self.page
                 self.activate("confirm")
             else:

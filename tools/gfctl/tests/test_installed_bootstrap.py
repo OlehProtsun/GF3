@@ -51,7 +51,8 @@ def image_fixture():
 def objects():
     m,_=fixture(); nm=host.name(m);cfg=host.compose(m,"1"*96)["services"]["app"];rid="a9"*32
     net={"Id":"b9"*32,"Name":nm+"-sealed","Driver":"bridge","Internal":True,"Scope":"local","Ingress":False,
-         "Attachable":False,"Labels":host.labels(m),"Containers":{rid:{}}}
+         "Attachable":False,"Labels":host.labels(m),"Containers":{rid:{}},
+         "IPAM":{"Driver":"default","Config":[{"Subnet":host.LAB_CIDR,"Gateway":host.LAB_GATEWAY}]}}
     row={"Id":rid,"Name":"/"+nm+"-app","Image":m["image_id"],"Path":"dotnet","Args":["WebApi.dll"],
          "Config":{"Image":cfg["image"],"WorkingDir":"/app","User":"1654:1654","Labels":cfg["labels"],
                    "Env":[k+"="+v for k,v in cfg["environment"].items()]},
@@ -149,7 +150,7 @@ class InstallTests(unittest.TestCase):
         with self.assertRaises(host.Refused):host.validate_runtime(m,row,n,r,identity=legacy_identity(m))
     def test_misbound_network_or_new_foreign_container(self):
         m,row,n,r=objects()
-        for delta in ({"Internal":False},{"Driver":"host"},{"Labels":{}},{"Name":"other"},{"Attachable":True}):
+        for delta in ({"IPAM":{}},{"EnableIPv6":True},{"Internal":False},{"Driver":"host"},{"Labels":{}},{"Name":"other"},{"Attachable":True}):
             with self.assertRaises(host.Refused):host.validate_net(m,{**n,**delta})
         with self.assertRaises(host.Refused):host.validate_runtime(m,row,{**n,"Containers":{r:{}, "d"*64:{}}},r,identity=legacy_identity(m))
     def test_missing_signed_data_never_created(self):

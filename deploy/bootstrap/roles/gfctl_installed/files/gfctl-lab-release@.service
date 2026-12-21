@@ -1,0 +1,29 @@
+[Unit]
+Description=An individually admitted GF3 release operation in the isolated guest
+ConditionVirtualization=vm
+ConditionPathExists=/etc/gfctl-v2/disposable-lab.json
+[Service]
+Type=exec
+ExecStart=/opt/gfctl-lab/verified/bin/python -I -B -m gfctl.adapters.release_broker
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+User=root
+Group=root
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+IPAddressDeny=any
+IPAddressAllow=localhost
+ReadWritePaths=/etc/gfctl-v2 /run/gfctl-lab /var/lib/gfctl-lab-data
+RuntimeMaxSec=45min
+MemoryMax=512M
+TasksMax=32
+Restart=no

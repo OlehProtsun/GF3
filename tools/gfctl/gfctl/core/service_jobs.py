@@ -18,6 +18,7 @@ ROLE={"app-start":"operate","app-stop":"operate","app-restart":"operate",
       "backup":"backup","restore":"restore","offsite-upload":"backup","offsite-verify":"backup","offsite-restore":"restore"}
 # The verification action intentionally holds no capability to mutate application data.
 ROLE["observe-health"]="operate"
+ROLE.update(dict.fromkeys(("deploy","rollback","release-rehearse","maintenance-on","maintenance-off"),"release"))
 
 class DurableService:
     def __init__(self,root,*,factory,identity,boot_id,authorize,snapshot,clock=None,max_workers=2,external_lock=None):
@@ -178,7 +179,9 @@ class DurableService:
                 self.permit(uid,action); engine.check_plan(doc,actor=actor)
                 mark("started","before-external-execution",{"action":action},next_action="observe before any retry")
                 crossed=True
-                if hasattr(engine.adapter,"execute_job"):
+                if hasattr(engine.adapter,"execute_approved"):
+                    result=engine.adapter.execute_approved(doc,op,progress)
+                elif hasattr(engine.adapter,"execute_job"):
                     result=engine.adapter.execute_job(action,op,doc["target"],progress)
                 else:
                     result=engine.adapter.execute(action,op,doc["target"])
@@ -186,7 +189,7 @@ class DurableService:
                     raise Recovery("independent readback did not match")
                 facts={k:None for k in SUMMARY}
                 facts.update(result,action=action,duration_seconds=round(time.monotonic()-start,3))
-                mark("succeeded","observed-effect",facts,writes="unknown" if action in {"restore","offsite-restore"} else "unchanged")
+                mark("succeeded","observed-effect",facts,writes=("may_resume" if result.get("writes_may_resume_recorded") is True else "quiesced" if action=="maintenance-on" else "unknown" if action in {"restore","offsite-restore"} else "unchanged"))
         except Exception as exc:
             try:
                 mark("recovery" if crossed else "failed-no-effect","unknown-effect" if crossed else "preflight-refused",

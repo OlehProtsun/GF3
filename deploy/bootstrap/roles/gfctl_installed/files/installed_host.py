@@ -310,12 +310,60 @@ def local_image_identity(m,source,obj):
             "manifest_size":source["manifest_size"],"rootfs_chain_sha256":chain,
             "runtime_image_id":obj["Id"],"id_semantics":mode}
 
+RELEASE_SET = "r4-release-set.json"
+SLOT_FIELDS = {"release","image_digest","image_id","schema_sha256","catalog_sha256","ci_run_id","ci_proof_sha256","rollback_compatible"}
+BIND_FIELDS = ("host_id","vm_uuid","machine_id","run_id","instance","installation_id","volume_id")
+
+def release_set(base):
+    """Two independent pins: immutable publisher signature and the console-enrolled payload hash."""
+    need(base["host_id"]=="lab-a" and base["scenario"]=="new","no release execution on recovery roles")
+    p=MEDIA/RELEASE_SET; sig=MEDIA/(RELEASE_SET+".sig")
+    trusted(p);trusted(sig)
+    c=doc(CONSOLE);checksum=hashlib.sha256(p.read_bytes()).hexdigest()
+    need(c.get("r4_release_set_sha256")==checksum,"release set not independently enrolled")
+    out=execute(["/usr/bin/gpgv","--homedir",str(TRUST),"--keyring",str(TRUST/"publisher.gpg"),"--status-fd","1",str(sig),str(p)])
+    verified_signature(out.stdout.decode(),base["signer"])
+    d=doc(p)
+    need(set(d)=={"format","binding","slots"} and d["format"]=="gfctl-release-set/1"
+         and d["binding"]=={k:base[k] for k in BIND_FIELDS},"release set belongs to another enrollment")
+    slots=d["slots"]
+    need(type(slots) is list and 1<=len(slots)<=16,"an ordered reviewed baseline is required")
+    seen=set()
+    for s in slots:
+        need(type(s) is dict and set(s)==SLOT_FIELDS and match(s["release"],r"[0-9a-f]{40}")
+             and match(s["image_digest"],D) and match(s["image_id"],D) and match(s["schema_sha256"],HEX)
+             and match(s["catalog_sha256"],HEX) and match(s["ci_proof_sha256"],HEX) and type(s["ci_run_id"]) is int and s["ci_run_id"]>0
+             and type(s["rollback_compatible"]) is bool and s["release"] not in seen,"invalid or duplicate signed release")
+        seen.add(s["release"])
+    need(all(slots[0][k]==base[k] for k in ("release","image_digest","image_id","schema_sha256")),
+         "release chain does not start at the independent bootstrap baseline")
+    return checksum,slots
+
+def release_manifest(base,slot):
+    if slot["release"]==base["release"]:return base
+    return {**base,**{k:slot[k] for k in ("release","image_id","image_digest","schema_sha256")},"_r4_slot":slot["release"]}
+
+def active_manifest(base):
+    p=ETC/"release-active.json"
+    if not p.exists() and not p.is_symlink():return base
+    a=doc(p);checksum,slots=release_set(base)
+    need(set(a)=={"set_sha256","release"} and checksum==a["set_sha256"],"stale active release identity")
+    chosen=[s for s in slots if s["release"]==a["release"]]
+    need(len(chosen)==1,"active release absent from signed chain")
+    return release_manifest(base,chosen[0])
+
+def release_media(m):
+    if "_r4_slot" not in m:return MEDIA
+    need(m["_r4_slot"]==m["release"] and match(m["release"],r"[0-9a-f]{40}"),"invalid release directory")
+    folder=MEDIA/"r4-releases"/m["release"]; trusted(folder,directory=True)
+    return folder
+
 def image(m):
     # Read-only ISO membership/root-protected paths are already checked at each guest() admission.
     # No registry, image save, daemon import, resolver, caller-supplied path, or Docker mutation.
     members=[]
     for name_ in (OCI_PLATFORM_FILE,OCI_CONFIG_FILE):
-        p=MEDIA/name_;trusted(p,bounded=OCI_METADATA_LIMIT);members.append(p.read_bytes())
+        p=release_media(m)/name_;trusted(p,bounded=OCI_METADATA_LIMIT);members.append(p.read_bytes())
     source=signed_image_source(m,*members)
     pinned=local_image_identity(m,source,single(djson("image","inspect",REPO+m["image_digest"])))
     if pinned["id_semantics"]=="config-id-match":
@@ -370,6 +418,9 @@ def check_compose_binds(m, mounts):
         observed.append((mount.get("source"),mount.get("target"),ro))
     need(all(observed.count(item)==1 for item in expected),"unexpected Compose bind source, destination or mode")
 
+LAB_CIDR = "172.30.246.0/28"
+LAB_GATEWAY = "172.30.246.1"
+
 def compose(m, key):
     need(match(key,r"[0-9a-f]{96}"),"invalid guest-only runtime key")
     name_=name(m)
@@ -383,9 +434,9 @@ def compose(m, key):
         "environment":{"ASPNETCORE_ENVIRONMENT":"Production","DOTNET_ENVIRONMENT":"Production","ASPNETCORE_URLS":"http://+:8080",
          "ConnectionStrings__Default":"Data Source=/data/SQLite.db","DatabaseStartup__Generation":"v2",
          "DatabaseStartup__RequireExistingDatabase":"true","DatabaseStartup__BackupBeforeMigrate":"true","DatabaseStartup__ExpectedSchemaSha256":m["schema_sha256"],
-         "GF3_TRUSTED_PROXY_CIDR":"127.0.0.1/32","AllowedHosts":"localhost;127.0.0.1","Jwt__SigningKey":key,"Push__Enabled":"false",
+         "GF3_TRUSTED_PROXY_CIDR":LAB_CIDR,"AllowedHosts":"localhost;127.0.0.1","Jwt__SigningKey":key,"Push__Enabled":"false",
          "Smtp__Host":"127.0.0.1","Smtp__Port":"2525","Smtp__UserName":"","Smtp__Password":"","AdminTools__Enabled":"false"}}},
-        "networks":{"sealed":{"name":name_+"-sealed","driver":"bridge","internal":True,"labels":labels(m)}}}
+        "networks":{"sealed":{"name":name_+"-sealed","driver":"bridge","internal":True,"ipam":{"driver":"default","config":[{"subnet":LAB_CIDR,"gateway":LAB_GATEWAY}]},"labels":labels(m)}}}
 
 def compose_argv(m,*args):
     return ["compose","--project-name",name(m),"--project-directory",str(ETC),"--env-file","/dev/null",
@@ -402,6 +453,9 @@ def validate_net(m,n):
     need(n.get("Name")==name(m)+"-sealed" and n.get("Driver")=="bridge" and n.get("Internal") is True
          and not n.get("Ingress") and not n.get("Attachable") and n.get("Scope")=="local"
          and all((n.get("Labels") or {}).get(k)==v for k,v in labels(m).items()),"unexpected Docker network")
+    ipam=n.get("IPAM")
+    need(type(ipam) is dict and ipam.get("Driver")=="default" and ipam.get("Config")==[{"Subnet":LAB_CIDR,"Gateway":LAB_GATEWAY}]
+         and not n.get("EnableIPv6"),"private proxy CIDR differs from the real sealed Docker network")
     need(match(n.get("Id"),HEX),"invalid network ID")
     return n
 
@@ -620,7 +674,7 @@ def dirs_checked(p,mode):
 
 def sealed(m):
     snap=doc(ETC/"installed-enrollment.json")
-    need(snap==m, "candidate differs from enrolled manifest")
+    need((snap==m and not os.path.lexists(ETC/"release-active.json")) or (snap==doc(MEDIA/MANIFEST) and active_manifest(snap)==m), "candidate differs from enrolled release")
     enrolled_volume(m)
     trusted(ETC/"enrolled-generation")
     need((ETC/"enrolled-generation").read_bytes()==b"v2\n","missing independent generation")
@@ -630,11 +684,12 @@ def sealed(m):
     return snap
 
 def docker_local():
+    # Never activate a stopped daemon by touching its systemd socket.
+    execute(["/usr/bin/systemctl","is-active","--quiet","docker.service"])
     s=Path("/run/docker.sock").lstat()
     need(stat.S_ISSOCK(s.st_mode) and s.st_uid==0 and not s.st_mode & 0o007,"untrusted Docker endpoint")
     info=djson("system","info","--format","{{json .}}")
     need(info.get("OSType")=="linux" and info.get("Swarm",{}).get("LocalNodeState")=="inactive","non-local or clustered Docker refused")
-    execute(["/usr/bin/systemctl","is-active","--quiet","docker.service"])
     # No TCP daemon endpoints, insecure or foreign contexts on the guest.
     lines=execute(["/usr/bin/ss","-H","-ltnp"]).stdout.decode()
     need(not any("dockerd" in line for line in lines.splitlines()),"Docker TCP listener refused")
@@ -774,6 +829,7 @@ def enrolled_writer(m,*,approve=None):
 def control(m,verb):
     sealed(m);docker_local();volume(m);identity=image(m);rid=c_id(m,identity);row=observed_row(m,rid,identity=identity)
     if verb=="start":
+        need(not any(os.path.lexists(ETC/x) for x in ("release-inflight.json","maintenance.json")),"explicit recovery or maintenance exit required")
         legacy();enrolled_writer(m)
         need(row["State"]["Status"] in {"created","exited","running"},"cannot start")
         if not row["State"]["Running"]:dock("start",rid,timeout=40)
@@ -793,7 +849,7 @@ def admission(m):
     fixed=[ETC,Path("/usr/libexec/gfctl-lab"), Path("/opt/gfctl-lab"),Path("/var/lib/gfctl-lab"),
            Path("/usr/local/bin/gfctl-v2"),Path("/etc/polkit-1/rules.d/60-gfctl-lab.rules"),
            Path("/etc/tmpfiles.d/gfctl-lab.conf"),Path("/run/lock/gf3-prod-deploy.lock"),RUN]
-    units=["gfctl-lab.socket","gfctl-lab.service","gfctl-lab-app.service","gfctl-lab-nginx.service","gfctl-lab-observe.service","gfctl-lab-observe.timer","gfctl-lab-monitor.service"]
+    units=["gfctl-lab.socket","gfctl-lab.service","gfctl-lab-release.socket","gfctl-lab-release@.service","gfctl-lab-app.service","gfctl-lab-nginx.service","gfctl-lab-observe.service","gfctl-lab-observe.timer","gfctl-lab-monitor.service"]
     fixed += [Path("/etc/systemd/system")/x for x in units]
     names=tuple(operator_keys(doc(CONSOLE)))+("gfctl-runner","gfctl-proxy")
     if here.exists():
@@ -906,6 +962,7 @@ def main(argv):
     if verb=="admission":return admission(m)
     if verb=="verify-peers":return verify_peers(m)
     if verb=="preflight":return {**preflight(m),"operator_keys":operator_keys(doc(CONSOLE)),"manifest_sha256":hashlib.sha256((MEDIA/MANIFEST).read_bytes()).hexdigest()}
+    if verb in {"observe","ready","start","stop"}:m=active_manifest(m)
     if verb in {"start","stop"}:return control(m,verb)
     sealed(m)
     if verb=="observe":

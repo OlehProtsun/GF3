@@ -1,0 +1,138 @@
+"""Installed command and worker interfaces with a deterministic OS boundary; not a Docker/VM receipt."""
+from contextlib import redirect_stdout,nullcontext
+from copy import deepcopy
+import io
+import json
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch,Mock
+from gfctl.adapters import channel,installed_ci
+from gfctl.adapters.installed_release import ACTIONS,InstalledRelease
+from gfctl.adapters.release_broker import Controller,dispatch as broker_dispatch
+from gfctl.adapters.release_runtime import Runtime
+from gfctl.cli import main
+from gfctl.contracts import digest
+from gfctl.core.engine import Engine
+from gfctl.core.lab import Blocked,create_lab,open_lab
+from gfctl.core.release import JOBS
+from gfctl.core.service_jobs import DurableService
+from gfctl.tui.installed import InstalledConsoleAdapter
+
+class Boundary:
+    def __init__(self,instance):
+        self.instance=instance;self.baseline="1"*40;self.next="2"*40
+        self.sha=self.baseline;self.runs=[];self.enter=threading.Event();self.leave=threading.Event();self.receipts={}
+    def call(self,q):
+        a=q["action"]
+        if q["verb"]=="peek":
+            prior=self.sha
+            if (a=="rollback" and prior!=self.next) or (a in ("deploy","release-rehearse") and prior!=self.baseline):raise Blocked("no signed neighbor")
+            new=self.baseline if a=="rollback" else self.next if a in ("deploy","release-rehearse") else self.sha
+            return {"current":{"app":"running","release":self.sha},
+                    "target":{"action":a,"host_id":"lab-a","instance":self.instance,"component":"gf3-release","from_release":prior,"release":new,
+                        "state":"serving","platform_digest":"sha256:"+"d"*64,"risk":"N","pending":[],"ci_run_id":21,"qualification_lane":"isolated-qualification@1"},
+                    "preconditions":{"release_set":"a"*64,"boot_id":"observed-unit-boot"}}
+        if q["verb"]=="apply":
+            assert q["approved"]==digest(q["plan"]) and q["plan"]["target"]["from_release"]==self.sha
+            self.runs.append(a);self.enter.set()
+            if not self.leave.wait(20):raise RuntimeError("unit test wait expired")
+            target=q["plan"]["target"];self.sha=target["release"];self.receipts[q["operation"]]=target
+            return {"writes_may_resume_recorded":True}
+        if q["verb"]=="reconcile":return q["target"]==self.receipts.get(q["operation"])
+        raise Blocked("unknown fixed verb")
+
+class InstalledEntry(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);r=create_lab(Path(self.tmp.name))
+        self.os=Boundary(open_lab(r)["instance"]);self.roles={42:{"view","release"},84:{"view","operate"}}
+        def factory(a,s):
+            if a not in ACTIONS or s is not None:raise Blocked("unsupported unit adapter")
+            return InstalledRelease(a,self.os.call)
+        self.s=DurableService(r,factory=factory,identity=open_lab,boot_id="test",authorize=lambda u,v:v in self.roles.get(u,set()),snapshot=Engine(r).snapshot)
+        self.addCleanup(self.s.close);self.addCleanup(self.os.leave.set)
+    def call(self,verb,p=None,uid=42):
+        return channel.dispatch(self.s,{"protocol":2,"verb":verb,"payload":p or {}},uid,self.roles)
+    def cmd(self,words,obj=None):
+        out=io.StringIO()
+        with patch("gfctl.adapters.channel.request",lambda v,p=None,**kw:{"code":0,"value":self.call(v,p)}),patch("sys.stdin",io.StringIO(json.dumps(obj))),redirect_stdout(out):
+            rc=main(["--service","--json",*words])
+        return rc,json.loads(out.getvalue())
+    def done(self):
+        until=time.monotonic()+15
+        while self.s.active and time.monotonic()<until:time.sleep(.02)
+        self.assertFalse(self.s.active)
+    def test_operator_cli_deploy_plan_confirm_disconnect_reattach_then_image_only_rollback(self):
+        rc,p=self.cmd(["deploy","plan"])
+        self.assertEqual(rc,0,p);self.assertEqual(p["plan"]["target"]["release"],self.os.next);self.assertIn("Stops",p["plan"]["risks"][0]);self.assertEqual(self.os.runs,[])
+        c=p["digest"];self.assertEqual(self.cmd(["deploy","plan","--confirm",c,"--request-id","opx"],p)[0],2)
+        rc,a=self.cmd(["deploy","apply","--confirm",c,"--request-id","installed-deploy"],p)
+        self.assertEqual(rc,0,a);self.assertTrue(self.os.enter.wait(10))
+        self.assertEqual(self.call("show",{"id":"installed-deploy"},84)["operation_id"],a["operation_id"])
+        self.os.leave.set();self.done()
+        self.assertEqual(self.cmd(["deploy","apply","--confirm",c,"--request-id","installed-deploy"],p)[1]["state"],"SUCCEEDED")
+        self.assertEqual(self.os.runs,["deploy"])
+        ev=self.call("page",{"id":a["operation_id"],"cursor":0,"limit":20})["events"];self.assertEqual(ev[-1]["writes"],"may_resume")
+        rc,r=self.cmd(["rollback","plan"]);self.assertEqual(rc,0,r);self.assertEqual(r["plan"]["target"]["release"],self.os.baseline)
+        rc,b=self.cmd(["rollback","apply","--confirm",r["digest"],"--request-id","installed-rollback"],r)
+        self.assertEqual(rc,0,b);self.done();self.assertEqual(self.os.runs,["deploy","rollback"])
+        self.assertEqual(self.call("show",{"id":b["operation_id"]})["state"],"SUCCEEDED")
+    def test_installed_tui_target_review_roles_and_no_implicit_rehearsal(self):
+        u=InstalledConsoleAdapter(self.call);u.select("deploy");u.refresh()
+        self.assertTrue(u.can_plan("release-rehearse"));self.assertFalse(u.can_plan("rollback"))
+        rows=u.page("deploy").rows;self.assertEqual({r.key for r in rows},set(ACTIONS))
+        planned=u.request_plan("deploy");self.assertIsNotNone(planned);details={r.key:r for r in u.page("confirm").rows}
+        self.assertEqual(details["release"].value,self.os.next);self.assertEqual(details["pending"].value,"None")
+        self.assertTrue(u.reason("YES"));self.assertFalse(u.reason(planned.phrase))
+        self.assertEqual(self.cmd(["deploy","rehearse"])[0],0);self.assertEqual(self.os.runs,[])
+        self.assertNotIn("release",self.roles[84])
+        self.assertFalse(self.call("capabilities",uid=84)["actions"]["deploy"]["available"])
+        with self.assertRaises(Blocked):self.call("plan",{"action":"deploy"},84)
+    def test_wrong_action_stale_target_and_no_generic_privilege(self):
+        rc,p=self.cmd(["deploy","plan"]);self.assertEqual(rc,0)
+        self.assertNotEqual(self.cmd(["rollback","apply","--confirm",p["digest"],"--request-id","wrong"],p)[0],0)
+        self.os.sha=self.os.next
+        with self.assertRaises(Blocked):self.call("apply",{"plan":p["plan"],"request_id":"stale","confirm":p["digest"]})
+        for payload in ({"verb":"peek","action":"deploy","path":"unexpected"},{"verb":"start","action":"deploy"},{"verb":"peek","action":"custom"}):
+            with self.assertRaises(Blocked):broker_dispatch(Mock(),payload)
+        self.assertFalse(self.os.runs)
+
+class CIEvidence(unittest.TestCase):
+    def setUp(self):
+        self.slot={"release":"b"*40,"ci_run_id":123}
+        self.c={"format":"gfctl-release-ci/1","repository":"OlehProtsun/GF3","head_repository":"OlehProtsun/GF3","ref":"refs/heads/codex/gf3-r4-lab",
+                "event":"push","workflow":installed_ci.WORKFLOW,"workflow_id":installed_ci.WORKFLOW_ID,"latest":True,"status":"completed","conclusion":"success",
+                "sha":self.slot["release"],"run":123,"attempt":2}
+        self.c["jobs"]=[{"name":n,**{k:self.c[k] for k in ("status","conclusion","sha","run","attempt")}} for n in sorted(JOBS)]
+    def test_exact_canonical_jobs_attempt_and_sha_are_nonoptional(self):
+        self.assertEqual(installed_ci.canonical(self.slot,self.c),"canonical-captured")
+        for change in (lambda c:c.update(event="pull_request"),lambda c:c.update(latest=False),lambda c:c["jobs"].pop(),
+                       lambda c:c["jobs"].append(c["jobs"][0]),lambda c:c["jobs"][0].update(attempt=1),
+                       lambda c:c["jobs"][4].update(conclusion="skipped"),lambda c:c.update(sha="c"*40),lambda c:c.update(run=124)):
+            d=deepcopy(self.c);change(d)
+            with self.assertRaises(Blocked):installed_ci.canonical(self.slot,d)
+    def test_test_only_cannot_enter_production_or_unenrolled_test_host(self):
+        for host,scenario,iso in (("production","new","internal-only-no-shares"),("lab-a","recovery","internal-only-no-shares"),("lab-a","new","routed"),("lab-a","new","internal-only-no-shares")):
+            with self.assertRaises(Blocked):installed_ci.isolated(Mock(),{"host_id":host,"scenario":scenario,"isolation":iso},self.slot,self.c,Path("unused"),{})
+
+class RootFence(unittest.TestCase):
+    def test_root_checkpoints_never_overwrite_an_intent(self):
+        with tempfile.TemporaryDirectory() as td:
+            r=Path(td);op="a"*32;(r/op).mkdir()
+            def create(p,o):
+                with p.open("x") as f:json.dump(o,f)
+            h=Mock();h.doc=lambda p:json.loads(p.read_bytes());h.creation=create;h.publish=lambda p,o,m:p.write_text(json.dumps(o))
+            rt=Mock();rt.h=h;rt.root=r;ctrl=Controller(rt)
+            ctrl.changed(op,"APPROVED");ctrl.changed(op,"SCHEMA_WRITE_BOUNDARY","unknown");ctrl.changed(op,"WRITES_MAY_RESUME","may_resume")
+            with self.assertRaises(Blocked):ctrl.changed(op,"APPROVED")
+            self.assertEqual(len(list((r/op).glob("checkpoint-*.json"))),3);self.assertEqual(ctrl.status(op)["writes"],"may_resume")
+            with self.assertRaises(Blocked):ctrl.job("../bad")
+    def test_newer_history_never_becomes_image_rollback(self):
+        rt=Runtime.__new__(Runtime);rt.h=Mock();rt.base={"host_id":"lab-a"};rt.slots=[{"release":"A","schema_sha256":"a"*64,"catalog_sha256":"b"*64},
+                    {"release":"B","rollback_compatible":True,"schema_sha256":"c"*64,"catalog_sha256":"d"*64}]
+        state=(rt.slots[1],"r",{},True,True,False,"c"*64,["first","newer"],"canonical-captured",{})
+        with patch("gfctl.adapters.installed_ci.verify_slot",return_value="canonical-captured"),patch("gfctl.adapters.release_runtime.profile",return_value={}),patch("gfctl.adapters.release_runtime.migrations.plan",return_value={"eligible":True,"risk":"N"}):
+            with self.assertRaisesRegex(Blocked,"never restore"):rt.peek("rollback",state)
+        rt.h.image.assert_not_called()

@@ -22,6 +22,8 @@ def make_service():
         current=guest()
         return current==conf and role in current["roles"].get(str(uid),[])
     def factory(action,selection):
+        from gfctl.adapters.installed_release import ACTIONS,InstalledRelease
+        if action in ACTIONS and selection is None:return InstalledRelease(action)
         if action in InstalledApp.supported and selection is None:
             return InstalledApp(root)
         if action in ("backup","restore","offsite-upload","offsite-verify","offsite-restore"):
@@ -31,8 +33,12 @@ def make_service():
                 raise Dependency("verified installed backup adapter unavailable") from exc
             return installed_backend(root,action,backup_id=selection)
         raise Blocked("no verified fixed adapter")
+    from contextlib import nullcontext
+    from gfctl.adapters.installed_release import ACTIONS
+    # The independent privileged socket worker holds the same legacy lock until its effect completes.
+    def outer_lock(action): return nullcontext() if action in ACTIONS else shared_lock(action)
     return DurableService(root,factory=factory,identity=identity,boot_id=enrolled_boot,authorize=authorize,
-        snapshot=lambda:cached_snapshot(conf,enrolled_boot),external_lock=shared_lock),{int(x) for x in conf["roles"]}
+        snapshot=lambda:cached_snapshot(conf,enrolled_boot),external_lock=outer_lock),{int(x) for x in conf["roles"]}
 
 def handle(conn,service,allow):
     with conn:

@@ -82,7 +82,8 @@ class InstalledConsoleAdapter(LabAdapter):
             return (action,sel) if sel in self.remote_ids or sel in self.copy_ids else (None,None)
         if action in ("restore","offsite-upload"):
             return (action,sel) if sel in self.copy_ids else (None,None)
-        return (action,None) if action in ("app-start","app-stop","app-restart","observe-health","backup") and not sel else (None,None)
+        from gfctl.adapters.installed_release import ACTIONS
+        return (action,None) if action in ("app-start","app-stop","app-restart","observe-health","backup",*ACTIONS) and not sel else (None,None)
 
     def can_plan(self,row):
         a,_=self.selection(row)
@@ -125,11 +126,12 @@ class InstalledConsoleAdapter(LabAdapter):
     def page(self,name,**opts):
         if name=="confirm" and self.plan:
             p=self.plan;d=p.document;t=d["target"]
+            extras=tuple(Row(key,label,safe((", ".join(t[key]) or "None") if key=="pending" else t[key],128),"Exact value from the reviewed server plan.") for key,label in (("from_release","From revision"),("release","To revision"),("platform_digest","Target platform manifest"),("schema_sha256","Target database schema"),("risk","Migration class"),("pending","Pending migrations"),("volume_id","Enrolled volume"),("ci_run_id","Qualification run"),("qualification_lane","Evidence (LAB is not a release)")) if key in t)
             return View("Installed LAB / review exact plan",rows(
                 ("action","Operation",d["action"]),("target","Target",f"{d['host_id']} / {t['component']}"),
                 ("change","Intended state",safe(t.get("state"))),("basis","Observed state",safe(d["current"].get("app"))),
                 ("effect","Consequence",safe(d["risks"][0],120)),("recover","Recovery",safe(d["policy"].get("rollback"),120)),
-                ("digest","Plan digest",digest(d)),("expires","Expires",d["expires_at"])),"Exact confirmation: "+p.phrase)
+                ("digest","Plan digest",digest(d)),("expires","Expires",d["expires_at"]))+extras,"Exact confirmation: "+p.phrase)
         if name=="server":
             items=tuple(Row(k,n,"Available / plan first" if self.can_plan(k) else "Unavailable",
                   "Only the installed service may authorize execution.")
@@ -137,6 +139,11 @@ class InstalledConsoleAdapter(LabAdapter):
                             ("observe-health","Observe 125 seconds"),("power-on","External power on")))
             return View("Installed disposable guest / server capabilities",items+super().page(name,**opts).rows,
                         self.error or "Actual guest service, never a fixture. Review a plan before any change.")
+        if name=="deploy":
+            choices=(("release-rehearse","Rehearse on private copy"),("deploy","Deploy signed next release"),("rollback","Image-only rollback; preserve current data"),
+                     ("maintenance-on","Enter maintenance; stop writer"),("maintenance-off","Leave maintenance; resume writer"))
+            return View("Installed release controller",tuple(Row(k,n,"Review plan" if self.can_plan(k) else "Unavailable","Exact target, schema and consent required.") for k,n in choices),
+                        self.error or "No automatic deploy or database rollback. Select an operation to see its exact target.")
         if name=="backups":
             items=[Row("backup","Capture backup","Available / plan first" if self.can_plan("backup") else "Unavailable","Installed data only.")]
             for key in self.copy_ids:

@@ -1,0 +1,14 @@
+[Unit]
+Description=Fixed GF3 release broker for the isolated installed runner
+ConditionVirtualization=vm
+ConditionPathExists=/etc/gfctl-v2/disposable-lab.json
+[Socket]
+ListenStream=/run/gfctl-lab-release.sock
+Accept=yes
+SocketUser=root
+SocketGroup=gfctl-runner
+SocketMode=0660
+MaxConnections=8
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

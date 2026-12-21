@@ -124,7 +124,9 @@ def execute(a):
     check_host_options(a, g)
     if g in ("bootstrap", "migrate"):
         return host_cli(a)
-    if a.confirm is not None and k not in ACTIONS:
+    if a.service and k in {"deploy plan","rollback plan"} and a.confirm is not None:
+        raise Invalid("plan is read-only; use apply with the reviewed plan")
+    if a.confirm is not None and k not in ACTIONS and not (a.service and k=="deploy rehearse"):
         raise Invalid("confirmation is not accepted for this command")
     if g=="help":
         return {"commands":sorted(SINGLES),"groups":GROUPS,"exit_codes":{"0":"ok","2":"arguments","3":"blocked","4":"dependency","5":"failure","6":"recovery","7":"partial"},
@@ -190,7 +192,7 @@ def execute(a):
         if not base: raise Blocked("Explicit portable lab required; installed Docker rollback needs a qualified site adapter.")
         from gfctl.adapters.rollback_lab import qualify
         return qualify(root),0
-    if k=="rollback plan" or (k=="rollback apply" and (not base or a.confirm is None)):
+    if not a.service and (k=="rollback plan" or (k=="rollback apply" and (not base or a.confirm is None))):
         # Keep a diagnostic RecoveryPlan for blocked states; never offer DB restore or Down.
         from datetime import datetime, timedelta, timezone
         from gfctl.contracts import record
@@ -294,13 +296,13 @@ def execute(a):
     if g=="backup" and c in {"list","verify"}:
         if not base: raise Dependency("no backup inspection adapter on this channel")
         return ({"copies":data.observe()["copies"]} if c=="list" else data.verify_copy(a.backup_id or a.identifier)),0
-    if k in {"deploy rehearse","backup rehearse"}:
+    if k in {"deploy rehearse","backup rehearse"} and not (a.service and k=="deploy rehearse"):
         if not base: raise Blocked("rehearsal requires a fresh local synthetic lab")
         # This command explicitly opts into disposable fixture creation; never into apply against any app host.
         executor=Engine(root,adapter=data)
         plan=executor.make_plan("release-rehearse" if g=="deploy" else "dr-rehearse")
         return executor.apply(plan,request_id=a.request_id or uuid.uuid4().hex,consent_digest=digest(plan)),0
-    action=ACTIONS.get(k)
+    action="release-rehearse" if a.service and k=="deploy rehearse" else ACTIONS.get(k)
     if not action:
         raise Blocked("no verified local adapter for "+k)
     if a.confirm is None and k in {"deploy apply","rollback apply","cleanup apply","backup restore","offsite restore"}:
