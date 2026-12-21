@@ -9,8 +9,8 @@ test "$(id -u)" != 0 && test ! -e /opt/gf && test -c /dev/kvm && test "$(uname -
 . /etc/os-release; test "$ID:$VERSION_ID" = ubuntu:26.04
 H="$GITHUB_WORKSPACE/tools/gfctl/lab/kvm_disk_loss"; T="$RUNNER_TEMP/gfctl-host-kvm-dr"
 test ! -e "$T"; mkdir -m700 "$T" "$T/media" "$T/media/debs"
-sudo setfacl -m "u:$(id -un):rw" /dev/kvm
-test -r /dev/kvm && test -w /dev/kvm
+getent group kvm >/dev/null
+# Each emulator receives only the kvm supplementary GID; no global chmod/ACL and no account membership changes.
 sudo apt-get -q update
 sudo env DEBIAN_FRONTEND=noninteractive apt-get -qy install --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage ubuntu-keyring apache2-utils
 test -f /usr/share/keyrings/ubuntu-cloudimage-keyring.gpg

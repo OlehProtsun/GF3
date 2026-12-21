@@ -1,6 +1,6 @@
 """Disposable GitHub-only, three actual QEMU/KVM domains. No external host, credentials or URLs as input."""
 from __future__ import annotations
-import base64,contextlib,hashlib,ipaddress,json,os,pwd,re,secrets,shutil,signal,socket,stat,subprocess,sys,time,urllib.request,uuid
+import base64,contextlib,grp,hashlib,ipaddress,json,os,pwd,re,secrets,shutil,signal,socket,stat,subprocess,sys,time,urllib.request,uuid
 from pathlib import Path
 H=Path(__file__).resolve().parent
 REPO=H.parents[3];T=Path('/home/runner/work/_temp/gfctl-host-kvm-dr')
@@ -12,8 +12,17 @@ def require(v,s):
 def run(*a,bytes_=None,timeout=160,check=True):
     return subprocess.run(list(map(str,a)),stdin=subprocess.DEVNULL if bytes_ is None else None,input=bytes_,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=timeout,check=check)
 def sudo(*args,**kwargs):return run('sudo','-n',*args,**kwargs)
-def proc_ns(*args):
-    return ['sudo','-n','ip','netns','exec',NS,'setpriv','--reuid='+str(os.geteuid()),'--regid='+str(os.getegid()),'--init-groups','--',*map(str,args)]
+def proc_ns(*args,kvm=False):
+    # A transient desktop-style uaccess ACL can disappear between guest boots. Scope the distro's
+    # actual kvm GID to these unprivileged QEMU processes; do not make the device globally writable,
+    # add any user to groups or run a guest emulator as root.
+    if kvm:
+        group=grp.getgrnam('kvm').gr_gid
+        st=Path('/dev/kvm').stat();require(st.st_gid==group and stat.S_ISCHR(st.st_mode) and st.st_mode&0o060==0o060,
+                                          'kernel device must already grant the distro kvm group')
+        groups=['--groups='+str(group),'--no-new-privs']
+    else:groups=['--init-groups']
+    return ['sudo','-n','ip','netns','exec',NS,'setpriv','--reuid='+str(os.geteuid()),'--regid='+str(os.getegid()),*groups,'--',*map(str,args)]
 def sha(p):
     with p.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 def write(p,data,mode=0o600):
@@ -104,7 +113,9 @@ class VM:
         cmd+=['-netdev','tap,id=private,ifname='+self.tap+',script=no,downscript=no','-device','virtio-net-pci,netdev=private,mac='+self.mac,
              '-sandbox','on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny']
         log=(self.d/'vm.log').open('ab')
-        self.p=subprocess.Popen(proc_ns(*cmd),stdin=subprocess.DEVNULL,stdout=log,stderr=log);log.close()
+        check=run(*proc_ns('/usr/bin/python3','-IB','-c',"import os,fcntl;assert os.geteuid()!=0;f=os.open('/dev/kvm',os.O_RDWR);assert fcntl.ioctl(f,0xAE00)==12;os.close(f)",kvm=True),check=False)
+        require(check.returncode==0,'unprivileged worker group cannot reach the actual KVM API')
+        self.p=subprocess.Popen(proc_ns(*cmd,kvm=True),stdin=subprocess.DEVNULL,stdout=log,stderr=log);log.close()
     def ssh(self,cmd,*,blob=None,role=False,check=True,timeout=35):
         key=T/'restore' if role else self.d/'admin';name='gfctl-restore-operator' if role else 'gfctl-dr-setup'
         argv=['ssh','-T','-F','/dev/null','-p','22','-i',key,'-oBatchMode=yes','-oIdentitiesOnly=yes','-oIdentityAgent=none','-oStrictHostKeyChecking=yes',
