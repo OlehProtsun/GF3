@@ -38,7 +38,7 @@ class InstalledConsoleAdapter(LabAdapter):
             self._cap_until=0;self.plan=None;self.actions={};self.records=[];self.entries=[];self.latest=None;self.subject=None;self.cursor=0;self.copy_ids=[];self.remote_ids=[]
             self.error="Service disconnected or identity unknown. No fixture fallback. Inspect the same request after reconnect."
             return
-        if "collector_state" in self.snapshot and self.page_id in ("dashboard","monitor","database","containers","diagnostics"):
+        if "collector_state" in self.snapshot and self.page_id in ("dashboard","monitor","database","containers","diagnostics","settings"):
             self.actions={};self._cap_until=0;self.plan=None;self.error=""
             return  # These read-only pages never enumerate/verify mutation backends per viewer.
         try:

@@ -116,7 +116,8 @@ class GFConsole(App):
         if self.no_color:
             self._filters.append(NoColor())
         self.mouse_enabled=os.getenv("GFCTL_MOUSE","1")!="0"
-        self.interval, self.clock, self.local = 1, 0, False
+        self.poll_choices=(1,2,5) if self.demo else (2,5,10)
+        self.interval, self.clock, self.local = self.poll_choices[0], 0, False
         self.paused=False
         self.log_source="All"
         self.query=""
@@ -197,7 +198,7 @@ class GFConsole(App):
 
     def check_action(self, action, parameters):
         if isinstance(self.focused,Input) and action not in ("back","quit") and action in {
-              "read_now","expand","pause","help","search","plan","attach","fault","logs","history","source","window","navigation","detail"}:
+              "read_now","expand","pause","help","search","plan","attach","fault","logs","history","monitor","source","window","navigation","detail"}:
             return False
         if isinstance(self.focused,Input) and action=="quit":
             return False
@@ -244,7 +245,9 @@ class GFConsole(App):
 
     def settings(self):
         entries=rows(("profile","Profile",f"{self.adapter.env} / {self.adapter.host}","Fixed to the selected source. No network host discovery."),
-              ("interval","Refresh interval",f"{self.interval} s","Enter cycles 1, 2 and 5 seconds."),
+              ("interval","Refresh interval",f"{self.interval} s",
+               "Enter cycles 1, 2 and 5 seconds." if self.demo else
+               "Enter cycles 2, 5 and 10 seconds for this viewer only; shared collection is unchanged."),
               ("zone","Clock","UTC+01:00 (fixed)" if self.local else "UTC","Enter switches display; stored timestamps remain UTC."),
               ("ascii","ASCII graph symbols",str(bool(self.ascii_mode)),"Enter changes graph glyphs."),
               ("color","Color","Monochrome" if self.monochrome else "Color","NO_COLOR always wins."),
@@ -528,8 +531,8 @@ class GFConsole(App):
             return
         key=row.key
         if key=="interval":
-            choices=(1,2,5)
-            self.interval=choices[(choices.index(self.interval)+1)%3]
+            choices=self.poll_choices
+            self.interval=choices[(choices.index(self.interval)+1)%len(choices)]
         elif key=="zone":
             self.local=not self.local
         elif key=="ascii":

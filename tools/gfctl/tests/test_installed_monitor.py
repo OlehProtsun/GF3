@@ -284,4 +284,18 @@ class MonitorPilot(unittest.IsolatedAsyncioTestCase):
                     if a.snapshot.get("collector_tick")==2 and not app._service_busy:break
                     await pilot.pause(.05)
                 self.assertTrue(any(row.key=="cpu_percent" and "41.5" in row.value for row in app.view.rows))
+                from textual.widgets import OptionList, Input
+                app.activate("settings");await pilot.pause(.05)
+                self.assertEqual(app.interval,2)
+                table=app.query_one("#data",OptionList)
+                table.highlighted=next(i for i,row in enumerate(app.view.rows) if row.key=="interval")
+                for expect in (5,10,2):
+                    await pilot.press("enter")
+                    self.assertEqual(app.interval,expect)
+                    self.assertEqual(next(row.value for row in app.view.rows if row.key=="interval"),f"{expect} s")
+                await pilot.press("r");await pilot.pause(.1)
                 self.assertTrue(all(v=="snapshot" for v in verbs))
+                # Typing m in a text box must not navigate away or lose an in-progress review.
+                field=app.query_one("#search",Input);field.display=True;field.focus()
+                await pilot.press("m");self.assertEqual(field.value,"m")
+                self.assertEqual(app.page,"settings")
