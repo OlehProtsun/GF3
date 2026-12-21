@@ -55,6 +55,30 @@ class VolumeEnrollmentTests(unittest.TestCase):
             with self.assertRaises(host.Refused):
                 host.check_compose_binds(m, altered)
 
+    def test_distro_effective_omission_is_not_a_raw_default_or_authority(self):
+        m,_=fixture();raw=host.compose(m,"1"*96)["services"]["app"]["volumes"];effective=deepcopy(raw)
+        for v in effective:v["bind"].pop("create_host_path")
+        host.checked_bind_projection(m,raw,effective,version=lambda:"2.40.3+ds1-0ubuntu1")
+        host.checked_bind_projection(m,raw,raw,version=lambda:self.fail("must not request an exception for explicit flags"))
+        with self.assertRaisesRegex(host.Refused,"unknown Compose"):host.checked_bind_projection(m,raw,effective,version=lambda:"unreviewed")
+        with self.assertRaises(host.Refused):host.checked_bind_projection(m,effective,effective,version=lambda:"2.40.3")
+        for change in (lambda x:x[0]["bind"].update(create_host_path=True),lambda x:x[-1]["bind"].update(create_host_path=None),
+                       lambda x:x[-1]["bind"].update(create_host_path=0),lambda x:x[1]["bind"].update(selinux="Z"),
+                       lambda x:x[0]["bind"].update(propagation="rshared"),lambda x:x[0].update(source="/different"),
+                       lambda x:x[-1].update(read_only=False),lambda x:x.append(x[0]),lambda x:x.pop()):
+            wrong=deepcopy(effective);change(wrong)
+            with self.assertRaises(host.Refused):host.checked_bind_projection(m,raw,wrong,version=lambda:"2.40.3")
+        self.assertTrue(all("create_host_path" not in v["bind"] for v in effective))
+    def test_anchor_set_rechecks_volume_database_and_readable_generation_file(self):
+        m,_=fixture()
+        with tempfile.TemporaryDirectory() as t,patch.object(host,"ETC",Path(t)):
+            p=Path(t)/"enrolled-generation";p.write_bytes(b"v2\n")
+            vals=[SimpleNamespace(st_dev=1,st_ino=i,st_mode=stat.S_IFREG|0o444,st_uid=i==0 and 1654 or 0) for i in range(4)]
+            with patch.object(host,"volume",return_value=vals[:2]),patch.object(host,"trusted",return_value=vals[2]),patch.object(host,"enrolled_volume",return_value=vals[3]):
+                observed=host.bind_anchors(m);self.assertEqual(len(observed),4)
+                vals[1].st_ino+=50;self.assertNotEqual(observed,host.bind_anchors(m))
+                p.write_bytes(b"v1\n")
+                with self.assertRaises(host.Refused):host.bind_anchors(m)
     def test_expected_stamp_is_from_enrollment_not_directory_or_db(self):
         m, _ = fixture()
         self.assertEqual(host.volume_stamp(m), b"a" * 32)

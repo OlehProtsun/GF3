@@ -411,11 +411,42 @@ def check_compose_binds(m, mounts):
         need(type(mount) is dict and mount.get("type")=="bind","unexpected Compose mount")
         options=mount.get("bind",{})
         need(type(options) is dict and options.get("create_host_path") is False
-             and options.get("propagation")=="rprivate","unexpected Compose bind options")
+             and set(options)<={"create_host_path","propagation"} and options.get("propagation")=="rprivate","unexpected Compose bind options")
         ro=mount.get("read_only",False)
         need(type(ro) is bool,"invalid Compose bind mode")
         observed.append((mount.get("source"),mount.get("target"),ro))
     need(all(observed.count(item)==1 for item in expected),"unexpected Compose bind source, destination or mode")
+
+def compose_plugin_version():
+    return dock("compose","version","--short").stdout.decode("ascii").strip()
+
+def checked_bind_projection(m,raw,effective,version=compose_plugin_version):
+    """2.40.3 omits the explicit false when formatting config. Never authorize a missing *input* flag.
+    Only the three approved binds on an independently measured, existing disk qualify;
+    the actual stopped container's full private mount set is checked again after create.
+    """
+    check_compose_binds(m,raw)
+    need(type(effective) is list and len(effective)==len(raw),"unexpected Compose bind count")
+    normalized=[];omitted=False
+    for mount in effective:
+        need(type(mount) is dict and type(mount.get("bind")) is dict,"unexpected Compose bind options")
+        opt=mount["bind"]
+        need(set(opt)<={"propagation","create_host_path"},"unexpected Compose bind options")
+        if "create_host_path" not in opt:
+            omitted=True
+            opt={**opt,"create_host_path":False}
+        normalized.append({**mount,"bind":opt})
+    if omitted:
+        need(version() in {"2.40.3","v2.40.3","2.40.3+ds1","2.40.3+ds1-0ubuntu1"},
+             "unknown Compose bind normalization")
+    check_compose_binds(m,normalized)
+
+def bind_anchors(m):
+    directory,database=volume(m)
+    gen=ETC/"enrolled-generation";gs=trusted(gen,bounded=3)
+    need(gs.st_mode & 0o004 and gen.read_bytes()==b"v2\n","independent generation record changed")
+    vs=enrolled_volume(m)
+    return tuple((s.st_dev,s.st_ino,stat.S_IFMT(s.st_mode),s.st_uid) for s in (directory,database,gs,vs))
 
 LAB_CIDR = "172.30.246.0/28"
 LAB_GATEWAY = "172.30.246.1"
@@ -871,7 +902,8 @@ def provision(m):
          and merged["services"]["app"].get("build") is None and merged["services"]["app"]["image"]==cfg["services"]["app"]["image"],
          "unexpected Compose expansion")
     check_compose_endpoint(merged["services"]["app"])
-    check_compose_binds(m,merged["services"]["app"].get("volumes"))
+    need(doc(ETC/"installed-compose.json")==cfg,"raw Compose input differs")
+    checked_bind_projection(m,cfg["services"]["app"]["volumes"],merged["services"]["app"].get("volumes"))
     if not pinned:
         # Only a synthetic, idle volume may receive narrow read ACLs; never follow application symlinks.
         # Directory traverse for the runner, files read-only, no docker/root/group membership.
@@ -900,8 +932,10 @@ def provision(m):
                 need(stat.S_ISREG(ss.st_mode) and ss.st_nlink==1 and ss.st_dev==m["volume_device"] and ss.st_uid==1654,"unsafe application data file")
                 acl(pp,"u:gfctl-runner:r--",lambda fs:stat.S_ISREG(fs.st_mode) and fs.st_nlink==1 and fs.st_uid==1654
                     and (fs.st_dev,fs.st_ino)==(ss.st_dev,ss.st_ino))
+        anchors=bind_anchors(m)
         dock(*compose_argv(m,"create","--no-build","--pull","never","app"),timeout=90)
         identity=image(m);row=observed_row(m,identity=identity)
+        need(bind_anchors(m)==anchors,"enrolled bind identity changed during create")
         publish(ETC/"installed-container.json",container_record(m,row["Id"],identity))
     return {"staged":True,"container_id":c_id(m),"installed":False}
 
