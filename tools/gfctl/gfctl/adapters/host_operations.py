@@ -90,28 +90,9 @@ def drive(root,rid,doc,peer,*,exchange=fence.exchange,now=lambda:datetime.now(ti
             # Values are not used in any action before evidence() authenticates the exact bytes below.
             facts=cutover_authority.unique_json(raw)["observations"]
             final=facts.get("backup_manifest_sha256")
-            require(re.fullmatch(HEX,str(final)) and re.fullmatch(COPY,str(facts.get("backup_id"))) and
-                    all(re.fullmatch(HEX,str(facts.get(k))) for k in ("snapshot","repository_id")) and
-                    all(re.fullmatch(UUID,str(facts.get(k))) for k in ("source_disk_uuid","storage_vm_uuid","storage_disk_uuid"))
-                    and re.fullmatch(ID,str(facts.get("source_instance"))) and
-                    facts["source_disk_uuid"]!=facts["storage_disk_uuid"] and facts["storage_vm_uuid"] not in (a["uuid"],b["uuid"]),
-                    "final recovery point lacks independent storage and source identities")
-        rules=(
-            {"source_receipt_sha256":a["receipt_sha256"],"destination_receipt_sha256":b["receipt_sha256"],
-             "hardware_fence_ready":True,"restore_role_enrolled":True},
-            {"storage_fence":fence.FENCE,"delivery_fence":fence.FENCE,"old_reboot_delivery":False},
-            {"source_disk_fenced":True,"capture_source":"physically-fenced-source","cold_snapshot_verified":True},
-            {**restored,"target_writable":False,"target_delivery":False,"selected_volume_is_staged_primary":True,
-             "app_private_smoke":True,"outbox_held":True},
-            {"reboot_delivery":False,"old_boot_fenced":True,"storage_fence":fence.FENCE,"delivery_fence":fence.FENCE},
-            {"old_writable":False,"old_delivery":False,"old_boot_fenced":True,"target_delivery":False,
-             "storage_fence":fence.FENCE,"delivery_fence":fence.FENCE,"restore_event_sha256":restored.get("restore_event_sha256")},
-            {"old_delivery":False,"old_boot_fenced":True,"only_destination_has_writer_lease":True,
-             "restore_event_sha256":restored.get("restore_event_sha256")},
-            {"old_route_delivery":False,"source_remains_physically_fenced":True,"reboot_delivery":False,
-             "delivery_sink":"isolated-receipt-only","restore_event_sha256":restored.get("restore_event_sha256")})
+            require(fence.exact_selection(facts,a,b),"final recovery point lacks independent storage and source identities")
         event,sha,observed=fence.evidence(raw,sig,admission=adm,identity=identity,stage=stage,previous=previous,
-              after=stamp,now=now(),requirements={**fence.baseline_gates(final)[i],**rules[i]})
+              after=stamp,now=now(),requirements=fence.required_observations(i,a,b,final,restored))
         if i==0: preflight(peer,doc,event["observations"].get("rehearsal_backup_id"))
         if i==2:
             capture=utc(facts["captured_at"])

@@ -204,12 +204,12 @@ def read_move_records(root, plan, rid, receipt):
                 "source_uuid":receipt["source_uuid"], "destination_uuid":receipt["destination_uuid"],
                 "source_volume":receipt["source_volume"], "destination_volume":receipt["destination_volume"],
                 "fence_authority":receipt["fence_authority"]}
-    expected = host_fence_channel.baseline_gates(receipt["final_backup_sha256"])
+    a,b=plan["current"]["vms"];final=receipt["final_backup_sha256"];restored={}
     admission = plan["target"]["controller"].get("admission")
     if not isinstance(admission,dict) or not re.fullmatch(r"[a-f0-9]{64}", str(admission.get("authority_key_sha256", ""))):
         raise Recovery("no independently enrolled stage signer was bound to this plan")
     previous, previous_hash = None, None
-    for event, gate in zip(receipt["checkpoints"], expected):
+    for i,event in enumerate(receipt["checkpoints"]):
         path = private_path(root/(event["stage"]+".json"))
         with path.open("rb") as f:
             raw = f.read(16385)
@@ -232,10 +232,24 @@ def read_move_records(root, plan, rid, receipt):
         stamp = utc(doc.get("observed_at"))
         if stamp < utc(plan["timestamp"]) or (previous and previous > stamp) or stamp > datetime.now(timezone.utc):
             raise Recovery("stage observations have an invalid time or ordering")
-        previous=stamp
         obs=doc.get("observations")
-        if not isinstance(obs,dict) or any(type(obs.get(k)) is not type(v) or obs.get(k)!=v for k,v in gate.items()):
+        if i==3:
+            try:
+                p=private_path(root/"installed-restore.json")
+                with p.open("rb") as f:raw_restore=f.read(4097)
+                if len(raw_restore)>4096:raise ValueError("oversized restore receipt")
+                restored=cutover_authority.unique_json(raw_restore)
+                if not host_fence_channel.installed_result(restored):raise ValueError("unbound restore receipt")
+            except (OSError,ValueError,TypeError) as exc:
+                raise Recovery("verified installed private restore receipt is missing or incomplete") from exc
+        if not host_fence_channel.exact(obs,host_fence_channel.required_observations(i,a,b,final,restored)):
             raise Recovery("stage is missing required independent observations")
+        if i==0 and not re.fullmatch(r"gf-[a-f0-9]{32}",str(obs.get("rehearsal_backup_id"))):
+            raise Recovery("missing independently selected rehearsal point")
+        if i==2:
+            if not host_fence_channel.exact_selection(obs,a,b):raise Recovery("missing independently identified final media or source disks")
+            if not previous<=utc(obs.get("captured_at"))<=stamp:raise Recovery("captured source point outside the observed fence")
+        previous=stamp
     return receipt
 
 
@@ -312,4 +326,6 @@ def apply(root, doc, rid, *, recheck):
         mod.trusted_file(path.parent / "id_gfctl_lab", True)
         work = lambda: mod._ansible(host,t["scenario"],path,exe,cur,installed=True,request_id=rid,
                                     approval=doc["consent"]["review_digest"])
-    return once(root,rid,doc["consent"]["review_digest"],names,recheck,work)
+    result=once(root,rid,doc["consent"]["review_digest"],names,recheck,work)
+    if doc["action"]=="migrate":return read_move_records(root,doc,rid,verified_move(result,doc,rid))
+    return result

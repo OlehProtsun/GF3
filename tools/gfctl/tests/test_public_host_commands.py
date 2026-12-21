@@ -270,8 +270,10 @@ class PublicHostEntry(unittest.TestCase):
         check=patch.object(bridge.cutover_authority,"verify_stage")
         verifier=check.start()
         self.addCleanup(check.stop)
-        self.assertEqual(bridge.read_move_records(self.root,d,rid,bridge.verified_move(receipt,d,rid)),receipt)
-        self.assertEqual(verifier.call_count,8)
+        # Even with unit-level verification stubbed, summary-only records never prove a complete installed move.
+        with self.assertRaisesRegex(Recovery,"required independent observations"):
+            bridge.read_move_records(self.root,d,rid,bridge.verified_move(receipt,d,rid))
+        self.assertEqual(verifier.call_count,1)
         corrupted=copy.deepcopy(receipt)
         corrupted["checkpoints"][1]["evidence_sha256"]="f"*64
         with self.assertRaises(Recovery):

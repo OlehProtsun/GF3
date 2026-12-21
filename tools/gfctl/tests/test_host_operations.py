@@ -164,6 +164,17 @@ class Controller(unittest.TestCase):
         self.assertEqual(host_dispatch.finish(self.root,self.plan,self.rid,ans),ans)
         with self.assertRaises(Blocked):host_dispatch.status(self.root,self.rid,"lab-b","lab-a")
 
+    def test_reattach_requires_exact_stored_installed_receipt_and_never_resubmits(self):
+        ans=self.apply();folder=self.root/"host-evidence"/self.rid;path=folder/"installed-restore.json"
+        original=json.loads(path.read_bytes());changed={**original,"restore_event_sha256":"0"*64}
+        path.write_bytes(canonical(changed))
+        with self.assertRaises(Recovery):host_dispatch.status(self.root,self.rid,"lab-a","lab-b")
+        with self.assertRaises(Recovery):host_dispatch.finish(self.root,self.plan,self.rid,ans)
+        path.write_bytes(canonical(original))
+        self.assertEqual(host_dispatch.status(self.root,self.rid,"lab-a","lab-b")["state"],"VERIFIED_COMPLETED")
+        self.assertEqual(self.peer.calls.count("submit"),1)
+        self.assertEqual(self.hit,list(fence.ACTIONS))
+
     def test_unreachable_real_installed_restore_role_stops_before_source_fence(self):
         with patch.object(self.peer,"call",side_effect=ConnectionRefusedError()):
             with self.assertRaises(Recovery): self.apply()

@@ -4,6 +4,7 @@ import base64
 from datetime import datetime, timezone
 import hashlib
 import os
+import re
 from pathlib import Path
 import socket
 import stat
@@ -34,6 +35,40 @@ def baseline_gates(final):
             {"durable_boundary":"WRITES_MAY_RESUME","target_writable":False},
             {"writer":"destination","sender":"destination","old_writable":False},
             {"independent_commit_observed":True,"delivery_count":1,"old_route_writable":False})
+
+
+def exact_selection(facts,a,b):
+    hx=r"[a-f0-9]{64}";ident=r"[a-f0-9]{32}";uuid=r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
+    return (re.fullmatch(hx,str(facts.get("backup_manifest_sha256"))) and re.fullmatch("gf-"+ident,str(facts.get("backup_id")))
+            and all(re.fullmatch(hx,str(facts.get(k))) for k in ("snapshot","repository_id"))
+            and all(re.fullmatch(uuid,str(facts.get(k))) for k in ("source_disk_uuid","storage_vm_uuid","storage_disk_uuid"))
+            and re.fullmatch(ident,str(facts.get("source_instance"))) and facts["source_disk_uuid"]!=facts["storage_disk_uuid"]
+            and facts["storage_vm_uuid"] not in (a["uuid"],b["uuid"]))
+
+
+def installed_result(d):
+    return (isinstance(d,dict) and set(d)=={"restore_operation_id","restored_private_volume","restore_event_sha256","restore_plan_sha256"}
+            and re.fullmatch(r"[a-f0-9]{32}",str(d["restore_operation_id"])) and d["restored_private_volume"]=="independent-"+d["restore_operation_id"]
+            and all(re.fullmatch(r"[a-f0-9]{64}",str(d[k])) for k in ("restore_event_sha256","restore_plan_sha256")))
+
+
+def required_observations(i,a,b,final,restored):
+    """The active worker and historical status must independently require identical named effects."""
+    rules=(
+        {"source_receipt_sha256":a["receipt_sha256"],"destination_receipt_sha256":b["receipt_sha256"],
+         "hardware_fence_ready":True,"restore_role_enrolled":True},
+        {"storage_fence":FENCE,"delivery_fence":FENCE,"old_reboot_delivery":False},
+        {"source_disk_fenced":True,"capture_source":"physically-fenced-source","cold_snapshot_verified":True},
+        {**restored,"target_writable":False,"target_delivery":False,"selected_volume_is_staged_primary":True,
+         "app_private_smoke":True,"outbox_held":True},
+        {"reboot_delivery":False,"old_boot_fenced":True,"storage_fence":FENCE,"delivery_fence":FENCE},
+        {"old_writable":False,"old_delivery":False,"old_boot_fenced":True,"target_delivery":False,
+         "storage_fence":FENCE,"delivery_fence":FENCE,"restore_event_sha256":restored.get("restore_event_sha256")},
+        {"old_delivery":False,"old_boot_fenced":True,"only_destination_has_writer_lease":True,
+         "restore_event_sha256":restored.get("restore_event_sha256")},
+        {"old_route_delivery":False,"source_remains_physically_fenced":True,"reboot_delivery":False,
+         "delivery_sink":"isolated-receipt-only","restore_event_sha256":restored.get("restore_event_sha256")})
+    return {**baseline_gates(final)[i],**rules[i]}
 
 
 def protected_endpoint():
