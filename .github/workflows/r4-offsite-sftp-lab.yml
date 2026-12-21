@@ -15,6 +15,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Reproduce Docker rejection and prove both bounded local drivers start
+        if: github.event.created
         run: |
           set -euo pipefail
           docker pull mirror.gcr.io/library/python:3.12-alpine

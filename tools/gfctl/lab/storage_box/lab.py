@@ -81,7 +81,11 @@ def restricted_http(method,path,body=None,span=None):
     conn=http.client.HTTPSConnection(ADDR,18443,timeout=12,context=c)
     headers={'Authorization':'Basic '+base64.b64encode((NAME+':'+scalar(APP/'auth')).encode()).decode(),'Content-Type':'application/octet-stream'}
     if span:headers["Range"]=span
-    conn.request(method,path,body,headers);r=conn.getresponse();data=r.read(16384);conn.close();return r.status,data
+    try:
+        conn.request(method,path,body,headers);r=conn.getresponse();data=r.read(16384)
+        if span:need(r.getheader("Content-Range")=="bytes 1-16/31","wrong bounded range")
+        return r.status,data
+    finally:conn.close()
 def app_source():
     need(os.geteuid()==pwd.getpwnam(SRC).pw_uid,'wrong synthetic source')
     need(all(not os.access(p,os.R_OK) for p in (BR/'sftp.key',REC/'sftp.key',REC/'recover.pass',BR/'rclone.conf',BR/'service.key')),'GF3 obtained direct storage, escrow, or broker credential')
@@ -109,7 +113,9 @@ def app_source():
         status,buf=restricted_http('GET',probe+'/data/'+obj,span='bytes=1-16')
         return [status,buf==payload[1:17],round(time.monotonic()-start,3)]
     with ThreadPoolExecutor(max_workers=4) as pool:
-        print('GFCTL_BOX_REST canary serial and parallel slices',read_slice(0),list(pool.map(read_slice,range(4))),file=sys.stderr,flush=True)
+        slices=[read_slice(0),*pool.map(read_slice,range(4))]
+        print('GFCTL_BOX_REST canary serial and parallel slices',slices,file=sys.stderr,flush=True)
+        need(all(status==206 and ok for status,ok,_ in slices),'incorrect partial response')
     gate=mkdir(APP,'state');root=create_lab(gate);m=open_lab(root);src=mkdir(APP,'gf3-data');home=mkdir(APP,'scheduler');who=os.geteuid()
     wit={'repository_id':repo,**ids};release='5'*40;img='sha256:'+'d'*64
     vol=Volume(src,{'release':release,'image_digest':img,'instance':m['instance'],'host_id':m['host_id']})
@@ -195,7 +201,7 @@ def synthetic_preflight():
          and run('ip','route','get','192.0.2.1',ok=False).returncode!=0,'non-loopback external link or route in the current network namespace')
     print('GFCTL_BOX_NAMESPACE '+json.dumps({'actual_interface_names':names,'loopback_flag':True,'distinct_netns_inode':True,'default_ipv4_routes':0,'default_ipv6_routes':0,'outside_lookup_rejected':True}),flush=True)
     directory(BASE,0o755);directory(PUB,0o755)
-    shutil.copyfile(T/'restic-test',RESTIC);RESTIC.chmod(0o755);shutil.copyfile(T/'pkg/usr/bin/rclone',BOX);BOX.chmod(0o755)
+    shutil.copyfile(T/'restic-test',RESTIC);RESTIC.chmod(0o755);shutil.copyfile(T/'rclone-test',BOX);BOX.chmod(0o755)
     need(sha(RESTIC)=='01143daba61a1dc8afb0cb3d03ba83e6b118f55b6b146b27473a09efc3df13d6','Restic executable differs')
     directory(PUB/'pkg',0o755);shutil.copytree(W/'tools/gfctl/gfctl',PUB/'pkg'/'gfctl',ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
     for v in (PUB/'pkg').rglob('*'):
