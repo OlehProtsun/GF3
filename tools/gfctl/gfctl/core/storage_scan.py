@@ -12,10 +12,18 @@ CATS={
  "app-logs":("Application / proxy / Docker logs","review"),"journal":("System journal","protected"),
  "packages":("System package cache and kernels","protected"),"open-deleted":("Unlinked but open files","unknown"),"other":("Other / not accounted","unknown")}
 def devkey(d):return f"fs-{os.major(d)}-{os.minor(d)}"
+ACTION_ROLES={"backup":("backups","staging"),"restore":("restore","staging"),"deploy":("docker","release-backups","rehearsal","release-policy","data")}
+def changed_mounts(action,prior,current,identities,old_fs,old_boot,boot):
+    if old_boot!=boot or not isinstance(prior,dict):return True
+    for role in ACTION_ROLES.get(action,()):
+        old=prior.get(role);new=current.get(role)
+        if old!=new or old and old in old_fs and old_fs[old].get("identity_token")!=identities.get(new):return True
+    return False
 def filesystem(path):
     s=os.stat(path,follow_symlinks=False);v=os.statvfs(path);n=v.f_frsize
     if stat.S_ISLNK(s.st_mode) or not n:return None
-    return {"id":devkey(s.st_dev),"label":devkey(s.st_dev),"capacity_bytes":v.f_blocks*n,"free_bytes":v.f_bfree*n,
+    fsid=getattr(v,"f_fsid",None);token=hashlib.sha256((str(s.st_dev)+":"+str(fsid)).encode("ascii")).hexdigest()[:20] if type(fsid) is int and fsid else None
+    return {"id":devkey(s.st_dev),"label":devkey(s.st_dev),"identity_token":token,"capacity_bytes":v.f_blocks*n,"free_bytes":v.f_bfree*n,
       "available_bytes":v.f_bavail*n,"used_bytes":(v.f_blocks-v.f_bfree)*n,"free_inodes":v.f_favail,"total_inodes":v.f_files,
       "used_percent":round(100*(v.f_blocks-v.f_bfree)/v.f_blocks,2) if v.f_blocks else None,"roles":[]}
 def locations(root,marker):
@@ -201,5 +209,5 @@ def scan(root,marker,cat,event,update,*,inventory=None,wall=4,cpu=1.5,budget=180
         f["accounted_allocated_bytes"]=collected_byfs.get(f["id"],0);f["unaccounted_bytes"]=max(0,f["used_bytes"]-f["accounted_allocated_bytes"])
     tops=sorted([x for x in top if x["category"]!="gfctl-temp"],key=lambda x:-x["allocated_bytes"])
     return {"categories":list(rows.values()),"objects":sorted(verified,key=lambda x:(not x["selectable"],-(x["allocated_bytes"] or 0)))[:16]+docker_top+tops[:max(0,10-len(docker_top))],
-        "filesystems":fs,"reservations":reservations(fs,mapping,rows.values(),docker),"progress":{"objects":objects_seen,"object_limit":budget,
+        "filesystems":fs,"filesystem_bindings":mapping,"reservations":reservations(fs,mapping,rows.values(),docker),"progress":{"objects":objects_seen,"object_limit":budget,
           "elapsed_ms":round((time.monotonic()-start)*1000),"thread_cpu_ms":round((time.thread_time()-cput)*1000),"wall_limit_ms":int(wall*1000),"cpu_limit_ms":int(cpu*1000),"partial":unknown_global or over()}}
