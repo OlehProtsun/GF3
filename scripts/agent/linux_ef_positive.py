@@ -24,7 +24,7 @@ from lab import export_historical_ef as historical
 from lab import rehearse_ef_chains as chain
 from lab.bounded_evidence import read_process_json
 import release_fixtures
-PRODUCT="0afb5d417070a7352e3fdc4662e777c3cd25c349"
+PRODUCT="cbf9bd53f9665fda028cbc1660e2314b34e2766c"
 PARENT="bc8917b7909778cd112080f7c4a07aad3cf9a32a"
 API="repos/OlehProtsun/GF3";RID=1086715477
 BRANCH="codex/gf3-r4-ci-ef-build-proof"
@@ -119,6 +119,28 @@ def no_credentials():
     need(subprocess.check_output(["docker","context","inspect","--format","{{.Endpoints.docker.Host}}"],text=True).strip()=="unix:///var/run/docker.sock","Need disposable local daemon")
 def run(work,cmd,timeout):
     subprocess.run(cmd,cwd=work,timeout=timeout,check=True)
+def path_control(tmp):
+    # Reproduce the original Unix path discrepancy (the exact failing product, no SQL execution).
+    from lab.check_legacy_compiler_inputs import PROJECT,TARGET
+    bad="0afb5d417070a7352e3fdc4662e777c3cd25c349"
+    with tempfile.TemporaryDirectory(dir=tmp,prefix="old-msbuild-check-") as t:
+        work=Path(t);mig=work/"Migrations";mig.mkdir();(work/"Probe.csproj").write_text(PROJECT,encoding="utf-8")
+        original=git("show",bad+":DataAccessLayer/"+TARGET);(work/TARGET).write_bytes(original)
+        for e in ET.fromstring(original).findall("ItemGroup/_Gf3EnrolledSqlSource"):
+            name=e.get("Include");(mig/name).write_bytes(git("show",historical.HERO+":DataAccessLayer/Migrations/"+name))
+        recorded=work/"items.txt"
+        run(work,["dotnet","msbuild","Probe.csproj","-nologo","-nr:false","-m:1","-v:q","-t:Capture","-p:ProbeOut="+str(recorded)],90)
+        missing=[Path(x) for x in recorded.read_text(encoding="utf-8-sig").splitlines() if not Path(x).exists()]
+        pairs=[]
+        for expected in missing:
+            physical=[x for x in work.rglob(expected.name) if x.parent!=mig]
+            need(len(physical)==1,"No distinct original physical output")
+            actual=str(physical[0].relative_to(work));want=str(expected.relative_to(work))
+            need(chr(92) in actual and actual.replace(chr(92),"/")==want,"Different cause than the original Unix separator issue")
+            pairs.append({"declared":want,"physical":actual})
+        need(len(pairs)==12,"Did not reproduce all original stock Unix path mismatches")
+        save(tmp/"original-path-negative.json",{"oldProduct":bad,"missing":len(pairs),"example":pairs[0]})
+        print("Reproduced original native Linux path mismatch for precisely twelve compiler items.")
 def snapshots(tmp):
     no_credentials();run(ROOT,["docker","pull","--platform=linux/amd64",RUNTIME],180)
     pin=json.loads((ROOT/"tools/gfctl/lab/fixtures/hero-history-v1.json").read_bytes())
@@ -178,9 +200,9 @@ def dynamic(tmp):
     need([(r["from"],r["to"]) for r in out]==[(89,90),(90,91),(91,92),(89,92),(92,102),(102,152),(90,190),(190,190)] and
          all(r["pending"]==r["to"]-r["from"] and r["checkedTables"]>0 and r["productionAuthorized"]==False for r in out),"Incomplete actual SQLite rehearsals")
     final={"scope":"Isolated compiler and real synthetic EF comparisons only; not release authorization","product":PRODUCT,"parent":PARENT,
-      "threeActualCatalogs":json.loads((tmp/"three.json").read_bytes()),"authenticSourceArtifact":ART,"syntheticFixtureArchive":ZIP,
+      "threeActualCatalogs":json.loads((tmp/"three.json").read_bytes()),"originalUnixPathCounterexample":json.loads((tmp/"original-path-negative.json").read_bytes()),"authenticSourceArtifact":ART,"syntheticFixtureArchive":ZIP,
       "originalHistoricalBase":historical.BASE,"originalHistoricalHero":historical.HERO,"realSyntheticEF":out,"historyPinsUnchanged":True,
       "originalValidatorUnchanged":True,"normalizationOfOtherMigrations":False,"productionAuthorized":False}
-    save(tmp/"qualification.json",final);print("Actual 89→90, 90→91, 91→92, 89→92, 92→102, 102→152, 90→190 and no-op 190→190 databases and media verified. Non-release.")
+    save(tmp/"qualification.json",final);print("Actual 89â†’90, 90â†’91, 91â†’92, 89â†’92, 92â†’102, 102â†’152, 90â†’190 and no-op 190â†’190 databases and media verified. Non-release.")
 if __name__=="__main__":
-    cli=argparse.ArgumentParser(description=__doc__);cli.add_argument("verb",choices=("fetch","snapshots","dynamic"));a=cli.parse_args();{"fetch":fetch,"snapshots":snapshots,"dynamic":dynamic}[a.verb](boot())
+    cli=argparse.ArgumentParser(description=__doc__);cli.add_argument("verb",choices=("fetch","path-control","snapshots","dynamic"));a=cli.parse_args();{"fetch":fetch,"path-control":path_control,"snapshots":snapshots,"dynamic":dynamic}[a.verb](boot())

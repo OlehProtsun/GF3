@@ -30,6 +30,8 @@ jobs:
         run: python3 -B scripts/agent/linux_ef_positive.py fetch
       - name: Warm reviewed application's packages
         run: dotnet restore GF3.WebApi/WebApi.csproj --source https://api.nuget.org/v3/index.json -p:NuGetAudit=false -v:q
+      - name: Reproduce the original stock Linux path mismatch
+        run: python3 -B scripts/agent/linux_ef_positive.py path-control
       - name: Check targeted MSBuild replacement and fail-closed controls
         run: python3 -B tools/gfctl/lab/check_legacy_compiler_inputs.py
       - name: Compile real application three times and require the unchanged 90-identity gate
