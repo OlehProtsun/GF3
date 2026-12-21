@@ -103,7 +103,7 @@ def automatic_backup_signals(volume, now):
             good=[]
             for name in candidates:
                 try:good.append(bundle(shelf,name,dev,owner,now))
-                except (OSError,ValueError,TypeError,KeyError,RecursionError):partial=True
+                except (Blocked,OSError,ValueError,TypeError,KeyError,RecursionError):partial=True
             state="partial" if partial else "present" if good else "empty"
             v={"auto_backup_inventory":reading(state,now),"auto_backup_count":reading(len(good),now)}
             if good:
