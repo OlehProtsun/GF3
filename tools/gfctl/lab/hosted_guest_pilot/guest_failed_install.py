@@ -42,15 +42,19 @@ if m['descriptor_present'] and cfg.stat().st_uid==0 and cfg.stat().st_size<26214
         x=cmd(*dk,'compose','--project-directory','/etc/gfctl-v2','--env-file','/dev/null','--file',cfg,'config','--format','json')
         m['normalized_rc']=x.returncode
         if x.returncode==0 and len(x.stdout)<262144:
-            final=json.loads(x.stdout)['services']['app']
+            full=json.loads(x.stdout); final=full['services']['app']
+            onlynet=final.get('networks')=={'sealed':{'ipv4_address':'172.30.246.2'}}
+            m.update(one_app=sorted(full.get('services',{}))==['app'],one_network=sorted(full.get('networks',{}))==['sealed'],no_volumes=not full.get('volumes'),no_build=final.get('build') is None,identical_image=final.get('image')==raw.get('image'),no_published_ports=final.get('ports') in (None,[]),no_network_mode=not final.get('network_mode'),expected_internal_fixed_ipv4=onlynet)
             def mode(b):
                 a=b.get('bind',{})
                 return {'create_false_explicit':a.get('create_host_path') is False,'create_absent':'create_host_path' not in a,'rprivate_explicit':a.get('propagation')=='rprivate','rw':not b.get('read_only',False),'type_bind':b.get('type')=='bind'}
             for i,b in enumerate(raw.get('volumes',[])[:3]):
                 other=[z for z in final.get('volumes',[]) if z.get('target')==b.get('target')]
                 rawpath=b.get('source','')
-                if not isinstance(rawpath,str) or not rawpath.startswith(('/var/lib/gfctl-lab/','/etc/gfctl-v2/')):continue
-                m['checked_sources'].append({'index':i,'exists':Path(rawpath).exists(),'raw':mode(b),'same_source':len(other)==1 and other[0].get('source')==rawpath,'merged':mode(other[0]) if len(other)==1 else None})
+                expected={'/data':'/var/lib/gfctl-lab-data/'+run+'/primary','/run/gfctl/enrolled-generation':'/etc/gfctl-v2/enrolled-generation','/run/gfctl/enrolled-volume':'/etc/gfctl-v2/enrolled-volume'}
+                if not isinstance(rawpath,str) or expected.get(b.get('target'))!=rawpath:continue
+                source=Path(rawpath)
+                m['checked_sources'].append({'index':i,'exists':source.exists(),'is_symlink':source.is_symlink(),'is_directory':source.is_dir(),'raw':mode(b),'same_source':len(other)==1 and other[0].get('source')==rawpath,'merged':mode(other[0]) if len(other)==1 else None})
     except (OSError,ValueError,TypeError,KeyError,AttributeError) as e:
         m['error_type']=type(e).__name__
 ids=cmd(*dk,'ps','--no-trunc','-aq').stdout.decode().split()
@@ -62,6 +66,7 @@ if len(ids)<=3 and all(re.fullmatch('[a-f0-9]{64}',x) for x in ids):
         if cfg['Image']!=img or not row['Image'].startswith('sha256:'):continue
         s=row['State'];h=row['HostConfig']
         out['app']={'container':iid,'state':s['Status'],'exit':s['ExitCode'],'restarting':s['Restarting'],'oomkilled':s['OOMKilled'],'health':s.get('Health',{}).get('Status'),'restart':h['RestartPolicy']['Name'],'loopback_18080_requested':h.get('PortBindings')=={'8080/tcp':[{'HostIp':'127.0.0.1','HostPort':'18080'}]},'loopback_18080_effective':row['NetworkSettings'].get('Ports',{}).get('8080/tcp')==[{'HostIp':'127.0.0.1','HostPort':'18080'}]}
+        app=out['app']; app['safe_runtime_shape']={'unpublished':not h.get('PortBindings') and all(z is None for z in (row['NetworkSettings'].get('Ports') or {}).values()),'no_privileged':h.get('Privileged') is False,'readonly_rootfs':h.get('ReadonlyRootfs') is True,'all_caps_dropped':'ALL' in (h.get('CapDrop') or []),'no_caps_added':not h.get('CapAdd'),'no_devices':not h.get('Devices'),'nnp':any(q in ('no-new-privileges:true','no-new-privileges=true') for q in (h.get('SecurityOpt') or [])),'data_mounts':len(row.get('Mounts') or []),'host_mount_specs':len(h.get('Mounts') or []),'host_binds':bool(h.get('Binds')),'networks':len(row['NetworkSettings'].get('Networks') or {}),'no_public_egress':not any(cmd('ip',af,'route','show','default').stdout.strip() for af in ('-4','-6'))}
         for nw in row['NetworkSettings'].get('Networks',{}).values():
             nid=nw.get('NetworkID','');ip=nw.get('IPAddress','')
             if not (re.fullmatch('[a-f0-9]{64}',nid) and re.fullmatch(r'172\.30\.246\.[0-9]{1,2}',ip)):continue

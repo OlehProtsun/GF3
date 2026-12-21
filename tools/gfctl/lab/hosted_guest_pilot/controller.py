@@ -251,6 +251,21 @@ with p.open('a') as f:f.write(line+'\\n')
                     shutil.copyfile(state/path,d/path)
                 # Reboot only after genuine terminal apply + independent reconnect. Never renew a fence or remount.
                 sys.path.insert(0,str(H))
+                import abrupt_watch
+                carrier_proven=False
+                try:
+                    c=abrupt_watch.witness(d,state,proof(b1),rev,json.loads((d/'watch-terminal.json').read_bytes()),console)
+                    carrier_proven=True
+                except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError,AssertionError,subprocess.SubprocessError) as fault:
+                    # Report only fixed source location/type; do not dump guest output or private paths.
+                    frames=[];tb=fault.__traceback__
+                    while tb:
+                        if Path(tb.tb_frame.f_code.co_filename).name=='abrupt_watch.py':frames.append(tb.tb_lineno)
+                        tb=tb.tb_next
+                    c={'status':'NATIVE_CARRIER_WITNESS_INCOMPLETE','type':type(fault).__name__,'lines':frames[:6],'no_resubmission':True,'vm_uuid':uid,'tool_sha':rev}
+                    if (d/'carrier-observe-only-claimed.json').exists():time.sleep(140)
+                (d/'abrupt-reattach.json').write_text(json.dumps(c,indent=2,sort_keys=True)+'\n')
+                print('GF3_RESULT independent real carrier cut',json.dumps(c),flush=True)
                 from fresh_a_reboot import witness
                 installed=json.loads((d/'bootstrap-terminal.json').read_bytes())
                 def rebind(old):
@@ -260,6 +275,7 @@ with p.open('a') as f:f.write(line+'\\n')
                 fence_evidence['source']=rev
                 (d/'enrolled-actual-reboot.json').write_text(json.dumps(fence_evidence,sort_keys=True,indent=2)+'\n')
                 print('GF3_RESULT genuine reboot of the enrolled, deliberately fail-closed writer',json.dumps({'new_boot':fence_evidence['after']['boot_id'],'fresh_monitor':bool(fence_evidence['after']['fresh_monitor_boot']),'media_auto_mounted':fence_evidence['after']['source_medium_mounted_readonly'],'writer_reauthorized':False}),flush=True)
+                require(carrier_proven,'abrupt carrier witness incomplete; native OS reboot receipt preserved separately')
                 return
             stable={"firmware":pr['vm_uuid'],"machine_id":pr['machine_id'],"boot1":b1,"image_id":IMG_SHA,"sealed_debs":PIN,"no_external_route":True,"no_shared_fs":True,"hypervisor":'KVM/QEMU',"private_ssh":True}
             # Only reboot the proven single-use VM over its console-bound pinned SSH session, never the outer runner.

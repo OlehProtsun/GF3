@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 50
     env:
-      GF3_NATIVE_TOOL_SOURCE: d8a3f439073766d520d3d0d2efbc43f6729ff46a
+      GF3_NATIVE_TOOL_SOURCE: ab772e2bc028124c9ebd94bd8d1e24b3de77a244
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -19,7 +19,7 @@ jobs:
       - name: Fetch separately pinned operational controller and stock Ansible role
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: d8a3f439073766d520d3d0d2efbc43f6729ff46a
+          ref: ab772e2bc028124c9ebd94bd8d1e24b3de77a244
           path: product
           persist-credentials: false
       - name: Require actual KVM access and install official host-only tools
@@ -55,6 +55,7 @@ jobs:
             ${{ runner.temp }}/gf3-r4-kvm/bootstrap-terminal.json
             ${{ runner.temp }}/gf3-r4-kvm/watch-terminal.json
             ${{ runner.temp }}/gf3-r4-kvm/enrolled-actual-reboot.json
+            ${{ runner.temp }}/gf3-r4-kvm/abrupt-reattach.json
             ${{ runner.temp }}/gf3-r4-kvm/refused-passive-state.json
           retention-days: 7
           if-no-files-found: warn
