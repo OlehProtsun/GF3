@@ -387,11 +387,14 @@ class Boundary(unittest.TestCase):
             self.assertFalse(a["restore_tested"])
         ledger=installed_backend(self.root,"backup-list")
         self.assertEqual(ledger.list_copies()["copies"],[key])
+        pointer={'id':key,'manifest_sha256':a['manifest_digest'],'captured_at':a['captured_at']}
+        self.assertEqual(ledger._index()['latest_capture'],pointer)
         self.assertEqual(ledger.verify_copy(key)["files"],3)  # database, referenced GIF, and independently retained orphan
         self.assertTrue(a['full_media']); self.assertEqual(backup.verify(ledger.vault/key)['backup_type'],'full-dr')
         with self.assertRaises(Blocked):ledger.verify_copy("gf-"+"f"*32)
         with patch("gfctl.adapters.installed_backup.resolve_volume",side_effect=AssertionError("don't touch original when recovering")):
             r=self.apply("restore",key=key)
+        self.assertEqual(ledger._index()['latest_capture'],pointer)
         private=self.root/"work"/"installed-restores"/r["private_volume"]
         with closing(sqlite3.connect((private/backup.DB).as_uri()+"?mode=ro&immutable=1",uri=True)) as db:
             self.assertEqual(db.execute("SELECT value FROM marker WHERE id=2").fetchone(),(marker,))

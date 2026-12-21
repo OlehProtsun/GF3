@@ -99,6 +99,8 @@ class InstalledBackup:
             pin = backup.manifest_digest(bundle)
             captured_at = backup.verify(bundle, pin)["captured_at"]
             i["copies"][bundle.name], i["sources"][bundle.name] = pin, volume.identity
+            # Published in the same atomic journal ledger commit; restores and read-only views never advance it.
+            i['latest_capture']={'id':bundle.name,'manifest_sha256':pin,'captured_at':captured_at}
             evidence = {"backup": bundle.name, "captured_at": captured_at, "manifest_digest": pin, "stage": "CREATED",
                         "source": "attested live GF3 volume; SQLite online snapshot and complete stable communication media", "full_media": True,
                         "restore_tested": False, "offsite": False}
