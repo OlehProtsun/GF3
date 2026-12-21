@@ -9,6 +9,7 @@ from gfctl.adapters.channel import SOCKET,dispatch,peer_uid,read_frame,send_fram
 from gfctl.adapters.installed_identity import boot_id,current_view_grant,guest,identity,initialize_state,shared_lock
 from gfctl.core.lab import Blocked,Dependency,Recovery
 from gfctl.core.locks import file_lock
+from gfctl.core.storage_objects import EvidenceUnavailable
 from gfctl.core.service_jobs import DurableService
 
 def make_service():
@@ -56,6 +57,8 @@ def handle(conn,service,allow):
             reply={"code":0,"value":dispatch(service,frame,uid,allow)}
         except Recovery:
             reply={"code":6,"error":"Recovery required; inspect before retrying."}
+        except EvidenceUnavailable as e:
+            reply={"code":3,"error":str(e),"reason_code":e.reason_code}
         except (Blocked,ValueError,TypeError,KeyError,RecursionError):
             reply={"code":3,"error":"Request blocked by lab policy; inspect identity, state and role."}
         except Dependency:

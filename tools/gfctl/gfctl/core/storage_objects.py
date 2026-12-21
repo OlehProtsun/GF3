@@ -7,6 +7,17 @@ from gfctl.core.locks import file_lock
 OID=re.compile(r"gfart-[0-9a-f]{32}\Z")
 SID=re.compile(r"[0-9a-f]{32}\Z")
 MAX_OBJECT=32<<20
+class EvidenceUnavailable(Blocked):
+    labels={"fresh-workload-health":"a fresh independent GF3 and proxy health observation",
+            "sealed-backup-members":"the enrolled latest sealed backup and its DB/media members",
+            "signed-local-images":"the signed active/rollback image inventory on the installed host"}
+    def __init__(self,reason_code):
+        self.reason_code=reason_code;super().__init__("Storage action blocked: could not verify "+self.labels[reason_code]+". No new cleanup is authorized.")
+def required_source(kind,read):
+    try:return read()
+    except Recovery:raise
+    except (Blocked,ValueError,FileNotFoundError,PermissionError,ConnectionRefusedError,ConnectionResetError,TimeoutError) as e:
+        raise EvidenceUnavailable(kind) from e
 def need(test,why):
     if not test:raise Blocked(why)
 def mount_id(fd):

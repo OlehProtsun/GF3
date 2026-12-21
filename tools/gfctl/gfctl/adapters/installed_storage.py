@@ -171,11 +171,15 @@ class Storage:
         return sorted(keys)
     def guard(self):
         from gfctl.adapters.installed_app import InstalledApp
-        app=InstalledApp(self.root).observe();need(app["healthy"] is True and app["proxy_healthy"] is True,"healthy application and proxy must be observed")
+        from gfctl.core.storage_objects import required_source
         from gfctl.adapters.storage_capacity import latest
-        b=latest(self.root)
         from gfctl.adapters.installed_release import exchange
-        images=exchange({"verb":"storage-protected-images"})
-        need(type(images) is dict and images.get("status") in ("present","no-previous-signed-release") and images.get("active"),"no verified active/rollback availability observation")
+        def app_facts():
+            x=InstalledApp(self.root).observe();need(x["healthy"] is True and x["proxy_healthy"] is True,"healthy application and proxy must be observed");return x
+        def image_facts():
+            x=exchange({"verb":"storage-protected-images"})
+            need(type(x) is dict and x.get("status") in ("present","no-previous-signed-release") and x.get("active"),"no verified active/rollback availability observation");return x
+        app=required_source("fresh-workload-health",app_facts);b=required_source("sealed-backup-members",lambda:latest(self.root))
+        images=required_source("signed-local-images",image_facts)
         return {"health":True,"container":app["container_id"],"backup":b["id"],"backup_manifest":b["manifest"],"backup_members":b["members"],"backup_member_identities":b["members_stat_digest"],"backup_observation":b["observation"],
             "rollback_images":images["status"],"protected_image_readback":images,"rollback_observation":"independent signed ordered release set and immutable local image identity; availability, not a rollback execution"}

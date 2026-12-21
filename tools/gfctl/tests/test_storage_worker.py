@@ -154,4 +154,17 @@ class DailyEvidence(unittest.TestCase):
         self.assertTrue(changed_mounts("backup",old,{**old,"backups":"b"},ids,fs,"boot","boot"))
         self.assertTrue(changed_mounts("restore",old,old,{**ids,"b":"replaced"},fs,"boot","boot"))
         self.assertTrue(changed_mounts("backup",old,old,ids,fs,"prior","new"))
+class IndependentGate(unittest.TestCase):
+    def test_missing_stock_workload_observation_is_a_closed_gate_not_a_worker_crash(self):
+        from gfctl.core.storage_objects import EvidenceUnavailable
+        st=Storage(Path("/unused"),lambda p:{},lambda:{},'test')
+        with patch("gfctl.adapters.installed_app.InstalledApp.observe",side_effect=FileNotFoundError),self.assertRaises(EvidenceUnavailable) as ex:st.guard()
+        self.assertEqual(ex.exception.reason_code,"fresh-workload-health");self.assertIsInstance(ex.exception,Blocked)
+    def test_missing_latest_backup_or_signed_image_remains_a_distinct_no_effect_refusal(self):
+        from gfctl.core.storage_objects import EvidenceUnavailable
+        st=Storage(Path("/unused"),lambda p:{},lambda:{},'test');app={"healthy":True,"proxy_healthy":True,"container_id":"a"*64}
+        with patch("gfctl.adapters.installed_app.InstalledApp.observe",return_value=app),patch("gfctl.adapters.storage_capacity.latest",side_effect=PermissionError),self.assertRaises(EvidenceUnavailable) as ex:st.guard()
+        self.assertEqual(ex.exception.reason_code,"sealed-backup-members")
+        with patch("gfctl.adapters.installed_app.InstalledApp.observe",return_value=app),patch("gfctl.adapters.storage_capacity.latest",return_value={}),patch("gfctl.adapters.installed_release.exchange",side_effect=ConnectionRefusedError),self.assertRaises(EvidenceUnavailable) as ex:st.guard()
+        self.assertEqual(ex.exception.reason_code,"signed-local-images")
 if __name__=="__main__":unittest.main()
