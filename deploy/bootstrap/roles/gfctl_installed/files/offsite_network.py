@@ -50,7 +50,7 @@ def load_host():
     spec=importlib.util.spec_from_file_location("gfctl_fixed_disposable_host",path)
     mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod);return mod
 
-def check_grant(h,requested=None):
+def grant(h,requested=None):
     m=h.guest();c=h.doc(h.CONSOLE);p=h.MEDIA/"offsite-network.json";sig=h.MEDIA/"offsite-network.json.sig"
     h.trusted(p,bounded=8192);h.trusted(sig,bounded=16384)
     pin=hashlib.sha256(p.read_bytes()).hexdigest()
@@ -58,7 +58,54 @@ def check_grant(h,requested=None):
     verified=h.execute(["/usr/bin/gpgv","--homedir",str(h.TRUST),"--keyring",str(h.TRUST/"publisher.gpg"),
                         "--status-fd","1",str(sig),str(p)])
     h.verified_signature(verified.stdout.decode("ascii"),m["signer"])
-    local=h.doc(h.ETC/"offsite-lab.json");out=public(m,c,h.doc(p),local,pin)
+    doc=h.doc(p)
+    out=public(m,c,doc,doc["offsite"],pin)
+    return out,doc["offsite"]
+
+def already_public(h,dest,source,mode):
+    h.trusted(dest.parent,directory=True)
+    if not dest.exists() and not dest.is_symlink():return False
+    s=h.trusted(dest,bounded=len(source))
+    with dest.open("rb") as stream: existing=hashlib.file_digest(stream,"sha256").digest()
+    need(stat.S_IMODE(s.st_mode)==mode and s.st_size==len(source) and existing==hashlib.sha256(source).digest(),
+         "refuse to overwrite foreign public storage material")
+    return True
+
+def seal_public(h,dest,source,mode):
+    """No overwrites, secret material or caller paths. Only previously pinned public bytes."""
+    import tempfile
+    if already_public(h,dest,source,mode):return
+    fd,tmp=tempfile.mkstemp(prefix=".offsite-public-",dir=dest.parent)
+    try:
+        with os.fdopen(fd,"wb") as stream:
+            stream.write(source);os.fchmod(stream.fileno(),mode);stream.flush();os.fsync(stream.fileno())
+        os.link(tmp,dest,follow_symlinks=False)  # created only while the target remains absent
+    finally:
+        os.unlink(tmp)
+        d=os.open(dest.parent,os.O_DIRECTORY)
+        try:os.fsync(d)
+        finally:os.close(d)
+
+def stage_public(h,pin):
+    out,w=grant(h,pin)
+    # Copy no passwords or keys. Their independent, group-scoped delivery is a separate prerequisite.
+    src=h.MEDIA/"offsite-restic-linux-amd64";ca=h.MEDIA/"offsite-ca.pem"
+    h.trusted(src,bounded=64<<20);h.trusted(ca,bounded=8192)
+    raw,cert=src.read_bytes(),ca.read_bytes()
+    need(hashlib.sha256(raw).hexdigest()=="01143daba61a1dc8afb0cb3d03ba83e6b118f55b6b146b27473a09efc3df13d6"
+         and hashlib.sha256(cert).hexdigest()==out["ca_sha256"],"public storage payload or CA does not match approval")
+    # Refuse foreign state before attempting any member of this optional installation.
+    witness=h.ETC/"offsite-lab.json"
+    if witness.exists() or witness.is_symlink():need(h.doc(witness)==w,"refuse foreign storage registration")
+    members=((ROOT/"restic-test",raw,0o555),(h.ETC/"offsite-ca.pem",cert,0o644))
+    for member in members:already_public(h,*member)
+    for member in members:seal_public(h,*member)
+    if not witness.exists():seal_public(h,witness,(json.dumps(w,sort_keys=True,separators=(",",":"))+"\n").encode(),0o644)
+    return {"status":"public-storage-material-staged","credentials_created":False,"network_enabled":False}
+
+def check_grant(h,requested=None):
+    out,w=grant(h,requested)
+    need(h.doc(h.ETC/"offsite-lab.json")==w,"installed registration and signed storage grant disagree")
     ca=h.ETC/"offsite-ca.pem";h.trusted(ca,bounded=8192)
     need(hashlib.sha256(ca.read_bytes()).hexdigest()==out["ca_sha256"],"installed CA differs from the grant")
     import grp
@@ -98,6 +145,8 @@ def main(args):
     if args==["preflight-bpf"]:
         kernel_filters();return {"cgroup_policy":"effective-ingress-and-egress"}
     h=load_host()
+    if len(args)==2 and args[0]=="stage-public" and re.fullmatch(r"[a-f0-9]{64}",args[1]):
+        return stage_public(h,args[1])
     if len(args)==2 and args[0]=="record" and re.fullmatch(r"[a-f0-9]{64}",args[1]):
         d=check_grant(h,args[1])
         # Do not place the public relay record until a transient unit positively observes the exact

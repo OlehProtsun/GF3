@@ -26,12 +26,14 @@ The ordinary installed GF worker has **no INET socket capability**. Optional off
 separate TLS client checks the real local kernel peer UID, the explicitly pinned CA and the storage
 certificate's IP SAN, then connects only to `192.0.2.13:8443`. It does not choose hosts from traffic,
 contact DNS or fall back to a general network. Its systemd unit has deny-all with one /32 exception.
-Missing effective kernel ingress or egress BPF, signed approval, storage credentials, host isolation,
+The optional image needs the official Ubuntu `bpftool` in its offline package plan. Missing effective kernel ingress or egress BPF, signed approval, storage credentials, host isolation,
 certificate, exact installed Restic file or enrolled source IP blocks the transport.
 
-The independent provisioning controller must place the exact root-owned registration, CA, private scoped
-secrets, official pinned Restic and separately authenticated recovery ticket as described by the
-installed adapter. Credentials are provisioned privately; do **not** put them into a repository, grants,
+Place the exact official uncompressed Linux amd64 Restic 0.18.1 binary as
+`offsite-restic-linux-amd64` and the public pinned storage CA as `offsite-ca.pem` on the read-only ISO.
+The role verifies both, then stages them together with the public signed storage registration without
+overwriting foreign state. The independent provisioning controller must provide the private scoped
+credentials and separately authenticated recovery ticket. Do **not** put them into a repository, grants,
 archives for review, workflows or chat. For the optional channel the independently signed, read-only media
 must contain `offsite-network.json` and its detached `.sig` made by the enrolled lab publisher. Supply the
 same SHA-256 in the controller's approved artifact list and in the console's `offsite_network_sha256`.
