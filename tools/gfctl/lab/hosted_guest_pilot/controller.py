@@ -133,7 +133,7 @@ print(json.dumps(dict(host=socket.gethostname(),console=p('/etc/gf3-qemu-attache
             a=ssh(shell,600,False)
             if a.returncode:print((a.stdout+a.stderr).decode(errors='replace')[-1600:],flush=True);raise RuntimeError('guest refused pinned package prep')
             print(a.stdout.decode(errors='replace')[-1000:],flush=True)
-            persist=ssh("sudo -n /usr/bin/python3 -IB -c "+__import__('shlex').quote('''from pathlib import Path
+            persist=ssh("sudo -n /usr/bin/python3 -IB -c "+__import__('shlex').quote(r'''from pathlib import Path
 p=Path('/etc/fstab');assert 'GF3TEST' not in p.read_text()
 with p.open('a') as f:f.write('\nLABEL=GF3TEST /run/gf3-evening-media iso9660 ro,nosuid,nodev,noexec,nofail 0 0\n')
 '''))
