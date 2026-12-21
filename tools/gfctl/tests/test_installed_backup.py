@@ -48,11 +48,12 @@ class Boundary(unittest.TestCase):
         self.index = {"root": str(self.root), "host_id": "lab-a", "instance": self.marker["instance"], "run_id": self.run,
                       "vm_uuid": self.vm, "machine_id": self.m, "isolated": True, "operator_console": True, "v1_disabled": True}
         self.console = {"host": "lab-a", "kind": "gfctl-disposable-vm", "uuid": self.vm, "run": self.run,
-                        "independent_console": True, "block_external_egress": True, "delivery_sinks": "loopback-only"}
-        self.receipt = {"format": 1, "host_id":"lab-a", "instance":self.marker["instance"], "run_id": self.run,
+                        "independent_console": True, "block_external_egress": True, "delivery_sinks": "loopback-only", "image_digest":"sha256:"+"b"*64}
+        self.receipt = {"format": 2, "host_id":"lab-a", "instance":self.marker["instance"], "run_id": self.run,
                         "machine_id": self.m, "boot_id": self.boot, "observed_monotonic_ns": self.now,
                         "volume": "primary", "db": "SQLite.db", "path": str(Path("/var/lib/gfctl-lab-data") / self.run / "primary"),
-                        "container_id": "c"*64, "image_id": "sha256:"+"e"*64, "image_digest": "sha256:"+"b"*64,
+                        "container_id": "c"*64, "runtime_image_id": "sha256:"+"e"*64, "config_digest":"sha256:"+"e"*64,
+                        "platform_digest":"sha256:"+"b"*64,"id_semantics":"config-id-match","rootfs_chain_sha256":"sha256:"+"8"*64,"image_digest": "sha256:"+"b"*64,
                         "release": "d"*40, "pid": 332, "pid_start_ticks": 19250,
                         "mount_device": 5, "mount_inode": 3, "db_device": 5, "db_inode": 127}
 
@@ -63,7 +64,7 @@ class Boundary(unittest.TestCase):
         first = self.bind(self.receipt)
         self.assertEqual(first,self.bind(dict(self.receipt, observed_monotonic_ns=self.now-1)))
         for key, bad in {"instance": "f"*32, "host_id":"customer", "boot_id":str(uuid.uuid4()), "machine_id": "0"*32,
-                         "run_id": "x", "db":"old.db", "path": "/opt/other", "volume":"unverified", "image_digest":"latest",
+                         "run_id": "x", "db":"old.db", "path": "/opt/other", "volume":"unverified", "image_digest":"latest","format":1,"runtime_image_id":"sha256:"+"b"*64,"platform_digest":"sha256:"+"1"*64,
                          "pid":1,"pid_start_ticks":False, "db_inode":0, "observed_monotonic_ns":self.now-15_000_000_001}.items():
             with self.subTest(key=key), self.assertRaises(Blocked):
                 self.bind(dict(self.receipt, **{key:bad}))

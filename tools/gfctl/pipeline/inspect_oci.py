@@ -49,7 +49,7 @@ def hash_stream(stream, limit):
     return total, "sha256:" + h.hexdigest()
 
 
-def inspect_archive(filename, sha, *, os_name="linux", arch="amd64"):
+def inspect_archive(filename, sha, *, os_name="linux", arch="amd64", metadata_out=None):
     require(re.fullmatch(r"[a-f0-9]{40}", sha or ""), "exact SHA required")
     require((os_name,arch) == ("linux", "amd64"), "unsupported qualification platform")
     with tarfile.open(filename, mode="r:") as archive:
@@ -131,6 +131,17 @@ def inspect_archive(filename, sha, *, os_name="linux", arch="amd64"):
                     size, found = hash_stream(f, min(MAX_LAYER,MAX_TOTAL-total))
             require(found == expected_diff, "qualified layer differs from declared root filesystem")
             total += size
+        # Optional handoff only after every compressed digest and uncompressed diff ID passed.
+        # Preserve *original bytes*; reserialization is not an OCI digest identity.
+        if metadata_out is not None:
+            require(type(metadata_out) is dict and not metadata_out,"fresh metadata collector required")
+            captures={}
+            for filename_,expected in (("installed-oci-manifest.json",digest),("installed-oci-config.json",doc["config"]["digest"])):
+                with closing(file("blobs/sha256/"+expected[7:])) as f:raw=f.read((4<<20)+1)
+                require(0<len(raw)<=4<<20 and "sha256:"+hashlib.sha256(raw).hexdigest()==expected,
+                        "runtime OCI metadata exceeded quota or changed")
+                captures[filename_]=raw
+            metadata_out.update(captures)
         return {"source_sha":sha,"platform":f"{os_name}/{arch}","platform_digest":digest,
                 "config_digest":doc["config"]["digest"],"layers":len(layers),"verified_unpacked_bytes":total}
 
@@ -139,5 +150,13 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("archive", type=Path)
     ap.add_argument("--sha", required=True)
+    ap.add_argument("--export-runtime-metadata", type=Path, help="create a NEW directory of two verified raw OCI descriptors for the immutable guest CD")
     args = ap.parse_args()
-    print(json.dumps(inspect_archive(args.archive,args.sha),sort_keys=True))
+    captured={} if args.export_runtime_metadata is not None else None
+    report=inspect_archive(args.archive,args.sha,metadata_out=captured)
+    if captured is not None:
+        args.export_runtime_metadata.mkdir(mode=0o700,parents=False,exist_ok=False)
+        for name,raw in captured.items():
+            with (args.export_runtime_metadata/name).open("xb") as f:f.write(raw)
+        report["runtime_metadata_files"]=sorted(captured)
+    print(json.dumps(report,sort_keys=True))

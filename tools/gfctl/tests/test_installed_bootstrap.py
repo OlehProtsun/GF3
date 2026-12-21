@@ -27,6 +27,27 @@ def fixture():
              qualified_guest={"distribution":"Ubuntu","version":"26.04","architecture":"amd64","qualification":"candidate-only"})
     return m,c
 
+def legacy_identity(m):
+    # Used only by unrelated runtime option/bind tests. The complete byte/daemon chain has its own integration tests.
+    return {"platform_digest":m["image_digest"],"config_digest":m["image_id"],"runtime_image_id":m["image_id"],
+            "manifest_size":1234,"rootfs_chain_sha256":"sha256:"+"e"*64,"id_semantics":"config-id-match"}
+
+def image_fixture():
+    m,_=fixture()
+    def raw(x):return json.dumps(x,sort_keys=True,separators=(",",":")).encode()
+    layers=["sha256:"+"1"*64,"sha256:"+"2"*64]
+    run={"Entrypoint":["dotnet","WebApi.dll"],"User":"app","WorkingDir":"/app","Env":["LANG=C"],
+         "Labels":{"org.opencontainers.image.revision":m["release"]}}
+    cfg=raw({"os":"linux","architecture":"amd64","rootfs":{"type":"layers","diff_ids":layers},"config":run})
+    m["image_id"]=host.raw_digest(cfg)
+    man=raw({"mediaType":host.OCI_MANIFEST,"schemaVersion":2,
+        "config":{"mediaType":host.OCI_CONFIG,"digest":m["image_id"],"size":len(cfg)},
+        "layers":[{"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","digest":"sha256:"+c*64,"size":100} for c in ("a","b")]})
+    m["image_digest"]=host.raw_digest(man)
+    obj={"Id":m["image_id"],"RepoDigests":[host.REPO+m["image_digest"]],"Os":"linux","Architecture":"amd64",
+         "Config":run,"RootFS":{"Type":"layers","Layers":layers}}
+    return m,man,cfg,obj
+
 def objects():
     m,_=fixture(); nm=host.name(m);cfg=host.compose(m,"1"*96)["services"]["app"];rid="a9"*32
     net={"Id":"b9"*32,"Name":nm+"-sealed","Driver":"bridge","Internal":True,"Scope":"local","Ingress":False,
@@ -102,14 +123,14 @@ class InstallTests(unittest.TestCase):
         self.assertEqual("false",app["environment"]["Push__Enabled"])
         self.assertIn("/bin/false",(BOOT/"roles/gfctl_lab_runtime/templates/compose.yml.j2").read_text())
     def test_merged_full_container_admitted(self):
-        m,row,n,r=objects();self.assertIs(n,host.validate_net(m,n));self.assertIs(row,host.validate_runtime(m,row,n,r))
+        m,row,n,r=objects();self.assertIs(n,host.validate_net(m,n));self.assertIs(row,host.validate_runtime(m,row,n,r,identity=legacy_identity(m)))
     def test_foreign_volume_docker_socket_extra_bind_or_generation_missing(self):
         m,row,n,r=objects()
         for replace in (lambda x: x.pop(),lambda x:x[0].update(Source="/unknown"),
                         lambda x:x.append({"Type":"bind","Source":"/run/docker.sock","Destination":"/socket","RW":True,"Propagation":"rprivate"}),
                         lambda x:x[1].update(RW=True),lambda x:x[0].update(Propagation="shared")):
             b=deepcopy(row);replace(b["Mounts"])
-            with self.assertRaises(host.Refused):host.validate_runtime(m,b,n,r)
+            with self.assertRaises(host.Refused):host.validate_runtime(m,b,n,r,identity=legacy_identity(m))
     def test_unsafe_capabilities_port_or_namespace(self):
         m,row,n,r=objects()
         for k,v in (("Privileged",True),("PortBindings",{"8080/tcp":[{"HostIp":"0.0.0.0","HostPort":"18080"}]}),
@@ -117,20 +138,20 @@ class InstallTests(unittest.TestCase):
                     ("PidMode","host"),("IpcMode","host"),("NetworkMode","host"),("UTSMode","host"),("PublishAllPorts",True),
                     ("Binds",["/other"]),("SecurityOpt",["seccomp:unconfined"]),("Tmpfs",{"/run":"rw"})):
             with self.subTest(k=k),self.assertRaises(host.Refused):
-                host.validate_runtime(m,{**row,"HostConfig":{**row["HostConfig"],k:v}},n,r)
+                host.validate_runtime(m,{**row,"HostConfig":{**row["HostConfig"],k:v}},n,r,identity=legacy_identity(m))
     def test_image_changes_or_altered_native_program_refused(self):
         m,row,n,r=objects()
         for vals in ({"Image":"another"},{"Path":"sh"},{"Args":["other"]},{"Id":"3"*64},{"Name":"other"}):
-            with self.subTest(v=vals),self.assertRaises(host.Refused):host.validate_runtime(m,{**row,**vals},n,r)
+            with self.subTest(v=vals),self.assertRaises(host.Refused):host.validate_runtime(m,{**row,**vals},n,r,identity=legacy_identity(m))
     def test_disabled_generation_in_container_refused(self):
         m,row,n,r=objects()
         row["Config"]["Env"]=[s for s in row["Config"]["Env"] if not s.startswith("DatabaseStartup__Generation=")]
-        with self.assertRaises(host.Refused):host.validate_runtime(m,row,n,r)
+        with self.assertRaises(host.Refused):host.validate_runtime(m,row,n,r,identity=legacy_identity(m))
     def test_misbound_network_or_new_foreign_container(self):
         m,row,n,r=objects()
         for delta in ({"Internal":False},{"Driver":"host"},{"Labels":{}},{"Name":"other"},{"Attachable":True}):
             with self.assertRaises(host.Refused):host.validate_net(m,{**n,**delta})
-        with self.assertRaises(host.Refused):host.validate_runtime(m,row,{**n,"Containers":{r:{}, "d"*64:{}}},r)
+        with self.assertRaises(host.Refused):host.validate_runtime(m,row,{**n,"Containers":{r:{}, "d"*64:{}}},r,identity=legacy_identity(m))
     def test_missing_signed_data_never_created(self):
         with tempfile.TemporaryDirectory() as t,patch.object(host,"BASE",Path(t)):
             m,_=fixture()
@@ -179,11 +200,13 @@ class InstallTests(unittest.TestCase):
         self.assertIn("verified.manifest_sha256",task)
         self.assertIn("gfctl_pinned.manifest_sha256",task)
     def test_preexisting_wrong_image_prevents_provision(self):
-        m,_=fixture()
-        base={"Id":m["image_id"],"RepoDigests":[host.REPO+m["image_digest"]],"Os":"linux","Architecture":"amd64","Config":{"Entrypoint":["dotnet","WebApi.dll"]}}
-        with patch.object(host,"djson",return_value=[base]):self.assertEqual(host.image(m),host.REPO+m["image_digest"])
-        for bad in ({"Id":"other"},{"RepoDigests":[]},{"Architecture":"arm64"},{"Config":{"Entrypoint":["/bin/false"]}}):
-            with patch.object(host,"djson",return_value=[{**base,**bad}]),self.assertRaises(host.Refused):host.image(m)
+        m,man,cfg,base=image_fixture()
+        with tempfile.TemporaryDirectory() as td,patch.object(host,"MEDIA",Path(td)),patch.object(host,"trusted"):
+            (Path(td)/host.OCI_PLATFORM_FILE).write_bytes(man);(Path(td)/host.OCI_CONFIG_FILE).write_bytes(cfg)
+            with patch.object(host,"djson",return_value=[base]):
+                self.assertEqual(host.image(m)["runtime_image_id"],m["image_id"])
+            for bad in ({"Id":"other"},{"RepoDigests":[]},{"Architecture":"arm64"},{"Config":{"Entrypoint":["/bin/false"]}}):
+                with patch.object(host,"djson",return_value=[{**base,**bad}]),self.assertRaises(host.Refused):host.image(m)
     def test_real_built_core_wheel_is_accepted_offline(self):
         builder_spec=importlib.util.spec_from_file_location("build_gfctl_for_install",ROOT/"tools/gfctl/wheel_backend.py")
         builder=importlib.util.module_from_spec(builder_spec)
@@ -196,7 +219,7 @@ class InstallTests(unittest.TestCase):
         for val in ("GF3_CONNECTION_STRING=Data Source=/tmp/other.db","SMTP__Host=other","LD_PRELOAD=/override",
                     "DatabaseStartup__Generation=v1"):
             with self.subTest(key=val.split("=")[0]),self.assertRaises(host.Refused):
-                host.validate_runtime(m,{**row,"Config":{**row["Config"],"Env":[*row["Config"]["Env"],val]}},n,r)
+                host.validate_runtime(m,{**row,"Config":{**row["Config"],"Env":[*row["Config"]["Env"],val]}},n,r,identity=legacy_identity(m))
     def test_ordinary_native_health_not_spa_or_maintenance_json(self):
         from unittest.mock import MagicMock
         for code,typ,body,ok in ((200,"application/json; charset=utf-8",b'{"status":"ok","canConnect":true}',True),

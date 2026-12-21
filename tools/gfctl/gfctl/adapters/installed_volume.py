@@ -14,6 +14,7 @@ import time
 
 from gfctl.core.backup_fs import no_links, read_json, regular
 from gfctl.core.lab import Blocked, open_lab
+from gfctl.adapters.installed_image_receipt import KEYS, evidence
 
 ATTESTATION = Path("/run/gfctl-lab/installed-volume.json")
 PROFILE = Path("/etc/gfctl-v2/disposable-lab.json")
@@ -21,7 +22,7 @@ CONSOLE = Path("/etc/gfctl-disposable.json")
 DATA = Path("/var/lib/gfctl-lab-data")
 FIELDS = frozenset(("format", "host_id", "run_id", "instance", "machine_id", "boot_id",
                     "observed_monotonic_ns", "volume", "path", "db", "mount_device", "mount_inode",
-                    "db_device", "db_inode", "container_id", "image_id", "image_digest", "release",
+                    "db_device", "db_inode", "container_id", *KEYS, "image_digest", "release",
                     "pid", "pid_start_ticks"))
 HEX32 = re.compile(r"[a-f0-9]{32}")
 HEX64 = re.compile(r"[a-f0-9]{64}")
@@ -63,7 +64,7 @@ class Volume:
 def binding(receipt, marker, profile, console, root, machine, boot, now_ns):
     """Validate all authorities before probing a candidate workload pathname or PID."""
     r = receipt
-    require(type(r) is dict and set(r) == FIELDS and type(r["format"]) is int and r["format"] == 1,
+    require(type(r) is dict and set(r) == FIELDS and type(r["format"]) is int and r["format"] == 2,
             "unknown installed volume attestation")
     require(marker.get("host_id") in ("lab-a", "lab-b") and matches(HEX32, marker.get("instance"))
             and r["host_id"] == marker["host_id"] == profile.get("host_id") == console.get("host")
@@ -79,7 +80,8 @@ def binding(receipt, marker, profile, console, root, machine, boot, now_ns):
             and matches(UUID, boot) and boot == r["boot_id"], "wrong VM, boot, run or isolation")
     require(type(r["observed_monotonic_ns"]) is int and 0 <= now_ns-r["observed_monotonic_ns"] <= 15_000_000_000,
             "stale or future workload attestation")
-    require(matches(HEX64, r["container_id"]) and matches(SHA, r["image_id"])
+    ids=evidence(r)
+    require(matches(HEX64, r["container_id"]) and r["image_digest"]==ids["platform_digest"]==console.get("image_digest")
             and matches(SHA, r["image_digest"]) and matches(SHA1, r["release"])
             and r["volume"] == "primary" and r["db"] == "SQLite.db",
             "unknown installed workload or immutable image")

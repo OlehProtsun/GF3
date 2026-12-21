@@ -182,10 +182,11 @@ class WatchAndObservation(unittest.TestCase):
         self.assertEqual(read,[0,1,1]);self.assertEqual([x["events"] for x in out],[[1],[2]])
     def test_receipt_requires_independent_fresh_identity_state_new_incarnation_and_health(self):
         c={"host_id":"lab-a","instance":"a"*32,"machine_id":"b"*32,"run_id":"c"*32}
-        now=time.monotonic_ns();a={"state":"running","container_id":"a"*64,"image_id":"sha256:"+"b"*64,
+        now=time.monotonic_ns();ids={"platform_digest":"sha256:"+"c"*64,"config_digest":"sha256:"+"b"*64,"runtime_image_id":"sha256:"+"b"*64,"rootfs_chain_sha256":"sha256:"+"d"*64,"id_semantics":"config-id-match"}
+        a={"state":"running","container_id":"a"*64,**ids,
                                    "started_at":"2026-12-19T13:00:00.0Z","healthy":True}
-        d={"format":1,**c,"boot_id":"boot","observed_monotonic_ns":now,"app":a,"proxy_healthy":True}
-        t={"action":"app-restart","state":"running","container_id":a["container_id"],"image_id":a["image_id"],"previous_start":"old"}
+        d={"format":2,**c,"boot_id":"boot","observed_monotonic_ns":now,"app":a,"proxy_healthy":True}
+        t={"action":"app-restart","state":"running","container_id":a["container_id"],**ids,"identity_format":2,"previous_start":"old"}
         with patch("gfctl.adapters.installed_app.trusted_file",return_value=json.dumps(d).encode()):
             self.assertEqual(observation(c,"boot")["app"],a)
             for identity,boot,floor in ((c,"new",0),({**c,"instance":"wrong"},"boot",0),(c,"boot",now)):
@@ -194,5 +195,51 @@ class WatchAndObservation(unittest.TestCase):
         for bad in ({**d,"proxy_healthy":False},{**d,"app":{**a,"started_at":"old"}},
                     {**d,"app":{**a,"container_id":"other"}}):
             self.assertFalse(InstalledApp.matches(bad,t))
+
+    def test_effect_never_calls_runtime_id_the_platform_for_config_form_and_rejects_stale_receipt(self):
+        import gfctl.adapters.installed_app as mod
+        from pathlib import Path
+        import tempfile
+        plat="sha256:"+"1"*64;cfg="sha256:"+"2"*64;chain="sha256:"+"3"*64
+        for mode,run in (("config-id-match",cfg),("descriptor-platform-id",plat)):
+            ids={"platform_digest":plat,"config_digest":cfg,"runtime_image_id":run,"id_semantics":mode,"rootfs_chain_sha256":chain}
+            a={"state":"running","container_id":"a"*64,**ids,"started_at":"2026-12-19T13:00:00.0Z","healthy":True}
+            doc={"format":2,"app":a,"proxy_healthy":True,"observed_monotonic_ns":time.monotonic_ns()}
+            with self.subTest(mode=mode),tempfile.TemporaryDirectory() as td,patch.object(mod,"SAMPLE_COUNT",1),patch.object(mod,"boot_id",return_value="boot"):
+                r=Path(td);(r/"work").mkdir();op=InstalledApp(r)
+                with patch.object(op,"live",return_value=doc),patch.object(op,"fresh_after",return_value=doc):
+                    target=op.target("observe-health",{"host_id":"lab-a","instance":"x"})
+                    result=op.execute_job("observe-health","op",target,lambda *a:None)
+                    self.assertEqual(result["image_digest"],plat)
+                    self.assertEqual({k:result[k] for k in ids},ids)
+                    self.assertEqual(result["format"],2);self.assertEqual(json.loads(op.receipt.read_text())["format"],2)
+                    self.assertTrue(op.reconcile("op",target))
+                    self.assertFalse(op.matches({**doc,"app":{**a,"rootfs_chain_sha256":"sha256:"+"9"*64}},target))
+                    op.receipt.write_text(json.dumps({"format":1,"operation":"op","target":target,"boot_id":"boot","receipt":doc}))
+                    self.assertFalse(op.reconcile("op",target))
+                    with self.assertRaises(Blocked):op.execute_job("observe-health","op",{k:v for k,v in target.items() if k!="identity_format"},lambda *a:None)
+
+    def test_identity_change_precedes_any_service_effect(self):
+        import gfctl.adapters.installed_app as mod
+        from pathlib import Path
+        ids={"platform_digest":"sha256:"+"1"*64,"config_digest":"sha256:"+"2"*64,"runtime_image_id":"sha256:"+"1"*64,
+             "id_semantics":"descriptor-platform-id","rootfs_chain_sha256":"sha256:"+"3"*64}
+        live={"format":2,"app":{"state":"running","container_id":"a"*64,**ids,"started_at":"2026-12-19T13:00:00.0Z","healthy":True},"proxy_healthy":True}
+        op=InstalledApp(Path("not-used"))
+        with patch.object(op,"live",return_value=live):
+            t=op.target("app-stop",{"host_id":"lab-a","instance":"x"})
+        changed={**live,"app":{**live["app"],"config_digest":"sha256:"+"4"*64}}
+        with patch.object(op,"live",return_value=changed),patch.object(mod,"fixed_unit") as effect,self.assertRaises(Blocked):
+            op.execute_job("app-stop","op",t,lambda *a:None)
+        effect.assert_not_called()
+
+    def test_v1_or_mixed_root_observation_is_not_upgraded(self):
+        c={"host_id":"lab-a","instance":"a"*32,"machine_id":"b"*32,"run_id":"c"*32};ids={"platform_digest":"sha256:"+"1"*64,
+          "config_digest":"sha256:"+"2"*64,"runtime_image_id":"sha256:"+"1"*64,"id_semantics":"config-id-match","rootfs_chain_sha256":"sha256:"+"3"*64}
+        d={"format":2,**c,"boot_id":"boot","observed_monotonic_ns":time.monotonic_ns(),
+           "app":{"state":"running","container_id":"a"*64,**ids,"started_at":"2026-12-19T13:00:00.0Z","healthy":True},"proxy_healthy":True}
+        for change in ({"format":1},{},{"app":None},{"app":{**d["app"],"id_semantics":"unknown"}}):
+            with patch("gfctl.adapters.installed_app.trusted_file",return_value=json.dumps({**d,**change}).encode()),self.assertRaises(Blocked):
+                observation(c,"boot")
 
 if __name__=="__main__":unittest.main()

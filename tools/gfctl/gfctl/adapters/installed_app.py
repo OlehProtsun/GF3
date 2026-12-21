@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from gfctl.contracts import digest, record
 from gfctl.core.lab import Blocked, Recovery, atomic_json, read_private
 from gfctl.adapters.installed_identity import boot_id, guest, trusted_file
+from gfctl.adapters.installed_image_receipt import evidence
 
 OBSERVATION=Path("/run/gfctl-lab/observation.json")
 UNIT="gfctl-lab-app.service"
@@ -22,15 +23,15 @@ MAX_AGE_NS=15_000_000_000
 
 def observation(conf,boot,*,after=0):
     doc=json.loads(trusted_file(OBSERVATION)); current=time.monotonic_ns()
-    if type(doc) is not dict or doc.get("format")!=1 or any(doc.get(k)!=conf[k] for k in ("host_id","run_id","instance","machine_id")) or doc.get("boot_id")!=boot:
+    if type(doc) is not dict or (type(doc.get("format")) is not int or doc["format"]!=2) or any(doc.get(k)!=conf[k] for k in ("host_id","run_id","instance","machine_id")) or doc.get("boot_id")!=boot:
         raise Blocked("external observation identity mismatch")
     stamp=doc.get("observed_monotonic_ns")
     if type(stamp) is not int or not after<stamp<=current or current-stamp>MAX_AGE_NS:
         raise Blocked("missing fresh independent container observation")
     app=doc.get("app")
-    if (type(app) is not dict or app.get("state") not in {"running","stopped"}
+    evidence(app)
+    if (type(app) is not dict or type(app.get("state")) is not str or app["state"] not in {"running","stopped"}
         or not re.fullmatch("[0-9a-f]{64}",str(app.get("container_id")))
-        or not re.fullmatch("sha256:[0-9a-f]{64}",str(app.get("image_id")))
         or not isinstance(app.get("started_at"),str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z",app["started_at"])
         or type(app.get("healthy")) is not bool or type(doc.get("proxy_healthy")) is not bool):
         raise Blocked("container image, lifecycle identity or health unavailable")
@@ -68,7 +69,7 @@ class InstalledApp:
     def observe(self):
         d=self.live()
         return {"source":"independent guest container and loopback probes","app":d["app"]["state"],
-                "container_id":d["app"]["container_id"],"image_id":d["app"]["image_id"],
+                "container_id":d["app"]["container_id"],**evidence(d["app"]),
                 "started_at":d["app"]["started_at"],"healthy":d["app"]["healthy"],"proxy_healthy":d["proxy_healthy"]}
 
     def preconditions(self):
@@ -82,10 +83,12 @@ class InstalledApp:
                 or action=="app-restart" and current["app"]!="running"):
             raise Blocked("wrong initial container state; no effect requested")
         return {"host_id":marker["host_id"],"instance":marker["instance"],"component":"gf3-app",
-                "state":TARGETS[action],"container_id":current["container_id"],"image_id":current["image_id"],
+                "state":TARGETS[action],"container_id":current["container_id"],**evidence(current),"identity_format":2,
                 "previous_start":current["started_at"],"action":action}
 
     def execute_job(self,action,op,target,progress):
+        if type(target) is not dict or target.get("identity_format")!=2:raise Blocked("unversioned installed operation target")
+        approved=evidence(target)
         if action=="observe-health":
             start=time.monotonic()
             for n in range(SAMPLE_COUNT):
@@ -93,13 +96,18 @@ class InstalledApp:
                 if remain>0: time.sleep(remain)
                 now=time.monotonic_ns()
                 d=self.fresh_after(now)
-                if d["app"]["container_id"]!=target["container_id"] or d["app"]["image_id"]!=target["image_id"]:
+                if d["app"]["container_id"]!=target["container_id"] or evidence(d["app"])!=approved:
                     raise Recovery("target changed during observation")
                 progress("health-observation",{"sample":n+1,"observed_monotonic_ns":d["observed_monotonic_ns"],
                         "state":d["app"]["state"],"private_health":d["app"]["healthy"],"proxy_health":d["proxy_healthy"]})
             after=d
         else:
-            if action not in VERBS: raise Blocked("no such fixed action")
+            if action not in VERBS or target.get("action")!=action:raise Blocked("no such approved fixed action")
+            before=self.live()["app"]
+            if (before["container_id"]!=target.get("container_id") or evidence(before)!=approved
+                    or before["state"]!=("stopped" if action=="app-start" else "running")
+                    or before["started_at"]!=target.get("previous_start")):
+                raise Blocked("installed container or qualified image changed before effect")
             now=time.monotonic_ns()
             fixed_unit(VERBS[action],UNIT,90)
             due=time.monotonic()+35
@@ -109,15 +117,21 @@ class InstalledApp:
                 if time.monotonic()>=due: raise Recovery("new container incarnation or expected health not observed")
                 time.sleep(1)
         if not self.matches(after,target): raise Recovery("qualified target readback unavailable")
-        atomic_json(self.receipt,{"operation":op,"target":target,"boot_id":boot_id(),"receipt":after})
-        return {"source":"guest container inspection and private/proxy health",
+        atomic_json(self.receipt,{"format":2,"operation":op,"target":target,"boot_id":boot_id(),"receipt":after})
+        return {"format":2,"source":"guest container inspection and private/proxy health",
                 "health":{"private":after["app"]["healthy"],"proxy":after["proxy_healthy"]},
-                "observed_state":after["app"]["state"],"image_digest":target["image_id"]}
+                "observed_state":after["app"]["state"],**approved,
+                "image_digest":approved["platform_digest"]}  # Common release summary always means the platform.
 
     @staticmethod
     def matches(d,t):
-        a=d["app"]
-        if a["container_id"]!=t["container_id"] or a["image_id"]!=t["image_id"]: return False
+        if type(d) is not dict or type(t) is not dict or d.get("format")!=2 or t.get("identity_format")!=2:return False
+        if type(t.get("action")) is not str or t["action"] not in TARGETS or t.get("state")!=TARGETS[t["action"]]:return False
+        a=d.get("app")
+        try:
+            if evidence(a)!=evidence(t):return False
+        except Blocked:return False
+        if a.get("container_id")!=t.get("container_id"):return False
         if t["action"]=="observe-health": return True
         if a["state"]!=t["state"]: return False
         if t["state"]=="running":
@@ -127,12 +141,13 @@ class InstalledApp:
     def reconcile(self,op,target):
         if not self.receipt.exists():return False
         receipt=read_private(self.receipt)
-        if receipt.get("operation")!=op or receipt.get("target")!=target or receipt.get("boot_id")!=boot_id():
+        if type(receipt) is not dict or receipt.get("format")!=2 or receipt.get("operation")!=op or receipt.get("target")!=target or receipt.get("boot_id")!=boot_id():
             return False
         # The runner's checkpoint is only a correlation hint; independently re-read actual target.
         d=self.live()
-        old=receipt["receipt"]
-        return self.matches(d,target) and d["app"]["started_at"]==old["app"]["started_at"]
+        old=receipt.get("receipt")
+        return (type(old) is dict and old.get("format")==2 and type(old.get("app")) is dict
+                and self.matches(old,target) and self.matches(d,target) and d["app"]["started_at"]==old["app"].get("started_at"))
 
 def snapshot(root):
     c=guest(); stamp=None

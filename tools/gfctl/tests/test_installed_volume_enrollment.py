@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from test_installed_bootstrap import fixture, host, objects
+from test_installed_bootstrap import fixture, host, objects, legacy_identity
 
 
 class VolumeEnrollmentTests(unittest.TestCase):
@@ -30,14 +30,14 @@ class VolumeEnrollmentTests(unittest.TestCase):
         m, row, net, cid = objects()
         binds = row["Mounts"]
         target = "/run/gfctl/enrolled-volume"
-        self.assertIs(host.validate_runtime(m, row, net, cid), row)
+        self.assertIs(host.validate_runtime(m, row, net, cid, identity=legacy_identity(m)), row)
         old = [x for x in binds if x["Destination"] != target]
         for extra in ([], [{"Type": "bind", "Source": str(host.datadir(m) / ".gfctl-volume-id"),
                             "Destination": target, "RW": False, "Propagation": "rprivate"}],
                       [{"Type": "bind", "Source": str(host.ETC / "enrolled-volume"),
                         "Destination": target, "RW": True, "Propagation": "rprivate"}]):
             with self.subTest(extra=extra), self.assertRaises(host.Refused):
-                host.validate_runtime(m, {**row, "Mounts": old + extra}, net, cid)
+                host.validate_runtime(m, {**row, "Mounts": old + extra}, net, cid, identity=legacy_identity(m))
 
     def test_effective_compose_must_keep_all_three_distinct_noncreating_binds(self):
         m, _ = fixture()
