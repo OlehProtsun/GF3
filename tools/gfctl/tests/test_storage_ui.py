@@ -143,6 +143,22 @@ class StorageProjection(TestCase):
         self.assertEqual(wire.calls[-2:],[("storage-cancel",{"id":SCAN}),("storage-show",{"id":SCAN})])
         self.assertEqual(s.selection,set())
 
+    def test_cold_collector_does_not_block_safe_analysis_or_authorize_cleanup(self):
+        wire=Wire()
+        def configured(verb,data=None):
+            value=wire(verb,data)
+            if verb=="snapshot":value["collector_state"]="unavailable"
+            return value
+        a=InstalledConsoleAdapter(configured);a.select("storage");a.refresh()
+        self.assertEqual(a.state,"Disconnected")
+        self.assertTrue(a.storage_key_available("scan-start"))
+        self.assertIn("Started",a.storage_action("scan-start"))
+        a.refresh();a.storage_action("storage-select")
+        self.assertEqual(a.storage.selection,{OBJ})
+        self.assertFalse(a.can_plan("cleanup-selected"))
+        self.assertIsNone(a.request_plan("cleanup-selected"))
+        self.assertNotIn("storage-plan",[v for v,_ in wire.calls])
+
     def test_cli_storage_and_exact_read_only_plan(self):
         wire=Wire()
         with patch("gfctl.cli.service_call",wire):

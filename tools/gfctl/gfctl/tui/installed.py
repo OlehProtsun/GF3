@@ -98,7 +98,10 @@ class InstalledConsoleAdapter(LabAdapter):
             self.error="Capabilities or journal unavailable. No action was resubmitted."
 
     def storage_key_available(self,key):
-        if not self.snapshot or self.state in ("Disconnected","Denied","Stale"):return False
+        # A cold collector can set UI status Disconnected/Stale even when the
+        # fixed installed socket has returned an authenticated LAB snapshot.
+        # Read-only analysis is safe in that case; approval remains fail-closed.
+        if not self.snapshot or self.state=="Denied":return False
         if key=="cleanup-selected":return self.can_plan(key)
         if key=="scan-start":return self.storage.scan.get("state")!="running"
         if key=="scan-cancel":return self.storage.scan.get("state")=="running"
@@ -106,8 +109,8 @@ class InstalledConsoleAdapter(LabAdapter):
         return True
 
     def storage_action(self,key):
-        if not self.snapshot or self.state in ("Disconnected","Denied","Stale"):
-            self.error="No fresh installed identity; Storage action blocked."
+        if not self.snapshot or self.state=="Denied":
+            self.error="No verified installed identity; Storage action blocked."
             return ""
         try:
             self.error=""
