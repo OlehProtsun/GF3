@@ -94,6 +94,11 @@ def service_call(verb,data=None):
     code=r.get("code",5)
     if code==0:
         return r["value"]
+    if code==3 and verb=="storage-plan":
+        from gfctl.cli.storage import MISSING_WITNESSES, StorageEvidenceBlocked
+        kind=r.get("reason_code")
+        if isinstance(kind,str) and kind in MISSING_WITNESSES:
+            raise StorageEvidenceBlocked(kind)
     exc={3:Blocked,4:Dependency,6:Recovery}.get(code,RuntimeError)
     raise exc(r.get("error","invalid service reply"))
 

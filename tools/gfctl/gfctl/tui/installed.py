@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import re
 import time
 from uuid import uuid4
+from gfctl.cli.storage import StorageEvidenceBlocked
 from gfctl.contracts import digest, utc, validate
 from gfctl.core.lab import Blocked,Dependency,Recovery
 from .lab import LabAdapter
@@ -143,6 +144,10 @@ class InstalledConsoleAdapter(LabAdapter):
                     self.plan=Review(self.storage.review(self.call,self.host))
                     self.actions["cleanup"]=True
                     return self.plan
+                except StorageEvidenceBlocked as e:
+                    # Only the sealed, fixed vocabulary from the installed wire is displayed.
+                    self.error=str(e)
+                    return None
                 except (Blocked,Dependency,OSError,RuntimeError,ValueError,TypeError,KeyError):
                     pass
             self.error="Cleanup plan unavailable. Recheck the scan, exact selection and installed role."

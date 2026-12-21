@@ -6,7 +6,8 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import patch
 
 from gfctl.contracts import digest, record
-from gfctl.cli import execute, parser
+from gfctl.cli import execute, parser, service_call
+from gfctl.cli.storage import StorageEvidenceBlocked
 from gfctl.core.lab import Blocked
 from gfctl.tui.installed import InstalledConsoleAdapter
 from gfctl.tui.storage import StorageSession, quantity, storage_view
@@ -158,6 +159,18 @@ class StorageProjection(TestCase):
         self.assertFalse(a.can_plan("cleanup-selected"))
         self.assertIsNone(a.request_plan("cleanup-selected"))
         self.assertNotIn("storage-plan",[v for v,_ in wire.calls])
+
+    def test_policy_error_uses_only_fixed_witness_labels(self):
+        for verb,reason,kind in (("storage-plan","sealed-backup-members",StorageEvidenceBlocked),
+                                 ("storage-plan","/root/private.secret",Blocked),
+                                 ("apply","sealed-backup-members",Blocked)):
+            wire={"code":3,"reason_code":reason,"error":"Basic policy refusal."}
+            with patch("gfctl.adapters.channel.request",return_value=wire):
+                with self.assertRaises(kind) as e:
+                    service_call(verb,{})
+                self.assertIs(type(e.exception),kind)
+                self.assertNotIn("/root",str(e.exception))
+                self.assertNotIn("sealed-backup-members",str(e.exception))
 
     def test_cli_storage_and_exact_read_only_plan(self):
         wire=Wire()

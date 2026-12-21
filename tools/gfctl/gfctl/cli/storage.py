@@ -6,6 +6,16 @@ from gfctl.core.lab import Blocked
 
 SCAN=r"[0-9a-f]{32}"
 OBJECT=r"gfart-[0-9a-f]{32}"
+MISSING_WITNESSES={
+ "fresh-workload-health":"fresh GF3 and proxy health",
+ "sealed-backup-members":"a sealed backup with verified SQLite and media",
+ "signed-local-images":"the signed active and rollback image inventory",
+}
+
+
+class StorageEvidenceBlocked(Blocked):
+    def __init__(self,code):
+        super().__init__("Cleanup blocked: missing "+MISSING_WITNESSES[code]+".")
 
 
 def installed_storage(args,key,call):
