@@ -1,0 +1,38 @@
+name: R4 isolated Ubuntu 26.04 stock OCI consumer
+on:
+  push:
+    branches: [codex/gf3-r4-lab-offline-consumer]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  consume-exact-r3:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-offline-consumer'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch and verify two precisely identified test artifacts and generate private fixture
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          . /etc/os-release; test "$ID" = ubuntu; test "$VERSION_ID" = 26.04; test -z "$(git status --porcelain)"
+          python3 -IB tools/gfctl/lab/hosted_clean_r3/prepare.py
+      - name: Start an empty local-only Docker engine and run the stock image offline
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted; test "$GITHUB_REPOSITORY" = OlehProtsun/GF3
+          test "$GITHUB_REF" = refs/heads/codex/gf3-r4-lab-offline-consumer; test ! -e /opt/gf
+          nonce=$(python3 -I -c 'import secrets;print(secrets.token_hex(6))')
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin unshare --net --mount --propagation private --uts --pid --fork --mount-proc \
+            /bin/bash "$PWD/tools/gfctl/lab/hosted_clean_r3/offline.sh" "$RUNNER_TEMP/gf3-r3-hosted-input" "$RUNNER_TEMP/gf3-r3-public-receipt.json" "$nonce" "$(readlink /proc/self/ns/net)"
+      - name: Preserve the sanitized runtime receipt only, not the lab workload data
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-r3-native-consumer-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gf3-r3-public-receipt.json
+          if-no-files-found: error
+          retention-days: 7
