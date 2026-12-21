@@ -28,7 +28,7 @@ def main():
     plan=slots.plan(home,b,adm(None),'place',now+110,now,loader); key=payload.sha(payload.compact(plan))
     result=slots.apply(home,b,sig.read_bytes(),'place',now+110,key,time.time,adm,loader)
     need(result.get('result')=='TOOL_PLACED','real slot placement not selected')
-    got=guest.operator(opt.source);need(got['self_check'] and got['real_terminal'] and got['writer_blocked'] and got['live'] is False,
+    got=guest.operator(opt.source,plain_user="nobody");need(got["ordinary_user_real_terminal"] and got["ordinary_user_writer_blocked"] and got['self_check'] and got['real_terminal'] and got['writer_blocked'] and got['live'] is False,
                                       'real installed passive interface failed')
-    print(json.dumps({'scope':'Linux mount namespace with synthetic admission; not a v1/reboot acceptance','true_pty':True,'writer_blocked':True,'installed_source':opt.source,'production':False}))
+    print(json.dumps({'scope':'Linux mount namespace with synthetic admission; not a v1/reboot acceptance','true_pty':True,'unprivileged_pty':True,'writer_blocked':True,'installed_source':opt.source,'production':False}))
 if __name__=='__main__':main()

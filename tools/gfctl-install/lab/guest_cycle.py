@@ -189,12 +189,13 @@ def checked_record(name,body):
         if p.exists():p.unlink()
         if ps.exists():ps.unlink()
 def launcher(*a,expect=0):return j("/bin/sh",SEL/"run-verified",*a,expect=expect)
-def tui():
+def tui(as_user=None):
     master,slave=pty.openpty();buf=b""
     import fcntl,termios,struct
     fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack("HHHH",32,120,0,0))
     proc=subprocess.Popen([str(INSTALL/"current/gfctl")],stdin=slave,stdout=slave,stderr=slave,close_fds=True,start_new_session=True,
-                         env={**SAFE,"TERM":"xterm-256color","COLUMNS":"120","LINES":"32"});os.close(slave)
+                         cwd="/",env={**SAFE,"HOME":as_user.pw_dir if as_user else "/root","TERM":"xterm-256color","COLUMNS":"120","LINES":"32"},
+                         **({"user":as_user.pw_uid,"group":as_user.pw_gid,"extra_groups":[]} if as_user else {}));os.close(slave)
     try:
         until=time.monotonic()+14
         while time.monotonic()<until and len(buf)<1024**2:
@@ -208,11 +209,22 @@ def tui():
         if proc.poll() is None:proc.kill();proc.wait()
         os.close(master)
     return True
-def operator(expected):
+def operator(expected,plain_user="gfctl-lab"):
     c=INSTALL/"current/gfctl";s=j(c,"--json","self","check");status=j(c,"--json","status")
     need(s.get("core")=="stdlib" and status.get("source")==expected and status["live"] is False and status["writer_connected"] is False,"incorrect selected side-by-side client")
     blocked=j(c,"--json","app","start",expect=3);need(blocked.get("result")=="BLOCKED","writer unexpectedly exposed on v1")
-    return {"source":expected,"self_check":True,"real_terminal":tui(),"live":False,"writer_blocked":True}
+    import pwd
+    need(plain_user in ("gfctl-lab","nobody"),"unexpected test ordinary-user role")
+    user=pwd.getpwnam(plain_user);need(user.pw_uid>0 and user.pw_gid>0,"privileged test ordinary user")
+    def as_plain(*args,code=0):
+        proc=subprocess.run([str(c),*args],cwd="/",stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+            env={**SAFE,"HOME":user.pw_dir},user=user.pw_uid,group=user.pw_gid,extra_groups=[],timeout=15)
+        need(proc.returncode==code,"ordinary-user command returned an unexpected status");return json.loads(proc.stdout)
+    u=as_plain("--json","status")
+    need(u.get("source")==expected and u["live"] is False and u["writer_connected"] is False and
+         as_plain("--json","app","start",code=3).get("result")=="BLOCKED","ordinary user obtained unexpected managed access")
+    return {"source":expected,"self_check":True,"real_terminal":tui(),"ordinary_user_real_terminal":tui(user),"ordinary_user_status":True,
+            "ordinary_user_writer_blocked":True,"live":False,"writer_blocked":True}
 def main(a):
     spec=json.loads(sys.stdin.buffer.read(32769));need(len(canon(spec))<=32768 and isinstance(spec,dict),"oversized request")
     nonempty_assertions();nonce=spec["nonce"]
