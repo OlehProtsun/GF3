@@ -15,7 +15,7 @@ class Arithmetic(unittest.TestCase):
     def inputs(self):
         cats=[row(c) for c in CATS]
         for c in cats:
-            if c["id"] in {"sqlite","wal","media"}:c.update(coverage="complete",allocated_bytes=8<<20)
+            if c["id"] in {"sqlite","wal","media"}:c.update(coverage="complete",allocated_bytes=8<<20,logical_bytes=8<<20,entry_count=1)
         fs=[{"id":k,"capacity_bytes":2<<30,"available_bytes":240<<20} for k in ("a","b")];return fs,cats
     def test_same_filesystem_not_counted_twice_or_freed_in_advance(self):
         fs,cats=self.inputs();o=reservations(fs,dict.fromkeys(("data","staging","backups"),"a"),cats)
@@ -81,8 +81,8 @@ class DockerReadback(unittest.TestCase):
             rt.active.return_value=s1;z=sr.protected(rt);self.assertIsNone(z["rollback"]);self.assertEqual(z["status"],"no-previous-signed-release")
 class VerifiedFootprint(unittest.TestCase):
     def test_signed_precached_image_and_latest_sealed_payload_have_concrete_peaks(self):
-        fs,cats=Arithmetic().inputs();fs[0].update(capacity_bytes=64<<30,available_bytes=28<<30,free_inodes=2000)
-        mapping=dict.fromkeys(("data","staging","restore","backups","release-backups","rehearsal","docker"),"a")
+        fs,cats=Arithmetic().inputs();fs[0].update(capacity_bytes=64<<30,available_bytes=28<<30,free_inodes=5000)
+        mapping=dict.fromkeys(("data","staging","restore","backups","release-backups","rehearsal","release-policy","docker"),"a")
         backing={"backup":{"id":"gf-"+"a"*32,"members":3,"copy_ceiling_bytes":26<<20},
                  "candidate":{"release":"4"*40,"state":"already-local-signed","same_catalog":True,"image_incremental_bytes":0}}
         o=reservations(fs,mapping,cats,backing);self.assertEqual([x["state"] for x in o],["sufficient"]*3)
@@ -94,8 +94,8 @@ class VerifiedFootprint(unittest.TestCase):
         mapping=dict.fromkeys(("data","staging","backups"),"a");z=reservations(fs,mapping,cats)[0]
         self.assertEqual(z["state"],"insufficient");self.assertGreater(z["filesystems"][0]["deficit_bytes"],10<<30)
     def test_unavailable_schema_growth_is_not_implicit_permission(self):
-        fs,cats=Arithmetic().inputs();fs[0].update(capacity_bytes=64<<30,available_bytes=28<<30,free_inodes=2000)
-        m=dict.fromkeys(("data","staging","restore","backups","release-backups","rehearsal","docker"),"a")
+        fs,cats=Arithmetic().inputs();fs[0].update(capacity_bytes=64<<30,available_bytes=28<<30,free_inodes=5000)
+        m=dict.fromkeys(("data","staging","restore","backups","release-backups","rehearsal","release-policy","docker"),"a")
         o=reservations(fs,m,cats,{"candidate":{"state":"already-local-signed","same_catalog":False,"image_incremental_bytes":0}})
         self.assertEqual(o[2]["state"],"unknown");self.assertTrue(o[2]["missing"]);self.assertEqual(o[2]["cleanup_credit_bytes"],0)
     def test_cached_scan_from_another_boot_cannot_be_approved(self):
@@ -119,4 +119,21 @@ class ReceiptEvidence(unittest.TestCase):
             cx.enter_context(patch.object(os,"close"));cx.enter_context(patch.object(os,"fstat",return_value=SimpleNamespace(st_dev=10,st_ino=21,st_size=8,st_mtime_ns=9)))
             cx.enter_context(patch.object(sc,"ordinary",return_value=True))
             with patch.object(sc,"hashfd",side_effect=AssertionError):self.assertEqual(sc.position(21,22,"a"*32,item),"present-or-conflicting-identity-unverified")
+class ActualReleaseFloor(unittest.TestCase):
+    def fixture(self):
+        f={"id":"a","capacity_bytes":8<<30,"available_bytes":1800<<20,"free_inodes":10000};_,cats=Arithmetic().inputs()
+        for row in cats:
+            row["entry_count"]=3 if row["id"]=="media" else 1
+        m=dict.fromkeys(("data","staging","restore","backups","release-backups","rehearsal","release-policy","docker"),"a")
+        e={"candidate":{"state":"already-local-signed","same_catalog":True,"image_incremental_bytes":0}}
+        return f,cats,m,e
+    def test_existing_broker_byte_floor_cannot_be_overruled_by_roomy_smaller_forecast(self):
+        f,c,m,e=self.fixture();z=reservations([f],m,c,e)[2]
+        self.assertEqual(z["state"],"insufficient");x=z["filesystems"][0]
+        self.assertGreaterEqual(x["peak_bytes"],(2<<30)+12*(24<<20));self.assertGreater(x["deficit_bytes"],0)
+    def test_existing_broker_inode_floor_and_db_ceiling(self):
+        f,c,m,e=self.fixture();f["available_bytes"]=8<<30;f["free_inodes"]=2050
+        z=reservations([f],m,c,e)[2];self.assertEqual(z["state"],"insufficient");self.assertGreaterEqual(z["filesystems"][0]["min_free_inodes"],2078)
+        f["free_inodes"]=32768;f["available_bytes"]=80<<30;next(x for x in c if x["id"]=="sqlite")["logical_bytes"]=385<<20
+        z=reservations([f],m,c,e)[2];self.assertEqual(z["state"],"insufficient");self.assertTrue(z["policy_blockers"])
 if __name__=="__main__":unittest.main()
