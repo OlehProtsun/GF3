@@ -3,7 +3,7 @@ from pathlib import Path
 import hashlib,json,os,stat,struct,threading,time
 from gfctl.contracts import canonical,digest
 from gfctl.core.lab import Blocked,Recovery
-from gfctl.core.storage_objects import need,OID,SID,mount_id,ordinary
+from gfctl.core.storage_objects import need,OID,SID,mount_id,ordinary,hashfd
 from gfctl.core.storage_scan import filesystem
 SLOT=24576
 class Receipt:
@@ -42,6 +42,25 @@ class Receipt:
             need(values,"no validated preallocated cleanup journal page");return max(values,key=lambda x:x[0])[1]
         finally:os.close(fd)
 def caller(d):return int(d["consent"]["actor"].removeprefix("uid-"))
+def position(src,hold,op,item):
+    """An existing name is not proof of the original inode; absence does not attribute removal."""
+    key=item["id"];proof=item.get("private_before")
+    if type(proof) is not dict or set(proof)!={"identity","mount_id","sha256"}:return "older-or-incomplete-identity-unverified"
+    n=os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK
+    def check(folder,name):
+        try:fd=os.open(name,n,dir_fd=folder)
+        except FileNotFoundError:return "absent"
+        except OSError:return "present-unverified"
+        try:
+            a=os.fstat(fd);ident=proof["identity"]
+            if not (ordinary(a) and [a.st_dev,a.st_ino,a.st_size,a.st_mtime_ns]==[ident[0],ident[1],ident[2],ident[4]]
+                    and proof["mount_id"]==mount_id(fd)==mount_id(folder) and hashfd(fd)==proof["sha256"]):
+                return "present-unverified"
+            return "original"
+        except (OSError,ValueError,Blocked):return "present-unverified"
+        finally:os.close(fd)
+    a=check(src,key);b=check(hold,op+"-"+key)
+    return "verified-original-in-private-hold" if (a,b)==("absent","original") else "verified-original-still-present" if (a,b)==("original","absent") else "absent-removal-not-attributed" if a==b=="absent" else "present-or-conflicting-identity-unverified"
 class Cleanup:
     supported={"cleanup":"remove-exact-expired-gfctl-caches"}
     def __init__(self,storage,selection):
@@ -83,9 +102,10 @@ class Cleanup:
                 pre=filesystem(cat.objects);jfs=filesystem(cat.receipts)
                 need(pre and jfs and pre["id"]==jfs["id"]==doc["target"]["filesystem"] and jfs["available_bytes"]>=2<<20 and jfs["free_inodes"]>=32,
                      "cannot reserve durable cleanup journal and inode headroom")
-                r={"schema_version":1,"kind":"StorageResult","operation_id":op,"actor":uid,"plan_digest":digest(doc),"host_id":doc["host_id"],"instance":doc["target"]["instance"],"environment":"lab",
+                r={"schema_version":1,"kind":"StorageResult","receipt_version":2,"operation_id":op,"actor":uid,"plan_digest":digest(doc),"host_id":doc["host_id"],"instance":doc["target"]["instance"],"environment":"lab",
                    "state":"running","before":pre,"after":None,"estimated_bytes":doc["target"]["estimated_bytes"],
-                   "objects":[{"id":k,"state":"pending","reason":"awaiting exact-object revalidation"} for k in keys],"checks_before":doc["current"]["guard"],"checks_after":None,"completed":False}
+                   "objects":[{"id":row["id"],"state":"pending","reason":"awaiting exact-object revalidation",
+                              "private_before":{k:row[k] for k in ("identity","mount_id","sha256")}} for row in rows],"checks_before":doc["current"]["guard"],"checks_after":None,"completed":False}
                 rj.begin(r);progress("storage-journal-reserved",{"selected":len(keys),"filesystem":pre["id"]})
                 for i,row in enumerate(rows):
                     if event.is_set():
@@ -102,8 +122,12 @@ class Cleanup:
                     r["objects"][i].update(state="deleted",reason="removed exact verified, superseded private cache");rj.put(r)
                     progress("storage-object-completed",{"id":row["id"],"allocated_bytes":row["identity"][5]*512})
                 r["after"]=filesystem(cat.objects);r["free_delta_bytes"]=r["after"]["available_bytes"]-pre["available_bytes"]
-                r["inode_delta"]=r["after"]["free_inodes"]-pre["free_inodes"];r["checks_after"]=st.guard()
-                need(r["checks_after"]==r["checks_before"],"protected-state observations changed; inspect outcome")
+                r["inode_delta"]=r["after"]["free_inodes"]-pre["free_inodes"]
+                try:r["checks_after"]=st.guard()
+                except Exception:
+                    r.update(state="recovery-required",reason="Post-check evidence unavailable; measured effects retained, no replay.");rj.put(r);raise Recovery("post-check evidence unavailable")
+                if r["checks_after"]!=r["checks_before"]:
+                    r.update(state="recovery-required",reason="Protected state observations changed; inspect measured effects, no replay.");rj.put(r);raise Recovery("protected-state observations changed")
                 r["state"]="cancelled" if event.is_set() else "complete";r["completed"]=True
                 r["measurement"]="statvfs available blocks/inodes on the same filesystem; includes the preallocated audit, concurrent writes and open file descriptors. Same-disk moves are not counted as deletion."
                 rj.put(r)
@@ -115,7 +139,10 @@ class Cleanup:
         try:
             r=Receipt(self.st.cat.receipts,op).read();need(r["completed"] is True and [x["id"] for x in r["objects"]]==target["ids"],"cleanup interrupted")
             with self.st.cat.lock(),self.st.cat.dirs() as (src,hold):
-                left=set(os.listdir(src));staged=set(os.listdir(hold));return not staged and all(x["id"] not in left if x["state"]=="deleted" else x["state"]=="skipped" and x["id"] in left for x in r["objects"])
+                if os.listdir(hold):return False
+                d=self.st.cat.read()
+                return all(position(src,hold,op,x)=="absent-removal-not-attributed" and x["id"] not in d["items"] if x["state"]=="deleted"
+                  else x["state"]=="skipped" and position(src,hold,op,x)=="verified-original-still-present" and x["id"] in d["items"] for x in r["objects"])
         except (OSError,ValueError,Blocked,Recovery):return False
 def result(st,uid,op):
     marker=st.marker();need(type(op) is str and SID.fullmatch(op),"invalid cleanup operation")
@@ -138,8 +165,7 @@ def result(st,uid,op):
         if not active:
             # Restart never calls unlink. Show what can actually be observed, not an invented success.
             with st.cat.lock(),st.cat.dirs() as (src,hold):
-                source=set(os.listdir(src));held=set(os.listdir(hold))
-                for x in r["objects"]:
-                    x["readback"]="in-private-hold" if op+"-"+x["id"] in held else "still-present" if x["id"] in source else "absent"
+                for x in r["objects"]:x["readback"]=position(src,hold,op,x)
             r["state"]="recovery-required";r["replay_allowed"]=False
+    for x in r["objects"]:x.pop("private_before",None)
     return r
