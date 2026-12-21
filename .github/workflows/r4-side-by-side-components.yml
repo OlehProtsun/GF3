@@ -19,6 +19,13 @@ jobs:
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted; test ! -e /opt/gf
           sudo -H python3 -I -S -B tools/gfctl-install/tests/test_operator_placement.py -v
+          python3 -B - <<'PY'
+          import sys,tempfile,pathlib
+          sys.path.insert(0,"tools/gfctl-install/lab")
+          from lab_tls import issue
+          with tempfile.TemporaryDirectory() as work: issue(pathlib.Path(work)/"tls","/usr/bin/openssl")
+          print("The synthetic TLS chain satisfies strict server and DNS verification with an empty OpenSSL config.")
+          PY
       - name: Verify the two signed input packages and isolated input tree
         run: |
           set -euo pipefail

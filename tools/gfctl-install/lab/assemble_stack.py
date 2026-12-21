@@ -46,11 +46,9 @@ os.chown(src,uid,uid);os.chmod(src,0o700)
 bundle=Path('/var/lib/gf3-deploy')/('release-'+A['source_sha'][:12]+'-analogue')
 bundle.mkdir(mode=0o700);(Path('/var/lib/gf3-deploy')/'active').symlink_to(bundle,target_is_directory=True)
 trusted=Path('/etc/gfctl/approved-release.conf');trusted.write_text('APPROVED_SHA='+A['source_sha']+'\nNGINX_IMAGE='+nginxpin+'\n');trusted.chmod(0o600)
-tls=w/'tls';tls.mkdir(mode=0o700)
-run('openssl','req','-x509','-newkey','rsa:2048','-sha256','-nodes','-days','1','-keyout',tls/'ca.key','-out',tls/'lab-ca.pem','-subj','/CN=GF3 disposable lab CA')
-run('openssl','req','-new','-newkey','rsa:2048','-nodes','-keyout',tls/'tls.key','-out',tls/'tls.csr','-subj','/CN=gf3-v1-lab.invalid')
-(tls/'san.ext').write_text('subjectAltName=DNS:gf3-v1-lab.invalid\nextendedKeyUsage=serverAuth\n')
-run('openssl','x509','-req','-in',tls/'tls.csr','-CA',tls/'lab-ca.pem','-CAkey',tls/'ca.key','-CAcreateserial','-days','1','-sha256','-out',tls/'tls.crt','-extfile',tls/'san.ext')
+tls=w/'tls'
+cert_spec=importlib.util.spec_from_file_location('fixture_tls',Path(__file__).with_name('lab_tls.py'))
+certs=importlib.util.module_from_spec(cert_spec);cert_spec.loader.exec_module(certs);certs.issue(tls)
 conf=bundle/'nginx-lab.conf'
 runtime=Path('/opt/gf/deploy/security/runtime');geo=runtime/'nginx';logs=runtime/'logs'
 for d in (geo,logs):
