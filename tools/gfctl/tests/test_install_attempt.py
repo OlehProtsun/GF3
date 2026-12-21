@@ -50,9 +50,12 @@ class AttemptTests(unittest.TestCase):
                          {"stage":"unclassified","rc":3,"reason":None,"event":"unreachable","unit":None})
     def test_peer_preflight_precedes_permit_and_rechecks_after_start(self):
         role=(ROOT/"deploy/bootstrap/roles/gfctl_installed/tasks/main.yml").read_text(encoding="utf-8")
-        first,last=[i for i,line in enumerate(role.splitlines()) if "verify-peers]" in line]
+        first,=[i for i,line in enumerate(role.splitlines()) if "verify-peers]" in line]
         grant,=[i for i,line in enumerate(role.splitlines()) if "enroll-writer," in line]
+        last,=[i for i,line in enumerate(role.splitlines()) if "verify-writer," in line]
         self.assertTrue(first<grant<last)
+        for i in (grant,last):
+            self.assertIn('"{{ gfctl_approved_plan_sha256 }}"',role.splitlines()[i])
         for stage in ("peer-preflight","verify-peers"):
             for reason,label in attempt.REASONS.items():
                 if label.startswith("peer-"):
