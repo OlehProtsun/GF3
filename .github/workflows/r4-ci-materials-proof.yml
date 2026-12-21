@@ -1,0 +1,69 @@
+name: R4 isolated build materials transport proof
+
+on:
+  push:
+    branches: ['codex/gf3-r4-ci-wall-material-proof']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  exact:
+    if: github.repository_id == '1086715477' && github.ref == 'refs/heads/codex/gf3-r4-ci-wall-material-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Recover only the original laboratory BuildKit output
+        id: candidate_build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, re, secrets, subprocess
+          base = 'repos/OlehProtsun/GF3/actions/'
+          def get(path):
+              return json.loads(subprocess.check_output(['gh','api',base+path], timeout=35))
+          source = get('runs/50828122503/attempts/1')
+          if (source['head_sha'],source['repository']['id'],source['head_repository']['id'],source['event'],source['head_branch']) != (
+                '2da70ce6ba068184ab4a543ddab7cbd6ec9c013b',1086715477,1086715477,'workflow_dispatch','codex/gf3-r4-ci-wall-lab'):
+              raise ValueError('Wrong source')
+          job = get('jobs/156869137449')
+          if (job['run_id'],job['run_attempt'],job['name'],job['conclusion']) != (50828122503,1,'Docker image','failure'):
+              raise ValueError('Wrong job')
+          cmd=['gh','api',base+'jobs/156869137449/logs']
+          if '--allow-escape-sequences' in subprocess.check_output(['gh','api','--help'],text=True):
+              cmd+=['--allow-escape-sequences']
+          log=subprocess.check_output(cmd, timeout=50).decode('utf-8-sig','replace')
+          anchor='GF3_R4_CANDIDATE_METADATA: {'
+          if log.count(anchor)!=1 or 'Argument list too long' not in log:raise ValueError('Wrong historical failure')
+          body=log[log.index(anchor):].split(': ',1)[1]
+          meta,size=json.JSONDecoder().raw_decode(body)
+          raw=body[:size]
+          if not 131072 < len(raw.encode()) < 512000:raise ValueError('Original oversized metadata is missing')
+          mats=meta['buildx.build.provenance']['materials']
+          if len(mats)!=4 or not all(x['uri'].startswith('pkg:docker/') and re.fullmatch('[a-f0-9]{64}',x['digest']['sha256']) for x in mats):
+              raise ValueError('Unexpected original base materials')
+          canonical=json.dumps(mats,sort_keys=True,separators=(',',':')).encode()
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              fence='END_'+secrets.token_hex(18)
+              assert fence not in raw
+              print('metadata<<'+fence,raw,fence,sep='\n',file=f)
+              print('hash='+hashlib.sha256(canonical).hexdigest(),file=f)
+          print('Original metadata:',len(raw.encode()),'bytes; resolved input digests:',len(mats))
+          PY
+
+      - name: Validate the identical projection used by the corrected full workflow
+        env:
+          GF3_R4_CANDIDATE_MATERIALS: ${{ toJSON(fromJSON(steps.candidate_build.outputs.metadata)['buildx.build.provenance'].materials) }}
+          EXPECTED: ${{ steps.candidate_build.outputs.hash }}
+        run: |
+          python3 - <<'PY'
+          import os, json, hashlib
+          raw=os.environ['GF3_R4_CANDIDATE_MATERIALS']
+          assert 0 < len(raw.encode()) < 4096
+          values=json.loads(raw)
+          digest=hashlib.sha256(json.dumps(values,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+          assert len(values)==4 and digest==os.environ['EXPECTED']
+          print('Confirmed 4/4 original SHA-256 digests, projected environment length:', len(raw.encode()), 'bytes.')
+          PY
