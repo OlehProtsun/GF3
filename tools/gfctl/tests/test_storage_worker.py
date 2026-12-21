@@ -26,7 +26,7 @@ class Arithmetic(unittest.TestCase):
         fs,cats=self.inputs();fs[1]["available_bytes"]=8<<20
         got=reservations(fs,{"backups":"a","staging":"b","data":"a"},cats)
         self.assertEqual(len(got[0]["filesystems"]),2);self.assertEqual(got[0]["state"],"insufficient")
-        self.assertEqual(got[2]["state"],"insufficient");self.assertTrue(got[2]["missing"])
+        self.assertIn(got[2]["state"],("unknown","insufficient"));self.assertTrue(got[2]["missing"])
     def test_absence_is_not_zero(self):
         fs,cats=self.inputs();next(c for c in cats if c["id"]=="wal").update(coverage="partial",allocated_bytes=0)
         got=reservations(fs,dict.fromkeys(("data","staging","backups"),"a"),cats);self.assertTrue(all(r["state"]=="unknown" for r in got))
@@ -35,7 +35,7 @@ class Admission(unittest.TestCase):
     def setUp(self):
         self.st=Storage(Path("/unused"),lambda p:{"adapter":"installed-lab-service","environment":"lab","host_id":"lab-a","legacy_executor":"disabled"},lambda:{},'test')
         self.sid="b"*32;self.ids=["gfart-"+c*32 for c in "ab"]
-        self.view={"scan_id":self.sid,"state":"partial","measured_epoch":time.time(),"objects":[{"id":self.ids[1],"selectable":True},{"id":self.ids[0],"selectable":False}]}
+        self.view={"scan_id":self.sid,"state":"partial","measurement_boot":"test","measured_epoch":time.time(),"objects":[{"id":self.ids[1],"selectable":True},{"id":self.ids[0],"selectable":False}]}
     def test_single_exact_selected_and_no_implicit_expansion(self):
         with patch.object(self.st,'show',return_value=self.view):
             self.assertEqual(self.st.confirm_options(self.sid,[self.ids[1]]),[self.ids[1]])
@@ -79,4 +79,27 @@ class DockerReadback(unittest.TestCase):
         with patch.object(sr,"daemon_active",return_value=True):
             z=sr.protected(rt);self.assertEqual(z["rollback"]["release"],s1["release"]);self.assertEqual(z["status"],"present")
             rt.active.return_value=s1;z=sr.protected(rt);self.assertIsNone(z["rollback"]);self.assertEqual(z["status"],"no-previous-signed-release")
+class VerifiedFootprint(unittest.TestCase):
+    def test_signed_precached_image_and_latest_sealed_payload_have_concrete_peaks(self):
+        fs,cats=Arithmetic().inputs();fs[0].update(capacity_bytes=64<<30,available_bytes=28<<30,free_inodes=2000)
+        mapping=dict.fromkeys(("data","staging","restore","backups","release-backups","rehearsal","docker"),"a")
+        backing={"backup":{"id":"gf-"+"a"*32,"members":3,"copy_ceiling_bytes":26<<20},
+                 "candidate":{"release":"4"*40,"state":"already-local-signed","same_catalog":True,"image_incremental_bytes":0}}
+        o=reservations(fs,mapping,cats,backing);self.assertEqual([x["state"] for x in o],["sufficient"]*3)
+        self.assertEqual(o[1]["filesystems"][0]["peak_bytes"]-o[1]["filesystems"][0]["reserve_bytes"],52<<20)
+        self.assertGreater(o[2]["filesystems"][0]["peak_bytes"],1<<30)
+        fs[0]["free_inodes"]=4;self.assertTrue(all(x["state"]=="insufficient" for x in reservations(fs,mapping,cats,backing)))
+    def test_aggregate_capacity_does_not_ignore_sparse_logical_input(self):
+        fs,cats=Arithmetic().inputs();c=next(c for c in cats if c["id"]=="sqlite");c["logical_bytes"]=6<<30
+        mapping=dict.fromkeys(("data","staging","backups"),"a");z=reservations(fs,mapping,cats)[0]
+        self.assertEqual(z["state"],"insufficient");self.assertGreater(z["filesystems"][0]["deficit_bytes"],10<<30)
+    def test_unavailable_schema_growth_is_not_implicit_permission(self):
+        fs,cats=Arithmetic().inputs();fs[0].update(capacity_bytes=64<<30,available_bytes=28<<30,free_inodes=2000)
+        m=dict.fromkeys(("data","staging","restore","backups","release-backups","rehearsal","docker"),"a")
+        o=reservations(fs,m,cats,{"candidate":{"state":"already-local-signed","same_catalog":False,"image_incremental_bytes":0}})
+        self.assertEqual(o[2]["state"],"unknown");self.assertTrue(o[2]["missing"]);self.assertEqual(o[2]["cleanup_credit_bytes"],0)
+    def test_cached_scan_from_another_boot_cannot_be_approved(self):
+        x=Admission();x.setUp()
+        with patch.object(x.st,"show",return_value={**x.view,"measurement_boot":"old boot"}),self.assertRaises(Blocked):
+            x.st.confirm_options(x.sid,[x.ids[1]])
 if __name__=="__main__":unittest.main()

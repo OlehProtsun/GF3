@@ -56,13 +56,16 @@ class Cleanup:
             d=cat.read();self.rows=cat.resolve(d,keys,src)
             need(sum(r["identity"][2] for r in self.rows)<=64<<20,"per-plan read verification budget exceeded")
             need(not os.listdir(hold),"unresolved quarantine from prior interrupted operation; inspect")
+            pre=filesystem(cat.objects);audit=filesystem(cat.receipts)
+            need(pre and audit and pre["id"]==audit["id"] and audit["available_bytes"]>=2<<20 and audit["free_inodes"]>=32,
+                 "insufficient shared audit filesystem bytes or inodes; no cleanup plan/apply admitted")
             self.base={"generation":d["generation"],"current":d["current"],"selection_digest":digest(self.rows),
                    "filesystem":filesystem(cat.objects)["id"],"guard":self.st.guard(),"boot":self.st.boot}
             return self.base
     def target(self,action,marker):
         rows=self.rows;need(action=="cleanup" and rows,"no selected reviewed objects")
         return {"host_id":marker["host_id"],"instance":marker["instance"],"component":"storage","environment":"lab","state":self.supported[action],"scan_id":self.sel["scan_id"],
-          "ids":[r["id"] for r in rows],"objects":[{"id":r["id"],"label":"expired analysis cache "+r["id"][-8:],"allocated_bytes":r["identity"][5]*512,
+          "count":len(rows),"ids":[r["id"] for r in rows],"objects":[{"id":r["id"],"label":"expired analysis cache "+r["id"][-8:],"allocated_bytes":r["identity"][5]*512,
            "logical_bytes":r["identity"][2],"created_epoch":r["created"],"expires_epoch":r["expires"],"reason":"Finalized and replaced by another completed scan; no reference remains.","recoverable":True} for r in rows],
           "estimated_bytes":sum(r["identity"][5]*512 for r in rows),"filesystem":self.base["filesystem"],"skips":"Everything not explicitly enumerated is outside this plan."}
     def preconditions(self):return {"source":"installed storage provenance ledger and exact inode/mount/content proof","max_selected":16,"boot":self.st.boot}
@@ -80,7 +83,7 @@ class Cleanup:
                 pre=filesystem(cat.objects);jfs=filesystem(cat.receipts)
                 need(pre and jfs and pre["id"]==jfs["id"]==doc["target"]["filesystem"] and jfs["available_bytes"]>=2<<20 and jfs["free_inodes"]>=32,
                      "cannot reserve durable cleanup journal and inode headroom")
-                r={"schema_version":1,"kind":"StorageResult","operation_id":op,"actor":uid,"plan_digest":digest(doc),"host_id":doc["host_id"],"environment":"lab",
+                r={"schema_version":1,"kind":"StorageResult","operation_id":op,"actor":uid,"plan_digest":digest(doc),"host_id":doc["host_id"],"instance":doc["target"]["instance"],"environment":"lab",
                    "state":"running","before":pre,"after":None,"estimated_bytes":doc["target"]["estimated_bytes"],
                    "objects":[{"id":k,"state":"pending","reason":"awaiting exact-object revalidation"} for k in keys],"checks_before":doc["current"]["guard"],"checks_after":None,"completed":False}
                 rj.begin(r);progress("storage-journal-reserved",{"selected":len(keys),"filesystem":pre["id"]})
@@ -115,8 +118,21 @@ class Cleanup:
                 left=set(os.listdir(src));staged=set(os.listdir(hold));return not staged and all(x["id"] not in left if x["state"]=="deleted" else x["state"]=="skipped" and x["id"] in left for x in r["objects"])
         except (OSError,ValueError,Blocked,Recovery):return False
 def result(st,uid,op):
-    st.marker();need(type(op) is str and SID.fullmatch(op),"invalid cleanup operation")
-    r=Receipt(st.cat.receipts,op).read();need(r["actor"]==uid,"only the consenting operator may inspect this receipt")
+    marker=st.marker();need(type(op) is str and SID.fullmatch(op),"invalid cleanup operation")
+    from gfctl.core import journal,op_pages
+    with journal.connect(st.root) as db:
+        known=op_pages.resolve(db,op,"uid-"+str(uid));need(known is not None,"unknown private operation")
+        op=known;first=json.loads(db.execute("SELECT body FROM events WHERE op=? ORDER BY seq LIMIT 1",(op,)).fetchone()[0]);head=op_pages.show(db,op)
+    base=first["result"];target=base["target"]
+    need(base.get("action")=="cleanup" and target["host_id"]==marker["host_id"] and target["instance"]==marker["instance"],"different operation or enrolled instance")
+    try:r=Receipt(st.cat.receipts,op).read()
+    except FileNotFoundError:
+        # No detailed journal ever means no positive deletion receipt. Distinguish a known refusal from an unknown interruption.
+        phase=head["state"];state="no-effect" if phase=="FAILED_NO_EFFECT" else "accepted" if phase=="ACCEPTED" else "running" if phase=="RUNNING" else "recovery-required"
+        return {"schema_version":1,"kind":"StorageResult","operation_id":op,"actor":uid,"plan_digest":base["plan_digest"],"host_id":marker["host_id"],"environment":"lab",
+             "state":state,"completed":state=="no-effect","estimated_bytes":target["estimated_bytes"],"free_delta_bytes":None,"inode_delta":None,"replay_allowed":False,
+             "objects":[{"id":key,"state":"skipped" if state=="no-effect" else "unverified","reason":"No per-object durable result. Do not retry the effect."} for key in target["ids"]]}
+    need(r["actor"]==uid and r["host_id"]==marker["host_id"] and r.get("instance")==marker["instance"] and r["operation_id"]==op and r["plan_digest"]==base["plan_digest"],"receipt does not bind this peer and operation")
     if not r["completed"]:
         with st.mutex:active=op in st.op_cancel
         if not active:

@@ -20,15 +20,20 @@ def filesystem(path):
       "used_percent":round(100*(v.f_blocks-v.f_bfree)/v.f_blocks,2) if v.f_blocks else None,"roles":[]}
 def locations(root,marker):
     data=Path("/var/lib/gfctl-lab-data")/marker["run_id"]/"primary"
-    return {"system":Path("/"),"data":data,"docker":Path("/var/lib/docker"),"backups":root/"work"/"installed-vault","staging":root/"work","state":root}
+    return {"system":Path("/"),"data":data,"docker":Path("/var/lib/docker"),"backups":root/"work"/"installed-vault","staging":root/"work","state":root,
+        "restore":root/"work"/"installed-restores","release-backups":data.parent/"release-vault","rehearsal":data.parent/"release-jobs"}
 def filesystems(loc):
     reach={};mapping={}
     for role,p in loc.items():
         try:
+            projected=False
+            if not os.path.lexists(p) and role in ("backups","restore","release-backups","rehearsal"):
+                p=p.parent;projected=True  # known new private child only; never guess an absent image store device
             if not p.exists() or p.resolve(strict=True)!=p:continue
             f=filesystem(p)
             if f:
-                k=f["id"];mapping[role]=k;reach.setdefault(k,f)["roles"].append(role)
+                k=f["id"];mapping[role]=k;found=reach.setdefault(k,f);found["roles"].append(role)
+                if projected:found.setdefault("projected_new_child_roles",[]).append(role)
         except (OSError,ValueError):pass
     return list(reach.values()),mapping
 def row(k):
@@ -36,28 +41,40 @@ def row(k):
     return {"id":k,"label":label,"status":status,"coverage":"unknown","logical_bytes":None,"allocated_bytes":None,
       "delta_day_bytes":None,"delta_week_bytes":None,"delta_release_bytes":None,"reclaimable_bytes":0 if status=="protected" else None,
       "reason":"Read-only. No authoritative size or ownership evidence."}
-def reservations(fs,mapping,rows):
-    """Use actual free space once per physical filesystem. Never subtract hypothetical cleanup."""
-    cats={r["id"]:r for r in rows}; fsmap={f["id"]:f for f in fs}
-    costs=lambda k:cats[k]["allocated_bytes"] if cats[k]["coverage"]=="complete" else None
-    data=[costs(k) for k in ("sqlite","wal","media")];total=sum(data) if all(type(x) is int for x in data) else None
+def reservations(fs,mapping,rows,evidence=None):
+    """Same-device peaks coalesce. A signed local image may have zero *incremental* bytes, not zero size."""
+    evidence=evidence or {};cats={r["id"]:r for r in rows}; fsmap={f["id"]:f for f in fs}
+    def cost(k):
+        c=cats[k];a=c["allocated_bytes"];n=c["logical_bytes"]
+        return max(a,n if type(n) is int else 0) if c["coverage"]=="complete" and type(a) is int else None
+    data=[cost(k) for k in ("sqlite","wal","media")];total=sum(data) if all(type(x) is int for x in data) else None
+    last=evidence.get("backup") or {};candidate=evidence.get("candidate") or {}
+    restored=last.get("copy_ceiling_bytes");cc=candidate.get("state")=="already-local-signed" and candidate.get("image_incremental_bytes")==0
+    restore_missing=[] if type(restored) is int else ["fresh confirmed manifest and complete members of latest retained backup"]
+    deploy_missing=[] if cc else ["locally present next signed image and its verified incremental footprint"]
+    if candidate.get("same_catalog") is not True:deploy_missing.append("qualified workload bound for candidate migration/schema growth")
+    times=lambda n,i:n*i if n is not None else None
     out=[]
-    for action,parts,missing in (
-        ("backup",[("backups",total),("staging",total)],[]),
-        ("restore",[("data",total),("staging",total)],["exact selected restore payload and retained media expansion"]),
-        ("deploy",[("staging",total),("data",total)],["candidate image incremental layers and independently enrolled rehearsal image footprint"])):
+    for action,parts,missing,label in (
+        ("backup",[("backups",total),("staging",total)],[],"Conservative working copy plus materialized backup including WAL and media."),
+        ("restore",[("restore",restored),("staging",restored)],restore_missing,"Latest identified installed copy into a new private location; does not replace the live database."),
+        ("deploy",[("docker",0 if cc else None),("release-backups",times(total,2)),("rehearsal",times(total,2)),("rehearsal",2*(512<<20)),("data",total)],deploy_missing,
+          "Both online and final fenced recovery points and their rehearsal clones; two bounded migration scratch DBs plus live WAL/workspace.")):
         needby={}
         for role,n in parts:
             dest=mapping.get(role)
-            if not dest or n is None:missing.append("verified "+role+" filesystem and complete source data")
+            if not dest or type(n) is not int:missing.append("verified "+role+" filesystem and bounded operation size")
             else:needby[dest]=needby.get(dest,0)+n
         costs_by=[]
         for key,n in needby.items():
             f=fsmap[key];reserve=max(64<<20,min(f["capacity_bytes"]//20,2<<30));need=n+reserve
+            avail_inode=f.get("free_inodes");min_inode=max(32,int(last.get("members",0))*2+32) if action=="restore" else 32
             costs_by.append({"filesystem":key,"peak_bytes":need,"reserve_bytes":reserve,"available_bytes":f["available_bytes"],
-                             "deficit_bytes":max(0,need-f["available_bytes"])})
-        state="insufficient" if any(r["deficit_bytes"] for r in costs_by) else ("unknown" if missing or not costs_by else "sufficient")
-        out.append({"operation":action,"state":state,"filesystems":costs_by,"missing":sorted(set(missing)),"cleanup_credit_bytes":0})
+                             "deficit_bytes":max(0,need-f["available_bytes"]),"min_free_inodes":min_inode,"available_inodes":avail_inode})
+        short=any(r["deficit_bytes"] or type(r["available_inodes"]) is int and r["available_inodes"]<r["min_free_inodes"] for r in costs_by)
+        state="insufficient" if short else ("unknown" if missing or not costs_by else "sufficient")
+        out.append({"operation":action,"state":state,"filesystems":costs_by,"missing":sorted(set(missing)),"cleanup_credit_bytes":0,"basis":label,
+          "backup_id":last.get("id") if action=="restore" else None,"candidate_release":candidate.get("release") if action=="deploy" else None})
     return out
 def scan(root,marker,cat,event,update,*,inventory=None,wall=4,cpu=1.5,budget=1800):
     start=time.monotonic();cput=time.thread_time();objects_seen=0;uniq=set();top=[];rows={k:row(k) for k in CATS};loc=locations(root,marker);fs,mapping=filesystems(loc)
@@ -117,8 +134,8 @@ def scan(root,marker,cat,event,update,*,inventory=None,wall=4,cpu=1.5,budget=180
         unknown_global|=partial or not known
     data=loc["data"];work=root/"work"
     for k,path in [("sqlite",data/"SQLite.db"),("wal",data/"SQLite.db-wal"),("wal",data/"SQLite.db-shm"),("wal",data/"SQLite.db-journal"),
-        ("media",data/"communication-gifs"),("backups",work/"installed-vault"),("deploy",work/"installed-rehearsals"),
-        ("releases",Path("/var/lib/gfctl-lab-release")),("gfctl-temp",cat.objects),("app-logs",Path("/var/log/gfctl-lab")),
+        ("media",data/"communication-gifs"),("backups",work/"installed-vault"),("backups",data/"backups"),("backups",loc["release-backups"]),
+        ("deploy",loc["rehearsal"]),("releases",Path("/mnt/gfctl-offline/r4-releases")),("gfctl-temp",cat.objects),("app-logs",Path("/var/log/gfctl-lab")),
         ("journal",Path("/var/log/journal")),("packages",Path("/var/cache/apt/archives"))]:walk(k,path)
     verified=cat.inspect()
     r=rows["gfctl-temp"];r["reclaimable_bytes"]=sum(x["allocated_bytes"] or 0 for x in verified if x["selectable"])
@@ -156,5 +173,5 @@ def scan(root,marker,cat,event,update,*,inventory=None,wall=4,cpu=1.5,budget=180
         f["accounted_allocated_bytes"]=collected_byfs.get(f["id"],0);f["unaccounted_bytes"]=max(0,f["used_bytes"]-f["accounted_allocated_bytes"])
     tops=sorted([x for x in top if x["category"]!="gfctl-temp"],key=lambda x:-x["allocated_bytes"])
     return {"categories":list(rows.values()),"objects":sorted(verified,key=lambda x:(not x["selectable"],-(x["allocated_bytes"] or 0)))[:16]+docker_top+tops[:max(0,10-len(docker_top))],
-        "filesystems":fs,"reservations":reservations(fs,mapping,rows.values()),"progress":{"objects":objects_seen,"object_limit":budget,
+        "filesystems":fs,"reservations":reservations(fs,mapping,rows.values(),docker),"progress":{"objects":objects_seen,"object_limit":budget,
           "elapsed_ms":round((time.monotonic()-start)*1000),"thread_cpu_ms":round((time.thread_time()-cput)*1000),"wall_limit_ms":int(wall*1000),"cpu_limit_ms":int(cpu*1000),"partial":unknown_global or over()}}
