@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
 import sys
@@ -10,6 +11,7 @@ import sys
 from gfctl.adapters.installed_identity import guest, trusted_file
 from gfctl.adapters.installed_storage import Storage
 from gfctl.adapters.linux_lab import main
+from gfctl.core.lab import read_private
 from gfctl.core.storage_objects import Catalog, need
 
 CONTROL=Path("/opt/gfctl-storage-witness")
@@ -53,7 +55,13 @@ def seed():
          "invalid test worker identity")
     cat=Catalog(conf["root"])
     ordinal=Path(conf["root"])/"component-test-seeded"
-    need(not ordinal.exists(),"test cache creation may run only once")
+    if os.path.lexists(ordinal):
+        receipt=read_private(ordinal,limit=1024)
+        need(isinstance(receipt,dict) and set(receipt)=={"expired","fresh"} and
+             all(isinstance(v,str) and re.fullmatch("gfart-[0-9a-f]{32}",v) for v in receipt.values()) and
+             receipt["fresh"]!=receipt["expired"] and receipt["fresh"] in cat.read()["items"],
+             "unknown single-use fixture provenance; never publish again")
+        return
     # A deterministic valid JSON analysis envelope with a bounded synthetic padded field.
     # It goes through the stock only-authoritative producer: this is not a cache registration API.
     body=b'{"version":1,"test":"'+ b"x"*(16<<20)+b'"}\n'

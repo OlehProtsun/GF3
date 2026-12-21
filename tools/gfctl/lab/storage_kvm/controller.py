@@ -208,7 +208,7 @@ class Lab:
         return read(value),value.returncode
 
     def root(self,mode):
-        need(mode in {"fixture","witness","verify-pty","synthetic-guard"},"unrecognized guest proof step")
+        need(mode in {"fixture","witness","verify-pty","synthetic-guard","restart-worker"},"unrecognized guest proof step")
         return self.ssh("labsetup","sudo -n /usr/bin/python3 -IB /opt/gfctl-storage-witness/guest.py "+mode,timeout=45)
 
     def enroll(self,vm):
@@ -311,7 +311,12 @@ class Lab:
         self.screen(lambda x:"1 eligible" in x and re.search(r"Estimated cleanup\s+Unknown",x),
                     "partial TUI did not preserve unknown total and show the proven selection")
         plan_args=["cleanup","plan","--scan-id",sid,"--object-id",obj]
-        _,stock_status=self.tool(*plan_args,codes=(3,4))
+        self.save(checkpoint="real-ssh-keyboard-partial-analysis",pty=pty,partial_scan=True,
+                  scan_elapsed_ms=summary["progress"]["elapsed_ms"],scan_objects=summary["progress"]["objects"])
+        # A wholly absent stock GF3 observation can be reported as generic service unavailable, not
+        # only a policy/dependency code. Require an unchanged cache, no job and a usable read channel too.
+        _,stock_status=self.tool(*plan_args,codes=(3,4,5))
+        need(not self.tool("ops","list")[0]["operations"],"missing stock guard accepted a mutation")
         pre_guard=read(self.root("witness"))
         need(pre_guard["receipts"]==0 and obj in pre_guard["cache"],"stock missing evidence did not fail closed")
         self.save(checkpoint="real-ssh-analysis-and-stock-missing-guard-refusal",pty=pty,partial_scan=True,
@@ -389,7 +394,16 @@ class Lab:
                                   "protected_unchanged":after["unchanged"],"synthetic_guard":True})
         self.screen(lambda x:"Observed free-space" in x and "deleted" in x.lower(),
                     "the result of the keyboard action was not presented in the actual installed dashboard",18)
-        self.save(checkpoint="terminal-verified",state="passed",operator_tui_observed_verified_effect=True)
+        self.save(checkpoint="terminal-verified",operator_tui_observed_verified_effect=True)
+        self.root("restart-worker")
+        found,_=self.tool("storage","result",op)
+        after_restart=read(self.root("witness"))
+        need(found==result and self.tool("ops","list")[0].get("operations")==[head] and
+             after_restart["cache"]==after["cache"] and obj not in after_restart["origins"] and
+             after_restart["receipts"]==1 and after_restart["hold"]==0 and
+             after_restart["unchanged"]==after["unchanged"],"failed durable readback after independent worker restart")
+        self.save(checkpoint="terminal-verified-after-worker-restart",state="passed",
+                  operator_tui_observed_verified_effect=True,receipt_survives_worker_restart_without_replay=True)
 
 
 def main():

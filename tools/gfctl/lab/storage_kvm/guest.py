@@ -252,6 +252,11 @@ def mode(which):
     elif which=="synthetic-guard":
         witness()
         write(CONTROL/"enable-synthetic-guard",{"kind":"synthetic-protected-inventory","run":config["ctx"]["run"]})
+    elif which=="restart-worker":
+        stable=witness()
+        need(stable["receipts"]==1 and stable["hold"]==0 and
+             (CONTROL/"enable-synthetic-guard").is_file(),"no known terminal disposable cleanup proof")
+        cmd("systemctl","restart","gfctl-lab.service")
     elif which=="verify-pty":
         statline=cmd("systemctl","show","gfctl-lab.service","-p","MainPID","--value").strip()
         need(statline.isdigit() and int(statline)>1,"stock service execution unavailable")
