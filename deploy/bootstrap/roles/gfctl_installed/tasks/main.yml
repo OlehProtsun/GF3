@@ -187,6 +187,9 @@
   ansible.builtin.command:
     argv: [/usr/sbin/runuser, -u, gfctl-runner, --, /opt/gfctl-lab/verified/bin/python, -I, -B, -m, gfctl.adapters.linux_lab, init-state]
   changed_when: false
+- name: Admit the optional scoped offsite Unix transport independently of the GF service
+  ansible.builtin.include_tasks: offsite-relay.yml
+  when: gfctl_offline_artifacts | selectattr('name','equalto','offsite-network.json') | list | length > 0
 - name: Install operator CLI after enrolled package passes self-check
   ansible.builtin.copy:
     src: gfctl-installed

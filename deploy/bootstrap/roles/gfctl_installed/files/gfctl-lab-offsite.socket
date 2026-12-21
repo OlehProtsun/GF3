@@ -1,0 +1,14 @@
+[Unit]
+Description=Private fixed-destination GF Restic transport for enrolled synthetic labs
+ConditionPathExists=/etc/gfctl-v2/offsite-relay-public.json
+ConditionVirtualization=vm
+[Socket]
+ListenStream=/run/gfctl-lab-offsite.sock
+SocketUser=root
+SocketGroup=gfctl-runner
+SocketMode=0660
+Accept=yes
+MaxConnections=16
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target
