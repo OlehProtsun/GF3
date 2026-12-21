@@ -95,7 +95,7 @@ def start(d,mode):
     shutil.copyfile(H/'guest_install_debs.py',i/'guest_install_debs.py');os.link(d/'ubuntu-debs.tar',i/'ubuntu-debs.tar')
     run(['genisoimage','-quiet','-R','-J','-uid','0','-gid','0','-file-mode','0400','-dir-mode','0555','-V','GF3TEST','-o',d/'input.iso',i])
     # Persistent OS and two read-only CDs, no shared directory, no graphics, no tap or bridge into the facility network.
-    q=d/'qmp'; cmd=['qemu-system-x86_64','-name',name,'-machine','q35,accel=kvm,smbios-entry-point-type=64','-cpu','host','-uuid',uid,'-smp','2','-m','2560',
+    q=d/'qmp'; cmd=['qemu-system-x86_64','-name',name,'-machine','q35,accel=kvm,smbios-entry-point-type=64','-cpu','host','-uuid',uid,'-smp','2','-m','4096',
         '-display','none','-nodefaults','-no-user-config','-monitor','none','-serial','file:'+str(d/'guest.serial'),'-qmp','unix:'+str(q)+',server=on,wait=off',
         '-drive','file='+str(disk)+',if=virtio,format=qcow2','-device','virtio-scsi-pci,id=scsi0']
     for id_,p in [('seed',d/'seed.iso'),('media',d/'input.iso'),*slots.items()]:
@@ -182,6 +182,7 @@ with p.open('a') as f:f.write(line+'\\n')
                 # A is not the previously populated legacy server; only an unused system proxy is masked here.
                 # This precedes enrollment, package apply and any writer. No postboot starts/fixes.
                 ssh("sudo -n systemctl mask nginx.service && ! systemctl is-active --quiet nginx.service")
+                five=os.environ.get('GF3_FIVE_RELEASES')=='1'
                 root=R/'product';tools=root/'tools/gfctl/lab'
                 qualified=tools/'kvm_installed_qualification.py'
                 issuer=tools/'kvm_enrollment.py'
@@ -207,7 +208,7 @@ with p.open('a') as f:f.write(line+'\\n')
                 obj=json.loads(image.stdout);require(obj['format']=='gf3-private-digest-import/1' and obj['default_routes']==0,'no native immutable source')
                 (d/'private-image.json').write_text(json.dumps(obj,sort_keys=True)+'\n')
                 print('Real isolated guest digest-qualified baseline image imported to a fresh native daemon',obj['runtime_id'],flush=True)
-                run(['/usr/bin/python3','-IB',issuer,'assemble','--state',state,'--qmp-proof',d/'host-proof.json','--guest-facts',d/'volume-facts.json','--fixture',folder/'fixture.json','--oci',folder/'application.oci.tar','--wheels',d.parent/'gf3-r4-pinned-wheels','--ansible','/usr/bin/ansible-playbook','--tool-sha',rev,'--release','3da3c9d10177e75ceeb9508dcecfe7fd06049492','--code-archive-sha256','3a52204b22c8255d751ef3aaa95ce4a96a032ea957354c90638494632974b283'],seconds=540)
+                run(['/usr/bin/python3','-IB',issuer,'assemble','--state',state,'--qmp-proof',d/'host-proof.json','--guest-facts',d/'volume-facts.json','--fixture',folder/'fixture.json','--oci',folder/'application.oci.tar',*(['--release-bundle',d.parent/'gf3-r4-release-input'/'native.zip'] if five else []),'--wheels',d.parent/'gf3-r4-pinned-wheels','--ansible','/usr/bin/ansible-playbook','--tool-sha',rev,'--release','3da3c9d10177e75ceeb9508dcecfe7fd06049492','--code-archive-sha256','3a52204b22c8255d751ef3aaa95ce4a96a032ea957354c90638494632974b283'],seconds=540)
                 signed=state/'installed.iso'
                 media=json.loads((state/'media-receipt.json').read_bytes())
                 require(signed.is_file() and media['status']=='MEDIA_CHECKED' and media['iso_sha256']==digest(signed),'no exact assembled source')
@@ -223,7 +224,9 @@ with p.open('a') as f:f.write(line+'\\n')
                 require(positive['status']=='PINNED_READ_ONLY_MEDIUM_STAGED' and positive['manifest_sha256']==media['manifest_sha256'] and not positive['persisted_in_fstab'],'wrong guest optical receipt')
                 print('Kernel observed native read-only GF3CTL in the same authenticated VM',positive['optical_block'],flush=True)
                 args=['--state',state,'--qmp-proof',d/'host-proof.json','--guest-facts',d/'volume-facts.json']
-                for stage,path in [('bootstrap-fresh-a','bootstrap-terminal.json'),('watch-over-two-ssh','watch-terminal.json')]:
+                stages=[('bootstrap-fresh-a','bootstrap-terminal.json')]
+                if not five:stages.append(('watch-over-two-ssh','watch-terminal.json'))
+                for stage,path in stages:
                     z=run(['/usr/bin/python3','-IB','-u',qualified,stage,*args],seconds=2040 if stage=='bootstrap-fresh-a' else 540,check=False)
                     if z.returncode:
                         # We do not rerun or release a durable claim. Independently observe only, then shut down this disposable VM.
@@ -249,6 +252,19 @@ with p.open('a') as f:f.write(line+'\\n')
                     doc=json.loads((state/path).read_bytes())
                     require((stage=='bootstrap-fresh-a' and doc.get('status')=='installed' and doc.get('approved_plan_sha256') and doc.get('run_id')==ident['run']) or (stage=='watch-over-two-ssh' and doc.get('status')=='INSTALLED_SSH_DISCONNECT_PROVEN' and doc.get('run')==ident['run']),'terminal qualification absent')
                     shutil.copyfile(state/path,d/path)
+                if five:
+                    shutil.copyfile(state/'native-slots.json',d/'native-slots.json')
+                    try:
+                        run(['/usr/bin/python3','-IB','-u',tools/'kvm_release_exercise.py',*args],seconds=3300)
+                    finally:
+                        for part in ('tui-release-terminal.json','native-release-terminal.json'):
+                            if (state/part).is_file():shutil.copyfile(state/part,d/part)
+                        checkpoints=state/'native-release-checkpoints'
+                        if checkpoints.is_dir():shutil.copytree(checkpoints,d/checkpoints.name)
+                    final=json.loads((d/'native-release-terminal.json').read_bytes())
+                    require(final['boot_id']==b1 and final["format"]=="gfctl-native-public-release-chain/1" and final["vm_uuid"]==uid and final["tool_sha"]==rev and final["same_schema_image_only_rollback"] is True,"missing actual release receipt")
+                    print("GF3_RESULT independently read clean native installed matrix, including EF91 via the real foreground SSH Textual",flush=True)
+                    return
                 # Reboot only after genuine terminal apply + independent reconnect. Never renew a fence or remount.
                 sys.path.insert(0,str(H))
                 import abrupt_watch

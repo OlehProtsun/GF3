@@ -15,7 +15,7 @@ curl --fail --silent --show-error --location --proto '=https' -o rclone.zip "htt
 echo '76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31  rclone.zip' | sha256sum --check
 unzip -p rclone.zip "$archive/rclone" > rclone-test
 test -s rclone-test
-sha256sum rclone-test
+echo '61cf690cecc327eb3d9cfa0fcb2555f1a068c580ab59ae2bbd87f15ddd9c2192  rclone-test' | sha256sum --check
 for p in openssh-server apache2-utils; do
   dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q '^install ok installed$' || sudo env DEBIAN_FRONTEND=noninteractive apt-get -qy install --no-install-recommends "$p"
 done
