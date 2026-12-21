@@ -21,7 +21,11 @@ def make_service():
             return current_view_grant(conf,uid,enrolled_boot)
         current=guest()
         return current==conf and role in current["roles"].get(str(uid),[])
+    from gfctl.adapters.installed_storage import Storage
+    from gfctl.adapters.storage_cleanup import Cleanup
+    storage=Storage(root,identity,lambda:cached_snapshot(conf,enrolled_boot),enrolled_boot)
     def factory(action,selection):
+        if action=="cleanup":return Cleanup(storage,selection)
         from gfctl.adapters.installed_release import ACTIONS,InstalledRelease
         if action in ACTIONS and selection is None:return InstalledRelease(action)
         if action in InstalledApp.supported and selection is None:
@@ -37,8 +41,10 @@ def make_service():
     from gfctl.adapters.installed_release import ACTIONS
     # The independent privileged socket worker holds the same legacy lock until its effect completes.
     def outer_lock(action): return nullcontext() if action in ACTIONS else shared_lock(action)
-    return DurableService(root,factory=factory,identity=identity,boot_id=enrolled_boot,authorize=authorize,
-        snapshot=lambda:cached_snapshot(conf,enrolled_boot),external_lock=outer_lock),{int(x) for x in conf["roles"]}
+    service=DurableService(root,factory=factory,identity=identity,boot_id=enrolled_boot,authorize=authorize,
+        snapshot=lambda:cached_snapshot(conf,enrolled_boot),external_lock=outer_lock)
+    service.storage=storage
+    return service,{int(x) for x in conf["roles"]}
 
 def handle(conn,service,allow):
     with conn:

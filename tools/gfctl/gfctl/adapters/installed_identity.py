@@ -13,7 +13,7 @@ PROFILE=Path("/etc/gfctl-v2/disposable-lab.json")
 WITNESS=Path("/etc/gfctl-disposable.json")
 STATE_PARENT=Path("/var/lib/gfctl-lab")
 SHARED_LOCK=Path("/run/lock/gf3-prod-deploy.lock")
-ROLE_NAMES={"view","operate","backup","restore","release"}
+ROLE_NAMES={"view","operate","backup","restore","release","storage-cleanup"}
 KEYS={"host_id","machine_id","root","instance","operator_console","isolated","v1_disabled","vm_uuid","run_id","roles"}
 
 def trusted_file(path,limit=16384):

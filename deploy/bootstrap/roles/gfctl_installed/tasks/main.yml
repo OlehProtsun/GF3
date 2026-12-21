@@ -115,7 +115,7 @@
   vars:
     role_map: >-
       {{ dict([(gfctl_uids.results[1].stdout, ['view']), (gfctl_uids.results[3].stdout, ['view','restore'])])
-         if gfctl_private_target else dict([(gfctl_uids.results[0].stdout, ['view','operate','release']), (gfctl_uids.results[1].stdout, ['view']), (gfctl_uids.results[2].stdout, ['view','backup']), (gfctl_uids.results[3].stdout, ['view','restore'])]) }}
+         if gfctl_private_target else dict([(gfctl_uids.results[0].stdout, ['view','operate','release','storage-cleanup']), (gfctl_uids.results[1].stdout, ['view']), (gfctl_uids.results[2].stdout, ['view','backup']), (gfctl_uids.results[3].stdout, ['view','restore'])]) }}
     reg:
       host_id: "{{ gfctl_host_id }}"
       vm_uuid: "{{ gfctl_vm_uuid }}"
