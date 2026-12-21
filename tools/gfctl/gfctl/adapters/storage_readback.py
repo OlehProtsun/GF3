@@ -59,6 +59,15 @@ def inventory(rt):
     due=time.monotonic()+1.15;z={"active":False,"kinds":{}}
     if not daemon_active():return z
     z["active"]=True
+    try:
+        # Only for a locally present, independently signed next slot. Missing inputs never become 0.
+        s=rt.active();need(s is not None and s in rt.slots,"no identified source release");i=rt.slots.index(s)+1
+        z["candidate"]={"state":"no-next-signed-release"}
+        if i<len(rt.slots):
+            t=rt.slots[i];ident=rt.h.image(rt.signed(t));need(ident["platform_digest"]==t["image_digest"],"candidate image differs")
+            z["candidate"]={"state":"already-local-signed","release":t["release"],"image_incremental_bytes":0,
+                "same_catalog":s["catalog_sha256"]==t["catalog_sha256"] and s["schema_sha256"]==t["schema_sha256"]}
+    except (ValueError,TypeError,KeyError,OSError,RuntimeError,subprocess.SubprocessError):z["candidate"]={"state":"unknown"}
     for kind in RESOURCES:
         try:z["kinds"][kind]=project(kind,fixed_get(kind,due),rt.base["instance"])
         except (ValueError,TypeError,KeyError,OSError,http.client.HTTPException,Blocked):z["kinds"][kind]={"coverage":"unknown","count":None}
