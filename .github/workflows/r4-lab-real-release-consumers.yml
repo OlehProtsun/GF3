@@ -48,7 +48,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted; test ! -e /opt/gf; test -c /dev/kvm
-          sudo setfacl -m "u:$(id -un):rw" /dev/kvm; test -r /dev/kvm; test -w /dev/kvm
           sudo apt-get -q update
           sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage ubuntu-keyring
           test -r /usr/share/keyrings/ubuntu-cloudimage-keyring.gpg
@@ -62,7 +61,14 @@ jobs:
           python3 -IB -u tools/gfctl/lab/hosted_clean_slots/authority.py prepare-consumer
           python3 -IB -u tools/gfctl/lab/hosted_clean_r3/prepare.py
       - name: Boot five independent Ubuntu disks and verify actual GF3 image identity, EF, original GIF and authorized application writes
-        run: python3 -IB -u tools/gfctl/lab/hosted_clean_slots/run_native.py
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted; test "$GITHUB_REPOSITORY" = OlehProtsun/GF3
+          test "$GITHUB_REF" = refs/heads/codex/gf3-r4-lab-release-native-consumer; test ! -e /opt/gf; test -c /dev/kvm
+          # Ubuntu's qemu package runs a udev rule; applying this before apt is not a lasting admission.
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          python3 -IB -c 'import fcntl,os; fd=os.open("/dev/kvm",os.O_RDWR|os.O_CLOEXEC); assert fcntl.ioctl(fd,0xAE00)==12; os.close(fd)'
+          python3 -IB -u tools/gfctl/lab/hosted_clean_slots/run_native.py
       - name: Retain only public measurements and verified signatures; no ISO, VM, database or credentials
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
