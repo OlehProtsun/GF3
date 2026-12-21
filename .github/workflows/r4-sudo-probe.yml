@@ -1,0 +1,27 @@
+name: R4 isolated Ubuntu peer denial contract
+on:
+  push:
+    branches: [codex/gf3-r4-lab-1221-a7]
+    paths: [.github/workflows/r4-sudo-probe.yml]
+permissions: {}
+jobs:
+  denial:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-1221-a7'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 3
+    steps:
+      - name: Compare stock list results for a new unprivileged peer and root
+        run: |
+          set -eu
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin gfctl-peer-test
+          for bin in /usr/bin/sudo /usr/bin/sudo.ws /usr/lib/sudo/sudo-rs /usr/bin/sudo-rs; do
+            test -x "$bin" || continue
+            readlink -f "$bin"
+            "$bin" --version | head -1
+            for u in gfctl-peer-test root; do
+              rc=0
+              sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HOME=/nonexistent "$bin" -n -l -U "$u" || rc=$?
+              echo "$bin $u result $rc"
+            done
+          done
