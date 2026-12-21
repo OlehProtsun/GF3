@@ -19,6 +19,7 @@ CapabilityBoundingSet=
 RestrictAddressFamilies=AF_INET AF_UNIX
 IPAddressDeny=any
 IPAddressAllow=localhost
+IPAddressAllow=172.30.246.2/32
 UMask=0077
 [Install]
 WantedBy=multi-user.target

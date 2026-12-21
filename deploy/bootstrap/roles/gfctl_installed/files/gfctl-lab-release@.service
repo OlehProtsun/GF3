@@ -22,6 +22,7 @@ RestrictSUIDSGID=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 IPAddressDeny=any
 IPAddressAllow=localhost
+IPAddressAllow=172.30.246.2/32
 ReadWritePaths=/etc/gfctl-v2 /run/gfctl-lab /var/lib/gfctl-lab-data
 RuntimeMaxSec=45min
 MemoryMax=512M

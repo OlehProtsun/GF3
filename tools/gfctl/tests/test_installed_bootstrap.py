@@ -51,17 +51,19 @@ def image_fixture():
 def objects():
     m,_=fixture(); nm=host.name(m);cfg=host.compose(m,"1"*96)["services"]["app"];rid="a9"*32
     net={"Id":"b9"*32,"Name":nm+"-sealed","Driver":"bridge","Internal":True,"Scope":"local","Ingress":False,
-         "Attachable":False,"Labels":host.labels(m),"Containers":{rid:{}},
+         "Attachable":False,"Labels":host.labels(m),"Containers":{rid:{"EndpointID":"9c"*32,"IPv4Address":host.LAB_APP_IP+"/28","IPv6Address":""}},
          "IPAM":{"Driver":"default","Config":[{"Subnet":host.LAB_CIDR,"Gateway":host.LAB_GATEWAY}]}}
     row={"Id":rid,"Name":"/"+nm+"-app","Image":m["image_id"],"Path":"dotnet","Args":["WebApi.dll"],
          "Config":{"Image":cfg["image"],"WorkingDir":"/app","User":"1654:1654","Labels":cfg["labels"],
                    "Env":[k+"="+v for k,v in cfg["environment"].items()]},
          "State":{"Status":"running","Running":True},
          "HostConfig":{"NetworkMode":nm+"-sealed","ReadonlyRootfs":True,"Privileged":False,
-                       "PortBindings":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"18080"}]},
+                       "PortBindings":{},
                        "RestartPolicy":{"Name":"no"},"CapDrop":["ALL"],"SecurityOpt":["no-new-privileges:true"],
                        "Tmpfs":{"/tmp":"rw,noexec,nosuid,nodev,size=48m"}},
-         "NetworkSettings":{"Networks":{nm+"-sealed":{"NetworkID":net["Id"]}}},
+         "NetworkSettings":{"Ports":{"8080/tcp":None},"Networks":{nm+"-sealed":{"NetworkID":net["Id"],
+             "IPAMConfig":{"IPv4Address":host.LAB_APP_IP},"IPAddress":host.LAB_APP_IP,"Gateway":host.LAB_GATEWAY,
+             "IPPrefixLen":28,"EndpointID":"9c"*32}}},
          "Mounts":[{"Type":"bind","Source":b["source"],"Destination":b["target"],"RW":not b["read_only"],"Propagation":"rprivate"} for b in cfg["volumes"]]}
     return m,row,net,rid
 
@@ -117,7 +119,7 @@ class InstallTests(unittest.TestCase):
         m,_=fixture(); cfg=host.compose(m,"1"*96);app=cfg["services"]["app"]
         self.assertEqual(["dotnet","WebApi.dll"],app["entrypoint"]);self.assertEqual("never",app["pull_policy"])
         self.assertEqual(host.REPO+m["image_digest"],app["image"]);self.assertNotIn("build",app)
-        self.assertEqual(["127.0.0.1:18080:8080/tcp"],app["ports"]);self.assertTrue(cfg["networks"]["sealed"]["internal"])
+        host.check_compose_endpoint(app);self.assertNotIn("ports",app);self.assertTrue(cfg["networks"]["sealed"]["internal"])
         self.assertTrue(all(not v["bind"]["create_host_path"] for v in app["volumes"]))
         marker=next(v for v in app["volumes"] if v["target"]=="/run/gfctl/enrolled-generation")
         self.assertTrue(marker["read_only"]);self.assertEqual("/etc/gfctl-v2/enrolled-generation",marker["source"].replace("\\","/"))
@@ -125,6 +127,28 @@ class InstallTests(unittest.TestCase):
         self.assertIn("/bin/false",(BOOT/"roles/gfctl_lab_runtime/templates/compose.yml.j2").read_text())
     def test_merged_full_container_admitted(self):
         m,row,n,r=objects();self.assertIs(n,host.validate_net(m,n));self.assertIs(row,host.validate_runtime(m,row,n,r,identity=legacy_identity(m)))
+    def test_direct_unpublished_bridge_has_three_bound_endpoint_views(self):
+        m,row,net,r=objects(); owned=host.name(m)+"-sealed"
+        def admit(f,g):return host.validate_runtime(m,f,g,r,identity=legacy_identity(m))
+        for kind,bad in (("IPAMConfig",{"IPv4Address":"172.30.246.3"}),("IPAddress","172.30.246.3"),
+                         ("Gateway","198.51.100.1"),("EndpointID","4"*64),("IPPrefixLen",24)):
+            f=deepcopy(row);f["NetworkSettings"]["Networks"][owned][kind]=bad
+            with self.subTest(kind=kind),self.assertRaises(host.Refused):admit(f,net)
+        for peer,ports in (({},{}),({r:{"EndpointID":"9c"*32,"IPv4Address":"172.30.246.3/28"}},{}),
+                           (net["Containers"],{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"18080"}]})):
+            f=deepcopy(row);f["NetworkSettings"]["Ports"]=ports
+            with self.assertRaises(host.Refused):admit(f,{**net,"Containers":peer})
+        f=deepcopy(row);f["State"]={"Status":"created","Running":False}
+        end=f["NetworkSettings"]["Networks"][owned];end.update(IPAddress="",EndpointID="",NetworkID="")
+        self.assertIs(f,admit(f,{**net,"Containers":{}}))
+        with self.assertRaises(host.Refused):admit(f,net)
+        with self.assertRaises(host.Refused):host.check_compose_endpoint({"networks":{"sealed":{"ipv4_address":host.LAB_APP_IP}},"ports":["8080"]})
+        for service in ("gfctl-lab-nginx.service","gfctl-lab-release@.service"):
+            unit=(ROLE/"files"/service).read_text()
+            self.assertEqual(["localhost",host.LAB_APP_IP+"/32"],[x.split("=",1)[1] for x in unit.splitlines() if x.startswith("IPAddressAllow=")])
+            self.assertIn("IPAddressDeny=any",unit)
+        nginx=(ROLE/"files/private-nginx.conf").read_text()
+        self.assertIn("listen 127.0.0.1:18443 ssl;",nginx);self.assertIn(f"proxy_pass http://{host.LAB_APP_IP}:{host.LAB_APP_PORT};",nginx)
     def test_foreign_volume_docker_socket_extra_bind_or_generation_missing(self):
         m,row,n,r=objects()
         for replace in (lambda x: x.pop(),lambda x:x[0].update(Source="/unknown"),

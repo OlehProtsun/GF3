@@ -9,7 +9,6 @@ from pathlib import Path
 import platform
 import re
 import secrets
-import socket
 import ssl
 import stat
 import subprocess
@@ -420,6 +419,8 @@ def check_compose_binds(m, mounts):
 
 LAB_CIDR = "172.30.246.0/28"
 LAB_GATEWAY = "172.30.246.1"
+LAB_APP_IP = "172.30.246.2"
+LAB_APP_PORT = 8080
 
 def compose(m, key):
     need(match(key,r"[0-9a-f]{96}"),"invalid guest-only runtime key")
@@ -430,7 +431,7 @@ def compose(m, key):
         "container_name":name_+"-app","entrypoint":["dotnet","WebApi.dll"],"command":[],"working_dir":"/app","user":"1654:1654",
         "read_only":True,"privileged":False,"cap_drop":["ALL"],"security_opt":["no-new-privileges:true"],"pids_limit":192,
         "tmpfs":["/tmp:rw,noexec,nosuid,nodev,size=48m"],"mem_limit":"1g","logging":{"driver":"local","options":{"max-size":"5m","max-file":"2"}},
-        "ports":["127.0.0.1:18080:8080/tcp"],"networks":["sealed"],"volumes":[bind(*fields) for fields in app_binds(m)],"labels":labels(m),
+        "networks":{"sealed":{"ipv4_address":LAB_APP_IP}},"volumes":[bind(*fields) for fields in app_binds(m)],"labels":labels(m),
         "environment":{"ASPNETCORE_ENVIRONMENT":"Production","DOTNET_ENVIRONMENT":"Production","ASPNETCORE_URLS":"http://+:8080",
          "ConnectionStrings__Default":"Data Source=/data/SQLite.db","DatabaseStartup__Generation":"v2",
          "DatabaseStartup__RequireExistingDatabase":"true","DatabaseStartup__BackupBeforeMigrate":"true","DatabaseStartup__ExpectedSchemaSha256":m["schema_sha256"],
@@ -459,6 +460,38 @@ def validate_net(m,n):
     need(match(n.get("Id"),HEX),"invalid network ID")
     return n
 
+def check_compose_endpoint(service):
+    need(type(service) is dict and service.get("ports") in (None,[]) and not service.get("network_mode")
+         and service.get("networks")=={"sealed":{"ipv4_address":LAB_APP_IP}},
+         "unexpected Compose private endpoint or published host port")
+
+def check_endpoint(m,row,net):
+    # The internal bridge deliberately has no NAT/port publisher. Compare the configured
+    # address and, whenever running, both independent live Docker inspection surfaces.
+    # A mere private address or a non-running container is never proof of live reachability.
+    rid=row["Id"];owned=name(m)+"-sealed";state=row["State"];ns=row["NetworkSettings"];end=ns["Networks"][owned]
+    need("PortBindings" in row["HostConfig"] and row["HostConfig"]["PortBindings"] in ({},None)
+         and "Ports" in ns and (ns["Ports"] in ({},None) or type(ns["Ports"]) is dict and all(
+             re.fullmatch(r"[1-9][0-9]{0,4}/(?:tcp|udp)",k) and v is None for k,v in ns["Ports"].items())),
+         "published host or container ports refused")
+    static=end.get("IPAMConfig")
+    need(type(static) is dict and static.get("IPv4Address")==LAB_APP_IP and not static.get("IPv6Address")
+         and not static.get("LinkLocalIPs") and not end.get("GlobalIPv6Address")
+         and end.get("Gateway") in (None,"",LAB_GATEWAY),"wrong private endpoint configuration")
+    points=net.get("Containers") or {}
+    need(set(points)<={rid},"unrelated network endpoint")
+    connected=end.get("NetworkID"); live=end.get("IPAddress"); eid=end.get("EndpointID")
+    if state["Status"]=="running":
+        peer=points.get(rid)
+        need(state.get("Running") is True and type(peer) is dict and connected==net["Id"]
+             and live==LAB_APP_IP and end.get("IPPrefixLen")==28 and match(eid,HEX)
+             and peer.get("EndpointID")==eid and peer.get("IPv4Address")==LAB_APP_IP+"/28"
+             and not peer.get("IPv6Address"),"live private app endpoint disagrees with bridge inspection")
+    else:
+        need(state["Status"] in {"created","exited"} and state.get("Running") is False
+             and connected in (None,"",net["Id"]) and live in (None,"") and not eid and not points,
+             "stopped container retains a live or foreign endpoint")
+
 def validate_runtime(m,row,net,exact=None,*,identity):
     """Check actual Docker admission AND execution properties, never labels alone."""
     verified_container_image(m,row,identity)
@@ -478,7 +511,7 @@ def validate_runtime(m,row,net,exact=None,*,identity):
     need(all(cfg["Labels"].get(k)==v for k,v in labels(m).items()),"wrong container enrollment")
     mode=host["NetworkMode"]; owned=name(m)+"-sealed"
     need(mode==owned and set(row["NetworkSettings"]["Networks"])=={owned} and host["ReadonlyRootfs"] is True
-         and host["Privileged"] is False and host["PortBindings"]=={"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"18080"}]}
+         and host["Privileged"] is False
          and host["RestartPolicy"]["Name"]=="no" and not host.get("PublishAllPorts") and not host.get("VolumesFrom")
          and not host.get("ExtraHosts") and not host.get("CapAdd") and set(host["CapDrop"])=={"ALL"}
          and not host.get("Devices") and not host.get("DeviceRequests") and not host.get("GroupAdd")
@@ -493,9 +526,7 @@ def validate_runtime(m,row,net,exact=None,*,identity):
         actual.append((x["Source"],x["Destination"],x["RW"]))
     expected=[(src,dst,not ro) for src,dst,ro in app_binds(m)]
     need(len(actual)==len(expected) and all(actual.count(item)==1 for item in expected),"unexpected binds")
-    need(set(net.get("Containers") or {}) <= {rid},"unrelated network endpoint")
-    connected=row["NetworkSettings"]["Networks"][owned].get("NetworkID")
-    need((not connected and state["Status"] in {"created","exited"}) or connected==net["Id"],"network identity changed")
+    check_endpoint(m,row,net)
     need(state["Status"] in {"running","created","exited"} and not state.get("Restarting") and not state.get("Dead"),"unknown container state")
     envlist=[k.split("=",1) for k in cfg.get("Env") or []]
     need(all(len(x)==2 for x in envlist) and len({k.casefold() for k,v in envlist})==len(envlist),"ambiguous image environment")
@@ -520,7 +551,7 @@ def health_evidence(secure):
             ctx=ssl.create_default_context(cafile=str(ETC/"lab-tls.crt"))
             conn=http.client.HTTPSConnection("127.0.0.1",18443,timeout=1,context=ctx)
         else:
-            conn=http.client.HTTPConnection("127.0.0.1",18080,timeout=1)
+            conn=http.client.HTTPConnection(LAB_APP_IP,LAB_APP_PORT,timeout=1)
         conn.request("GET","/api/health",headers={"Host":"localhost","Connection":"close"})
         res=conn.getresponse();transport=True
         body=res.read(4097)
@@ -839,6 +870,7 @@ def provision(m):
     need(set(merged["services"])=={"app"} and set(merged.get("networks") or {})=={"sealed"} and not merged.get("volumes")
          and merged["services"]["app"].get("build") is None and merged["services"]["app"]["image"]==cfg["services"]["app"]["image"],
          "unexpected Compose expansion")
+    check_compose_endpoint(merged["services"]["app"])
     check_compose_binds(m,merged["services"]["app"].get("volumes"))
     if not pinned:
         # Only a synthetic, idle volume may receive narrow read ACLs; never follow application symlinks.
@@ -868,7 +900,6 @@ def provision(m):
                 need(stat.S_ISREG(ss.st_mode) and ss.st_nlink==1 and ss.st_dev==m["volume_device"] and ss.st_uid==1654,"unsafe application data file")
                 acl(pp,"u:gfctl-runner:r--",lambda fs:stat.S_ISREG(fs.st_mode) and fs.st_nlink==1 and fs.st_uid==1654
                     and (fs.st_dev,fs.st_ino)==(ss.st_dev,ss.st_ino))
-        with socket.socket() as test: test.bind(("127.0.0.1",18080))
         dock(*compose_argv(m,"create","--no-build","--pull","never","app"),timeout=90)
         identity=image(m);row=observed_row(m,identity=identity)
         publish(ETC/"installed-container.json",container_record(m,row["Id"],identity))
