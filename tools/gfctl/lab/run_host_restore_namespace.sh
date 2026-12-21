@@ -25,6 +25,7 @@ printf 'single-VM synthetic only\n' > /run/gfctl-r4-transport-fixture
 chmod 0444 /run/gfctl-r4-transport-fixture
 install -d -m755 "$BASE" /etc/gfctl-v2 /opt/gfctl-lab /usr/libexec/gfctl-lab /run/sshd
 install -d -m700 -o gfctl-host-operator -g gfctl-host-operator "$BASE/controller" "$BASE/controller/lab-b" "$BASE/controller-scratch"
+install -d -m755 -o gfctl-host-operator -g gfctl-host-operator "$BASE/release-gate"
 install -d -m700 -o gfctl-runner -g gfctl-runner "$BASE/worker"
 install -d -m700 "$BASE/rest-store"
 install -m0555 "$T/restic-test" /usr/libexec/gfctl-lab/restic-test
@@ -34,7 +35,7 @@ ROLE="$W/deploy/bootstrap/roles/gfctl_installed"
 install -m0444 "$ROLE/files/offsite_network.py" /usr/libexec/gfctl-lab/offsite_network.py
 install -m0444 "$ROLE/files/installed_host.py" "$BASE/test-host-helper.py"
 install -d -m0700 "$BASE/test-trust" "$BASE/test-signing"
-install -d -m0755 "$BASE/test-media" "$BASE/test-bad-media"
+install -d -m0755 "$BASE/test-media" "$BASE/test-bad-media" "$BASE/test-public-bin" "$BASE/test-public-etc"
 gpg --no-options --homedir "$BASE/test-signing" --batch --pinentry-mode loopback --passphrase '' --quick-generate-key 'GF3 synthetic transport only <nobody@invalid>' ed25519 sign 1d >/dev/null 2>&1
 gpg --no-options --homedir "$BASE/test-signing" --with-colons --list-keys 2>/dev/null | awk -F: '$1=="fpr"{print $10; exit}' > "$BASE/signer-fingerprint"
 gpg --no-options --homedir "$BASE/test-signing" --batch --export > "$BASE/test-trust/publisher.gpg"
@@ -103,6 +104,8 @@ chmod 0644 /etc/gfctl-v2/offsite-ca.pem
 gpg --no-options --homedir "$BASE/test-signing" --batch --pinentry-mode loopback --passphrase '' --detach-sign \
     --output "$BASE/test-media/offsite-network.json.sig" "$BASE/test-media/offsite-network.json"
 cp "$BASE/test-media/offsite-network.json.sig" "$BASE/test-bad-media/offsite-network.json.sig"
+install -m0444 /usr/libexec/gfctl-lab/restic-test "$BASE/test-media/offsite-restic-linux-amd64"
+install -m0444 /etc/gfctl-v2/offsite-ca.pem "$BASE/test-media/offsite-ca.pem"
 mount --bind "$BASE/test-media" "$BASE/test-media"
 mount -o remount,bind,ro "$BASE/test-media"
 "$PY" -I -B "$BASE/probe.py" select

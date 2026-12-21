@@ -27,7 +27,7 @@ from gfctl.adapters import channel, host_restore_peer as peer, independent_resti
 from gfctl.adapters import installed_identity as ii, qualified_hosts as hosts
 from gfctl.adapters.linux_lab import handle
 from gfctl.contracts import canonical, digest
-from gfctl.core import backup, dr_lab
+from gfctl.core import backup, dr_lab, journal
 from gfctl.core.backup_fs import mkdir
 from gfctl.core.lab import create_lab, atomic_json
 from gfctl.core.service_jobs import DurableService
@@ -126,7 +126,18 @@ def serve():
                 "storage_disk_uuid":p["storage_disk_uuid"],"repository_id":p["repository_id"],"append_only":True}
     # Precisely three substituted site boundaries. No stub for SSH, authorization of the actual
     # kernel peer, the executable, TLS, Restic, job execution, hash/inventory/FK or target materialization.
+    # Lab-only timing gate: hold before the existing restore implementation until the independently
+    # authenticated observer's TCP SSH connection has actually been killed. It has no effect on a
+    # receipt or the verification code, and is never compiled into an installed binary.
+    original=ib.IndependentRecovery.execute
+    def after_detach(self,action,op,target):
+        must(action=="offsite-restore","unexpected timing gate operation")
+        limit=time.monotonic()+70
+        while not (BASE/"release-gate"/"closed.json").exists() and time.monotonic()<limit:time.sleep(.1)
+        must(j(BASE/"release-gate"/"closed.json")["id"]==op,"did not observe genuine operator disconnect")
+        return original(self,action,op,target)
     with ExitStack() as stack:
+        stack.enter_context(patch.object(ib.IndependentRecovery,"execute",after_detach))
         stack.enter_context(patch.object(ii,"guest",return_value=profile))
         stack.enter_context(patch.object(remote,"enrollment",side_effect=component_enrollment))
         stack.enter_context(patch.object(remote,"read_ticket",return_value=p))
@@ -137,6 +148,38 @@ def serve():
             while True:
                 conn,_=sock.accept();handle(conn,service,{op})
         finally:service.close()
+
+def detach_observer(tmp,inv,data,ack):
+    """Kill a real authenticated TCP SSH process; nothing polls or repeats submit during absence."""
+    path=tmp/"mux";kh=tmp/"known_hosts"
+    file(kh,("[127.0.0.1]:"+str(data["port"])+" "+data["host_key"]+"\n").encode())
+    target="gfctl-restore-operator@127.0.0.1"
+    options=["BatchMode=yes","StrictHostKeyChecking=yes","IdentitiesOnly=yes","IdentityAgent=none",
+             "GlobalKnownHostsFile=/dev/null","UserKnownHostsFile="+str(kh),"ClearAllForwardings=yes","ForwardAgent=no",
+             "PermitLocalCommand=no","ConnectionAttempts=1","ConnectTimeout=5","LogLevel=ERROR"]
+    argv=["/usr/bin/ssh","-T","-F","/dev/null","-S",str(path),"-i",str(inv/"lab-b"/"id_gfctl_restore_operator"),
+          "-p",str(data["port"]),*[value for opt in options for value in ("-o",opt)]]
+    with subprocess.Popen([*argv,"-M","-N",target],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL) as observer:
+        try:
+            end=time.monotonic()+8
+            while not path.exists() and observer.poll() is None and time.monotonic()<end:time.sleep(.05)
+            def mux(*args,check=True):
+                return subprocess.run([*argv,*args],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8,check=check)
+            mux("-O","check",target)
+            head=json.loads(mux(target,*peer.command("show",request=ack["request_id"])).stdout)
+            must(head["operation_id"]==ack["operation_id"] and head["terminal"] is False
+                 and head["state"] in {"ACCEPTED","RUNNING"},"observer did not see live job before killing SSH")
+        finally:
+            observer.terminate();observer.wait(timeout=8)
+        must(not path.exists() and mux("-O","check",target,check=False).returncode!=0,"SSH master still connected")
+    start_ns=time.time_ns();monotonic=time.monotonic()
+    file(BASE/"release-gate"/"closed.json",canonical({"id":ack["operation_id"]}),0o644)
+    time.sleep(122)
+    absent=time.monotonic()-monotonic
+    must(absent>=120,"insufficient real disconnected interval")
+    return {"start_ns":start_ns,"before_reconnect_ns":time.time_ns(),"seconds":round(absent,3),
+            "saw_nonterminal_before_disconnect":True,"actual_tcp_ssh_terminated":True}
 
 def client():
     must(os.geteuid()==uid("gfctl-host-operator"),"controller must be nonroot separate from all other actors")
@@ -154,7 +197,9 @@ def client():
         def call(self,verb,**kw):
             self.calls.append(verb)
             result=super().call(verb,**kw)
-            if verb=="submit":file(tmp/"accepted.json",canonical({"id":result["operation_id"],"request":result["request_id"]}))
+            if verb=="submit":
+                file(tmp/"accepted.json",canonical({"id":result["operation_id"],"request":result["request_id"]}))
+                file(tmp/"detached.json",canonical(detach_observer(tmp,inv,data,result)))
             return result
     with patch.object(hosts,"source_controller",return_value=None),patch.object(hosts,"load_receipt",side_effect=lambda m,r,h,s:j(r/h/"proof.json")):
         x=Count(inv,b,tmp)
@@ -178,13 +223,23 @@ def inspect():
         must((target.stat().st_size,sha(target))==(f["bytes"],f["sha256"]),"restored manifest bytes differ")
     must(not (state/"work"/"installed-vault").exists(),"B must not read a local source vault")
     must((BASE/"v1-canary").stat().st_size==0,"reserved v1 launcher was called")
+    detached=j(BASE/"controller-scratch"/"detached.json"); accepted=j(BASE/"controller-scratch"/"accepted.json")
+    must(accepted["id"]==job and detached["start_ns"] < (state/"work"/"installed-independent-recovery.json").stat().st_mtime_ns
+         < detached["before_reconnect_ns"],"restore was not written during the proven SSH absence")
+    with closing(sqlite3.connect((state/journal.DB).as_uri()+"?mode=ro",uri=True)) as db:
+        journal.check_chain(db)
+        must(db.execute("SELECT request,op FROM requests").fetchall()==[(accepted["request"],job)],"a second operation exists")
+        phases=[json.loads(row[0])["phase"] for row in db.execute("SELECT body FROM events WHERE op=? ORDER BY seq",(job,))]
+        must(phases==["intent","started","succeeded"],"not exactly one external effect")
     result={"scope":"hosted single-VM component, independent site identity mocked only inside the test service",
+      "ssh_disconnected_actual_seconds":detached["seconds"],"same_accepted_operation_after_new_ssh":True,
+      "private_restore_written_while_disconnected":True,"journal_one_approval_one_start_one_success":True,
       "physical_two_vm":False,"writer_released":False,"gf3_booted":False,"native_ssh_pinned_key":True,
       "peer_credential_actual":True,"real_append_only_tls_restic":True,"sqlite_integrity_fk_ef_media":"PASS",
       "bytes_verified":sum(x["bytes"] for x in logical["inventory"].values()),"file_count":len(logical["inventory"]),
       "real_submits":r["calls"].count("submit"),"journal_polls":r["calls"].count("show"),
       "v1_called":False,"source_readable_from_b":False,"core_ipv4_socket_denied":True,
-      "relay_remote_tls13":True,"separately_signed_synthetic_grant":True,"kernel_ip_filters_observed":True}
+      "relay_remote_tls13":True,"separately_signed_synthetic_grant":True,"kernel_ip_filters_observed":True,"public_offline_stage_and_refusal":True}
     print(json.dumps(result,sort_keys=True),flush=True)
 
 def module(name,path):
@@ -204,7 +259,23 @@ def guard(select=False):
         try: net.check_grant(host)
         except (ValueError,subprocess.SubprocessError):pass
         else:raise RuntimeError("altered signed grant was accepted")
-        host.MEDIA=BASE/"test-media"; d=net.check_grant(host,j(host.CONSOLE)["offsite_network_sha256"])
+        host.MEDIA=BASE/"test-media"; pin=j(host.CONSOLE)["offsite_network_sha256"]
+        d=net.check_grant(host,pin)
+        # Exercise actual no-overwrite publication to initially empty root-owned directories.
+        live_bin,live_etc=net.ROOT,host.ETC
+        net.ROOT=BASE/"test-public-bin";host.ETC=BASE/"test-public-etc"
+        must(net.stage_public(host,pin)["network_enabled"] is False,"public staging unexpectedly enabled a network")
+        b,ca=net.ROOT/"restic-test",host.ETC/"offsite-ca.pem"
+        first=[x.stat().st_ino for x in (b,ca)]
+        net.stage_public(host,pin)
+        must(first==[x.stat().st_ino for x in (b,ca)] and sha(b)==sha(BIN) and sha(ca)==d["ca_sha256"],
+             "public staging not reproducible or exact")
+        ca.write_bytes(b"synthetic foreign CA")
+        try:net.stage_public(host,pin)
+        except ValueError:pass
+        else:raise RuntimeError("foreign public file would be overwritten")
+        must(ca.read_bytes()==b"synthetic foreign CA","foreign public bytes changed")
+        net.ROOT,host.ETC=live_bin,live_etc
         host.publish(net.CACHE,d,0o644)
         return
     must(j(net.CACHE)==net.check_grant(host),"relay approval changed")
