@@ -25,6 +25,7 @@ from gfctl.adapters.installed_monitor import CACHE
 from gfctl.adapters.monitor_sources import selected
 from gfctl.core.lab import Blocked
 from qualify_installed_watch import proof
+from monitor_viewer import ROUTES, witness
 
 UNITS=("gfctl-lab-monitor.service","gfctl-lab.service")
 
@@ -82,13 +83,17 @@ def nic(n):
     return int((stats/"rx_bytes").read_text()),int((stats/"tx_bytes").read_text())
 
 
-def measure(run,expected,seconds):
+def measure(run,expected,seconds,route,viewer_pids):
     check(os.geteuid()==0 and not os.getenv("SSH_CONNECTION") and not os.getenv("SSH_CLIENT"),"use independent disposable console, not SSH")
     check(bool(re.fullmatch("[a-f0-9]{32}",run)) and expected in (0,1,3) and 10<=seconds<=120,"invalid phase")
+    check(route in ROUTES and len(viewer_pids)==expected and len(set(viewer_pids))==expected,"supply exactly one explicit distinct PID per expected SSH dashboard")
     proof(run);profile=json.loads(trusted_file(PROFILE));boot=boot_id()
+    known=tuple(witness(p,route,profile["roles"]) for p in viewer_pids)
+    check(len({x[2] for x in known})==expected,"duplicate PTYs")
     dev=selected(Path(profile["root"]))["interface"]
     check(isinstance(dev,str),"ambiguous dedicated guest interface")
-    pids=[systemd_pid(u) for u in UNITS]
+    workers=[systemd_pid(u) for u in UNITS]
+    pids=workers+list(viewer_pids)
     check(pids[0]>1 and (expected==0 or pids[1]>1),"collector or active session service not running")
     a=[process(p) for p in pids];peak=[p["rss"] if p else None for p in a]
     head=tick(run,boot);net=nic(dev);start=time.monotonic();counts=[]
@@ -103,11 +108,12 @@ def measure(run,expected,seconds):
         if time.monotonic()-start>=seconds:break
         time.sleep(min(1.,max(0,start+seconds-time.monotonic())))
     end=time.monotonic();b=[process(pid) for pid in pids];stop=tick(run,boot);r,t=nic(dev)
-    check(all(pid==systemd_pid(u) for pid,u in zip(pids,UNITS)) and boot_id()==boot,"endpoint changed during phase")
+    check(all(pid==systemd_pid(u) for pid,u in zip(workers,UNITS)) and boot_id()==boot,"endpoint changed during phase")
     check(r>=net[0] and t>=net[1] and stop>head and len(counts)>=seconds-2,"counter reset, no independent collection or incomplete witness")
+    check(known==tuple(witness(p,route,profile["roles"]) for p in viewer_pids),"SSH foreground viewer changed before the end of the observation")
     hz=os.sysconf("SC_CLK_TCK")
     cost={}
-    for i,unit in enumerate(UNITS):
+    for i,unit in enumerate((*UNITS,*(f"operator-tui-{i+1}" for i in range(expected)))):
         if not a[i]:
             cost[unit]={"state":"not_running","cpu_percent_one_core":None,"rss_peak_bytes":None}
             continue
@@ -116,7 +122,7 @@ def measure(run,expected,seconds):
         cost[unit]={"state":"running","cpu_percent_one_core":round(100*dt/hz/(end-start),3),"rss_peak_bytes":peak[i],
                     "cpu_ticks_including_waited_children":dt,"start_ticks":a[i]["start"]}
     return {"evidence":"installed-disposable-console-ssh-cost","run_id":run,"boot_id":boot,
-            "sessions_observed_min":min(counts),"sessions_observed_max":max(counts),"samples":len(counts),
+            "viewer_route":route,"confirmed_foreground_programs":len(known),"viewer_pts_distinct":expected,"sessions_observed_min":min(counts),"sessions_observed_max":max(counts),"samples":len(counts),
             "seconds":round(end-start,3),"collector_tick_first":head,"collector_tick_last":stop,
             "ssh_nic_rx_bytes":r-net[0],"ssh_nic_tx_bytes":t-net[1],"processes":cost,
             "limits":"Dedicated interface traffic includes all guest traffic. Correlate with independently opened, active Monitoring PTYs; no invented attribution."}
@@ -125,5 +131,7 @@ def measure(run,expected,seconds):
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--expected-disposable-run",required=True)
     p.add_argument("--sessions",type=int,choices=(0,1,3),required=True);p.add_argument("--seconds",type=int,default=30)
+    p.add_argument("--operator-mode",choices=tuple(ROUTES),required=True)
+    p.add_argument("--viewer-pid",action="append",type=int,default=[],help="PID printed by each independent exec-into-v2 foreground SSH shell")
     a=p.parse_args()
-    print(json.dumps(measure(a.expected_disposable_run,a.sessions,a.seconds),sort_keys=True))
+    print(json.dumps(measure(a.expected_disposable_run,a.sessions,a.seconds,a.operator_mode,a.viewer_pid),sort_keys=True))
