@@ -1,0 +1,52 @@
+name: R4 lab real Storage data and SSH keyboard
+on:
+  push:
+    branches: [codex/gf3-r4-lab-1221-a7]
+    paths: [.github/workflows/r4-lab-storage-kvm.yml, tools/gfctl/lab/storage_kvm/**]
+permissions:
+  contents: read
+jobs:
+  storage-physical:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-1221-a7'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 18
+    env:
+      GF3_STORAGE_PRODUCT: ebf578e85a2b8368b5c88e1781c53f2e828bab8e
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch immutable tested product
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ebf578e85a2b8368b5c88e1781c53f2e828bab8e
+          path: storage-product
+          persist-credentials: false
+      - name: Verify the isolated runner and stage official host tools
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REPOSITORY" = OlehProtsun/GF3
+          test "$GITHUB_REF" = refs/heads/codex/gf3-r4-lab-1221-a7
+          test ! -e /opt/gf; test -c /dev/kvm
+          test "$(git -C storage-product rev-parse HEAD)" = "$GF3_STORAGE_PRODUCT"
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          test -r /dev/kvm; test -w /dev/kvm
+          sudo apt-get -q update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage ubuntu-keyring tmux
+      - name: Stage locked Textual wheels from the official index
+        run: |
+          set -euo pipefail; umask 077
+          d="$RUNNER_TEMP/gf3-storage-locked-wheels"; mkdir -m700 "$d"
+          python3 -m pip --isolated --disable-pip-version-check download --no-deps --only-binary=:all: --require-hashes --dest "$d" -r storage-product/tools/gfctl/requirements-tui.lock
+          test "$(find "$d" -type f -name '*.whl' | wc -l)" = 9
+      - name: Witness physical allocation, installed socket, SSH keyboard and protected data
+        run: python3 -IBu tools/gfctl/lab/storage_kvm/controller.py
+      - name: Retain the bounded typed receipt only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-storage-physical-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gf3-storage-kvm/storage-evidence.json
+          retention-days: 7
+          if-no-files-found: warn

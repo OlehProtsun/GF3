@@ -1,0 +1,40 @@
+name: R4 isolated SFTP storage qualification
+on:
+  push:
+    branches: [codex/gf3-r4-lab-1221-a7]
+    paths: [.github/workflows/r4-offsite-sftp-lab.yml, tools/gfctl/lab/storage_box/**]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-1221-a7'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Reproduce Docker rejection and prove both bounded local drivers start
+        run: |
+          set -euo pipefail
+          docker pull mirror.gcr.io/library/python:3.12-alpine
+          img=$(docker image inspect mirror.gcr.io/library/python:3.12-alpine --format '{{.Id}}')
+          echo "$img"
+          for size in 1m 2m; do
+            for compress in true false; do
+              cid=$(docker create --network none --read-only --log-driver local --log-opt max-size=$size --log-opt max-file=1 --log-opt compress=$compress "$img" python -c "print('bounded')")
+              if docker start -a "$cid" > "$RUNNER_TEMP/log-test" 2>&1; then
+                test "$compress" = false
+                test "$(docker logs "$cid")" = bounded
+              else
+                test "$compress" = true
+                grep -F 'compression cannot be enabled when max file count is 1' "$RUNNER_TEMP/log-test"
+              fi
+              docker rm "$cid"
+            done
+          done
+      - name: Check typed hourly scheduling and offline reports
+        working-directory: tools/gfctl
+        run: python3 -B -m unittest -q tests.test_hourly_offsite tests.test_installed_backup tests.test_offsite_relay tests.test_host_operations tests.test_public_host_commands
+      - name: Exercise local pinned SSH provider and independent read-only recovery
+        run: bash tools/gfctl/lab/storage_box/prepare.sh

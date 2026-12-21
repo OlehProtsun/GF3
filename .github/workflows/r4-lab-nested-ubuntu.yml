@@ -1,0 +1,62 @@
+name: R4 lab signed first-writer install and SSH recovery
+on:
+  push:
+    branches: [codex/gf3-r4-lab-1221-a7]
+    paths: [.github/workflows/r4-lab-nested-ubuntu.yml, tools/gfctl/lab/hosted_guest_pilot/**, tools/gfctl/lab/hosted_clean_r3/**]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  fresh-a:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-1221-a7'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 50
+    env:
+      GF3_NATIVE_TOOL_SOURCE: ebf578e85a2b8368b5c88e1781c53f2e828bab8e
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch separately pinned operational controller and stock Ansible role
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ebf578e85a2b8368b5c88e1781c53f2e828bab8e
+          path: product
+          persist-credentials: false
+      - name: Require actual KVM access and install official host-only tools
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted; test "$GITHUB_REPOSITORY" = OlehProtsun/GF3; test "$GITHUB_REF" = refs/heads/codex/gf3-r4-lab-1221-a7
+          test ! -e /opt/gf; test -c /dev/kvm; test "$(git -C product rev-parse HEAD)" = "$GF3_NATIVE_TOOL_SOURCE"
+          test -f product/tools/gfctl/lab/kvm_installed_qualification.py
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm; test -r /dev/kvm; test -w /dev/kvm
+          sudo apt-get -q update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage ubuntu-keyring ansible-core
+          test -r /usr/share/keyrings/ubuntu-cloudimage-keyring.gpg; test -x /usr/bin/ansible-playbook
+      - name: Retrieve only original lab artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB tools/gfctl/lab/hosted_clean_r3/prepare.py
+      - name: Stage fully pinned pure Python wheels
+        run: |
+          set -euo pipefail; umask 077
+          d="$RUNNER_TEMP/gf3-r4-pinned-wheels"; mkdir -m700 "$d"
+          python3 -m pip --isolated --disable-pip-version-check download --no-deps --only-binary=:all: --require-hashes --dest "$d" -r product/tools/gfctl/requirements-tui.lock
+          test "$(find "$d" -type f -name '*.whl' | wc -l)" = 9
+      - name: Check external identity and native disk, enroll, bootstrap and reattach with two real SSH sessions
+        run: python3 -IB -u tools/gfctl/lab/hosted_guest_pilot/controller.py --mode installed-a
+      - name: Retain only sanitized individually completed outcomes, never the issuer, keys or guest disk
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-genuine-installed-a-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/gf3-r4-kvm/private-image.json
+            ${{ runner.temp }}/gf3-r4-kvm/media-receipt.json
+            ${{ runner.temp }}/gf3-r4-kvm/bootstrap-terminal.json
+            ${{ runner.temp }}/gf3-r4-kvm/watch-terminal.json
+            ${{ runner.temp }}/gf3-r4-kvm/enrolled-actual-reboot.json
+            ${{ runner.temp }}/gf3-r4-kvm/abrupt-reattach.json
+            ${{ runner.temp }}/gf3-r4-kvm/refused-passive-state.json
+          retention-days: 7
+          if-no-files-found: warn
