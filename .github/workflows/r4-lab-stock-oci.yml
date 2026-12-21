@@ -1,0 +1,97 @@
+name: R4 lab stock OCI export
+on:
+  push:
+    branches:
+      - codex/gf3-r4-lab-oci-r3-pilot
+permissions:
+  contents: read
+jobs:
+  export-stock:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-oci-r3-pilot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PRODUCT: 3da3c9d10177e75ceeb9508dcecfe7fd06049492
+      EXPECTED_TREE: a0bf238fb368d59d23ad5334f275da8280f37902
+      BK: docker.io/moby/buildkit@sha256:8733a13224e377fe2559853a728b8fe73f07aa810a159bfd8120b0e83750c483
+      FRONTEND: docker.io/docker/dockerfile@sha256:5ced2b5924f16646d161345ccad27201d92ad077c3037ad9eff7b630528fbf12
+      NODE: docker.io/library/node@sha256:b68355f52e69a1401b0dfa53f8655f4fe906cf92729e6a5a4b25966de109c975
+      SDK: mcr.microsoft.com/dotnet/sdk@sha256:cfc63bfc6fbaab90db58e073df75f84b89b19fae78dcd685e4f4ab60a2de1e17
+      ASPNET: mcr.microsoft.com/dotnet/aspnet@sha256:4244b023f263ba06f5bc03c57a18c7706b23113bd897ede5110ec30b3049625f
+    steps:
+      - name: Fetch only the exact product Git revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 3da3c9d10177e75ceeb9508dcecfe7fd06049492
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Check immutable inputs and real runner capacity
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCT"
+          test "$(git rev-parse HEAD^{tree})" = "$EXPECTED_TREE"
+          test -z "$(git status --porcelain)"
+          echo '51613dd59443aa9dfe1f0c376e318380642ccbfd052bf8624e48354a228012bc  Dockerfile' | sha256sum --check
+          test "$(df --output=avail -B1 "$RUNNER_TEMP" | tail -1)" -gt 12000000000
+          mkdir -m 700 "$RUNNER_TEMP/gf3-product" "$RUNNER_TEMP/gf3-oci"
+          git archive "$PRODUCT" -- Dockerfile .dockerignore FrontEnd BusinessLogicLayer DataAccessLayer GF3.WebApi | tar -xf - -C "$RUNNER_TEMP/gf3-product"
+          cmp Dockerfile "$RUNNER_TEMP/gf3-product/Dockerfile"
+          test ! -e "$RUNNER_TEMP/gf3-product/.git"
+          docker buildx version
+          docker buildx create --name gf3-r4-artifact --driver docker-container --driver-opt "image=$BK" --use
+          docker buildx inspect --bootstrap
+      - name: Build the unchanged GF3 Dockerfile without registry publication
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="localhost:5000/gfctl-disposable:$PRODUCT"
+          export BUILDX_METADATA_PROVENANCE=max
+          docker buildx build --builder gf3-r4-artifact --progress plain --platform linux/amd64 \
+            --build-context "node:22-alpine=docker-image://$NODE" \
+            --build-context "mcr.microsoft.com/dotnet/sdk:10.0=docker-image://$SDK" \
+            --build-context "mcr.microsoft.com/dotnet/aspnet:10.0=docker-image://$ASPNET" \
+            --build-arg "BUILDKIT_SYNTAX=$FRONTEND" \
+            --build-arg "GF3_BUILD_ID=gh-lab-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$PRODUCT" \
+            --label "org.opencontainers.image.revision=$PRODUCT" \
+            --provenance=false --sbom=false --tag "$tag" \
+            --metadata-file "$RUNNER_TEMP/gf3-build-meta.json" \
+            --output "type=oci,dest=$RUNNER_TEMP/gf3-oci/application.oci.tar,oci-mediatypes=true" \
+            "$RUNNER_TEMP/gf3-product"
+      - name: Validate every OCI layer and distinguish the archive, index, manifest and config
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/gf3-oci"
+          python3 -B tools/gfctl/pipeline/inspect_oci.py "$out/application.oci.tar" --sha "$PRODUCT" > "$out/oci.json"
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib,json,os,tarfile
+          d=Path(os.environ['RUNNER_TEMP'])/'gf3-oci';p=d/'application.oci.tar'
+          assert 10<<20 < p.stat().st_size < 650<<20
+          q=json.loads((d/'oci.json').read_text())
+          with p.open('rb') as f:archive=hashlib.file_digest(f,'sha256').hexdigest()
+          with tarfile.open(p,'r:') as t:
+              idx=t.extractfile('index.json').read()
+              man=json.load(t.extractfile('blobs/sha256/'+q['platform_digest'][7:]))
+              cfg=json.load(t.extractfile('blobs/sha256/'+q['config_digest'][7:]))
+              assert man['config']['digest']==q['config_digest'] and q['platform_digest']!=q['config_digest']
+              assert cfg['config']['Entrypoint']==['dotnet','WebApi.dll'] and cfg['config']['User']=='app'
+              assert len(man['layers'])==len(cfg['rootfs']['diff_ids'])==q['layers']
+              assert cfg['config']['Labels']['org.opencontainers.image.revision']==os.environ['PRODUCT']
+          receipt=dict(qualification='Stock Dockerfile image export only, not a release, not a clean runtime import',workflow_sha=os.environ['GITHUB_SHA'],product_sha=os.environ['PRODUCT'],product_tree=os.environ['EXPECTED_TREE'],run_id=os.environ['GITHUB_RUN_ID'],attempt=os.environ['GITHUB_RUN_ATTEMPT'],archive_sha256=archive,archive_bytes=p.stat().st_size,index_json_sha256=hashlib.sha256(idx).hexdigest(),output=q,selected_official_inputs={k:os.environ[k] for k in ('BK','FRONTEND','NODE','SDK','ASPNET')},registry_publication=False,release_eligible=False)
+          (d/'producer.json').write_text(json.dumps(receipt,sort_keys=True,indent=2)+'\n')
+          (d/'SHA256SUMS').write_text(''.join(hashlib.sha256((d/n).read_bytes()).hexdigest()+'  '+n+'\n' for n in ('oci.json','producer.json'))+archive+'  application.oci.tar\n')
+          PY
+      - name: Retain OCI as a short-lived diagnostic artifact only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-lab-stock-r3-oci-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/gf3-oci/application.oci.tar
+            ${{ runner.temp }}/gf3-oci/oci.json
+            ${{ runner.temp }}/gf3-oci/producer.json
+            ${{ runner.temp }}/gf3-oci/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
