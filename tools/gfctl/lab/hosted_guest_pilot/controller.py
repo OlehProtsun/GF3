@@ -254,7 +254,7 @@ with p.open('a') as f:f.write(line+'\\n')
                 import abrupt_watch
                 carrier_proven=False
                 try:
-                    c=abrupt_watch.witness(d,state,proof(b1),rev,json.loads((d/'watch-terminal.json').read_bytes()),console)
+                    c=abrupt_watch.witness(d,state,proof(b1),rev,json.loads((d/'watch-terminal.json').read_bytes()),console,ssh)
                     carrier_proven=True
                 except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError,AssertionError,subprocess.SubprocessError) as fault:
                     # Report only fixed source location/type; do not dump guest output or private paths.

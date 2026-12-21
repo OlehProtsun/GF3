@@ -14,6 +14,10 @@ assert not any(get(['/usr/sbin/ip',f,'route','show','default']).stdout.strip() f
 machine=read('/etc/machine-id');boot=read('/proc/sys/kernel/random/boot_id')
 assert re.fullmatch('[0-9a-f]{32}',machine) and re.fullmatch('[0-9a-f-]{36}',boot)
 units=('docker.service','containerd.service','ssh.socket','ssh.service','gfctl-lab-app.service','gfctl-lab-nginx.service','gfctl-lab.socket','gfctl-lab-release.socket','gfctl-lab-monitor.service','gfctl-lab-observe.timer','gf3-guard.timer')
+# The role integrates Storage through the existing root-owned socket. Optional offsite units must not
+# quietly activate when the separate per-host authority/endpoint are absent from this synthetic baseline.
+optional=('gfctl-lab-hourly.service','gfctl-lab-hourly.timer','gfctl-lab-offsite-report.service','gfctl-lab-offsite-report.timer','gfctl-lab-offsite.socket')
+units=(*units,'gfctl-lab-observe.service',*optional)
 def unit(n):
     z=get(['/usr/bin/systemctl','show',n,'-p','LoadState','-p','UnitFileState','-p','ActiveState','-p','SubState','-p','Result'],False)
     return dict(x.split('=',1) for x in z.stdout.decode().splitlines() if '=' in x)
@@ -24,6 +28,9 @@ c=rows[0];policy=c['HostConfig']['RestartPolicy']['Name'];assert policy=='no'
 perm=Path('/run/gfctl-lab/writer-permit.json');boundary=Path('/etc/gfctl-v2/writer-boundary.json');b=json.loads(boundary.read_bytes())
 assert not boundary.is_symlink() and (b['run_id'],b['vm_uuid'],b['machine_id'])==(run,vm,machine)
 assert svc['gf3-guard.timer']['LoadState']=='not-found'
+assert not Path('/mnt/gfctl-offline/offsite-hourly.json').exists()
+assert all(svc[n]['ActiveState'] not in ('active','activating') and svc[n].get('UnitFileState') not in ('enabled','enabled-runtime') for n in optional)
+
 required=('docker.service','containerd.service','gfctl-lab-nginx.service','gfctl-lab.socket','gfctl-lab-release.socket','gfctl-lab-monitor.service','gfctl-lab-observe.timer')
 unit_attention={n:svc[n] for n in required if svc[n]['UnitFileState']!='enabled' or svc[n]['ActiveState']!='active'}
 if stage=='before':assert not unit_attention
@@ -54,4 +61,4 @@ signed_media_auto=cd.returncode==0 and cd.stdout.startswith(b'iso9660 ') and b'r
 assert media_paths and (stage=='after' or signed_media_auto)
 print(json.dumps(dict(stage=stage,firmware=vm,machine_id=machine,boot_id=boot,container_id=cid,source_image=c['Image'],docker_state=c['State']['Status'],restart_policy=policy,durable_writer_boot=b['boot_id'],
    writer_permit_present=perm.is_file(),db_integrity='ok',fk_violations=0,ef_count=hist[0],ef_head=hist[1],linked_gif_sha256=hashgif,cache_tick=cache.get('tick'),cache_signal_count=len(cache.get('signals',{})),fresh_monitor_boot=cache.get('boot'),signed_medium_physically_present=media_paths,source_medium_mounted_readonly=signed_media_auto,
-   expected_control_unit_attention=unit_attention,units=svc)))
+   expected_control_unit_attention=unit_attention,optional_offsite_grant_absent_and_no_timer_enabled=True,optional_offsite_units={n:svc[n] for n in optional},units=svc)))
