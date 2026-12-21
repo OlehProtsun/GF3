@@ -63,14 +63,14 @@ def start(d):
     for k in (key,hk):run(['ssh-keygen','-q','-t','ed25519','-N','','-f',k])
     hkpublic=hk.with_suffix('.pub').read_text().strip().split(); hostkey=' '.join(hkpublic[:2])
     nonce=secrets.token_hex(4); name='gf3ev-adoption-'+nonce; uid=str(uuid.uuid4())
-    mac='52:54:00:'+':'.join(secrets.token_hex(1) for _ in range(3)); port=24911
+    mac='52:54:00:'+':'.join(secrets.token_hex(1) for _ in range(3)); port=54911
     with socket.socket() as test:test.bind(('127.0.0.1',port))
     protected(d/'known_hosts',f'[127.0.0.1]:{port} {hostkey}\n')
     cfg={"hostname":name,"preserve_hostname":False,"prefer_fqdn_over_hostname":False,"fqdn":name+".invalid","manage_etc_hosts":True,"disable_root":True,"ssh_pwauth":False,"ssh_keys":{"ed25519_private":hk.read_text(),"ed25519_public":hostkey},"package_update":False,"package_upgrade":False,"ssh_quiet_keygen":True,"ssh":{"emit_keys_to_console":False},"no_ssh_fingerprints":True,
          "users":[{"name":"gfctl-lab","shell":"/bin/bash","lock_passwd":True,"sudo":"ALL=(ALL) NOPASSWD:ALL","ssh_authorized_keys":[key.with_suffix('.pub').read_text().strip()]}],
          "write_files":[{"path":"/etc/gf3-qemu-attached","owner":"root:root","permissions":"0444","content":uid+"\n"}]}
     protected(d/'user-data','#cloud-config\n'+json.dumps(cfg)+'\n');protected(d/'meta',json.dumps({'instance-id':uid,'local-hostname':name}))
-    net={"version":2,"ethernets":{"lab0":{"match":{"macaddress":mac},"set-name":"lab0","optional":True,"dhcp4":False,"dhcp6":False,"accept-ra":False,"link-local":[],"addresses":["192.0.2.15/24"]}}}
+    net={"version":2,"ethernets":{"lab0":{"match":{"macaddress":mac},"optional":True,"dhcp4":False,"dhcp6":False,"accept-ra":False,"link-local":[],"addresses":["192.0.2.15/24"]}}}
     protected(d/'net',json.dumps(net))
     run(["cloud-localds","--network-config",d/'net',d/'seed.iso',d/'user-data',d/'meta'])
     parent=d/'ubuntu-26.04-server-cloudimg-amd64.img';disk=d/'os.qcow2'
@@ -90,7 +90,7 @@ def start(d):
         '-drive','file='+str(disk)+',if=virtio,format=qcow2','-device','virtio-scsi-pci,id=scsi0']
     for id_,p in [('seed',d/'seed.iso'),('media',d/'input.iso')]:
         cmd+=['-drive',f'file={p},if=none,id={id_},format=raw,media=cdrom,readonly=on','-device',f'scsi-cd,drive={id_},bus=scsi0.0']
-    netdev=f'user,id=g0,restrict=on,net=192.0.2.0/24,host=192.0.2.2,dhcpstart=192.0.2.15,hostfwd=tcp:127.0.0.1:{port}-192.0.2.15:22'
+    netdev=f'user,id=g0,restrict=on,ipv6=off,net=192.0.2.0/24,host=192.0.2.2,dhcpstart=192.0.2.15,hostfwd=tcp:127.0.0.1:{port}-192.0.2.15:22'
     cmd+=['-netdev',netdev,'-device','virtio-net-pci,netdev=g0,mac='+mac,'-sandbox','on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny']
     def ssh(command,limit=15,check=True):
         return run(['ssh','-F','/dev/null','-p',port,'-i',key,'-oBatchMode=yes','-oStrictHostKeyChecking=yes','-oIdentitiesOnly=yes','-oIdentityAgent=none','-oHostKeyAlgorithms=ssh-ed25519','-oGlobalKnownHostsFile=/dev/null','-oUserKnownHostsFile='+str(d/'known_hosts'),'-oConnectTimeout=3','-oClearAllForwardings=yes','gfctl-lab@127.0.0.1',command],seconds=limit,capture=True,check=check)
@@ -114,7 +114,7 @@ p=pathlib.Path
 print(json.dumps(dict(host=socket.gethostname(),console=p('/etc/gf3-qemu-attached').read_text().strip(),dmi=p('/sys/class/dmi/id/product_uuid').read_text().strip().lower(),os=__import__('platform').freedesktop_os_release().get('VERSION_ID'),machine=p('/etc/machine-id').read_text().strip(),net=get('ip','-j','-4','addr','show'),default4=get('ip','-4','route','show','default'),default6=get('ip','-6','route','show','default'),shared=get('findmnt','-rn','-t','9p,virtiofs,vboxsf,cifs,nfs,nfs4','-o','TARGET'),virt=get('systemd-detect-virt','--vm'))))""")
         obs=json.loads(ssh(script).stdout)
         actual={x['ifname']: [(y.get('local'),y.get('prefixlen')) for y in x.get('addr_info',[]) if y.get('family')=='inet'] for x in json.loads(obs['net'])}
-        checks={'hostname':obs['host']==name,'console_uuid':obs['console']==uid,'dmi_uuid':obs['dmi']==uid,'Ubuntu26':obs['os']=='26.04','machine_id':bool(re.fullmatch('[a-f0-9]{32}',obs['machine'])),'IPv4_default_absent':not obs['default4'],'IPv6_default_absent':not obs['default6'],'no_shared_fs':not obs['shared'],'pinned_private_nic':actual.get('lab0')==[('192.0.2.15',24)],'KVM':obs['virt']=='kvm'}
+        checks={'hostname':obs['host']==name,'console_uuid':obs['console']==uid,'dmi_uuid':obs['dmi']==uid,'Ubuntu26':obs['os']=='26.04','machine_id':bool(re.fullmatch('[a-f0-9]{32}',obs['machine'])),'IPv4_default_absent':not obs['default4'],'IPv6_default_absent':not obs['default6'],'no_shared_fs':not obs['shared'],'pinned_private_nic':len([x for x in json.loads(obs['net']) if x.get('address','').lower()==mac and actual[x['ifname']]==[('192.0.2.15',24)]])==1,'KVM':obs['virt']=='kvm'}
         if not all(checks.values()):
             print('External enrollment mismatch',checks,'firmware_expected',uid,'firmware_read_back',obs['dmi'],'actual_net',actual,'kernel_hypervisor',obs['virt'],'actual_distro',obs['os'],'hostname',obs['host'],flush=True)
             raise RuntimeError('guest console/identity/dedicated interface not qualified')
@@ -133,11 +133,16 @@ print(json.dumps(dict(host=socket.gethostname(),console=p('/etc/gf3-qemu-attache
             a=ssh(shell,600,False)
             if a.returncode:print((a.stdout+a.stderr).decode(errors='replace')[-1600:],flush=True);raise RuntimeError('guest refused pinned package prep')
             print(a.stdout.decode(errors='replace')[-1000:],flush=True)
+            persist=ssh("sudo -n /usr/bin/python3 -IB -c "+__import__('shlex').quote('''from pathlib import Path
+p=Path('/etc/fstab');assert 'GF3TEST' not in p.read_text()
+with p.open('a') as f:f.write('\nLABEL=GF3TEST /run/gf3-evening-media iso9660 ro,nosuid,nodev,noexec,nofail 0 0\n')
+'''))
+
             stable={"firmware":pr['vm_uuid'],"machine_id":pr['machine_id'],"boot1":b1,"image_id":IMG_SHA,"sealed_debs":PIN,"no_external_route":True,"no_shared_fs":True,"hypervisor":'KVM/QEMU',"private_ssh":True}
             # Only reboot the proven single-use VM over its console-bound pinned SSH session, never the outer runner.
             ssh('sudo systemctl reboot',limit=20,check=False)
             b2=waitssh(b1);pr2=proof(b2);require(pr['machine_id']==pr2['machine_id'],'guest identity changed on boot')
-            z=ssh("sudo bash -ec 'set -eu; test \"$(systemctl is-active docker)\" = active; test \"$(docker ps -aq | wc -l)\" = 0; docker version --format \"{{.Server.Version}}\"; docker compose version'",limit=40)
+            z=ssh("sudo bash -ec 'set -eu; test -r /run/gf3-evening-media/fixture.json; test \"$(systemctl is-active docker)\" = active; test \"$(docker ps -aq | wc -l)\" = 0; docker version --format \"{{.Server.Version}}\"; docker compose version'",limit=40)
             stable.update(boot2=b2,reboot_survived=True,empty_native_Docker_after_reboot=True,versions=z.stdout.decode().strip().splitlines(),scope='empty Ubuntu analogue only, not a GF3 service or a side-by-side installation')
             (d/'host-proof.json').write_text(json.dumps(pr2))
             (d/'guest-base-receipt.json').write_text(json.dumps(stable,indent=2)+'\n');print(json.dumps(stable),flush=True)
