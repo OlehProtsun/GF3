@@ -10,18 +10,24 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 3
     steps:
-      - name: Compare stock list results for a new unprivileged peer and root
+      - name: Measure descriptor ACL enforcement on a disposable directory and file
         run: |
           set -eu
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          sudo useradd --system --no-create-home --shell /usr/sbin/nologin gfctl-peer-test
-          for bin in /usr/bin/sudo /usr/bin/sudo.ws /usr/lib/sudo/sudo-rs /usr/bin/sudo-rs; do
-            test -x "$bin" || continue
-            readlink -f "$bin"
-            "$bin" --version | head -1
-            for u in gfctl-peer-test root; do
-              rc=0
-              sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HOME=/nonexistent "$bin" -n -l -U "$u" || rc=$?
-              echo "$bin $u result $rc"
-            done
-          done
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin gfctl-runner
+          sudo python3 -IB - <<'PY'
+          import os,subprocess,tempfile,pathlib
+          env={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","LC_ALL":"C","HOME":"/nonexistent","DOCKER_CONFIG":"/etc/gfctl-v2/docker-cli"}
+          for options in ([],["-L"]):
+              root=pathlib.Path(tempfile.mkdtemp(dir='/var/lib'));root.chmod(0o755)
+              folder=root/'primary';folder.mkdir(mode=0o700);db=folder/'SQLite.db';db.touch(mode=0o600)
+              for p,spec in ((root,"u:gfctl-runner:--x"),(folder,"u:gfctl-runner:r-x,d:u:gfctl-runner:r-x"),(db,"u:gfctl-runner:r--")):
+                  if p!=root:os.chown(p,1654,1654)
+                  fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|(os.O_DIRECTORY if p.is_dir() else 0))
+                  subprocess.run(['/usr/bin/setfacl',*options,'-m',spec,'--',f'/proc/self/fd/{fd}'],env=env,pass_fds=(fd,),check=True)
+                  os.close(fd)
+                  print(options,p.name,flush=True)
+                  subprocess.run(['getfacl','-cp',p],check=True)
+                  for mode in ('-x','-r','-w'):
+                      print(mode,subprocess.run(['/usr/sbin/runuser','-u','gfctl-runner','--','/usr/bin/test',mode,str(p)],cwd='/',env=env).returncode,flush=True)
+          PY
