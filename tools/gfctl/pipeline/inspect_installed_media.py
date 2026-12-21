@@ -26,7 +26,7 @@ DEFERRED = (
     "official upstream and exact source provenance of the inputs",
     "dependency closure and package metadata on a clean Ubuntu guest",
     "read-only ISO mount, physical isolation, keys enrolled out of band and guest identity",
-    "live Docker/app/EF readiness, SSH/Polkit, writes, independent Restic and all D01–D05",
+    "live Docker/app/EF readiness, SSH/Polkit, writes, independent Restic and all D01-D05",
 )
 
 
@@ -166,7 +166,7 @@ def inspect(a):
         locked = {}
 
     def payload_inventory():
-        required = [HOST.WHEEL, *sorted(HOST.TLS), HOST.MANIFEST, HOST.MANIFEST + ".sig"]
+        required = [HOST.WHEEL, *sorted(HOST.TLS), HOST.MANIFEST, HOST.MANIFEST + ".sig", HOST.OCI_PLATFORM_FILE, HOST.OCI_CONFIG_FILE]
         absent = [name for name in required if not os.path.lexists(media / name)]
         need(not absent, "missing " + ", ".join(absent))
 
@@ -204,10 +204,15 @@ def inspect(a):
 
         def image():
             need(a.oci is not None, "exact qualified linux/amd64 OCI archive required")
-            seen = inspect_archive(local(a.oci, limit=20 * 1024*MIB), a.release)
+            captured={}
+            seen = inspect_archive(local(a.oci, limit=20 * 1024*MIB), a.release, metadata_out=captured)
             need((seen["platform_digest"], seen["config_digest"]) == (manifest["image_digest"], manifest["image_id"]),
                  "OCI platform manifest and config must match installed manifest")
-            return {k: seen[k] for k in ("platform", "platform_digest", "config_digest")}
+            staged={name:local(media/name,limit=HOST.OCI_METADATA_LIMIT).read_bytes() for name in (HOST.OCI_PLATFORM_FILE,HOST.OCI_CONFIG_FILE)}
+            need(staged==captured,"immutable raw OCI metadata differs from the fully inspected archive")
+            source=HOST.signed_image_source(manifest,staged[HOST.OCI_PLATFORM_FILE],staged[HOST.OCI_CONFIG_FILE])
+            return {**{k:seen[k] for k in ("platform","platform_digest","config_digest")},
+                    "verified_rootfs_layers":len(source["rootfs_diff_ids"]),"runtime_id":"NOT_OBSERVED_OFF_HOST"}
 
         step("oci_identity", image)
 

@@ -58,6 +58,8 @@ class InstalledMedia(unittest.TestCase):
         source = Registry(registry)
         platform = source.build(SHA)
         raw = source.get(platform)
+        (self.stage/media.HOST.OCI_PLATFORM_FILE).write_bytes(raw)
+        (self.stage/media.HOST.OCI_CONFIG_FILE).write_bytes(source.get(json.loads(raw)["config"]["digest"]))
         image = {"schemaVersion": 2, "mediaType": INDEX, "manifests": [{
             "mediaType": MANIFEST, "digest": platform, "size": len(raw), "platform": {"os": "linux", "architecture": "amd64"},
         }]}
@@ -110,6 +112,35 @@ class InstalledMedia(unittest.TestCase):
         self.args.debs_sha256 = json_file(self.debs_path, self.plan)
         self.console["debs_manifest_sha256"] = self.args.debs_sha256
         json_file(self.console_path, self.console)
+
+    def test_raw_guest_views_must_match_fully_qualified_image(self):
+        for name in (media.HOST.OCI_PLATFORM_FILE,media.HOST.OCI_CONFIG_FILE):
+            path=self.stage/name;raw=path.read_bytes()
+            try:
+                path.write_bytes(raw+b" ")
+                result=media.inspect(self.args)
+                self.assertEqual(result["checks"]["oci_identity"]["status"],"BLOCKED")
+                self.assertIn("raw OCI metadata",result["checks"]["oci_identity"]["reason"])
+                path.unlink()
+                result=media.inspect(self.args)
+                self.assertIn("required_files",result["blockers"])
+                self.assertIn("oci_identity",result["blockers"])
+            finally:path.write_bytes(raw)
+
+    def test_real_metadata_export_command_hands_over_original_bytes_without_reusing_an_existing_destination(self):
+        import subprocess
+        export=self.base/"projection"
+        argv=[sys.executable,"-I","-B",str(HERE/"pipeline/inspect_oci.py"),str(self.args.oci),"--sha",SHA,
+              "--export-runtime-metadata",str(export)]
+        run=subprocess.run(argv,check=True,capture_output=True,timeout=10)
+        names={media.HOST.OCI_PLATFORM_FILE,media.HOST.OCI_CONFIG_FILE}
+        self.assertEqual(set(json.loads(run.stdout)["runtime_metadata_files"]),names)
+        self.assertEqual({p.name for p in export.iterdir()},names)
+        self.assertTrue(all((export/n).read_bytes()==(self.stage/n).read_bytes() for n in names))
+        self.assertNotEqual(subprocess.run(argv,capture_output=True,timeout=10).returncode,0)
+        never=self.base/"unverified";argv[argv.index(SHA)]="ab"*20;argv[-1]=str(never)
+        self.assertNotEqual(subprocess.run(argv,capture_output=True,timeout=10).returncode,0)
+        self.assertFalse(never.exists())
 
     def test_exact_pins_image_and_declared_packages_are_read_only(self):
         before = {p.name: media.sha(p) for p in self.stage.iterdir()}

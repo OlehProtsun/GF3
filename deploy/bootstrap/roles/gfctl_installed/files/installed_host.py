@@ -232,14 +232,121 @@ def volume(m):
 def name(m):
     return "gfctl-lab-"+m["run_id"]
 
+OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+OCI_CONFIG = "application/vnd.oci.image.config.v1+json"
+OCI_LAYERS = {"application/vnd.oci.image.layer.v1.tar","application/vnd.oci.image.layer.v1.tar+gzip"}
+OCI_PLATFORM_FILE, OCI_CONFIG_FILE = "installed-oci-manifest.json", "installed-oci-config.json"
+OCI_METADATA_LIMIT = 4*1024*1024
+
+def raw_digest(data):
+    return "sha256:"+hashlib.sha256(data).hexdigest()
+
+def content_descriptor(d, types_, limit):
+    need(type(d) is dict and type(d.get("mediaType")) is str and d["mediaType"] in types_ and match(d.get("digest"),D)
+         and type(d.get("size")) is int and 0<d["size"]<=limit and "urls" not in d and "data" not in d,
+         "incomplete local OCI descriptor")
+
+def signed_image_source(m, platform_bytes, config_bytes):
+    """Both raw JSON byte strings are transitively authorized by the unchanged signed host manifest."""
+    need(all(type(b) is bytes and 0<len(b)<=OCI_METADATA_LIMIT for b in (platform_bytes,config_bytes))
+         and raw_digest(platform_bytes)==m["image_digest"] and raw_digest(config_bytes)==m["image_id"]
+         and m["image_digest"]!=m["image_id"],"OCI platform or configuration bytes differ from signed identities")
+    manifest=json.loads(platform_bytes,object_pairs_hook=pairs);config=json.loads(config_bytes,object_pairs_hook=pairs)
+    need(type(manifest) is dict and type(manifest.get("schemaVersion")) is int and manifest["schemaVersion"]==2 and manifest.get("mediaType")==OCI_MANIFEST
+         and not manifest.get("subject") and not manifest.get("artifactType"),"not a single OCI image manifest")
+    desc=manifest.get("config");content_descriptor(desc,{OCI_CONFIG},OCI_METADATA_LIMIT)
+    need(desc["digest"]==m["image_id"] and desc["size"]==len(config_bytes),"platform does not address the signed config")
+    layers=manifest.get("layers");need(type(layers) is list and 1<=len(layers)<=128,"missing or excessive image layers")
+    for item in layers:content_descriptor(item,OCI_LAYERS,8<<30)
+    need(type(config) is dict and config.get("os")=="linux" and config.get("architecture")=="amd64"
+         and type(config.get("rootfs")) is dict and config["rootfs"].get("type")=="layers",
+         "unknown configuration platform or root filesystem")
+    diff=config["rootfs"].get("diff_ids");run=config.get("config")
+    need(type(diff) is list and len(diff)==len(layers) and all(match(x,D) for x in diff),
+         "incomplete signed root filesystem chain")
+    need(type(run) is dict and type(run.get("Labels")) is dict
+         and run["Labels"].get("org.opencontainers.image.revision")==m["release"],"configuration release mismatch")
+    return {"platform_digest":m["image_digest"],"config_digest":m["image_id"],"manifest_size":len(platform_bytes),
+            "rootfs_diff_ids":diff,"config":run}
+
+def member_matches(d,source):
+    content_descriptor(d,{OCI_MANIFEST},OCI_METADATA_LIMIT)
+    need(d["digest"]==source["platform_digest"] and d["size"]==source["manifest_size"],
+         "local descriptor differs from the signed Linux image")
+    if "platform" in d:
+        p=d["platform"]
+        need(type(p) is dict and (p.get("os"),p.get("architecture"))==("linux","amd64")
+             and p.get("variant") in (None,"","v1"),"local image descriptor is a different platform")
+
+def local_image_identity(m,source,obj):
+    """Two qualified store contracts, not an unrestricted choice between two digests."""
+    ref=REPO+m["image_digest"];cfg=obj.get("Config");root=obj.get("RootFS");owned=obj.get("RepoDigests")
+    need(type(owned) is list and owned.count(ref)==1 and (obj.get("Os"),obj.get("Architecture"))==("linux","amd64")
+         and type(root) is dict and root.get("Type")=="layers" and root.get("Layers")==source["rootfs_diff_ids"],
+         "daemon platform, canonical repository pin or full rootfs chain mismatch")
+    need(type(cfg) is dict and cfg.get("Entrypoint")==["dotnet","WebApi.dll"] and not cfg.get("Cmd")
+         and not cfg.get("Volumes") and not cfg.get("OnBuild"),"unexpected GF3 entrypoint or image side effects")
+    # Docker may normalize null/absent collections to empty collections. Never normalize a wrong type.
+    kinds={"Entrypoint":list,"Cmd":list,"Env":list,"User":str,"WorkingDir":str,"Volumes":dict,"OnBuild":list,
+           "Labels":dict,"Healthcheck":dict,"Shell":list,"ExposedPorts":dict}
+    for field,t in kinds.items():
+        lhs,rhs=cfg.get(field),source["config"].get(field)
+        need((lhs is None or type(lhs) is t) and (rhs is None or type(rhs) is t)
+             and (lhs or None)==(rhs or None),"daemon startup configuration mismatch")
+        if t is list:
+            need(all(type(v) is str for v in (rhs or [])),"malformed startup configuration list")
+    descriptor=obj.get("Descriptor")
+    if descriptor is None:
+        # Record only proven identity semantics; a missing API field cannot establish the daemon/store type.
+        need(obj.get("Id")==source["config_digest"],"image ID is not the expected verified configuration")
+        mode="config-id-match"
+    else:
+        # Descriptor-bearing store must return the actual signed single-platform target, never an index or tag.
+        member_matches(descriptor,source)
+        need(obj.get("Id")==source["platform_digest"],"descriptor store ID differs from its verified manifest")
+        mode="descriptor-platform-id"
+    chain=raw_digest(json.dumps(source["rootfs_diff_ids"],separators=(",",":")).encode("ascii"))
+    return {"platform_digest":source["platform_digest"],"config_digest":source["config_digest"],
+            "manifest_size":source["manifest_size"],"rootfs_chain_sha256":chain,
+            "runtime_image_id":obj["Id"],"id_semantics":mode}
+
 def image(m):
-    ref=REPO+m["image_digest"]
-    obj=single(djson("image","inspect",ref))
-    cfg=obj.get("Config") or {}
-    need(not cfg.get("Volumes") and not cfg.get("OnBuild") and not cfg.get("Cmd"),"unexpected image side effects")
-    need(obj.get("Id")==m["image_id"] and ref in (obj.get("RepoDigests") or []) and obj.get("Os")=="linux" and obj.get("Architecture")=="amd64"
-         and obj.get("Config",{}).get("Entrypoint")==["dotnet","WebApi.dll"],"unknown local immutable GF3 image/entrypoint")
-    return ref
+    # Read-only ISO membership/root-protected paths are already checked at each guest() admission.
+    # No registry, image save, daemon import, resolver, caller-supplied path, or Docker mutation.
+    members=[]
+    for name_ in (OCI_PLATFORM_FILE,OCI_CONFIG_FILE):
+        p=MEDIA/name_;trusted(p,bounded=OCI_METADATA_LIMIT);members.append(p.read_bytes())
+    source=signed_image_source(m,*members)
+    pinned=local_image_identity(m,source,single(djson("image","inspect",REPO+m["image_digest"])))
+    if pinned["id_semantics"]=="config-id-match":
+        # A second positive lookup, by the authorized configuration itself (never by tag),
+        # must independently resolve the same complete repository/config/ordered layer identity.
+        by_config=local_image_identity(m,source,single(djson("image","inspect",source["config_digest"])))
+        need(by_config==pinned,"configuration lookup disagrees with canonical repository lookup")
+    return pinned
+
+def receipt_image(identity):
+    return {k:identity[k] for k in ("platform_digest","config_digest","runtime_image_id","id_semantics","rootfs_chain_sha256")}
+
+
+def verified_container_image(m,row,identity):
+    need(type(row) is dict and type(row.get("Config")) is dict and type(identity) is dict,
+         "invalid local container image identity")
+    need(identity["platform_digest"]==m["image_digest"] and identity["config_digest"]==m["image_id"]
+         and row.get("Image")==identity["runtime_image_id"] and row.get("Config",{}).get("Image")==REPO+m["image_digest"],
+         "container image differs from the locally qualified immutable import")
+    manifest=row.get("ImageManifestDescriptor")
+    if identity["id_semantics"]=="descriptor-platform-id":
+        need(manifest is not None,"container lacks its platform-specific manifest descriptor")
+        member_matches(manifest,identity)
+    else:
+        need(identity["id_semantics"]=="config-id-match","unknown image store identity")
+        if manifest is not None:member_matches(manifest,identity)
+
+def container_record(m,rid,identity):
+    need(match(rid,HEX),"invalid independently observed container ID")
+    return {"format":3,"container_id":rid,"run_id":m["run_id"],"installation_id":m["installation_id"],
+            **identity}
 
 def labels(m):
     return {"gfctl.host":m["host_id"],"gfctl.owner":m["run_id"],"gfctl.volume":m["volume_id"],"gfctl.install":m["installation_id"]}
@@ -284,25 +391,34 @@ def compose_argv(m,*args):
     return ["compose","--project-name",name(m),"--project-directory",str(ETC),"--env-file","/dev/null",
             "--file",str(ETC/"installed-compose.json"),*args]
 
-def c_id(m):
-    p=ETC/"installed-container.json"
-    d=doc(p)
-    need(set(d)=={"container_id","run_id","installation_id","image_id"} and d["run_id"]==m["run_id"]
-         and d["installation_id"]==m["installation_id"] and d["image_id"]==m["image_id"] and match(d["container_id"],HEX),"unexpected container enrollment")
+def c_id(m,identity=None):
+    identity=image(m) if identity is None else identity
+    d=doc(ETC/"installed-container.json")
+    need(d==container_record(m,d.get("container_id"),identity),"unexpected container or runtime-image enrollment")
     return d["container_id"]
 
 def validate_net(m,n):
+    need(type(n) is dict and type(n.get("Labels")) is dict and (n.get("Containers") is None or type(n["Containers"]) is dict),"invalid network inspection shape")
     need(n.get("Name")==name(m)+"-sealed" and n.get("Driver")=="bridge" and n.get("Internal") is True
          and not n.get("Ingress") and not n.get("Attachable") and n.get("Scope")=="local"
          and all((n.get("Labels") or {}).get(k)==v for k,v in labels(m).items()),"unexpected Docker network")
     need(match(n.get("Id"),HEX),"invalid network ID")
     return n
 
-def validate_runtime(m,row,net,exact=None):
+def validate_runtime(m,row,net,exact=None,*,identity):
     """Check actual Docker admission AND execution properties, never labels alone."""
+    verified_container_image(m,row,identity)
+    need(type(net) is dict and all(type(row.get(k)) is dict for k in ("Config","HostConfig","State","NetworkSettings"))
+         and type(row.get("Mounts")) is list and all(type(x) is dict for x in row["Mounts"]),
+         "invalid local container inspection shape")
     cfg=row["Config"]; host=row["HostConfig"]; state=row["State"]; rid=row["Id"]
+    need(type(cfg.get("Labels")) is dict and type(cfg.get("Env")) is list and all(type(v) is str for v in cfg["Env"])
+         and type(host.get("RestartPolicy")) is dict and type(host.get("SecurityOpt")) is list
+         and all(type(x) is str for x in host["SecurityOpt"]) and type(host.get("CapDrop")) is list
+         and type(row["NetworkSettings"].get("Networks")) is dict
+         and all(type(x) is dict for x in row["NetworkSettings"]["Networks"].values())
+         and ("Health" not in state or type(state["Health"]) is dict), "malformed container execution or health facts")
     need(match(rid,HEX) and (exact is None or rid==exact) and row["Name"]=="/"+name(m)+"-app"
-         and row["Image"]==m["image_id"] and cfg["Image"]==REPO+m["image_digest"]
          and row["Path"]=="dotnet" and row["Args"]==["WebApi.dll"] and cfg["User"]=="1654:1654"
          and cfg["WorkingDir"]=="/app","wrong container executable or identity")
     need(all(cfg["Labels"].get(k)==v for k,v in labels(m).items()),"wrong container enrollment")
@@ -336,10 +452,11 @@ def validate_runtime(m,row,net,exact=None):
     need(set(env)<=set(expected)|harmless and all(env.get(k)==v for k,v in expected.items()),"changed app configuration")
     return row
 
-def observed_row(m, exact=None):
+def observed_row(m, exact=None, *, identity=None):
+    identity=image(m) if identity is None else identity
     row=single(djson("container","inspect",name(m)+"-app"))
     net=validate_net(m,single(djson("network","inspect",name(m)+"-sealed")))
-    return validate_runtime(m,row,net,exact)
+    return validate_runtime(m,row,net,exact,identity=identity)
 
 def local_health(secure):
     conn=None
@@ -362,16 +479,16 @@ def local_health(secure):
 
 def observations(m):
     st,db=volume(m)
-    row=observed_row(m,c_id(m))
+    identity=image(m);row=observed_row(m,c_id(m,identity),identity=identity)
     s=row["State"]; cid=row["Id"]; running=s["Status"]=="running"
     private_ok=local_health(False); proxy_ok=local_health(True)
     boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     common={k:m[k] for k in ("host_id","run_id","instance","machine_id")}
-    common.update(format=1,boot_id=boot)
+    common.update(format=2,boot_id=boot)
     now=time.monotonic_ns
     if not running:
         need(not private_ok and not proxy_ok,"stopped unit still serves traffic")
-    app={"state":"running" if running else "stopped","container_id":cid,"image_id":m["image_id"],"started_at":s["StartedAt"],
+    app={"state":"running" if running else "stopped","container_id":cid,**receipt_image(identity),"started_at":s["StartedAt"],
          "healthy":running and s.get("Health",{}).get("Status")=="healthy" and private_ok}
     evidence={**common,"observed_monotonic_ns":now(),"app":app,"proxy_healthy":proxy_ok}
     vp=RUN/"installed-volume.json"
@@ -389,7 +506,7 @@ def observations(m):
         need((childdb.st_dev,childdb.st_ino)==(db.st_dev,db.st_ino),"container database mismatch")
         publish(vp,{**common,"observed_monotonic_ns":now(),"volume":"primary","path":str(datadir(m)),"db":"SQLite.db",
                 "mount_device":st.st_dev,"mount_inode":st.st_ino,"db_device":db.st_dev,"db_inode":db.st_ino,
-                "container_id":cid,"image_id":m["image_id"],"image_digest":m["image_digest"],"release":m["release"],"pid":pid,"pid_start_ticks":ticks})
+                "container_id":cid,**receipt_image(identity),"image_digest":identity["platform_digest"],"release":m["release"],"pid":pid,"pid_start_ticks":ticks})
     elif vp.exists():
         trusted(vp);vp.unlink()
     publish(RUN/"observation.json",evidence)
@@ -477,12 +594,13 @@ def preflight(m):
     volume(m)
     p=ETC/"enrolled-volume"
     if p.exists() or p.is_symlink(): enrolled_volume(m)
-    docker_local();image(m)
+    docker_local();identity=image(m)
     need(sys.version_info>=(3,11),"Python >=3.11 required")
     for binary in ("/usr/sbin/nginx","/usr/bin/setfacl","/usr/bin/gpgv","/usr/bin/pkcheck","/usr/bin/openssl","/usr/bin/systemctl"):
         trusted(Path(binary),bounded=40*1024*1024)
     legacy()
-    return {k:m[k] for k in ("host_id","vm_uuid","run_id","instance","installation_id","volume_id","backup_manifest_sha256","scenario","image_digest","release")}
+    return {**{k:m[k] for k in ("host_id","vm_uuid","run_id","instance","installation_id","volume_id","backup_manifest_sha256","scenario","image_digest","release")},
+            "verified_local_image":identity}
 
 def provision(m):
     preflight(m)
@@ -552,8 +670,8 @@ def provision(m):
                     and (fs.st_dev,fs.st_ino)==(ss.st_dev,ss.st_ino))
         with socket.socket() as test: test.bind(("127.0.0.1",18080))
         dock(*compose_argv(m,"create","--no-build","--pull","never","app"),timeout=90)
-        row=observed_row(m)
-        publish(ETC/"installed-container.json",{"container_id":row["Id"],"run_id":m["run_id"],"installation_id":m["installation_id"],"image_id":m["image_id"]})
+        identity=image(m);row=observed_row(m,identity=identity)
+        publish(ETC/"installed-container.json",container_record(m,row["Id"],identity))
     return {"staged":True,"container_id":c_id(m),"installed":False}
 
 def writer_identity(m,boot,plan):
@@ -594,7 +712,7 @@ def enrolled_writer(m,*,approve=None):
     return {"writer_enrolled_for_current_boot":True,"phase":"WRITES_MAY_RESUME"}
 
 def control(m,verb):
-    sealed(m);docker_local();volume(m);image(m);rid=c_id(m);row=observed_row(m,rid)
+    sealed(m);docker_local();volume(m);identity=image(m);rid=c_id(m,identity);row=observed_row(m,rid,identity=identity)
     if verb=="start":
         legacy();enrolled_writer(m)
         need(row["State"]["Status"] in {"created","exited","running"},"cannot start")
@@ -744,9 +862,15 @@ def main(argv):
             "volume_id":m["volume_id"],"container_id":o["app"]["container_id"],"image_digest":m["image_digest"],
             "service":"gfctl-lab.socket","generation":"v2","private_healthy":True,"proxy_healthy":True}
 
-if __name__=="__main__":
+def cli(argv):
     try:
-        print(json.dumps(main(sys.argv[1:]),sort_keys=True,separators=(",",":")))
-    except (OSError,ValueError,TypeError,KeyError,IndexError,subprocess.SubprocessError) as e:
-        print("BLOCKED: "+(str(e) if isinstance(e,Refused) else type(e).__name__),file=sys.stderr)
-        raise SystemExit(3)
+        print(json.dumps(main(argv),sort_keys=True,separators=(",",":")))
+        return 0
+    except (OSError,ValueError,TypeError,KeyError,IndexError,AttributeError,subprocess.SubprocessError) as exc:
+        # Keep the refusal machine readable; never emit untrusted JSON, command output or tracebacks.
+        reason=str(exc) if isinstance(exc,Refused) else type(exc).__name__
+        print(json.dumps({"format":1,"status":"BLOCKED","reason":reason},sort_keys=True,separators=(",",":")))
+        return 3
+
+if __name__=="__main__":
+    raise SystemExit(cli(sys.argv[1:]))
