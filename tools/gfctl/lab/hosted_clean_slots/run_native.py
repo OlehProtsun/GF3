@@ -38,6 +38,17 @@ def run_one(d,sub,src,public,prep):
     status=a.run("/usr/bin/gpgv","--keyring",public/"issuer.gpg","--status-fd","1",src/"offhost-oci.json.sig",src/"offhost-oci.json").decode()
     sig=[l.split() for l in status.splitlines() if l.startswith("[GNUPG:] VALIDSIG ")]
     a.need(len(sig)==1 and subp["source_signer"] in (sig[0][2],sig[0][-1]),"unexpected source publisher")
+    # A GitHub-hosted Ubuntu runner can recreate the KVM device between nested guests.
+    # Check the documented device and current user every time. Never grant a group,
+    # world, target VM, or remote endpoint permission and never fall back to emulation.
+    import fcntl,pwd,stat
+    dev=Path("/dev/kvm");st=dev.lstat()
+    a.need(os.geteuid()!=0 and not Path("/opt/gf").exists() and os.environ.get("GITHUB_REF")=="refs/heads/codex/gf3-r4-lab-release-native-consumer" and
+           os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and stat.S_ISCHR(st.st_mode) and dev.resolve()==dev and
+           os.major(st.st_rdev)==10 and os.minor(st.st_rdev)==232,"unexpected KVM device or host")
+    a.run("/usr/bin/sudo","-n","/usr/bin/setfacl","-m","u:"+pwd.getpwuid(os.getuid()).pw_name+":rw","--",dev)
+    with os.fdopen(os.open(dev,os.O_RDWR|os.O_CLOEXEC),"rb",buffering=0) as kfd:
+        a.need(fcntl.ioctl(kfd.fileno(),0xAE00)==12,"real KVM API was not accessible for this guest")
     kvm.start(d,"clean-slot",clean={"source":src,"ring":public/"issuer.gpg","expected":subp})
 
 def main():
