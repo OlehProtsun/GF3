@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 95
     env:
       GF3_FIVE_RELEASES: '1'
-      GF3_NATIVE_TOOL_SOURCE: ca8e5c636d5f98ba06724285b39983d1fbc47072
+      GF3_NATIVE_TOOL_SOURCE: 99340a69ec534f01504a4657dc4019c9c49e7b50
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -21,7 +21,7 @@ jobs:
       - name: Fetch separately pinned operational controller and stock Ansible role
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ca8e5c636d5f98ba06724285b39983d1fbc47072
+          ref: 99340a69ec534f01504a4657dc4019c9c49e7b50
           path: product
           persist-credentials: false
       - name: Require actual KVM access and install official host-only tools
