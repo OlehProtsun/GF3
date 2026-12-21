@@ -84,6 +84,33 @@ def fetch(root, item):
     return dest
 
 
+def upload_match(lines, item):
+    """Match the native upload-action completion, not a similarly named ZIP from another job."""
+    pending=None
+    matches=[]
+    for line in lines.splitlines():
+        d=re.search(r"Z SHA256 digest of uploaded artifact zip is ([a-f0-9]{64})$",line)
+        if d:
+            pending="sha256:"+d[1]
+        f=re.search(r"Z Artifact ([a-z0-9-]+)\.zip successfully finalized\. Artifact ID ([0-9]+)$",line)
+        if f:
+            if f[1]==item["name"]:
+                matches.append((int(f[2]),pending))
+            pending=None
+    need(matches==[(item["id"],item["digest"])],"Original native upload job/ID/digest not confirmed for "+item["name"])
+
+
+def check_upload(pair):
+    job_id,item=pair
+    # Inspect only upload metadata; don't persist logs or print their contents.
+    # New gh refuses terminal escape sequences even for captured bytes; no log bytes are sent to a terminal.
+    cmd=["gh","api",API+f"/actions/jobs/{job_id}/logs"]
+    if "--allow-escape-sequences" in subprocess.check_output(["gh","api","--help"],text=True,timeout=10):
+        cmd.append("--allow-escape-sequences")
+    raw=subprocess.check_output(cmd,timeout=35)
+    upload_match(raw.decode("utf-8-sig",errors="replace"),item)
+
+
 def check_file(path, item):
     need(path.is_file() and path.stat().st_size == item["size_in_bytes"] and
          file_sha(path) == item["digest"][7:], "Original ZIP size or SHA-256 mismatch")
@@ -175,6 +202,8 @@ def origin(ref, stage):
     if ref.scope!="smoke":
         names["api"]=f"browser-api-{ref.attempt}"
     inputs={k:artifact_contract(arts["artifacts"],ref,name) for k,name in names.items()}
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        list(pool.map(check_upload,[(producers[k],item) for k,item in inputs.items()]))
     path=fetch(stage,inputs["failure"])
     key,proof=origin_key(ref,path,inputs["failure"]["digest"][7:])
     with ThreadPoolExecutor(max_workers=2) as pool:

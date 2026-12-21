@@ -173,6 +173,10 @@ def summary(report, scope, env, source):
         else:
             lines.extend(["", "~~~text", f"{COMMAND} {token}", "~~~"])
             if re.fullmatch(r"[a-f0-9]{64}", digest):
+                lines.extend(["Fast hosted diagnostic when original reports and builds remain available.",
+                              "Replace REVIEWED_TOOLS_REF with a reviewed branch that includes the archived runner.",
+                              "~~~text", f"gh workflow run ci.yml --repo {REPO} --ref REVIEWED_TOOLS_REF "
+                              f"-f profile={profile} -f spec={token} -f full=false", "~~~"])
                 lines.extend(["Verify the downloaded original ZIP (use its path instead of ORIGINAL.zip):", "~~~text",
                               f"python -B FrontEnd/scripts/ci-browser/replay_case.py verify-saved {token} ORIGINAL.zip {digest}",
                               "~~~"])

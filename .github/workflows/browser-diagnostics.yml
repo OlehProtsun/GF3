@@ -182,6 +182,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: source/FrontEnd/package-lock.json
       - if: ${{ !contains(inputs.spec, '.smoke.') }}
         uses: actions/setup-dotnet@v4
         with:
@@ -191,7 +193,7 @@ jobs:
         env:
           ENGINE: ${{ steps.origin.outputs.engine }}
         run: |
-          npm ci
+          npm ci --prefer-offline --no-audit --fund=false
           node node_modules/@playwright/test/cli.js install --with-deps "$ENGINE"
       - name: Run exactly one original case, one worker and zero retries
         run: python3 -B controls/FrontEnd/scripts/ci-browser/archived_case.py run "$CASE" "$RUNNER_TEMP/gf3-original" --source source --profile "$PROFILE"
