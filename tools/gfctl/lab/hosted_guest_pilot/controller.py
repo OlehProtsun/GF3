@@ -221,6 +221,17 @@ with p.open('a') as f:f.write(line+'\\n')
                     doc=json.loads((state/path).read_bytes())
                     require((stage=='bootstrap-fresh-a' and doc.get('status')=='installed' and doc.get('approved_plan_sha256') and doc.get('run_id')==ident['run']) or (stage=='watch-over-two-ssh' and doc.get('status')=='INSTALLED_SSH_DISCONNECT_PROVEN' and doc.get('run')==ident['run']),'terminal qualification absent')
                     shutil.copyfile(state/path,d/path)
+                # Reboot only after genuine terminal apply + independent reconnect. Never renew a fence or remount.
+                sys.path.insert(0,str(H))
+                from fresh_a_reboot import witness
+                installed=json.loads((d/'bootstrap-terminal.json').read_bytes())
+                def rebind(old):
+                    boot=waitssh(old)
+                    return proof(boot)
+                fence_evidence=witness(d,pr,ident['run'],installed['container_id'],lambda:ssh('sudo systemctl reboot',20,False),rebind)
+                fence_evidence['source']=rev
+                (d/'enrolled-actual-reboot.json').write_text(json.dumps(fence_evidence,sort_keys=True,indent=2)+'\n')
+                print('GF3_RESULT genuine reboot of the enrolled, deliberately fail-closed writer',json.dumps({'new_boot':fence_evidence['after']['boot_id'],'fresh_monitor':bool(fence_evidence['after']['fresh_monitor_boot']),'media_auto_mounted':fence_evidence['after']['source_medium_mounted_readonly'],'writer_reauthorized':False}),flush=True)
                 return
             stable={"firmware":pr['vm_uuid'],"machine_id":pr['machine_id'],"boot1":b1,"image_id":IMG_SHA,"sealed_debs":PIN,"no_external_route":True,"no_shared_fs":True,"hypervisor":'KVM/QEMU',"private_ssh":True}
             # Only reboot the proven single-use VM over its console-bound pinned SSH session, never the outer runner.
