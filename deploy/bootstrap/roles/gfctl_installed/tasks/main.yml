@@ -268,7 +268,7 @@
   changed_when: false
 - name: Confirm peer isolation from effective sudo and Docker permissions
   ansible.builtin.command:
-    argv: [/usr/bin/python3, -I, -B, /usr/libexec/gfctl-lab/installed_host.py, verify-peers]
+    argv: [/usr/bin/python3, -I, -B, /usr/libexec/gfctl-lab/installed_host.py, verify-writer, "{{ gfctl_approved_plan_sha256 }}"]
   changed_when: false
 - name: Enable the optional hourly source backup only after all installed peer and source readiness checks passed
   ansible.builtin.include_tasks: hourly-source.yml

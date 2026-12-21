@@ -129,6 +129,26 @@ class Suite(unittest.TestCase):
  def test_empty_known_journal_distinguished_from_unenrolled_or_absent_cache(self):
     self.assertIsNone(o.cached(self.home,NOW)["history"]["capture_count"])
     self.assertEqual(o.observe([],NOW)["history"]["capture_count"],0)
+ def test_refresh_blocks_when_enrolled_policy_disappears_or_is_invalid(self):
+    conf={"run_id":self.m["run_id"]}
+    policy_path=self.home/"offsite-hourly.json"
+    for pinned,present,state,alert in (
+      (False,False,"observed","hourly-not-enrolled"),
+      (True,False,"blocked","hourly-policy-invalid"),
+      (False,True,"blocked","hourly-policy-invalid"),
+    ):
+        with self.subTest(pinned=pinned,present=present):
+            if present:policy_path.touch()
+            witness={"offsite_hourly_sha256":PIN} if pinned else {}
+            with patch.object(h,"POLICY",policy_path),patch.object(h,"installed_policy",side_effect=Blocked("invalid policy")), \
+                 patch.object(o,"trusted_file",return_value=json.dumps(witness).encode()), \
+                 patch("gfctl.core.journal.connect") as journal,patch.object(o,"atomic_json") as write:
+                journal.return_value.__enter__.return_value.execute.return_value=[(json.dumps(self.ev(self.upl,-100)),)]
+                report=o.refresh(conf,self.home,NOW)
+                write.assert_called_once_with(self.home/"work"/o.CACHE,report)
+            self.assertEqual(report["state"],state)
+            self.assertIn(alert,report["alerts"])
+            self.assertEqual("hourly-not-enrolled" in report["alerts"],state=="observed")
  def test_safe_retention_keeps_held_and_unverified_while_never_deleting(self):
     row=lambda i:{"snapshot":f"{i:064x}","captured_at":t(-i*3600),"verified":True,"held":False,"restore_tested":i==51}
     docs=[row(i) for i in range(55)];docs[45]["held"]=True;docs[46]["verified"]=False

@@ -160,16 +160,19 @@ def refresh(conf,root,now=None):
     try:pol=installed_policy()
     except Exception:pol=None
     bad=False
-    try:ext=provider_observation(conf,json.loads(trusted_file(WITNESS)))
+    try:
+        witness=json.loads(trusted_file(WITNESS))
+        expected=expected or "offsite_hourly_sha256" in witness
+        ext=provider_observation(conf,witness)
     except Exception:ext=None;bad=True
     try:
         with journal.connect(root) as db:
             rows=(json.loads(row[0]) for row in db.execute("SELECT body FROM events WHERE json_extract(body,'$.phase')='succeeded' ORDER BY seq"))
             d=observe(rows,now,scheduled=pol is not None or expected,provider=ext,prior_samples=previous,limits=(pol or {}).get("retention"))
-        if expected and pol is None:d['state']='blocked';d['alerts'].append('hourly-policy-invalid')
         if bad:d['state']='blocked';d["alerts"]=[k for k in d["alerts"] if k!="storage-observation-not-enrolled"]+["storage-observation-invalid"]
     except Exception:
         d=unknown("journal-unavailable");d.update(state="blocked",as_of_utc=stamp(now))
+    if expected and pol is None:d['state']='blocked';d['alerts'].append('hourly-policy-invalid')
     atomic_json(p,d);return d
 
 def cached(root,now=None,require_fresh=True):
