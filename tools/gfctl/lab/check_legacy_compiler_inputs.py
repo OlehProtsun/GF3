@@ -53,6 +53,9 @@ def main():
             actual={f.name:f for f in items if f!=other};assert set(actual)==set(raw)
             for name,file in actual.items():
                 assert file.parent!=mig and file.parent.name=="gf3-enrolled-migrations"
+                if not file.is_file():
+                    physical=sorted(str(x.relative_to(tmp)) for x in tmp.rglob(name) if x.parent!=mig)
+                    raise RuntimeError(f"Declared compiler path {file.relative_to(tmp)} does not exist; physical outputs: {physical}")
                 assert file.read_bytes()==raw[name].replace(b"\n",b"\r\n") and (mig/name).read_bytes()==original[name]
             print(layout,"12/12 compiled inputs byte-identical; all originals and future quoted contents untouched")
 if __name__=="__main__":main()
