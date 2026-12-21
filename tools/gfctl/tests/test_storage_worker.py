@@ -102,4 +102,21 @@ class VerifiedFootprint(unittest.TestCase):
         x=Admission();x.setUp()
         with patch.object(x.st,"show",return_value={**x.view,"measurement_boot":"old boot"}),self.assertRaises(Blocked):
             x.st.confirm_options(x.sid,[x.ids[1]])
+class ReceiptEvidence(unittest.TestCase):
+    def test_unknown_legacy_receipt_not_reinterpreted_as_deleted(self):
+        from gfctl.adapters.storage_cleanup import position
+        with patch("os.open",side_effect=AssertionError):
+            self.assertEqual(position(21,22,"a"*32,{"id":"gfart-"+"b"*32}),"older-or-incomplete-identity-unverified")
+    def test_occupied_filename_not_original_without_matching_inode(self):
+        import os
+        from types import SimpleNamespace
+        from contextlib import ExitStack
+        from gfctl.adapters import storage_cleanup as sc
+        item={"id":"gfart-"+"b"*32,"private_before":{"identity":[10,20,8,7,9,1],"mount_id":30,"sha256":"c"*64}}
+        with ExitStack() as cx:
+            for n in ("O_NOFOLLOW","O_CLOEXEC","O_NONBLOCK"):cx.enter_context(patch.object(os,n,0,create=True))
+            cx.enter_context(patch.object(os,"open",side_effect=[36,FileNotFoundError()]))
+            cx.enter_context(patch.object(os,"close"));cx.enter_context(patch.object(os,"fstat",return_value=SimpleNamespace(st_dev=10,st_ino=21,st_size=8,st_mtime_ns=9)))
+            cx.enter_context(patch.object(sc,"ordinary",return_value=True))
+            with patch.object(sc,"hashfd",side_effect=AssertionError):self.assertEqual(sc.position(21,22,"a"*32,item),"present-or-conflicting-identity-unverified")
 if __name__=="__main__":unittest.main()
