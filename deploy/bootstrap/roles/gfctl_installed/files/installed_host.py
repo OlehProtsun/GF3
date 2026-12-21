@@ -521,6 +521,17 @@ def check_endpoint(m,row,net):
     points=net.get("Containers") or {}
     need(set(points)<={rid},"unrelated network endpoint")
     connected=end.get("NetworkID"); live=end.get("IPAddress"); eid=end.get("EndpointID")
+    # Independent by-ID and by-name observations of API 1.52: reservation on create,
+    # actual peer only while running, then cleared assignment with retained network ID.
+    observed_152=net.get("IPAM",{}).get("Config")==[{"Subnet":LAB_CIDR,"Gateway":LAB_GATEWAY,"IPRange":""}]
+    if observed_152:
+        need(static=={"IPv4Address":LAB_APP_IP,"IPv6Address":""} and end.get("Gateway")==""
+             and end.get("IPv6Gateway","")=="" and end.get("GlobalIPv6Address","")=="",
+             "wrong private endpoint configuration")
+        if state["Status"]=="created":
+            need(connected=="" and live==LAB_APP_IP and eid=="","stopped container retains a live or foreign endpoint")
+        elif state["Status"]=="exited":
+            need(connected==net["Id"] and live=="" and eid=="","stopped container retains a live or foreign endpoint")
     if state["Status"]=="running":
         peer=points.get(rid)
         need(state.get("Running") is True and type(peer) is dict and connected==net["Id"]

@@ -163,7 +163,7 @@ class InstallTests(unittest.TestCase):
                        {"IPAM":{**observed["IPAM"],"Config":[fixed,fixed]}},{"IPAM":{**observed["IPAM"],"Options":{"unexpected":"value"}}}):
             with self.subTest(change=change),self.assertRaises(host.Refused):host.validate_net(m,{**observed,**change})
         f=deepcopy(row);f["State"]={"Status":"created","Running":False};end=f["NetworkSettings"]["Networks"][owned]
-        end.update(EndpointID="",IPAddress=host.LAB_APP_IP,IPPrefixLen=0,Gateway="",GlobalIPv6PrefixLen=0)
+        end.update(EndpointID="",NetworkID="",IPAddress=host.LAB_APP_IP,IPPrefixLen=0,Gateway="",GlobalIPv6PrefixLen=0)
         end["IPAMConfig"]={"IPv4Address":host.LAB_APP_IP,"IPv6Address":""}
         self.assertIsNone(host.check_endpoint(m,f,observed))
         for change in ({"IPAddress":"172.30.246.3"},{"IPPrefixLen":28},{"IPPrefixLen":False},{"Gateway":host.LAB_GATEWAY},
@@ -172,6 +172,18 @@ class InstallTests(unittest.TestCase):
             with self.subTest(change=change),self.assertRaises(host.Refused):host.check_endpoint(m,bad,observed)
         with self.assertRaises(host.Refused):host.check_endpoint(m,f,{**observed,"Containers":{r:{"EndpointID":"f"*64}}})
         with self.assertRaises(host.Refused):host.check_endpoint(m,{**f,"State":row["State"]},observed)
+        for k,v in (("NetworkID",n["Id"]),("IPAddress","")):
+            bad=deepcopy(f);bad["NetworkSettings"]["Networks"][owned][k]=v
+            with self.assertRaises(host.Refused):host.check_endpoint(m,bad,observed)
+        after=deepcopy(f);after["State"]["Status"]="exited"
+        with self.assertRaises(host.Refused):host.check_endpoint(m,after,observed)
+        after["NetworkSettings"]["Networks"][owned].update(NetworkID=n["Id"],IPAddress="")
+        self.assertIsNone(host.check_endpoint(m,after,observed))
+        live=deepcopy(row);e=live["NetworkSettings"]["Networks"][owned]
+        e.update(Gateway="",IPAMConfig={"IPv4Address":host.LAB_APP_IP,"IPv6Address":""})
+        self.assertIsNone(host.check_endpoint(m,live,{**observed,"Containers":n["Containers"]}))
+        e["Gateway"]=host.LAB_GATEWAY
+        with self.assertRaises(host.Refused):host.check_endpoint(m,live,{**observed,"Containers":n["Containers"]})
 
     def test_foreign_volume_docker_socket_extra_bind_or_generation_missing(self):
         m,row,n,r=objects()
