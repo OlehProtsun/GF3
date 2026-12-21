@@ -12,9 +12,18 @@ sudo apt-get -q update
 # Use the exact resolute security package from Ubuntu's signed APT repository, not a mutable binary URL.
 v='1.60.1+dfsg-4ubuntu3.2'
 apt-get -q download "rclone=$v"
-p="$(find "$T" -maxdepth 1 -name 'rclone*amd64.deb')";test -f "$p";test "$(dpkg-deb -f "$p" Version)" = "$v"
-expected="$(apt-cache show "rclone=$v" | awk '/^SHA256:/{print $2;exit}')"
-test "${#expected}" = 64;printf '%s  %s\n' "$expected" "$p" | sha256sum --check
+shopt -s nullglob;packages=("$T"/rclone_*.deb)
+test "${#packages[@]}" = 1;p="${packages[0]}"
+test "$(dpkg-deb -f "$p" Package)" = rclone && test "$(dpkg-deb -f "$p" Version)" = "$v"
+apt-cache show "rclone=$v" > "$T/ubuntu-metadata"
+python3 -IB - "$T/ubuntu-metadata" "$p" "$v" <<'PY'
+from pathlib import Path
+import hashlib,sys
+m,p,version=sys.argv[1:];sha=hashlib.sha256(Path(p).read_bytes()).hexdigest()
+rows=[dict(line.split(': ',1) for line in block.splitlines() if ': ' in line and not line.startswith(' ')) for block in Path(m).read_text().split('\n\n')]
+assert any(d.get('Package')=='rclone' and d.get('Version')==version and d.get('Architecture') in ('amd64','amd64v3') and d.get('SHA256')==sha and d.get('Filename','').startswith('pool/universe/r/rclone/') for d in rows),'no exact signed Ubuntu package identity'
+print('Verified Ubuntu rclone',version,sha,flush=True)
+PY
 dpkg-deb -x "$p" "$T/pkg";test -x "$T/pkg/usr/bin/rclone"
 for p in openssh-server apache2-utils; do
   dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q '^install ok installed$' || sudo env DEBIAN_FRONTEND=noninteractive apt-get -qy install --no-install-recommends "$p"
