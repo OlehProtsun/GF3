@@ -17,7 +17,7 @@ jobs:
       - name: Fetch separately pinned operator and prior authenticated tree
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 386a4177457804024a6015316d3ec0d322f726f9
+          ref: 9747a74fe0e9daad680dc05b2210829687c660d5
           fetch-depth: 0
           path: v1tools
           persist-credentials: false
@@ -25,7 +25,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted; test "$GITHUB_REPOSITORY" = OlehProtsun/GF3; test "$GITHUB_REF" = refs/heads/codex/gf3-r4-lab-nested-ubuntu
-          test ! -e /opt/gf; test -c /dev/kvm; test "$(git -C v1tools rev-parse HEAD)" = 386a4177457804024a6015316d3ec0d322f726f9
+          test ! -e /opt/gf; test -c /dev/kvm; test "$(git -C v1tools rev-parse HEAD)" = 9747a74fe0e9daad680dc05b2210829687c660d5
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm; test -r /dev/kvm; test -w /dev/kvm
           sudo apt-get -q update
           sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage ubuntu-keyring xorriso
