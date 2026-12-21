@@ -8,7 +8,7 @@ def ssh_args(h,key,known):
     assert h["kind"]=="gf3-ephemeral-qemu/1" and h["egress_denied"] and h["shared_mounts"]==0 and h["serial_console"] and h["guest_address"]=="192.0.2.15"
     assert 1024<h["port"]<65536 and known.read_text().strip()==f"[127.0.0.1]:{h['port']} {h['host_key']}" and key.is_file()
     return ["ssh","-F","/dev/null","-p",str(h["port"]),"-i",str(key),"-oBatchMode=yes","-oStrictHostKeyChecking=yes","-oIdentitiesOnly=yes","-oIdentityAgent=none","-oHostKeyAlgorithms=ssh-ed25519","-oGlobalKnownHostsFile=/dev/null","-oUserKnownHostsFile="+str(known),"-oConnectTimeout=2","-oServerAliveInterval=3","-oServerAliveCountMax=1"]
-def health(args,ctx):
+def health(args,ctx,explain=False):
     # The GF3 test HTTPS listener is bound ONLY to guest loopback. Perform TLS and parse HTTP on the independent controller.
     parent,child=socket.socketpair();child.set_inheritable(False);parent.settimeout(4.0)
     p=None
@@ -18,8 +18,12 @@ def health(args,ctx):
         with ctx.wrap_socket(parent,server_hostname=DEFAULT_UI) as tls:
             tls.sendall(f"GET /api/health HTTP/1.1\r\nHost: {DEFAULT_UI}:18443\r\nConnection: close\r\n\r\n".encode())
             h=http.client.HTTPResponse(tls);h.begin();data=h.read(2049);assert len(data)<=2048
-            return h.status==200 and json.loads(data)=={"status":"ok","canConnect":True}
-    except (OSError,ValueError,AssertionError,http.client.HTTPException):return False
+            match=h.status==200 and json.loads(data)=={"status":"ok","canConnect":True}
+            if explain and not match:print("External TLS authenticated but GF3 response did not confirm DB",{"http_status":h.status,"length":len(data)},flush=True)
+            return match
+    except (OSError,ValueError,AssertionError,http.client.HTTPException) as e:
+        if explain:print("External TLS refusal",{"kind":type(e).__name__,"errno":getattr(e,"errno",None),"certificate_code":getattr(e,"verify_code",None),"certificate_reason":getattr(e,"verify_message",None)},flush=True)
+        return False
     finally:
         parent.close();child.close()
         if p is not None:
@@ -40,7 +44,25 @@ def cycle(h,key,known,nonce,probe,reboot):
     cert=remote(args,"sudo -n cat /root/gf3-v1-qual-"+nonce+"/tls/lab-ca.pem").stdout.decode("ascii")
     assert len(cert)<8192 and cert.count("BEGIN CERTIFICATE")==1 and "PRIVATE" not in cert
     ctx=ssl.create_default_context(cadata=cert);ctx.minimum_version=ssl.TLSVersion.TLSv1_2
-    before=guest_probe(args,probe,h["vm_uuid"],False);assert before["boot"]==h["boot_id"] and health(args,ctx)
+    before=guest_probe(args,probe,h["vm_uuid"],False);assert before["boot"]==h["boot_id"]
+    if not health(args,ctx,True):
+        # Report only numeric exit codes/HTTP status and allowlisted symptoms, not logs, addresses or credentials.
+        diag=b"""import json,pathlib,subprocess,sys
+def c(*a):return subprocess.run(a,capture_output=True,timeout=12,check=False)
+n=sys.argv[1]
+ca='/root/gf3-v1-qual-'+n+'/tls/lab-ca.pem'
+curl=c('curl','--noproxy','*','--silent','--max-time','5','-o','/dev/null','-w','%{http_code}','--cacert',ca,'--resolve','gf3-v1-lab.invalid:18443:127.0.0.1','https://gf3-v1-lab.invalid:18443/api/health')
+log=c('docker','logs','--tail','50','gf3-nginx-1');l=(log.stdout+log.stderr).lower()
+app=c('docker','exec','gf3-gf3-app-1','curl','--noproxy','*','--silent','--max-time','5','-o','/dev/null','-w','%{http_code}','http://127.0.0.1:8080/api/health')
+ng=c('docker','exec','gf3-nginx-1','nginx','-t')
+ports=c('docker','port','gf3-nginx-1','443/tcp')
+print(json.dumps(dict(guest_curl_rc=curl.returncode,guest_curl_http=curl.stdout[:3].decode(errors='replace'),direct_GF3_http=app.stdout[:3].decode(errors='replace'),
+    proxy_config_test=ng.returncode,publish_is_expected=ports.stdout.strip()==b'127.0.0.1:18443',proxy_container_log_flags={k.decode():k in l for k in (b'emerg',b'permission denied',b'no such file',b'upstream',b'cannot load certificate')},
+    listening_on_expected_port=b'127.0.0.1:18443' in c('ss','-ltn').stdout)))
+"""
+        d=remote(args,"sudo -n /usr/bin/python3 -IB - "+nonce,stdin=diag,timeout=28,check=False)
+        if d.returncode==0:print("Passive preboot lab diagnostics",json.loads(d.stdout),flush=True)
+        raise RuntimeError("no independent successful HTTPS response before reboot; no change made")
     t0=time.monotonic();reboot()
     misses=[];samples=[];first_ok=None
     for _ in range(220):
