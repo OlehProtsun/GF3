@@ -23,6 +23,7 @@ def unknown(*alerts):
     return {"kind":KIND,"version":1,"state":"unknown","as_of_utc":None,
       "source":{"declaration":"none","observation":"none","physical_offsite_verified":False},
       "usage":{"used_bytes":None,"capacity_bytes":None,"free_bytes":None,"observed_utc":None,"growth_samples":[]},
+      "availability":{"state":"unknown","observed_utc":None},
       "history":{"capture_count":None,"verified_upload_count":None,"last_capture_utc":None,"last_verified_upload_utc":None,"missed_hours":None,"snapshot_count":None},
       "verification":{"stage":"unknown","full_media":None,"independent_read_credentials":None,"writer_cannot_delete":None,
                       "last_private_restore_utc":None,"last_repo_check_utc":None},
@@ -88,6 +89,7 @@ def observe(events,now,*,scheduled=False,provider=None,prior_samples=(),limits=N
     if provider is None:alerts.append("storage-observation-not-enrolled")
     else:
         t=provider["observed_utc"];n=age(now,t)
+        out['availability']={'state':'stale' if n>4200 else ('reachable' if provider.get('reachable') is True else 'unreachable'),'observed_utc':t}
         if n>4200:alerts.append("storage-observation-stale")
         elif provider.get("reachable") is not True:alerts.append("storage-unreachable")
         else:
@@ -105,6 +107,27 @@ def observe(events,now,*,scheduled=False,provider=None,prior_samples=(),limits=N
             rows=provider["snapshots"];need(type(rows) is list and len(rows)<=1024,"unbounded snapshot inventory")
             for x in rows:need(utc(x["captured_at"])<=utc(t),"future snapshot")
             out["retention"]=retention_audit(rows,limits or DEFAULT,provider.get("complete_inventory") is True and count==len(rows))
+            independent=provider.get("private_drill")
+            if independent is not None:
+                # A normal source never possesses a B journal; accept only a separately endorsed verified ledger and exact selected snapshot.
+                need(set(independent)=={"snapshot","completed_utc","duration_seconds","scope","full_media","independent_key_used","source_unavailable"}
+                     and independent["scope"]=="new-private-data-destination" and independent["independent_key_used"] is True
+                     and independent["source_unavailable"] is True and type(independent["full_media"]) is bool
+                     and any(x["snapshot"]==independent["snapshot"] and x["verified"] is True and x["restore_tested"] is True for x in rows)
+                     and utc(independent["completed_utc"])<=utc(t) and type(independent["duration_seconds"]) in (int,float)
+                     and math.isfinite(independent["duration_seconds"]) and 0<=independent["duration_seconds"]<=604800,
+                     "unbound private restore evidence")
+                if not res["last_private_restore_utc"] or utc(independent["completed_utc"])>=utc(res["last_private_restore_utc"]):
+                    res.update(stage="private-restore-verified",full_media=independent["full_media"],last_private_restore_utc=independent["completed_utc"])
+                    out["rto"]={"scope":"private-data-restore","measured_seconds":independent["duration_seconds"]}
+            access=provider.get("credential_exercise")
+            if access is not None:
+                need(set(access)=={"scope","completed_utc","reader_new_file_refused","producer_raw_sftp_absent","producer_overwrite_refused","producer_delete_absent_canary_refused"}
+                     and access["scope"]=="isolated-sftp-broker-canary" and utc(access["completed_utc"])<=utc(t)
+                     and all(type(access[k]) is bool for k in access if k not in ("scope","completed_utc")),"unknown authority exercise")
+                if age(now,access["completed_utc"])<=86400 and independent is not None:
+                    res["independent_read_credentials"]=access["reader_new_file_refused"] and independent["independent_key_used"]
+                    res["writer_cannot_delete"]=all(access[k] for k in ("producer_raw_sftp_absent","producer_overwrite_refused","producer_delete_absent_canary_refused"))
     if out["retention"]["state"]=="insufficient":alerts.append("retention-insufficient-evidence")
     if set(alerts)&{"missed-hourly-backup","storage-observation-stale","storage-unreachable","no-verified-hourly-backup"}:out["state"]="stale"
     out["alerts"]=alerts;return out
@@ -116,10 +139,11 @@ def provider_observation(conf,c):
     need(re.fullmatch(r"[A-F0-9]{40,64}",str(fpr)) and fpr!=c.get("signer"),"distinct independent verifier required")
     p=STORAGE/"observation.json";sig=STORAGE/"observation.json.sig";raw=trusted_file(p,1<<20);trusted_file(sig);pub=trusted_file(PUB,128<<10)
     need(hashlib.sha256(pub).hexdigest()==c.get("offsite_observer_key_sha256"),"unexpected storage observer")
-    proc=subprocess.run(["/usr/bin/gpgv","--homedir","/etc/gfctl-lab-trust","--status-fd","1","--keyring",str(PUB),str(sig),"-"],
+    proc=subprocess.run(["/usr/bin/gpgv","--homedir",str(PUB.parent),"--status-fd","1","--keyring",str(PUB),str(sig),"-"],
         input=raw,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=5,env={"LANG":"C"},check=False)
-    valid=[line.split() for line in proc.stdout.decode("ascii").splitlines() if line.startswith("[GNUPG:] VALIDSIG ")]
-    need(proc.returncode==0 and len(valid)==1 and (valid[0][2]==fpr or valid[0][-1]==fpr),"invalid independent observation signature")
+    status=proc.stdout.decode('ascii').splitlines();valid=[line.split() for line in status if line.startswith('[GNUPG:] VALIDSIG ')]
+    rejected={'BADSIG','ERRSIG','EXPSIG','EXPKEYSIG','REVKEYSIG','KEYREVOKED','NO_PUBKEY','FAILURE'}
+    need(not any(len(v.split())>=2 and v.split()[1] in rejected for v in status) and proc.returncode==0 and len(valid)==1 and (valid[0][2]==fpr or valid[0][-1]==fpr),"invalid independent observation signature")
     d=json.loads(raw);w=c.get("offsite",{})
     need(d["kind"]=="gfctl-storage-observer/1" and d["run_id"]==conf["run_id"] and
          all(d[k]==w.get(k) for k in ("repository_id","storage_vm_uuid","storage_disk_uuid")) and type(d["reachable"]) is bool,
@@ -141,7 +165,7 @@ def refresh(conf,root,now=None):
         with journal.connect(root) as db:
             rows=(json.loads(row[0]) for row in db.execute("SELECT body FROM events WHERE json_extract(body,'$.phase')='succeeded' ORDER BY seq"))
             d=observe(rows,now,scheduled=pol is not None,provider=ext,prior_samples=previous,limits=(pol or {}).get("retention"))
-        if bad:d["alerts"]=[k for k in d["alerts"] if k!="storage-observation-not-enrolled"]+["storage-observation-invalid"]
+        if bad:d['state']='blocked';d["alerts"]=[k for k in d["alerts"] if k!="storage-observation-not-enrolled"]+["storage-observation-invalid"]
     except Exception:
         d=unknown("journal-unavailable");d.update(state="blocked",as_of_utc=stamp(now))
     atomic_json(p,d);return d
@@ -162,7 +186,7 @@ def cached(root,now=None,require_fresh=True):
                         need(type(a) is list and len(a)<=30,"growth limit")
                         for x in a:need(set(x)=={"observed_utc","used_bytes"} and age(now,x["observed_utc"])>=0 and type(x["used_bytes"]) is int and x["used_bytes"]>=0,"growth shape")
                 elif k.endswith("_utc") and a is not None:need(isinstance(a,str) and len(a)<=35 and age(now,a)>=0,"timestamp")
-                elif k in {"state","declaration","observation","stage","scope","kind"}:need(a in {KIND,"none","unknown","observed","stale","blocked","operator-reported","installed-lab-ledger","local-verified","repository-verified","private-restore-verified","not-measured","private-data-restore","insufficient","audited-no-deletion"},"enum")
+                elif k in {"state","declaration","observation","stage","scope","kind"}:need(a in {KIND,"none","unknown","observed","stale","blocked","operator-reported","installed-lab-ledger","local-verified","repository-verified","private-restore-verified","not-measured","private-data-restore","insufficient","audited-no-deletion","reachable","unreachable"},"enum")
                 elif k in {"physical_offsite_verified","audit_only","eligible_for_deletion"}:need(a is v,"policy flag")
                 elif k in {"full_media","independent_read_credentials","writer_cannot_delete"}:need(a is None or type(a) is bool,"truth value")
                 elif a is not None:need(type(a) in (int,float) and math.isfinite(a) and 0<=a<=2**63,"numeric value")
