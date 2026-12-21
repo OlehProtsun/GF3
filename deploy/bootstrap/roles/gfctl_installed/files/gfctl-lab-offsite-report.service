@@ -1,0 +1,24 @@
+[Unit]
+Description=Summarize witnessed backup state and report missed full captures without contacting any provider
+After=gfctl-lab.socket
+ConditionPathExists=/etc/gfctl-v2/offsite-hourly.json
+
+[Service]
+Type=oneshot
+User=gfctl-runner
+Group=gfctl-runner
+UMask=0077
+ExecStart=/opt/gfctl-lab/verified/bin/python -I -B -m gfctl.adapters.offsite_observations
+TimeoutStartSec=90
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ProtectSystem=strict
+ReadWritePaths=/var/lib/gfctl-lab
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+RestrictSUIDSGID=yes

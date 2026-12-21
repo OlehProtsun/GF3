@@ -1,0 +1,185 @@
+"""Background read-only lab observations. Serving a viewer never contacts a provider or scans a journal."""
+from __future__ import annotations
+from datetime import datetime, timezone
+from pathlib import Path
+import math, json, os, re, sys, hashlib, subprocess
+from gfctl.adapters.hourly_offsite import DEFAULT, tiers, need
+from gfctl.core.lab import atomic_json, read_private
+from gfctl.adapters.installed_identity import guest, WITNESS, trusted_file
+
+KIND="gfctl.offsite-observations"
+CACHE="offsite-observations-v1.json"
+STORAGE=Path("/run/gfctl-offsite-independent")
+PUB=Path("/etc/gfctl-lab-trust/storage-observer.gpg")
+ALERTS={"hourly-not-enrolled","no-verified-hourly-backup","missed-hourly-backup","clock-or-record-invalid",
+        "observer-cache-missing","observer-cache-stale","journal-unavailable","storage-observation-not-enrolled",
+        "storage-unreachable","storage-observation-stale","storage-observation-invalid","retention-insufficient-evidence"}
+def utc(t):
+    d=datetime.fromisoformat(t.replace("Z","+00:00"));need(d.tzinfo is not None,"timezone required");return d.astimezone(timezone.utc)
+def stamp(now):return now.astimezone(timezone.utc).isoformat()
+def age(now,t):
+    v=(now-utc(t)).total_seconds();need(v>=0,"clock skew or future receipt");return int(v)
+def unknown(*alerts):
+    return {"kind":KIND,"version":1,"state":"unknown","as_of_utc":None,
+      "source":{"declaration":"none","observation":"none","physical_offsite_verified":False},
+      "usage":{"used_bytes":None,"capacity_bytes":None,"free_bytes":None,"observed_utc":None,"growth_samples":[]},
+      "history":{"capture_count":None,"verified_upload_count":None,"last_capture_utc":None,"last_verified_upload_utc":None,"missed_hours":None,"snapshot_count":None},
+      "verification":{"stage":"unknown","full_media":None,"independent_read_credentials":None,"writer_cannot_delete":None,
+                      "last_private_restore_utc":None,"last_repo_check_utc":None},
+      "rpo":{"target_seconds":3600,"verified_capture_age_seconds":None},"rto":{"measured_seconds":None,"scope":"not-measured"},
+      "retention":{"audit_only":True,"eligible_for_deletion":False,"state":"insufficient","would_keep":None,"would_expire":None},"alerts":list(alerts)}
+
+def retention_audit(items,limits,complete):
+    from gfctl.adapters.restic_local import retention
+    values=tiers(limits);base={"audit_only":True,"eligible_for_deletion":False,"state":"insufficient","would_keep":None,"would_expire":None}
+    if not complete or len(items)<2 or len(items)>1024:return base
+    need(all(type(x) is dict and set(x)=={"snapshot","captured_at","verified","restore_tested","held"} and re.fullmatch("[0-9a-f]{64}",str(x["snapshot"]))
+             and all(type(x[k]) is bool for k in ("verified","restore_tested","held")) and not (x["restore_tested"] and not x["verified"]) for x in items),
+         "invalid independent retention inventory")
+    ids={x["snapshot"] for x in items};need(len(ids)==len(items),"duplicate inventory")
+    good=sorted((utc(x["captured_at"]),x["snapshot"]) for x in items if x["verified"])
+    tested=sorted((utc(x["captured_at"]),x["snapshot"]) for x in items if x["restore_tested"])
+    if len(good)<2 or not tested:return base
+    # Always preserve two known-good points, the newest actually drilled point, all holds, all unverified and the newest overall.
+    held={v for _,v in good[-2:]}|{tested[-1][1]}|{x["snapshot"] for x in items if x["held"] or not x["verified"]}
+    expire=retention(items,protected=held,tiers=values)
+    need(len(ids)-len(expire)>=2 and not held.intersection(expire),"safety floor would be crossed")
+    return {**base,"state":"audited-no-deletion","would_keep":len(ids)-len(expire),"would_expire":len(expire)}
+
+def observe(events,now,*,scheduled=False,provider=None,prior_samples=(),limits=None):
+    out=unknown();out.update(as_of_utc=stamp(now),state="observed")
+    out["source"]["observation"]="installed-lab-ledger";res=out["verification"];hist=out["history"];alerts=[]
+    caps={};uploads={};verified=[];rest=[];recent_check=[]
+    for event in events:
+        if event.get("phase")!="succeeded" or event.get("checkpoint")!="observed-effect":continue
+        r=event.get("result") or {};action=r.get("action")
+        if action not in ("backup","offsite-upload","offsite-verify","offsite-restore"):continue
+        end=event["timestamp"];age(now,end);bid=r.get("backup")
+        if not re.fullmatch("gf-[0-9a-f]{32}",str(bid)):continue
+        if action=="backup" and r.get("stage")=="CREATED" and re.fullmatch("[0-9a-f]{64}",str(r.get("manifest_digest"))):
+            cap=r.get("captured_at")
+            if cap:age(now,cap);caps[bid]=(utc(cap),cap,r.get("full_media") is True)
+        if action=="offsite-upload" and r.get("verification")=="VERIFIED" and re.fullmatch("[0-9a-f]{64}",str(r.get("snapshot"))):
+            cap=r.get("captured_at")
+            if cap:
+                need(utc(cap)<=utc(end),"upload predates capture");uploads[r["snapshot"]]=(utc(end),end,bid,r.get("full_media") is True)
+                if r.get("full_media") is True:verified.append((utc(cap),cap))
+                recent_check.append((utc(end),end))
+        if action in ("offsite-verify","offsite-restore") and r.get("stage")=="VERIFIED" and re.fullmatch("[0-9a-f]{64}",str(r.get("snapshot"))):
+            recent_check.append((utc(end),end))
+            if action=="offsite-restore" and isinstance(r.get("private_volume"),str) and re.fullmatch("independent-[a-f0-9]{32}",r["private_volume"]):
+                sec=r.get("duration_seconds")
+                if type(sec) in (float,int) and math.isfinite(sec) and 0<=sec<=604800:rest.append((utc(end),end,sec,r.get("full_media") is True))
+    hist.update(capture_count=len(caps),verified_upload_count=len(uploads))
+    if caps:
+        _,hist["last_capture_utc"],res["full_media"]=max(caps.values());res["stage"]="local-verified"
+    if uploads:
+        _,hist["last_verified_upload_utc"],_,res["full_media"]=max(uploads.values());res["stage"]="repository-verified"
+    if recent_check:res["last_repo_check_utc"]=max(recent_check)[1]
+    if rest:
+        _,res["last_private_restore_utc"],seconds,res["full_media"]=max(rest);res["stage"]="private-restore-verified"
+        out["rto"]={"measured_seconds":seconds,"scope":"private-data-restore"}
+    if verified:out["rpo"]["verified_capture_age_seconds"]=age(now,max(verified)[1])
+    if not scheduled:alerts.append("hourly-not-enrolled")
+    elif not verified:alerts.append("no-verified-hourly-backup")
+    else:
+        hist["missed_hours"]=max(0,(out["rpo"]["verified_capture_age_seconds"]-300)//3600)
+        if hist["missed_hours"]:alerts.append("missed-hourly-backup")
+    if provider is None:alerts.append("storage-observation-not-enrolled")
+    else:
+        t=provider["observed_utc"];n=age(now,t)
+        if n>4200:alerts.append("storage-observation-stale")
+        elif provider.get("reachable") is not True:alerts.append("storage-unreachable")
+        else:
+            samples=[dict(x) for x in prior_samples if set(x)=={"observed_utc","used_bytes"} and type(x["used_bytes"]) is int and x["used_bytes"]>=0 and age(now,x["observed_utc"])<=31*86400]
+            used,cap,free=(provider[x] for x in ("used_bytes","capacity_bytes","free_bytes"))
+            need(all(type(v) is int and 0<=v<=2**63-1 for v in (used,cap,free)) and cap>0 and used+free<=cap,"untrusted storage capacity")
+            by={x["observed_utc"]:x["used_bytes"] for x in samples};need(t not in by or by[t]==used,"ambiguous growth observation");by[t]=used
+            # One latest observed sample per UTC day; no duplicated refresh rows or invented zeroes.
+            days={}
+            for when,value in sorted(by.items(),key=lambda z:utc(z[0])):days[utc(when).date()]=(when,value)
+            out["usage"]={"used_bytes":used,"capacity_bytes":cap,"free_bytes":free,"observed_utc":t,
+                "growth_samples":[{"observed_utc":k,"used_bytes":v} for k,v in list(days.values())[-30:]]}
+            count=provider["snapshot_count"];need(type(count) is int and 0<=count<=2**31,"unknown snapshot inventory")
+            hist["snapshot_count"]=count
+            rows=provider["snapshots"];need(type(rows) is list and len(rows)<=1024,"unbounded snapshot inventory")
+            for x in rows:need(utc(x["captured_at"])<=utc(t),"future snapshot")
+            out["retention"]=retention_audit(rows,limits or DEFAULT,provider.get("complete_inventory") is True and count==len(rows))
+    if out["retention"]["state"]=="insufficient":alerts.append("retention-insufficient-evidence")
+    if set(alerts)&{"missed-hourly-backup","storage-observation-stale","storage-unreachable","no-verified-hourly-backup"}:out["state"]="stale"
+    out["alerts"]=alerts;return out
+
+def provider_observation(conf,c):
+    """Fixed root-supplied receipt from a separately enrolled storage observer; never run SSH from a viewer or GF3."""
+    fpr=c.get("offsite_observer_fingerprint")
+    if fpr is None:return None
+    need(re.fullmatch(r"[A-F0-9]{40,64}",str(fpr)) and fpr!=c.get("signer"),"distinct independent verifier required")
+    p=STORAGE/"observation.json";sig=STORAGE/"observation.json.sig";raw=trusted_file(p,1<<20);trusted_file(sig);pub=trusted_file(PUB,128<<10)
+    need(hashlib.sha256(pub).hexdigest()==c.get("offsite_observer_key_sha256"),"unexpected storage observer")
+    proc=subprocess.run(["/usr/bin/gpgv","--homedir","/etc/gfctl-lab-trust","--status-fd","1","--keyring",str(PUB),str(sig),"-"],
+        input=raw,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=5,env={"LANG":"C"},check=False)
+    valid=[line.split() for line in proc.stdout.decode("ascii").splitlines() if line.startswith("[GNUPG:] VALIDSIG ")]
+    need(proc.returncode==0 and len(valid)==1 and (valid[0][2]==fpr or valid[0][-1]==fpr),"invalid independent observation signature")
+    d=json.loads(raw);w=c.get("offsite",{})
+    need(d["kind"]=="gfctl-storage-observer/1" and d["run_id"]==conf["run_id"] and
+         all(d[k]==w.get(k) for k in ("repository_id","storage_vm_uuid","storage_disk_uuid")) and type(d["reachable"]) is bool,
+         "storage observation from wrong site or repository")
+    return d
+
+def refresh(conf,root,now=None):
+    from gfctl.core import journal
+    from gfctl.adapters.hourly_offsite import installed_policy
+    now=now or datetime.now(timezone.utc);p=root/"work"/CACHE
+    try:previous=cached(root,now,require_fresh=False)["usage"]["growth_samples"]
+    except Exception:previous=[]
+    try:pol=installed_policy()
+    except Exception:pol=None
+    bad=False
+    try:ext=provider_observation(conf,json.loads(trusted_file(WITNESS)))
+    except Exception:ext=None;bad=True
+    try:
+        with journal.connect(root) as db:
+            rows=(json.loads(row[0]) for row in db.execute("SELECT body FROM events WHERE json_extract(body,'$.phase')='succeeded' ORDER BY seq"))
+            d=observe(rows,now,scheduled=pol is not None,provider=ext,prior_samples=previous,limits=(pol or {}).get("retention"))
+        if bad:d["alerts"]=[k for k in d["alerts"] if k!="storage-observation-not-enrolled"]+["storage-observation-invalid"]
+    except Exception:
+        d=unknown("journal-unavailable");d.update(state="blocked",as_of_utc=stamp(now))
+    atomic_json(p,d);return d
+
+def cached(root,now=None,require_fresh=True):
+    """Only serve known schema and permitted short keys. A malformed cache cannot disclose text, paths or private records."""
+    now=now or datetime.now(timezone.utc)
+    try:
+        d=read_private(root/"work"/CACHE,limit=16384);sample=unknown()
+        def valid(out,template):
+            need(type(out) is dict and set(out)==set(template),"report shape")
+            for k,v in template.items():
+                a=out[k]
+                if type(v) is dict:valid(a,v)
+                elif isinstance(v,list):
+                    if k=="alerts":need(type(a) is list and len(a)<=len(ALERTS) and all(x in ALERTS for x in a),"alert type")
+                    else:
+                        need(type(a) is list and len(a)<=30,"growth limit")
+                        for x in a:need(set(x)=={"observed_utc","used_bytes"} and age(now,x["observed_utc"])>=0 and type(x["used_bytes"]) is int and x["used_bytes"]>=0,"growth shape")
+                elif k.endswith("_utc") and a is not None:need(isinstance(a,str) and len(a)<=35 and age(now,a)>=0,"timestamp")
+                elif k in {"state","declaration","observation","stage","scope","kind"}:need(a in {KIND,"none","unknown","observed","stale","blocked","operator-reported","installed-lab-ledger","local-verified","repository-verified","private-restore-verified","not-measured","private-data-restore","insufficient","audited-no-deletion"},"enum")
+                elif k in {"physical_offsite_verified","audit_only","eligible_for_deletion"}:need(a is v,"policy flag")
+                elif k in {"full_media","independent_read_credentials","writer_cannot_delete"}:need(a is None or type(a) is bool,"truth value")
+                elif a is not None:need(type(a) in (int,float) and math.isfinite(a) and 0<=a<=2**63,"numeric value")
+        valid(d,sample);need(d["kind"]==KIND and d["version"]==1 and d["rpo"]["target_seconds"]==3600,"version")
+        if require_fresh and age(now,d["as_of_utc"])>900:
+            # Keep historical observations/time, explicitly marked as stale; don't report an old age as current.
+            d["state"]="stale";d["rpo"]["verified_capture_age_seconds"]=None;d["history"]["missed_hours"]=None
+            if "observer-cache-stale" not in d["alerts"]:d["alerts"].append("observer-cache-stale")
+        return d
+    except Exception:return unknown("observer-cache-missing")
+
+def main(argv):
+    from gfctl.adapters.installed_identity import identity
+    need(not argv and sys.platform=="linux" and os.geteuid()>0,"fixed reporter only")
+    conf=guest();root=Path(conf["root"]);identity(root);out=refresh(conf,root)
+    # Journald sees only local bounded alert codes; no destinations, addresses or credentials.
+    print(json.dumps({"state":out["state"],"alerts":out["alerts"]}));return 0 if out["state"]!="blocked" else 7
+if __name__=="__main__":
+    try:sys.exit(main(sys.argv[1:]))
+    except Exception as e:print(json.dumps({"state":"blocked","category":type(e).__name__}));sys.exit(3)

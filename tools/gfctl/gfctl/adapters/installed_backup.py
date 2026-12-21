@@ -95,12 +95,12 @@ class InstalledBackup:
                 return resolve_volume(self.root) == volume
             vault = directory(self.work, self.vault.name)
             bundle = backup.capture(vault, volume.path / backup.DB, release=volume.identity["release"],
-                                    image_digest=volume.identity["image_digest"], source_guard=guard)
+                                    image_digest=volume.identity["image_digest"], kind="full-dr", source_guard=guard)
             pin = backup.manifest_digest(bundle)
             captured_at = backup.verify(bundle, pin)["captured_at"]
             i["copies"][bundle.name], i["sources"][bundle.name] = pin, volume.identity
             evidence = {"backup": bundle.name, "captured_at": captured_at, "manifest_digest": pin, "stage": "CREATED",
-                        "source": "attested live GF3 volume; SQLite online snapshot and referenced media",
+                        "source": "attested live GF3 volume; SQLite online snapshot and complete stable communication media", "full_media": True,
                         "restore_tested": False, "offsite": False}
         else:
             doc, pin = self._copy(i, self.backup_id)
@@ -200,6 +200,7 @@ class InstalledTransfer(OffsiteLab):
                 and verified["stage"] == "VERIFIED", "independent storage verification mismatch")
         e = {"backup": self.backup_id, "snapshot": verified["snapshot"], "verification": "VERIFIED",
              "manifest": verified["manifest"], "captured_at": verified["captured_at"], "restore_tested": False,
+             "full_media": self._data._copy(self._data._index(), self.backup_id)[0]["backup_type"] in ("full-dr", "pre-release"),
              "external_offsite": False, "independent_lab_disk": True, "source": "separate enrolled disposable lab VM/disk"}
         atomic_json(self.receipt, {"operation": op, "target": target, "evidence": e})
         q.acknowledge(uploaded)
@@ -271,7 +272,7 @@ class IndependentRecovery(InstalledTransfer):
         repo=self._repo(target); selection=target["selection"]
         d=repo.check_selected(selection)
         now=datetime.now(timezone.utc)
-        e={"backup":self.backup_id,"snapshot":selection["snapshot"],"manifest":selection["manifest"],"stage":"VERIFIED",
+        e={"backup":self.backup_id,"snapshot":selection["snapshot"],"manifest":selection["manifest"],"stage":"VERIFIED","full_media":d["backup_type"] in ("full-dr","pre-release"),
            "captured_at":d["captured_at"],"available_as_of":now.isoformat(),
            "capture_age_s":rpo_seconds([dict(d,stage="VERIFIED",complete=True,available=True)],now),
            "source":"check --read-data, exact manifest and inventory from separate enrolled lab storage",

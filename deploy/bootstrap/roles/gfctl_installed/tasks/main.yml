@@ -183,7 +183,7 @@
   changed_when: false
 - name: Admit the optional scoped offsite Unix transport independently of the GF service
   ansible.builtin.include_tasks: offsite-relay.yml
-  when: (gfctl_offline_artifacts | selectattr('name','equalto','offsite-network.json') | list | length > 0) or (gfctl_offline_artifacts | selectattr('name','equalto','offsite-selection.json') | list | length > 0)
+  when: (gfctl_offline_artifacts | selectattr('name','equalto','offsite-network.json') | list | length > 0) or (gfctl_offline_artifacts | selectattr('name','equalto','offsite-selection.json') | list | length > 0) or (gfctl_offline_artifacts | selectattr('name','equalto','offsite-hourly.json') | list | length > 0)
 - name: Install operator CLI after enrolled package passes self-check
   ansible.builtin.copy:
     src: gfctl-installed
@@ -254,6 +254,9 @@
   ansible.builtin.command:
     argv: [/usr/bin/python3, -I, -B, /usr/libexec/gfctl-lab/installed_host.py, verify-peers]
   changed_when: false
+- name: Enable the optional hourly source backup only after all installed peer and source readiness checks passed
+  ansible.builtin.include_tasks: hourly-source.yml
+  when: gfctl_offline_artifacts | selectattr('name','equalto','offsite-hourly.json') | list | length > 0
 - name: Return bounded, plan-bound observed install receipt, not a cutover or production approval
   ansible.builtin.debug:
     msg: "GFCTL_INSTALL_RECEIPT={{ ((gfctl_ready.stdout | from_json) | combine({'approved_plan_sha256': gfctl_approved_plan_sha256})) | to_json }}"

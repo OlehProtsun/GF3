@@ -25,7 +25,7 @@ HASH = re.compile(r"[0-9a-f]{64}")
 MID = re.compile(r"[0-9]{14}_[A-Za-z][A-Za-z0-9_]*")
 GIF = re.compile(r"[0-9a-f]{32}\.gif")
 MAX_MEDIA = 3 * 1024 * 1024
-KINDS = {"regular-dr", "pre-release"}
+KINDS = {"regular-dr", "full-dr", "pre-release"}
 RESOURCES = {"database": DB, "communication": MEDIA, "image": "release.oci-digest",
              "templates": "included-in-pinned-image", "secrets": "external-not-included"}
 
@@ -131,6 +131,7 @@ def capture(root: Path, source: Path, *, release: str, image_digest: str, kind="
             regular(sidecar)
     need(kind in KINDS, "unknown backup type")
     final = kind == "pre-release"
+    all_media = kind in {"full-dr", "pre-release"}  # full hourly coverage is NOT an external writer/delivery fence
     def fenced():
         if final:
             need(callable(fence) and fence() is True, "positive external writer and delivery fence required")
@@ -165,7 +166,7 @@ def capture(root: Path, source: Path, *, release: str, image_digest: str, kind="
         available = _media_names(source_media)
         need(set(refs) <= available, "referenced attachment absent")
         target_media = mkdir(stage, MEDIA)
-        chosen = sorted(available if final else refs)
+        chosen = sorted(available if all_media else refs)
         files = [_entry(stage, DB)]
         for name in chosen:
             need(pre_media.get(name) == stamp(name), "referenced attachment changed during database snapshot; retry")
@@ -173,8 +174,8 @@ def capture(root: Path, source: Path, *, release: str, image_digest: str, kind="
             need(name not in refs or size == refs[name], "attachment size differs from captured DB")
             files.append({"name": MEDIA + "/" + name, "size": size, "sha256": sha, "mode": "0600"})
         # Cleanup/replacement during the copy invalidates the point; no partial pack is published.
-        if final:
-            need(set(pre_media) == available == _media_names(source_media), "media inventory changed during final fence")
+        if all_media:
+            need(set(pre_media) == available == _media_names(source_media), "media inventory changed during complete capture")
         for entry in files[1:]:
             name = entry["name"].split("/")[1]
             need(stamp(name) == pre_media[name] and digest_file(source_media / name) == (entry["size"], entry["sha256"]), "media changed after copy")
@@ -190,6 +191,8 @@ def capture(root: Path, source: Path, *, release: str, image_digest: str, kind="
         sync_dir(target_media)
         sync_dir(stage)
         fenced()
+        if all_media:
+            need(set(pre_media) == _media_names(source_media) and all(stamp(n) == previous for n,previous in pre_media.items()), "full media inventory changed before publishing")
         source_ok()  # Last chance before any visible name is published.
         publish(stage, root / artifact_id)
         return root / artifact_id

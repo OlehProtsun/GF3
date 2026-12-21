@@ -1,0 +1,11 @@
+[Unit]
+Description=Reconcile the current UTC hourly backup slot without duplicate submissions
+
+[Timer]
+OnCalendar=*-*-* *:0/5:00 UTC
+Persistent=true
+AccuracySec=15s
+Unit=gfctl-lab-hourly.service
+
+[Install]
+WantedBy=timers.target
