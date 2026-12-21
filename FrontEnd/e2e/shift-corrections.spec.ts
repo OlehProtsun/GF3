@@ -357,29 +357,31 @@ isolatedTest("an unenrolled employee joins a public schedule only when " + sourc
     const review = page.getByRole("dialog", { name: "Review request" });
     if (source === "the schedule editor") {
       const editorUrl = root.replace("/api/containers/", "/container/") + "/" + graphId + "/edit";
-      await page.goto(editorUrl);
-      const pending = page.getByRole("button", { name: /^Review request .* day 12 / });
-      await expect(pending).toBeVisible();
-      const cell = pending.locator("xpath=ancestor::td[1]");
-      const marker = cell.getByRole("button", { name: "Review request", exact: true });
-      await expect(marker).toBeVisible();
-      // The clock moved to a sibling badge rendered through a CSS mask.
-      expect(await marker.evaluate(element => {
-        const icon = getComputedStyle(element, "::before");
-        return ["mask-image", "-webkit-mask-image"].some(property => icon.getPropertyValue(property).includes("url("));
-      })).toBe(true);
-      const screenshot = testInfo.outputPath("pending-correction-cell.png");
-      await cell.screenshot({ path: screenshot });
-      await testInfo.attach("pending-correction-cell", { path: screenshot, contentType: "image/png" });
-      await pending.press("Enter");
-      await expect(review.getByText("Catalog approval fixture")).toBeVisible();
-      await expect(review.getByRole("button", { name: "Go to schedule" })).toHaveCount(0);
-      await review.getByRole("button", { name: "Close", exact: true }).click();
-      await expect(pending).toBeFocused();
       const other = await browser.newContext({ baseURL: isolatedBackend.url });
       try {
         const foreign = await other.newPage();
         await loginWithCredentials(foreign, otherManager.userName, otherManager.password);
+        // Finish the other manager's sign-in and locale reload before the editor subscribes.
+        // Presence reconnects otherwise refetch the whole graph during the save window.
+        await page.goto(editorUrl);
+        const pending = page.getByRole("button", { name: /^Review request .* day 12 / });
+        await expect(pending).toBeVisible();
+        const cell = pending.locator("xpath=ancestor::td[1]");
+        const marker = cell.getByRole("button", { name: "Review request", exact: true });
+        await expect(marker).toBeVisible();
+        // The clock moved to a sibling badge rendered through a CSS mask.
+        expect(await marker.evaluate(element => {
+          const icon = getComputedStyle(element, "::before");
+          return ["mask-image", "-webkit-mask-image"].some(property => icon.getPropertyValue(property).includes("url("));
+        })).toBe(true);
+        const screenshot = testInfo.outputPath("pending-correction-cell.png");
+        await cell.screenshot({ path: screenshot });
+        await testInfo.attach("pending-correction-cell", { path: screenshot, contentType: "image/png" });
+        await pending.press("Enter");
+        await expect(review.getByText("Catalog approval fixture")).toBeVisible();
+        await expect(review.getByRole("button", { name: "Go to schedule" })).toHaveCount(0);
+        await review.getByRole("button", { name: "Close", exact: true }).click();
+        await expect(pending).toBeFocused();
         await foreign.goto(editorUrl);
         await expect(foreign.getByText(/currently being edited by/i)).toBeVisible();
       } finally {
