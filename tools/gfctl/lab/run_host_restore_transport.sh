@@ -15,9 +15,9 @@ test "$ID:$VERSION_ID" = ubuntu:26.04
 W="$GITHUB_WORKSPACE"; T="$RUNNER_TEMP/gfctl-host-role-pack"
 mkdir -m 700 "$T"
 for b in ssh ssh-keygen openssl; do command -v "$b" >/dev/null; done
-if ! command -v /usr/sbin/sshd >/dev/null || ! command -v htpasswd >/dev/null; then
+if ! command -v /usr/sbin/sshd >/dev/null || ! command -v htpasswd >/dev/null || ! command -v bpftool >/dev/null; then
   sudo apt-get -q update
-  sudo env DEBIAN_FRONTEND=noninteractive apt-get -qy install --no-install-recommends openssh-server apache2-utils
+  sudo env DEBIAN_FRONTEND=noninteractive apt-get -qy install --no-install-recommends openssh-server apache2-utils bpftool
 fi
 # Independent official release archives, both against a committed digest, before any isolated service starts.
 curl --fail --silent --show-error --location --proto '=https' -o "$T/restic.bz2" https://github.com/restic/restic/releases/download/v0.18.1/restic_0.18.1_linux_amd64.bz2

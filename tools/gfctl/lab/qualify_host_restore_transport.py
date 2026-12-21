@@ -8,6 +8,7 @@ from __future__ import annotations
 from contextlib import ExitStack, closing
 import datetime as dt
 import grp
+import importlib.util
 import hashlib
 import json
 import os
@@ -85,19 +86,42 @@ def data_seed():
     file(P,canonical({"scope":"single-host component; logical identities only","point":point,"inventory":inventory}),0o644)
     vault.rename(sr/"sealed-source-unavailable")
     for p in (sr,sr/"source-unavailable",sr/"sealed-source-unavailable"):p.chmod(0o700)
+    # Real detached signature over a test-only grant; its hardware identity is explicitly synthetic.
+    # No production guest record, activation key or site attestation is installed by this lab.
+    witness={k:point[k] for k in ("run_id","storage_vm_uuid","storage_disk_uuid","source_disk_uuid","repository_id")}
+    witness.update(host_id="lab-b",vm_uuid=point["recovery_vm_uuid"],ca_sha256=sha(etc/"offsite-ca.pem"),
+                   network_id="gfctl-final-"+run[:8],append_only=True)
+    file(etc/"offsite-lab.json",canonical(witness),0o644)
+    pub={"run_id":run,"vm_uuid":point["recovery_vm_uuid"],"machine_id":"c"*32,"host_id":"lab-b",
+         "instance":uuid.uuid4().hex,"installation_id":str(uuid.uuid4()),"volume_id":"vol-"+uuid.uuid4().hex}
+    policy={"kind":"gfctl-offsite-network/1","policy":"fixed-testnet-restic-tls13-v1","binding":pub,"offsite":witness}
+    file(BASE/"test-media"/"offsite-network.json",canonical(policy),0o644)
+    file(BASE/"test-bad-media"/"offsite-network.json",canonical({**policy,"policy":"invalid"}),0o644)
+    c={"offsite":witness,"offsite_network_sha256":sha(BASE/"test-media"/"offsite-network.json")}
+    file(BASE/"test-console.json",canonical(c),0o644)
+    fpr=(BASE/"signer-fingerprint").read_text().strip()
+    file(BASE/"test-machine.json",canonical({**pub,"signer":fpr}),0o644)
+
 
 def serve():
     must(os.geteuid()==0 and not os.path.lexists(channel.SOCKET),"fresh system socket required")
     sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);sock.bind(channel.SOCKET)
     os.chown(channel.SOCKET,0,gid("gfctl-operators"));os.chmod(channel.SOCKET,0o660);sock.listen(8)
     os.initgroups("gfctl-runner",gid("gfctl-runner"));os.setgid(gid("gfctl-runner"));os.setuid(uid("gfctl-runner"))
+    # Prove the main worker physically cannot open an IPv4 socket under the real systemd sandbox;
+    # if it can, even a correct restore is not a successful confinement test.
+    try:
+        direct=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+    except OSError:pass
+    else:
+        direct.close();raise RuntimeError("core not confined to AF_UNIX")
     p=j(P)["point"]; op=uid("gfctl-restore-operator")
     root=create_lab(BASE/"worker",host="lab-b")
     profile={"host_id":"lab-b","root":str(root),"instance":uuid.uuid4().hex,"run_id":p["run_id"],
              "vm_uuid":p["recovery_vm_uuid"],"machine_id":"c"*32,"isolated":True,"operator_console":True,"v1_disabled":True}
     atomic_json(root/".gfctl-lab.json",ii.expected_marker(profile))
     def component_enrollment(_):
-        remote.route_check("lab-b")
+        remote.route_check("lab-b",source_address=False)
         return {"run_id":p["run_id"],"host_id":"lab-b","vm_uuid":p["recovery_vm_uuid"],"storage_vm_uuid":p["storage_vm_uuid"],
                 "storage_disk_uuid":p["storage_disk_uuid"],"repository_id":p["repository_id"],"append_only":True}
     # Precisely three substituted site boundaries. No stub for SSH, authorization of the actual
@@ -159,9 +183,33 @@ def inspect():
       "peer_credential_actual":True,"real_append_only_tls_restic":True,"sqlite_integrity_fk_ef_media":"PASS",
       "bytes_verified":sum(x["bytes"] for x in logical["inventory"].values()),"file_count":len(logical["inventory"]),
       "real_submits":r["calls"].count("submit"),"journal_polls":r["calls"].count("show"),
-      "v1_called":False,"source_readable_from_b":False}
+      "v1_called":False,"source_readable_from_b":False,"core_ipv4_socket_denied":True,
+      "relay_remote_tls13":True,"separately_signed_synthetic_grant":True,"kernel_ip_filters_observed":True}
     print(json.dumps(result,sort_keys=True),flush=True)
+
+def module(name,path):
+    spec=importlib.util.spec_from_file_location(name,path);obj=importlib.util.module_from_spec(spec);spec.loader.exec_module(obj)
+    return obj
+
+def guard(select=False):
+    must(os.geteuid()==0,"fixture site guard requires the disposable host")
+    net=module("fixture_offsite_guard",Path("/usr/libexec/gfctl-lab/offsite_network.py"))
+    host=module("fixture_qualified_host",BASE/"test-host-helper.py")
+    # Only the physical site controller is substituted here; real GPG bytes, expiry-free narrow host
+    # binding, credential/CA/Restic pins and actual systemd ingress/egress BPF are still checked.
+    host.guest=lambda:j(BASE/"test-machine.json")
+    host.MEDIA=BASE/"test-media";host.TRUST=BASE/"test-trust";host.CONSOLE=BASE/"test-console.json"
+    if select:
+        host.MEDIA=BASE/"test-bad-media"
+        try: net.check_grant(host)
+        except (ValueError,subprocess.SubprocessError):pass
+        else:raise RuntimeError("altered signed grant was accepted")
+        host.MEDIA=BASE/"test-media"; d=net.check_grant(host,j(host.CONSOLE)["offsite_network_sha256"])
+        host.publish(net.CACHE,d,0o644)
+        return
+    must(j(net.CACHE)==net.check_grant(host),"relay approval changed")
+    net.kernel_filters()
 
 if __name__=="__main__":
     must(len(sys.argv)==2 and Path("/run/gfctl-r4-transport-fixture").read_bytes()==b"single-VM synthetic only\n","not the hosted-only fixture")
-    {"seed":data_seed,"serve":serve,"client":client,"inspect":inspect}[sys.argv[1]]()
+    {"seed":data_seed,"serve":serve,"client":client,"inspect":inspect,"select":lambda:guard(True),"guard":guard}[sys.argv[1]]()
