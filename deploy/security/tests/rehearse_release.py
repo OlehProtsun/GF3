@@ -1332,6 +1332,8 @@ def verify_dynamic_v2_modes(root, image_id, baseline, candidate, proof, frozen, 
     case(current,"migrate",before=pending_schema,history=previous_history)
     assert_same(candidate,pending/"SQLite.db",current,proof["targetSchema"])
     maintenance.checkpoint_for_read_only_health(current/"SQLite.db")
+    from gfctl.adapters.release_runtime import prepare_readonly_verification
+    prepare_readonly_verification(current/"SQLite.db")
     case(current,"restore")
     case(current,"health")
     assert_same(candidate,pending/"SQLite.db",current,proof["targetSchema"])
