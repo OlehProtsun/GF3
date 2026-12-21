@@ -24,7 +24,8 @@ CHECKS=(
  ("disk_free_percent","Disk free"),("inode_available_count","Inodes available"),
 )
 GUARD=(
- ("guard_last_completed_at","Last completed run"),("guard_next_at","Next scheduled run"),("guard_last_trigger_at","Last timer trigger"),
+ ("guard_last_completed_at","Last completed run"),("guard_next_at","Next scheduled run"),("guard_due_by","Dispatch grace ends"),
+ ("guard_last_trigger_at","Last timer trigger"),
  ("guard_timer_state","Guard timer state"),("guard_timer_boot","Guard timer boot setting"),("guard_service_state","Guard service"),
 )
 TOTALS=(
@@ -71,7 +72,7 @@ def boot_view(snap):
             m="Metadata only: file sizes/inventory, not a hash check or test restore."
         else:m=""
         quantities.append(row(k,n,s[k],m))
-    guard_rows=tuple(row(k,n,gd[k], "Timer trigger alone is not a successful Guard run.") for k,n in GUARD[:3])
+    guard_rows=tuple(row(k,n,gd[k], "Timer trigger alone is not a successful Guard run.") for k,n in GUARD[:4])
     return View("Automatic read-only post-reboot checks",(
         status_row("postboot-summary","Post-reboot result",d),Row("guard-boot","Guard startup",gd["message"],"Press G for feed details and run history."),
         *guard_rows,*quantities),"Local observations only. No restarts, resets, backups, or deploys are triggered by opening this view.")

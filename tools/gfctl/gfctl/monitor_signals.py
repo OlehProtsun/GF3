@@ -105,6 +105,7 @@ SPECS: dict[str, Spec] = {
     "guard_last_completed_at": Spec("guard.completed_journal", "UTC", 12, pattern=guard.UTC),
     "guard_last_trigger_at": Spec("systemd.guard_trigger", "UTC", 12, pattern=guard.UTC),
     "guard_next_at": Spec("systemd.guard_schedule", "UTC", 12, pattern=guard.UTC),
+    "guard_due_by": Spec("systemd.guard_accuracy_window", "UTC", 12, pattern=guard.UTC),
     "guard_details": Spec("guard.filtered_current_boot", "summary", 12, validate_value=guard.wire_details),
     "kernel_active": Spec("kernel.uname", "release", 120, pattern=KERNEL_PATTERN),
     "kernel_installed_count": Spec("dpkg.installed_images", "images", 120),
@@ -134,7 +135,7 @@ INSTALLED_ONLY=frozenset(k for k in SPECS if k.startswith(
     ("kernel_","systemd_","docker_","containerd_","gf3_unit_","nginx_unit_","ssh_socket_","ssh_service_","auto_backup_"))
     or k in {"reboot_required","app_restart_policy","https_reachable","gf3_db_health","guard_timer_state",
     "guard_timer_boot","guard_service_state","guard_cycle","guard_last_completed_at","guard_last_trigger_at",
-    "guard_next_at","guard_details","guard_completed_age_s","app_state","app_restart_count","app_memory_bytes",
+    "guard_next_at","guard_due_by","guard_details","guard_completed_age_s","app_state","app_restart_count","app_memory_bytes",
     "app_cpu_one_core_percent","nginx_state","nginx_memory_bytes","nginx_cpu_one_core_percent","disk_available_bytes",
     "inode_available_count","sqlite_bytes","sqlite_wal_bytes","ef_applied_count","ef_applied_head",
     "backup_retained_count","backup_indexed_count"})

@@ -111,15 +111,16 @@ def assess(timer, service, *, now_us, schedule=None, execution=None, last=None, 
         latest=activated+allowed
         if due and earliest<=due<=latest:
             if now_us<due:return "first_scheduled"
-            if now_us<=latest and now_us<=due+SLACK:return "first_dispatch"
+            # NextElapse is the earliest instant; systemd coalesces within AccuracySec.
+            if now_us<=min(latest,due+accuracy+SLACK):return "first_dispatch"
             return "missed"
         return "missed" if now_us>latest else "unverified"
 
     if (not last or not newest_start or last["monotonic_usec"]<newest_start or not exit_
         or not start or exit_<start or last["monotonic_usec"]>exit_+SLACK):
         # A timer fire, ExecMainStatus=0, or a silently contended flock is not a completed Guard scan.
-        return "missed" if (newest_start and now_us>newest_start+RUN_LIMIT+SLACK) or (due and now_us>due+SLACK) else "unverified"
-    if due and (now_us>due+SLACK or due>max(activated,exit_)+allowed):
+        return "missed" if (newest_start and now_us>newest_start+RUN_LIMIT+SLACK) or (due and now_us>due+accuracy+SLACK) else "unverified"
+    if due and (now_us>due+accuracy+SLACK or due>max(activated,exit_)+allowed):
         return "missed"
     if now_us>max(activated,exit_)+allowed:
         return "missed"
