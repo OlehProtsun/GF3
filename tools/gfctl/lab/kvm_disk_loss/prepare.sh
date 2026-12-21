@@ -3,7 +3,10 @@
 set -euo pipefail
 umask 077
 test "${GITHUB_ACTIONS:-}" = true && test "${GITHUB_REPOSITORY:-}" = OlehProtsun/GF3
-test "${GITHUB_REF:-}" = refs/heads/codex/gf3-r4-host-kvm-qualification
+case "${GITHUB_REF:-}" in
+  refs/heads/codex/gf3-r4-host-kvm-qualification|refs/heads/codex/gf3-r4-host-stock-recovery) ;;
+  *) exit 3 ;;
+esac
 test "${RUNNER_ENVIRONMENT:-}" = github-hosted && test "$RUNNER_TEMP" = /home/runner/work/_temp
 test "$(id -u)" != 0 && test ! -e /opt/gf && test -c /dev/kvm && test "$(uname -m)" = x86_64
 . /etc/os-release; test "$ID:$VERSION_ID" = ubuntu:26.04
@@ -47,6 +50,13 @@ D="$GITHUB_WORKSPACE/deploy/bootstrap/roles"
 cp "$D/gfctl_installed/files/"{offsite_network.py,installed_host.py,gfctl-installed,gfctl-lab-offsite.socket,gfctl-lab-offsite@.service} "$T/media/"
 cp "$D/gfctl/files/"{gfctl-lab.service,gfctl-lab.socket} "$T/media/"
 cp "$H"/{target.py,guest.py} "$T/media/"
+if [[ "$GITHUB_REF" == refs/heads/codex/gf3-r4-host-stock-recovery ]]; then
+  S="$RUNNER_TEMP/gfctl-dr-stock-inputs"; test -d "$S/a-seed"; test -d "$S/b-runtime"
+  # Only A receives the unique synthetic SQLite seed. B gets binaries and no source DB.
+  genisoimage -quiet -R -J -uid 0 -gid 0 -file-mode 0400 -dir-mode 0555 -V GF3_R3_A -o "$S/a-only.iso" "$S/a-seed"
+  genisoimage -quiet -R -J -uid 0 -gid 0 -file-mode 0400 -dir-mode 0555 -V GF3_R3_B -o "$S/b-only.iso" "$S/b-runtime"
+  cp "$H/stock_smoke.py" "$T/media/"
+fi
 (cd "$GITHUB_WORKSPACE/tools/gfctl"; python3 -B -c 'import sys,wheel_backend; print(wheel_backend.build_wheel(sys.argv[1]))' "$T/media")
 genisoimage -quiet -R -J -uid 0 -gid 0 -file-mode 0555 -dir-mode 0555 -V GF3_DR_MEDIA -o "$T/tools.iso" "$T/media"
 python3 -IBu "$H/controller.py"

@@ -20,7 +20,7 @@ def no_route():
     return all(not any(x.get('dst')=='default' for x in json.loads(run('ip','-j',v,'route','show','table','all').stdout)) for v in ('-4','-6'))
 def guard():
     i=INFO; role=i['role'];need(os.geteuid()==0 and role in ('a','b','storage') and not Path('/opt/gf').exists(),'disposable guest only')
-    need(re.fullmatch(r'[0-9a-f]{32}',i['run']) and socket.gethostname()=='gfctl-dr-'+role+'-'+i['run'][:8]
+    need(re.fullmatch(r'[0-9a-f]{32}',i['run']) and socket.gethostname()==('gf3ev-recovery-b-'+i['run'][:8] if role=='b' and i.get('workload')=='stock-r3-three-guest' else 'gfctl-dr-'+role+'-'+i['run'][:8])
          and Path('/sys/class/dmi/id/product_uuid').read_text().strip().lower()==i['vm_uuid'],'wrong firmware or name')
     need(Path('/etc/os-release').read_text().find('VERSION_ID="26.04"')>=0 and run('systemd-detect-virt','--vm').stdout.strip() in (b'kvm',b'qemu'),'wrong guest base')
     need(no_route() and not run('findmnt','-rn','-t','cifs,nfs,nfs4,vboxsf,9p,virtiofs','-o','TARGET',check=False).stdout,'external route or filesystem')
@@ -65,7 +65,24 @@ def source():
     from gfctl.core.backup_fs import mkdir
     d=DATA/'source';d.mkdir(mode=0o700);v=mkdir(d,'vault');s=mkdir(d,'state')
     release='f'*40;image='sha256:'+hashlib.sha256(b'kvm-dr-synthetic-component-not-an-OCI-image').hexdigest()
-    with dr_lab.fixture(s):bundle=backup.capture(v,s/backup.DB,release=release,image_digest=image)
+    extra={}
+    if i.get('workload')=='stock-r3-three-guest':
+        sd=Path('/mnt/gfctl-stock-origin');sd.mkdir(mode=0o700);run('mount','-t','iso9660','-o','ro,nosuid,nodev,noexec','/dev/disk/by-label/GF3_R3_A',sd)
+        need(not Path('/dev/disk/by-label/GF3_R3_B').exists(),'A must never own B runtime media')
+        (s/backup.MEDIA).mkdir(mode=0o700)
+        key='aabbccddeeff00112233445566778899.gif'
+        for n in (backup.DB,backup.MEDIA+'/'+key):shutil.copyfile(sd/n,s/n);(s/n).chmod(0o600)
+        need(sha(s/backup.MEDIA/key)=='ef1955ae757c8b966c83248350331bd3a30f658ced11f387f8ebf05ab3368629','wrong synthetic origin media')
+        # Created ONLY inside A, with a WAL transaction held open through the real online backup.
+        tag='GF3-A-'+secrets.token_hex(18);extra={'marker_sha256':hashlib.sha256(tag.encode()).hexdigest()}
+        release='3da3c9d10177e75ceeb9508dcecfe7fd06049492';image='sha256:4c1b3242a7d09a785451ff86f10f7c2d7f03132a926e11e0309ad3da8e49456d'
+        with closing(sqlite3.connect(s/backup.DB)) as db:
+            db.execute('pragma journal_mode=WAL');db.execute('pragma wal_autocheckpoint=0')
+            need(db.execute('select count(*) from "__EFMigrationsHistory"').fetchone()==(90,) and db.execute('update communication_message set title=?',(tag,)).rowcount==1,'wrong 90-migration source')
+            db.commit();need((s/(backup.DB+'-wal')).stat().st_size>0,'unexercised WAL')
+            bundle=backup.capture(v,s/backup.DB,release=release,image_digest=image)
+    else:
+        with dr_lab.fixture(s):bundle=backup.capture(v,s/backup.DB,release=release,image_digest=image)
     doc=backup.verify(bundle);pin=backup.manifest_digest(bundle)
     cfg=DATA/'client';cfg.mkdir(mode=0o700)
     write(cfg/'ca',i['ca'].encode());write(cfg/'pass',(i['repo_password']+'\n').encode())
@@ -78,8 +95,8 @@ def source():
     need(len(snapshots)==1,'no exact snapshot')
     # A reversible source-only mutation demonstrates restored state is never populated by copying A's live disk.
     with closing(sqlite3.connect(s/backup.DB)) as db:
-        db.execute("UPDATE marker SET value='source-only-change-after-accepted-snapshot'");db.commit()
-    return {'backup':doc['backup_id'],'manifest':pin,'snapshot':snapshots[0],'source_instance':i['source_instance'],'withheld_postbackup_mutation':True}
+        db.execute("UPDATE communication_message SET title='newer-unbacked-source'" if extra else "UPDATE marker SET value='source-only-change-after-accepted-snapshot'");db.commit()
+    return {'backup':doc['backup_id'],'manifest':pin,'snapshot':snapshots[0],'source_instance':i['source_instance'],'withheld_postbackup_mutation':True,**extra}
 def expose_target_observations():
     need(INFO['role']=='b','target role only')
     mount=DATA/'prepared';mount.mkdir(mode=0o750,exist_ok=True);db=mount/'SQLite.db'
@@ -93,11 +110,19 @@ def read_target():
     inv=json.loads((Path('/etc/gfctl-disposable.json')).read_bytes()); selected=inv['restore_selection']
     receipt=json.loads((store/'work'/'installed-independent-recovery.json').read_bytes())
     e=receipt['evidence'];p=store/'work'/'installed-restores'/e['private_volume']
-    need(e['backup']==selected['backup_id'] and e['snapshot']==selected['snapshot'] and e['manifest']==selected['manifest'] and dr_lab.synthetic_smoke(p),'wrong or incomplete independent materialization')
+    extra={}
+    if INFO.get('workload')=='stock-r3-three-guest':
+        need(not Path('/dev/disk/by-label/GF3_R3_A').exists(),'B has access to source seed media')
+        with closing(sqlite3.connect((p/backup.DB).as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
+            ef=db.execute('SELECT COUNT(*) FROM "__EFMigrationsHistory"').fetchone();rows=db.execute('SELECT title FROM communication_message').fetchall()
+            need(ef==(90,) and len(rows)==1 and re.fullmatch('GF3-A-[a-f0-9]{36}',rows[0][0]) and db.execute('PRAGMA integrity_check').fetchall()==[('ok',)] and not db.execute('PRAGMA foreign_key_check').fetchall(),'restored stock data not verified')
+            extra={'ef_entries':90,'marker_sha256':hashlib.sha256(rows[0][0].encode()).hexdigest()}
+    else:need(dr_lab.synthetic_smoke(p),'wrong independent materialization')
+    need(e['backup']==selected['backup_id'] and e['snapshot']==selected['snapshot'] and e['manifest']==selected['manifest'],'independent storage evidence differs')
     need((store.stat().st_dev,p.stat().st_dev)==(DATA.stat().st_dev,DATA.stat().st_dev),'materialized data not on B disk')
     need(not (store/'work'/'installed-vault').exists() and no_route(),'B source relay or route changed')
     return {'volume':p.name,'operation':receipt['operation'],'disk':INFO['disk_uuid'],'bytes':e['bytes'],
-            'files':{str(x.relative_to(p)):sha(x) for x in p.rglob('*') if x.is_file()},'read_only_probe':True,'gf3_booted':False}
+            'files':{str(x.relative_to(p)):sha(x) for x in p.rglob('*') if x.is_file()},'read_only_probe':True,'gf3_booted':False,**extra}
 if __name__=='__main__':
     os.umask(0o077)
     try:

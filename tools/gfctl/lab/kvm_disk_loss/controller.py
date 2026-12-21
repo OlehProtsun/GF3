@@ -4,6 +4,8 @@ import base64,contextlib,grp,hashlib,ipaddress,json,os,pwd,re,secrets,shutil,sig
 from pathlib import Path
 H=Path(__file__).resolve().parent
 REPO=H.parents[3];T=Path('/home/runner/work/_temp/gfctl-host-kvm-dr')
+STOCK=Path('/home/runner/work/_temp/gfctl-dr-stock-inputs')
+STOCK_BRANCH='refs/heads/codex/gf3-r4-host-stock-recovery'
 NS='gf3dr0'; HOST='192.0.2.1'; ROLES={'a':('192.0.2.11','tap-a',55111),'b':('192.0.2.12','tap-b',55112),'storage':('192.0.2.13','tap-s',55113)}
 UP='https://cloud-images.ubuntu.com/releases/resolute/release-20261212/'
 IMG='ubuntu-26.04-server-cloudimg-amd64.img';PIN='3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0'
@@ -86,7 +88,7 @@ class VM:
     def __init__(self,role,runid,base):
         self.role=role;self.d=T/role;fresh(self.d);self.ip,self.tap,self.port=ROLES[role];self.vm=str(uuid.uuid4());self.disk=str(uuid.uuid4());self.serial='gf'+secrets.token_hex(8)
         self.mac='52:54:00:'+':'.join(secrets.token_hex(1) for _ in range(3));self.runid=runid
-        self.name='gfctl-dr-'+role+'-'+runid[:8];self.p=None;self.hk=newkey(self.d/'host');self.own=newkey(self.d/'admin')
+        self.name=('gf3ev-recovery-b-'+runid[:8]) if role=='b' and base.get('workload')=='stock-r3-three-guest' else ('gfctl-dr-'+role+'-'+runid[:8]);self.p=None;self.hk=newkey(self.d/'host');self.own=newkey(self.d/'admin')
         self.root=self.d/'os.qcow2';self.data=self.d/'data.raw';self.pidfile=self.d/'pid';self.q=self.d/'qmp'
         info=base|dict(run=runid,vm_uuid=self.vm,disk_uuid=self.disk,serial=self.serial,role=role)
         self.seed=info
@@ -95,6 +97,8 @@ class VM:
              'no_ssh_fingerprints':True,'package_update':False,'package_upgrade':False,
              'users':[{'name':'gfctl-dr-setup','shell':'/bin/sh','lock_passwd':True,'sudo':'ALL=(ALL) NOPASSWD:ALL','ssh_authorized_keys':[self.own]}],
              'write_files':[{'path':'/etc/gfctl-kvm-dr-fixture.json','owner':'root:root','permissions':'0400','content':packed(info).decode()}]}
+        if role=='b' and info.get('workload')=='stock-r3-three-guest':
+            cfg['write_files'].append({'path':'/etc/gf3-qemu-attached','owner':'root:root','permissions':'0444','content':self.vm+'\n'})
         write(self.d/'user-data','#cloud-config\n'+json.dumps(cfg)+'\n');write(self.d/'meta',packed({'instance-id':self.vm,'local-hostname':self.name}))
         write(self.d/'net',packed({'version':2,'ethernets':{'lab0':{'match':{'macaddress':self.mac},'optional':True,'dhcp4':False,'dhcp6':False,'accept-ra':False,'link-local':[],'addresses':[self.ip+'/24']}}}))
         run('cloud-localds','--network-config',self.d/'net',self.d/'seed.iso',self.d/'user-data',self.d/'meta')
@@ -104,11 +108,14 @@ class VM:
         run('mkfs.ext4','-q','-F','-U',self.disk,'-L','GFDR'+role.upper(),self.data)
     def start(self,auth=False):
         require(self.p is None,'one domain only');cmd=['qemu-system-x86_64','-name',self.name,'-machine','q35,accel=kvm,smbios-entry-point-type=64','-cpu','host',
-            '-uuid',self.vm,'-smp','1','-m','896','-display','none','-nodefaults','-no-user-config','-monitor','none',
-            '-serial','file:'+str(self.d/'serial'),' -qmp'.strip(),'unix:'+str(self.q)+',server=on,wait=off','-pidfile',str(self.pidfile),
+            '-uuid',self.vm,'-smp','2' if self.role=='b' and self.seed.get('workload')=='stock-r3-three-guest' else '1','-m','2304' if self.role=='b' and self.seed.get('workload')=='stock-r3-three-guest' else '896','-display','none','-nodefaults','-no-user-config','-monitor','none',
+            '-serial','file:'+str(self.d/'serial'),'-qmp','unix:'+str(self.q)+',server=on,wait=off','-pidfile',str(self.pidfile),
             '-drive',f'file={self.root},if=none,id=osdrive,format=qcow2','-device','virtio-blk-pci,drive=osdrive,serial=os'+self.serial,
             '-drive',f'file={self.data},if=none,id=datadrive,format=raw','-device','virtio-blk-pci,drive=datadrive,serial='+self.serial,'-device','virtio-scsi-pci,id=scsi0']
-        for dev,p in [('seed',self.d/'seed.iso'),('tools',T/'tools.iso')]+([('signed',T/'signed.iso')] if auth else []):
+        extra=[]
+        if self.seed.get('workload')=='stock-r3-three-guest' and self.role in ('a','b'):
+            extra=[('stock',STOCK/('a-only.iso' if self.role=='a' else 'b-only.iso'))]
+        for dev,p in [('seed',self.d/'seed.iso'),('tools',T/'tools.iso')]+([('signed',T/'signed.iso')] if auth else [])+extra:
             cmd+=['-drive',f'file={p},if=none,id={dev},format=raw,media=cdrom,readonly=on','-device',f'scsi-cd,drive={dev},bus=scsi0.0']
         cmd+=['-netdev','tap,id=private,ifname='+self.tap+',script=no,downscript=no','-device','virtio-net-pci,netdev=private,mac='+self.mac,
              '-sandbox','on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny']
@@ -124,7 +131,7 @@ class VM:
         if check and z.returncode:
             # Generated and probed command is fixed; redact all guest data and credentials from logs.
             for line in z.stderr.decode(errors='replace').splitlines():
-                if line.startswith(('GFCTL_DR_GUEST_REFUSAL','GFCTL_DR_TARGET_REFUSAL','program:','Offsite relay refused:','dpkg: dependency problems','dpkg: error processing package')):print(line[:190],flush=True)
+                if line.startswith(('GFCTL_DR_GUEST_REFUSAL','GFCTL_DR_TARGET_REFUSAL','GFCTL_DR_STOCK_REFUSAL','program:','Offsite relay refused:','dpkg: dependency problems','dpkg: error processing package')):print(line[:190],flush=True)
             raise RuntimeError(f'{self.role}: pinned guest command failed rc={z.returncode}')
         return z
     def wait(self):
@@ -190,7 +197,8 @@ def signed_b(b,a,storage,permit,obs,point,fpr,wheel):
     copy(T/'media'/'restic',auth/'offsite-restic-linux-amd64');copy(T/'tls.crt',auth/'offsite-ca.pem');copy(wheel,auth/wheel.name)
     attrs={'format':1,'host_id':'lab-b','vm_uuid':b.vm,'machine_id':obs['machine_id'],'run_id':b.runid,'instance':secrets.token_hex(16),
            'installation_id':str(uuid.uuid4()),'volume_id':'vol-'+uuid.uuid4().hex,'release':point['release'],'image_digest':point['image'],
-           'image_id':'sha256:'+hashlib.sha256(b'synthetic-no-OCI-file').hexdigest(),'schema_sha256':hashlib.sha256(b'synthetic-no-application-loaded').hexdigest(),
+           'image_id':('sha256:eba6f5939eb404e0a077c4e5c0040a16b54494b94519f71befe706852206ea8e' if b.seed.get('workload')=='stock-r3-three-guest' else 'sha256:'+hashlib.sha256(b'synthetic-no-OCI-file').hexdigest()),
+           'schema_sha256':('409025dbfc4154af603c0966cc9f5f390b5cf0ee4560695dab43deab6a002263' if b.seed.get('workload')=='stock-r3-three-guest' else hashlib.sha256(b'synthetic-no-application-loaded').hexdigest()),
            **{k:obs[k] for k in ('volume_device','volume_inode','db_device','db_inode')},'backup_manifest_sha256':point['manifest'],'scenario':'disk-loss',
            'files':{x:sha(auth/x) for x in (wheel.name,'lab-tls.crt','lab-tls.key')},'signer':fpr,'isolation':'internal-only-no-shares','generation':'v2','volume_type':'preexisting-synthetic'}
     write(auth/'installed-manifest.json',packed(attrs));sign(auth/'installed-manifest.json')
@@ -227,7 +235,7 @@ def public_restore(b,point):
     raise RuntimeError('restore still active, no replay')
 def main():
     require(Path(os.environ['RUNNER_TEMP'])==T.parent and os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('GITHUB_REPOSITORY')=='OlehProtsun/GF3'
-        and os.environ.get('GITHUB_REF')=='refs/heads/codex/gf3-r4-host-kvm-qualification' and os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted'
+        and os.environ.get('GITHUB_REF') in ('refs/heads/codex/gf3-r4-host-kvm-qualification',STOCK_BRANCH) and os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted'
         and os.geteuid()!=0 and not Path('/opt/gf').exists(),'fresh GitHub hosted only')
     require(T.exists() and T.is_dir() and T.stat().st_uid==os.geteuid() and not T.is_symlink() and (T/'media').is_dir() and not (T/'a').exists(),'wrong or reused preparation')
     require(shutil.disk_usage(T).free>5000<<20,'less than 5 GiB free before KVM run')
@@ -235,7 +243,14 @@ def main():
     runid=uuid.uuid4().hex;user='gfctl-append-'+runid;hp=secrets.token_urlsafe(34);rp=secrets.token_urlsafe(34)
     ht=run('htpasswd','-niB',user,bytes_=(hp+'\n').encode()).stdout.decode();public=newkey(T/'restore')
     issued=uuid.uuid4().hex
-    a=VM('a',runid,dict(user=user,http_password=hp,repo_password=rp,ca=ca,source_instance=issued));b=VM('b',runid,dict(user=user,http_password=hp,repo_password=rp,ca=ca,gpg_public=pub,restore_ssh_pub=public))
+    stock=os.environ.get('GITHUB_REF')==STOCK_BRANCH
+    a_opts={};b_opts={}
+    if stock:
+        require(STOCK.is_dir() and not STOCK.is_symlink() and (STOCK/'a-only.iso').is_file() and (STOCK/'b-only.iso').is_file(),'distinct synthetic origin and runtime media required')
+        a_opts['workload']=b_opts['workload']='stock-r3-three-guest'
+        b_opts['manager']=json.loads((STOCK/'smoke-credential.json').read_bytes()) # ephemeral test account, never exposed in logs
+    a=VM('a',runid,dict(user=user,http_password=hp,repo_password=rp,ca=ca,source_instance=issued,**a_opts))
+    b=VM('b',runid,dict(user=user,http_password=hp,repo_password=rp,ca=ca,gpg_public=pub,restore_ssh_pub=public,**b_opts))
     s=VM('storage',runid,dict(user=user,htpasswd=ht,repo_password=rp,ca=ca,tls_key=(T/'tls.key').read_text()))
     require(len({x.vm for x in (a,b,s)})==len({x.disk for x in (a,b,s)})==3,'distinct guests and data disks required')
     started=time.monotonic()
@@ -255,9 +270,16 @@ def main():
                 and out['files']=={x['name']:x['sha256'] for x in point['files']},'B restored foreign or unexpected data')
         require(a.ssh('true',check=False,timeout=6).returncode and not a.root.exists() and not a.data.exists(),'lost source returned')
         require(not ({str(a.root),str(a.data)} & (s.hardware()|b.hardware())),'source disk exposed elsewhere')
+        app={}
+        if stock:
+            require(out.get('marker_sha256')==src.get('marker_sha256') and out.get('ef_entries')==90 and point['release']=='3da3c9d10177e75ceeb9508dcecfe7fd06049492','did not restore the genuine A-specific stock state')
+            app=json.loads(b.ssh('sudo -n python3 -IB /mnt/gfctl-dr-input/stock_smoke.py',timeout=650).stdout)
+            require(app.get('health')=='ok' and app.get('media_hash_matches') is True and app.get('external_network') is False
+                  and app.get('source_marker_sha256')==out['marker_sha256'] and app.get('unchanged_primary') is True and app['application_stopped'] is True,'stock private GF3 did not verify')
+            print('GFCTL_KVM_STOCK_APPLICATION '+json.dumps(app,sort_keys=True),flush=True)
         result={'kind':'actual-three-Ubuntu-KVM-synthetic-data-path','distinct_VMs':3,'distinct_data_disks':3,'verified_files':len(point['files']),
           'bytes':out['bytes'],'real_candidate_cli_service':'gfctl-v2 offsite restore','separate_GPG_signed_enrollment':True,'physical_site':'one hosted runner',
-          'public_Ansible_bootstrap_exercised':False,'real_GF3_boot':False,'D05_writer_cutover':False,'external_geographic_offsite':False,
+          'public_Ansible_bootstrap_exercised':False,'real_GF3_boot':bool(app),'D05_writer_cutover':False,'external_geographic_offsite':False,
           'duration_seconds':round(time.monotonic()-started,3),'source_postbackup_mutation_absent':True,'matches_independent_repository':True,**custody}
         print('GFCTL_KVM_DR_VERIFIED '+json.dumps(result,sort_keys=True),flush=True)
     finally:
