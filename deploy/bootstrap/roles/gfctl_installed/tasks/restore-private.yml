@@ -1,0 +1,39 @@
+---
+# A distinct terminal outcome from an installed writer and from a completed recovery.
+- name: Require independent B identity, no live container and no writer policy before opening the private client socket
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, -B, /usr/libexec/gfctl-lab/installed_host.py, stage-check]
+  changed_when: false
+- name: Start only the fixed local unprivileged recovery worker socket on B
+  ansible.builtin.systemd_service:
+    name: gfctl-lab.socket
+    daemon_reload: true
+    enabled: true
+    state: started
+- name: Prove both allowed system peers can read through the installed v2 client
+  ansible.builtin.command:
+    argv: [/usr/sbin/runuser, -u, "{{ item }}", --, /usr/local/bin/gfctl-v2, --json, ops, list]
+  loop: [gfctl-viewer, gfctl-restore-operator]
+  changed_when: false
+- name: Verify that neither other enrolled user receives a socket role on B
+  ansible.builtin.command:
+    argv: [/usr/sbin/runuser, -u, "{{ item }}", --, /usr/local/bin/gfctl-v2, --json, ops, list]
+  loop: [gfctl-operator, gfctl-backup-operator]
+  register: gfctl_b_no_access
+  failed_when: gfctl_b_no_access.rc != 3
+  changed_when: false
+- name: Verify that neither admitted system peer may plan starting the application
+  ansible.builtin.command:
+    argv: [/usr/sbin/runuser, -u, "{{ item }}", --, /usr/local/bin/gfctl-v2, --json, app, start]
+  loop: [gfctl-viewer, gfctl-restore-operator]
+  register: gfctl_b_no_writer
+  failed_when: gfctl_b_no_writer.rc != 3
+  changed_when: false
+- name: Cross-check B Unix permissions, image, plan-bound disk and unused writer boundary
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, -B, /usr/libexec/gfctl-lab/installed_host.py, stage-ready]
+  register: gfctl_b_ready
+  changed_when: false
+- name: Return a typed staging receipt only; no application, cutover, backup read or restore is implied
+  ansible.builtin.debug:
+    msg: "GFCTL_STAGE_RECEIPT={{ ((gfctl_b_ready.stdout | from_json) | combine({'approved_plan_sha256': gfctl_approved_plan_sha256})) | to_json }}"

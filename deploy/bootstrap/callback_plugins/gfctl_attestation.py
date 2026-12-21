@@ -15,16 +15,20 @@ class CallbackModule(CallbackBase):
         if action not in ("debug", "ansible.builtin.debug", "ansible.legacy.debug"):
             return
         msg = result._result.get("msg")
-        prefix = "GFCTL_INSTALL_RECEIPT="
-        if not isinstance(msg, str) or not msg.startswith(prefix) or len(msg) > 4000:
+        prefixes=("GFCTL_INSTALL_RECEIPT=","GFCTL_STAGE_RECEIPT=")
+        if not isinstance(msg,str) or not msg.startswith(prefixes) or len(msg)>4000:
             return
         if result._host.get_name() != os.environ["GFCTL_ATTEST_HOST"]:
             return
-        data = json.loads(msg[len(prefix):])
+        prefix=next(p for p in prefixes if msg.startswith(p))
+        data=json.loads(msg[len(prefix):])
         # Do not log secrets or general Ansible diagnostics. Repeated matches are ambiguous.
         fields = ("status","host_id","run_id","installation_id","volume_id","container_id",
                   "image_digest","service","generation","private_healthy","proxy_healthy","approved_plan_sha256")
-        doc = {k: data[k] for k in fields if k in data}
+        if prefix=="GFCTL_STAGE_RECEIPT=":
+            fields=tuple(x for x in fields if x not in ("private_healthy","proxy_healthy"))+("scenario","backup_manifest_sha256",
+                 "application_started","writer_enabled","restore_completed")
+        doc={k:data[k] for k in fields if k in data}
         path = os.environ["GFCTL_ATTEST_PATH"]
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)

@@ -345,6 +345,21 @@ class PublicHostEntry(unittest.TestCase):
                         with self.assertRaises(Recovery): call()
 
 
+    def test_staging_receipt_is_not_an_install_or_cutover_receipt(self):
+        mod=bridge.source_controller()
+        proof=sample("lab-b");plan="c"*64
+        d={"host_id":"lab-b","run_id":proof["run"],"installation_id":proof["installation_id"],"volume_id":proof["volume_id"],
+           "container_id":"e"*64,"service":"gfctl-lab.socket","image_digest":proof["image_digest"],"generation":"v2",
+           "approved_plan_sha256":plan,"status":"staged-restore-only","scenario":"disk-loss","backup_manifest_sha256":proof["backup_manifest_sha256"],
+           "application_started":False,"writer_enabled":False,"restore_completed":False}
+        self.assertEqual(mod.verified_terminal(d,"lab-b","disk-loss",proof,plan),d)
+        self.assertIn("stage private restore-only target",public("bootstrap","--host","lab-b","--scenario","disk-loss")[1]["target"]["effect"])
+        for change in ({"status":"installed"},{"writer_enabled":0},{"restore_completed":True},{"application_started":True},{"private_healthy":True},
+                       {"host_id":"lab-a"},{"approved_plan_sha256":"1"*64},{"backup_manifest_sha256":"a"*64}):
+            with self.subTest(change=change),self.assertRaises(Recovery):mod.verified_terminal({**d,**change},"lab-b","disk-loss",proof,plan)
+        for h,scope in (("lab-b","new"),("lab-a","new"),("lab-b","planned-move"),("lab-a","disk-loss")):
+            with self.subTest(h=h,scope=scope),self.assertRaises(Recovery):mod.verified_terminal(d,h,scope,proof,plan)
+
     def test_mountinfo_decodes_escaped_path_before_considering_fallback_rootfs(self):
         info=("20 1 0:7 / / ro - ext4 local ro\n"
               "21 20 0:8 / /a\\040b ro - nfs remote ro\n"

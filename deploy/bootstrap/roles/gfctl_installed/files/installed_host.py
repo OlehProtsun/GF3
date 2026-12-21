@@ -837,6 +837,58 @@ def control(m,verb):
         if row["State"]["Running"]:dock("stop","--time","20",rid,timeout=40)
     return {"requested":verb,"container_id":rid}
 
+def staging_profile(m):
+    return m["host_id"]=="lab-b" and m["scenario"] in {"planned-move","disk-loss"} and match(m.get("backup_manifest_sha256"),HEX)
+
+
+# These are absent, not merely stopped, on a private destination. No polkit
+# grant to start an app unit is installed on this type of host.
+WRITER_UNITS=("gfctl-lab-app.service","gfctl-lab-nginx.service","gfctl-lab-observe.service","gfctl-lab-observe.timer",
+              "gfctl-lab-monitor.service","gfctl-lab-release.socket","gfctl-lab-release@.service")
+
+def unused_writer_paths():
+    return [Path("/etc/systemd/system")/n for n in WRITER_UNITS]+[Path("/etc/polkit-1/rules.d/60-gfctl-lab.rules")]
+
+
+def staging_bindings(m,reg,viewer,restore):
+    need(staging_profile(m) and viewer!=restore and all(match(uid,r"[1-9][0-9]{0,8}") for uid in (viewer,restore))
+         and all(reg.get(k)==m[k] for k in ("host_id","instance","vm_uuid","run_id","machine_id")) and
+         reg.get("roles")=={viewer:["view"],restore:["view","restore"]},"unexpected restore-only peer grants")
+
+
+def stage_idle(m,row,rid,running):
+    need(row["Id"]==rid and row["State"].get("Status")=="created" and row["State"].get("Running") is False and
+         row["HostConfig"]["RestartPolicy"]["Name"]=="no" and running==b"","destination already started or can restart a container")
+
+
+def staging_state(m,ready):
+    import grp,pwd
+    need(staging_profile(m),"private recovery requires enrolled B and a signed backup provenance")
+    sealed(m);legacy();volume(m);docker_local()
+    reg=doc(ETC/"disposable-lab.json")
+    viewer=str(pwd.getpwnam("gfctl-viewer").pw_uid);restore=str(pwd.getpwnam("gfctl-restore-operator").pw_uid)
+    staging_bindings(m,reg,viewer,restore)
+    forbidden=unused_writer_paths()+[ETC/"writer-boundary.json",RUN/"writer-permit.json",ETC/"release-active.json",
+                                    ETC/"release-inflight.json",Path("/run/gfctl-lab-release.sock")]
+    need(not any(os.path.lexists(p) for p in forbidden),"destination has a writer, grant or unresolved selection")
+    for unit in WRITER_UNITS:
+        q=execute(["/usr/bin/systemctl","show",unit.replace("@.","@gfctl-probe."),"-p","LoadState","-p","ActiveState","--no-pager"],check=False)
+        state=dict(line.split("=",1) for line in q.stdout.decode("ascii").splitlines() if "=" in line)
+        need(q.returncode in (0,4) and state=={"LoadState":"not-found","ActiveState":"inactive"},"destination has managed activation units")
+    rid=c_id(m);row=observed_row(m,rid)
+    stage_idle(m,row,rid,dock("ps","--quiet","--no-trunc").stdout.strip())
+    if not ready:return {"stage_check":"inactive","host_id":m["host_id"]}
+    verify_peers(m)
+    execute(["/usr/bin/systemctl","is-active","--quiet","gfctl-lab.socket"])
+    execute(["/usr/bin/systemctl","is-enabled","--quiet","gfctl-lab.socket"])
+    sock=Path("/run/gfctl-lab.sock").lstat()
+    need(stat.S_ISSOCK(sock.st_mode) and sock.st_uid==0 and sock.st_gid==grp.getgrnam("gfctl-operators").gr_gid
+         and stat.S_IMODE(sock.st_mode)==0o660,"wrong private restore socket")
+    return {**{k:m[k] for k in ("host_id","run_id","installation_id","volume_id","image_digest","scenario","backup_manifest_sha256")},
+            "container_id":rid,"status":"staged-restore-only","service":"gfctl-lab.socket","generation":"v2",
+            "application_started":False,"writer_enabled":False,"restore_completed":False}
+
+
 def admission(m):
     # Fresh guest must not turn a preexisting privileged account/unit/key/home or directory into ours.
     # An interrupted install is reviewed from the independent VM console; no blind ownership takeover.
@@ -854,6 +906,10 @@ def admission(m):
     names=tuple(operator_keys(doc(CONSOLE)))+("gfctl-runner","gfctl-proxy")
     if here.exists():
         sealed(m);observed_row(m,c_id(m))
+        if staging_profile(m):
+            absent=unused_writer_paths()
+            need(not any(os.path.lexists(p) for p in absent),"unexpected writer configuration on restore-only host")
+            fixed=[p for p in fixed if p not in absent]
         for pp in fixed:
             if pp==Path("/run/lock/gf3-prod-deploy.lock"):continue
             if pp in (RUN,ETC,Path("/usr/libexec/gfctl-lab"),Path("/opt/gfctl-lab"),Path("/var/lib/gfctl-lab")):
@@ -956,8 +1012,9 @@ def main(argv):
     if len(argv)==2 and argv[0]=="packages":
         need(match(argv[1],HEX),"invalid package plan digest")
         m=guest();receipt(m);admission(m);return packages(m,argv[1])
-    need(len(argv)==1 and argv[0] in {"qualify","preflight","observe","ready","start","stop","admission","verify-peers"},"unknown installed action")
+    need(len(argv)==1 and argv[0] in {"qualify","preflight","observe","ready","start","stop","admission","verify-peers","stage-check","stage-ready"},"unknown installed action")
     verb=argv[0];m=guest()
+    if verb in {"stage-check","stage-ready"}:return staging_state(m,verb=="stage-ready")
     if verb=="qualify":return receipt(m)
     if verb=="admission":return admission(m)
     if verb=="verify-peers":return verify_peers(m)

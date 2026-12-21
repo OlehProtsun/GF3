@@ -185,6 +185,35 @@ class InstallTests(unittest.TestCase):
             self.assertIn("--, "+installed[0]+", --json, ",row)
             self.assertNotRegex(row,r"/usr/local/bin/gfctl(?:,|\s|$)")
 
+    def test_recovery_stage_accepts_only_bound_restore_and_view_uids(self):
+        base,_=fixture();m={**base,"host_id":"lab-b","scenario":"disk-loss","backup_manifest_sha256":"9"*64}
+        bound={**{k:m[k] for k in ("host_id","instance","run_id","vm_uuid","machine_id")},"roles":{"1003":["view"],"1004":["view","restore"]}}
+        host.staging_bindings(m,bound,"1003","1004")
+        for changed in ({"host_id":"lab-a"},{"scenario":"new"},{"backup_manifest_sha256":None}):
+            with self.subTest(changed=changed),self.assertRaises(host.Refused):host.staging_bindings({**m,**changed},bound,"1003","1004")
+        for roles in ({**bound["roles"],"1005":["view","operate"]},{"1004":["view","restore","release"],"1003":["view"]},
+                      {"1003":["view","restore"],"1004":["view"]}):
+            with self.subTest(roles=roles),self.assertRaises(host.Refused):host.staging_bindings(m,{**bound,"roles":roles},"1003","1004")
+        for key in ("host_id","instance","run_id","vm_uuid","machine_id"):
+            with self.subTest(k=key),self.assertRaises(host.Refused):host.staging_bindings(m,{**bound,key:"wrong"},"1003","1004")
+
+    def test_staged_target_never_admits_a_started_restarted_or_foreign_container(self):
+        m,row,_,rid=objects();row["State"]={"Status":"created","Running":False};host.stage_idle(m,row,rid,b"")
+        for change in ({"State":{"Status":"exited","Running":False}},{"State":{"Status":"running","Running":True}},
+                       {"State":{"Status":"created","Running":0}},{"Id":"a"*64},{"HostConfig":{"RestartPolicy":{"Name":"unless-stopped"}}}):
+            with self.subTest(change=change),self.assertRaises(host.Refused):host.stage_idle(m,{**row,**change},rid,b"")
+        with self.assertRaises(host.Refused):host.stage_idle(m,row,rid,b"foreign-container")
+
+    def test_recovery_target_never_enters_new_writer_play(self):
+        src=(ROLE/"tasks/main.yml").read_text(encoding="utf-8");stage=(ROLE/"tasks/restore-private.yml").read_text(encoding="utf-8")
+        self.assertLess(src.index("restore-private.yml"),src.index("ansible.builtin.meta: end_host"))
+        self.assertLess(src.index("ansible.builtin.meta: end_host"),src.index("enroll-writer"))
+        for unit in ("gfctl-lab-release.socket","gfctl-lab-app.service","gfctl-lab-nginx.service","gfctl-lab-monitor.service","enroll-writer","GFCTL_INSTALL_RECEIPT="):
+            self.assertNotIn(unit,stage)
+        self.assertIn("name: gfctl-lab.socket",stage);self.assertLess(stage.index("stage-check"),stage.index("state: started"))
+        self.assertLess(stage.index("stage-ready"),stage.index("GFCTL_STAGE_RECEIPT="))
+        self.assertIn("not gfctl_private_target or item.dst in",src)
+
     def test_signed_optional_distro_packages_are_run_and_arch_bound(self):
         m,_=fixture();pin="e"*64
         row={"name":"acl","version":"2.3.2-1","architecture":"amd64","file":"acl_2.3.2-1_amd64.deb","sha256":"1"*64}

@@ -11,7 +11,7 @@
           - gfctl_install_mode | default('') == 'installed-disposable'
           - gfctl_apply | default(false) is sameas true
           - gfctl_host_id | default('') in ['lab-a','lab-b']
-          - gfctl_scenario | default('') in ['new','disk-loss','planned-move']
+          - (gfctl_host_id == 'lab-a' and gfctl_scenario == 'new') or (gfctl_host_id == 'lab-b' and gfctl_scenario in ['planned-move','disk-loss'])
           - groups['gfctl_disposable'] | default([]) == [gfctl_host_id]
           - hostvars[gfctl_host_id].ansible_host | default('') == '127.0.0.1'
           - hostvars[gfctl_host_id].ansible_port | int >= 49152 and hostvars[gfctl_host_id].ansible_port | int <= 65535

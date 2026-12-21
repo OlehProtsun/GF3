@@ -58,6 +58,8 @@ def make(a):
     doc = plan_move(src, dst) if dst else plan_bootstrap(src, scenario)
     doc["target"].update(source=src if dst else None, destination=dst or src)
     doc["target"]["effect"] = ("fenced cutover, never preparation alone" if dst else
+                               "stage private restore-only target; no writer, application start, restore or cutover"
+                               if src=="lab-b" and scenario in {"planned-move","disk-loss"} else
                                "install private lab host; never change public traffic")
     plan_info = controller.observe([src, dst] if dst else [src], scenario, a.controller_dir, doc["policy"]["example_profile"])
     doc["current"]["vms"] = plan_info["vms"]
