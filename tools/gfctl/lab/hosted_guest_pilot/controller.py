@@ -270,6 +270,9 @@ with p.open('a') as f:f.write(line+'\\n')
                     return
                 # Reboot only after genuine terminal apply + independent reconnect. Never renew a fence or remount.
                 sys.path.insert(0,str(H))
+                sys.path.insert(0,str(tools))
+                import app_witness
+                app_witness.witness(d,state,proof(b1),rev,ssh)
                 import abrupt_watch
                 carrier_proven=False
                 try:

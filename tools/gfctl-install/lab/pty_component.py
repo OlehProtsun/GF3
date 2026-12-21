@@ -94,6 +94,7 @@ PermitUserRC no
 UseDNS no
 DisableForwarding yes
 UsePAM yes
+LogLevel VERBOSE
 PrintMotd no
 PrintLastLog no
 AllowUsers {user.pw_name}
@@ -128,14 +129,33 @@ ForceCommand {V2}
                     server.kill()
 
 
+def check_namespace():
+    require(os.geteuid() == 0 and os.getpid() == 1, 'preflight: expected root as PID 1')
+    require(os.getenv('GFCTL_PTY_ISOLATED') == 'only-private-runner-mount', 'preflight: missing runner marker')
+    require(socket.gethostname() == 'gfctl-side-by-side', 'preflight: unexpected UTS hostname')
+    interfaces = Path('/proc/net/dev').read_text().splitlines()[2:]
+    require({line.split(':', 1)[0].strip() for line in interfaces} == {'lo'},
+            'preflight: network namespace has an interface other than loopback')
+
+    mountinfo = Path('/proc/self/mountinfo').read_text().splitlines()
+    for path in ('/opt', '/run', '/usr/local/bin', '/var/backups', '/var/lib', '/var/log'):
+        # Resolve the mount ID of the opened directory. An overmounted target
+        # such as /run can have multiple rows with the same mountpoint.
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fdinfo = Path(f'/proc/self/fdinfo/{fd}').read_text()
+            mount_id = next(line.split()[1] for line in fdinfo.splitlines() if line.startswith('mnt_id:'))
+            active = next((row for row in mountinfo if row.split(maxsplit=1)[0] == mount_id), '')
+            fields, _, filesystem = active.partition(' - ')
+            require(fields.split()[4:5] == [path] and filesystem.split()[:2] == ['tmpfs', 'gfctl-side-by-side'],
+                    f'preflight: {path} is not the active private tmpfs')
+            require(not os.listdir(fd), f'preflight: {path} private tmpfs is not empty')
+        finally:
+            os.close(fd)
+
+
 def main(work, prior_sha, candidate_sha):
-    mounts = ('/opt', '/run', '/usr/local/bin', '/var/backups', '/var/lib', '/var/log')
-    require(os.geteuid() == 0 and os.getpid() == 1 and
-            os.getenv('GFCTL_PTY_ISOLATED') == 'only-private-runner-mount' and
-            socket.gethostname() == 'gfctl-side-by-side' and
-            {p.name for p in Path('/sys/class/net').iterdir()} == {'lo'} and
-            all(command('/usr/bin/findmnt', '-n', '-o', 'FSTYPE', '--mountpoint', path).strip() == b'tmpfs'
-                and not list(Path(path).iterdir()) for path in mounts), 'requires empty private runner namespaces')
+    check_namespace()
     require(all(re.fullmatch('[a-f0-9]{40}', rev) for rev in (prior_sha, candidate_sha)) and
             prior_sha != candidate_sha, 'distinct exact package sources required')
     user = pwd.getpwnam(os.environ['GFCTL_COMPONENT_USER'])
