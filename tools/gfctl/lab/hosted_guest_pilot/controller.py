@@ -21,7 +21,7 @@ def safe_get(url,out,lim):
             n+=len(b);require(n<=lim,'input too large');f.write(b)
     require(n>0,'empty official download')
 def jobroot():
-    require(os.environ.get("GITHUB_REPOSITORY")=="OlehProtsun/GF3" and os.environ.get("GITHUB_REF")=="refs/heads/codex/gf3-r4-lab-native-installed-a" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and os.geteuid()!=0,'isolated owner workflow and nonroot runner required')
+    require(os.environ.get("GITHUB_REPOSITORY")=="OlehProtsun/GF3" and os.environ.get("GITHUB_REF")=="refs/heads/codex/gf3-r4-lab-engine-ipam" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and os.geteuid()!=0,'isolated owner workflow and nonroot runner required')
     d=Path(os.environ["RUNNER_TEMP"])/"gf3-r4-kvm"
     require(d.parent==Path("/home/runner/work/_temp") and not Path("/opt/gf").exists(),'unexpected host layout')
     return d
@@ -87,11 +87,6 @@ def start(d,mode):
     run(['qemu-img','create','-f','qcow2','-F','qcow2','-b',parent,disk,'12G'])
     # Digital input set contains test-only data and no workstation secret. Private per-run synthetic credentials never leave this job.
     i=d/'cd';i.mkdir()
-    before=Path(os.environ['RUNNER_TEMP'])/'gf3-r3-hosted-input'
-    for n in ('seed','distribution.py','manager-name','manager-password','fixture.json','offhost-oci.json','offhost-oci.json.sig','producer.json','issuer.gpg','installed-oci-manifest.json','installed-oci-config.json','application.oci.tar'):
-        src=before/n
-        if src.is_dir():shutil.copytree(src,i/n)
-        else:os.link(src,i/n)
     shutil.copyfile(H/'guest_install_debs.py',i/'guest_install_debs.py');os.link(d/'ubuntu-debs.tar',i/'ubuntu-debs.tar')
     run(['genisoimage','-quiet','-R','-J','-uid','0','-gid','0','-file-mode','0400','-dir-mode','0555','-V','GF3TEST','-o',d/'input.iso',i])
     # Persistent OS and two read-only CDs, no shared directory, no graphics, no tap or bridge into the facility network.
@@ -145,130 +140,16 @@ print(json.dumps(dict(host=socket.gethostname(),console=p('/etc/gf3-qemu-attache
             a=ssh(shell,600,False)
             if a.returncode:print((a.stdout+a.stderr).decode(errors='replace')[-1600:],flush=True);raise RuntimeError('guest refused pinned package prep')
             print(a.stdout.decode(errors='replace')[-1000:],flush=True)
-            persist=ssh("sudo -n /usr/bin/python3 -IB -c "+__import__('shlex').quote(r'''from pathlib import Path
-p=Path('/etc/fstab');assert 'GF3TEST' not in p.read_text()
-with p.open('a') as f:f.write('\nLABEL=GF3TEST /run/gf3-evening-media iso9660 ro,nosuid,nodev,noexec,nofail 0 0\n')
-'''))
-
-            if mode=='v1':
-                extra="sudo -n /usr/bin/python3 -IB -"
-                persist2=ssh(extra,stdin=b"""import pathlib,subprocess
-p=pathlib.Path('/etc/fstab')
-assert 'GF3_R4_V1' not in p.read_text()
-dst=pathlib.Path('/run/gfctl-v1-fixture');dst.mkdir(mode=0o755)
-line='LABEL=GF3_R4_V1 /run/gfctl-v1-fixture iso9660 ro,nosuid,nodev,nofail 0 0'
-subprocess.run(['/usr/bin/mount','-t','iso9660','-o','ro,nosuid,nodev','/dev/disk/by-label/GF3_R4_V1',str(dst)],check=True)
-with p.open('a') as f:f.write(line+'\\n')
-""")
-                script=R/'v1tools/tools/gfctl-install/lab/side_by_side.py'
-                args=['--work',v1,'--host-proof',d/'host-proof.json','--port',str(port),'--user','gfctl-lab','--identity',key,'--known-hosts',d/'known_hosts']
-                first=run([sys.executable,'-Bu',script,'--phase','before',*args],seconds=1400,check=False)
-                # The stock first writer may already work even if later software placement failed.
-                # Independently gated partial proof is useful; do not pretend the separate installer passed.
-                sys.path.insert(0,str(H))
-                from reboot_witness import cycle
-                receipt=cycle(pr,key,d/'known_hosts',nonce,H/'guest_readback.py',lambda:ssh('sudo systemctl reboot',20,False))
-                b2=waitssh(b1);pr2=proof(b2)
-                require(b2==receipt['new_boot'] and pr2['machine_id']==pr['machine_id'],'wrong independent second boot')
-                (d/'host-proof.json').write_text(json.dumps(pr2))
-                (d/'gf3-reboot.json').write_text(json.dumps(receipt,sort_keys=True,indent=2)+'\n')
-                print('GF3_RESULT isolated trusted HTTPS and stock Guard recovered after real guest OS reboot',receipt['stop_requested_to_first_verified_https_secs'],receipt['elapsed_to_guard_observed_secs'],flush=True)
-                require(first.returncode==0,'stock GF3 reboot witnessed but preboot v2 operator placement did not finish')
-                run([sys.executable,'-Bu',script,'--phase','after',*args],seconds=800)
-                for n in ('before-reboot.json','after-reboot.json'):
-                    shutil.copyfile(v1/'v1-control'/n,d/n)
-                return
-            if mode=='installed-a':
-                # A is not the previously populated legacy server; only an unused system proxy is masked here.
-                # This precedes enrollment, package apply and any writer. No postboot starts/fixes.
-                ssh("sudo -n systemctl mask nginx.service && ! systemctl is-active --quiet nginx.service")
-                root=R/'product';tools=root/'tools/gfctl/lab'
-                qualified=tools/'kvm_installed_qualification.py'
-                issuer=tools/'kvm_enrollment.py'
-                rev=os.environ['GF3_NATIVE_TOOL_SOURCE']
-                require(re.fullmatch('[a-f0-9]{40}',rev) and run(['git','-C',root,'rev-parse','HEAD'],capture=True).stdout.decode().strip()==rev and issuer.is_file() and qualified.is_file(),'wrong tested implementation checkout')
-                state=Path(os.environ['RUNNER_TEMP'])/('gf3-r4-issuer-'+nonce)
-                run(['/usr/bin/python3','-IB',issuer,'init','--state',state])
-                ident=json.loads((state/'identity.json').read_bytes())
-                require(re.fullmatch('[0-9a-f]{32}',ident['run']) and re.fullmatch('vol-[0-9a-f]{32}',ident['volume_id']),'bad generated role or volume')
-                folder=Path(os.environ['RUNNER_TEMP'])/'gf3-r3-hosted-input'
-                cmdline='sudo -n /usr/bin/python3 -IB - --vm-uuid '+uid+' --boot-id '+b1+' --run '+ident['run']+' --volume '+ident['volume_id']+' --fixture-sha256 '+digest(folder/'fixture.json')
-                res=ssh(cmdline,120,False,stdin=(tools/'kvm_guest_volume.py').read_bytes())
-                if res.returncode:
-                    reason=res.stderr.decode(errors='replace').splitlines()[-1:]
-                    raise RuntimeError('new volume refused: '+str(reason)[:180])
-                f=json.loads(res.stdout)
-                require(f['kind']=='gfctl-native-fresh-volume/1' and f['vm_uuid']==uid and f['boot_id']==b1 and f['run']==ident['run'],'new guest volume disagreed with enrolled identity')
-                (d/'volume-facts.json').write_bytes(res.stdout)
-                image=ssh('sudo -n /usr/bin/python3 -IB - '+uid,450,False,stdin=(H/'guest_stage_oci.py').read_bytes())
-                if image.returncode:
-                    reason=image.stderr.decode(errors='replace').splitlines()[-1:]
-                    raise RuntimeError('native immutable Docker lookup not obtained: '+str(reason)[:180])
-                obj=json.loads(image.stdout);require(obj['format']=='gf3-private-digest-import/1' and obj['default_routes']==0,'no native immutable source')
-                (d/'private-image.json').write_text(json.dumps(obj,sort_keys=True)+'\n')
-                print('Real isolated guest digest-qualified baseline image imported to a fresh native daemon',obj['runtime_id'],flush=True)
-                run(['/usr/bin/python3','-IB',issuer,'assemble','--state',state,'--qmp-proof',d/'host-proof.json','--guest-facts',d/'volume-facts.json','--fixture',folder/'fixture.json','--oci',folder/'application.oci.tar','--wheels',d.parent/'gf3-r4-pinned-wheels','--ansible','/usr/bin/ansible-playbook','--tool-sha',rev,'--release','3da3c9d10177e75ceeb9508dcecfe7fd06049492','--code-archive-sha256','3a52204b22c8255d751ef3aaa95ce4a96a032ea957354c90638494632974b283'],seconds=540)
-                signed=state/'installed.iso'
-                media=json.loads((state/'media-receipt.json').read_bytes())
-                require(signed.is_file() and media['status']=='MEDIA_CHECKED' and media['iso_sha256']==digest(signed),'no exact assembled source')
-                shutil.copyfile(state/'media-receipt.json',d/'media-receipt.json')
-                console(q,'blockdev-change-medium',{'id':'ctrl-cd','filename':str(signed),'format':'raw','read-only-mode':'read-only'})
-                expected_extra[str(signed)]=True
-                updated=proof(b1);require(updated['machine_id']==pr['machine_id'] and updated['disks']=={**pr['disks'],str(signed):True},'unexpected change after hot inserting independent signed disc')
-                staged=ssh('sudo -n /usr/bin/python3 -IB - '+uid+' '+b1+' '+media['manifest_sha256'],95,False,stdin=(H/'guest_attach_media.py').read_bytes())
-                if staged.returncode:
-                    last=staged.stderr.decode(errors='replace').splitlines()[-1:]
-                    raise RuntimeError('kernel optical stage refused: '+str(last)[:180])
-                positive=json.loads(staged.stdout)
-                require(positive['status']=='PINNED_READ_ONLY_MEDIUM_STAGED' and positive['manifest_sha256']==media['manifest_sha256'] and not positive['persisted_in_fstab'],'wrong guest optical receipt')
-                print('Kernel observed native read-only GF3CTL in the same authenticated VM',positive['optical_block'],flush=True)
-                args=['--state',state,'--qmp-proof',d/'host-proof.json','--guest-facts',d/'volume-facts.json']
-                for stage,path in [('bootstrap-fresh-a','bootstrap-terminal.json'),('watch-over-two-ssh','watch-terminal.json')]:
-                    z=run(['/usr/bin/python3','-IB','-u',qualified,stage,*args],seconds=2040 if stage=='bootstrap-fresh-a' else 540,check=False)
-                    if z.returncode:
-                        # We do not rerun or release a durable claim. Independently observe only, then shut down this disposable VM.
-                        import sqlite3
-                        local=state/'inventory/host-requests.sqlite';locked={}
-                        if local.is_file():
-                            with contextlib.closing(sqlite3.connect(local.resolve().as_uri()+'?mode=ro',uri=True)) as db:
-                                r=db.execute('SELECT digest,result IS NULL FROM operations WHERE id=?',('first-'+ident['run'],)).fetchone()
-                                if r:locked={'plan_sha256':r[0],'terminal_missing':bool(r[1]),'active_hosts':[h[0] for h in db.execute('SELECT host FROM active_hosts WHERE id=?',('first-'+ident['run'],)) if h[0] in ('lab-a','lab-b')]}
-                                if r and db.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='attempt_diagnostics'").fetchone()[0]==1:
-                                    detail=db.execute("SELECT detail FROM attempt_diagnostics WHERE id=? AND digest=?",('first-'+ident['run'],r[0])).fetchone()
-                                    if detail and len(detail[0])<1024:
-                                        sys.path.insert(0,str(root/'tools/gfctl'))
-                                        from gfctl.core.install_attempt import validated
-                                        safe=validated(json.loads(detail[0]))
-                                        if safe:locked['attempt_diagnostic']=safe
-                        rez=ssh('sudo -n /usr/bin/python3 -IB - '+uid+' '+b1+' '+ident['run'],80,False,stdin=(H/'guest_failed_install.py').read_bytes())
-                        if rez.returncode==0:
-                            summary=json.loads(rez.stdout);summary.update(stage=stage,requested_tool=rev,controller_claim=locked)
-                            (d/'refused-passive-state.json').write_text(json.dumps(summary,indent=2,sort_keys=True)+'\n')
-                            print('GF3_RESULT independently read refused install states; unmodified claim; not a successful installation',json.dumps({'paths':summary['paths_present'],'app':summary['app'],'actual_health':summary['native_probe'],'controller_claim':locked}),flush=True)
-                        raise RuntimeError('stock '+stage+' refused; never replayed; review passive observations')
-                    doc=json.loads((state/path).read_bytes())
-                    require((stage=='bootstrap-fresh-a' and doc.get('status')=='installed' and doc.get('approved_plan_sha256') and doc.get('run_id')==ident['run']) or (stage=='watch-over-two-ssh' and doc.get('status')=='INSTALLED_SSH_DISCONNECT_PROVEN' and doc.get('run')==ident['run']),'terminal qualification absent')
-                    shutil.copyfile(state/path,d/path)
-                # Reboot only after genuine terminal apply + independent reconnect. Never renew a fence or remount.
-                sys.path.insert(0,str(H))
-                from fresh_a_reboot import witness
-                installed=json.loads((d/'bootstrap-terminal.json').read_bytes())
-                def rebind(old):
-                    boot=waitssh(old)
-                    return proof(boot)
-                fence_evidence=witness(d,pr,ident['run'],installed['container_id'],lambda:ssh('sudo systemctl reboot',20,False),rebind)
-                fence_evidence['source']=rev
-                (d/'enrolled-actual-reboot.json').write_text(json.dumps(fence_evidence,sort_keys=True,indent=2)+'\n')
-                print('GF3_RESULT genuine reboot of the enrolled, deliberately fail-closed writer',json.dumps({'new_boot':fence_evidence['after']['boot_id'],'fresh_monitor':bool(fence_evidence['after']['fresh_monitor_boot']),'media_auto_mounted':fence_evidence['after']['source_medium_mounted_readonly'],'writer_reauthorized':False}),flush=True)
-                return
-            stable={"firmware":pr['vm_uuid'],"machine_id":pr['machine_id'],"boot1":b1,"image_id":IMG_SHA,"sealed_debs":PIN,"no_external_route":True,"no_shared_fs":True,"hypervisor":'KVM/QEMU',"private_ssh":True}
-            # Only reboot the proven single-use VM over its console-bound pinned SSH session, never the outer runner.
-            ssh('sudo systemctl reboot',limit=20,check=False)
-            b2=waitssh(b1);pr2=proof(b2);require(pr['machine_id']==pr2['machine_id'],'guest identity changed on boot')
-            z=ssh("sudo bash -ec 'set -eu; test -r /run/gf3-evening-media/fixture.json; test \"$(systemctl is-active docker)\" = active; test \"$(docker ps -aq | wc -l)\" = 0; docker version --format \"{{.Server.Version}}\"; docker compose version'",limit=40)
-            stable.update(boot2=b2,reboot_survived=True,empty_native_Docker_after_reboot=True,versions=z.stdout.decode().strip().splitlines(),scope='empty Ubuntu analogue only, not a GF3 service or a side-by-side installation')
-            (d/'host-proof.json').write_text(json.dumps(pr2))
-            (d/'guest-base-receipt.json').write_text(json.dumps(stable,indent=2)+'\n');print(json.dumps(stable),flush=True)
+            require(mode=='base','no staged controller, app or trigger')
+            z=ssh('sudo -n /usr/bin/python3 -IB - '+uid+' '+b1,90,False,stdin=(H/'guest_ipam.py').read_bytes())
+            if z.returncode:
+                clean=re.findall(r'File "<stdin>", line ([0-9]{1,4})',z.stderr.decode(errors='replace'))
+                print('safe fixed native probe lines',clean,flush=True)
+                raise RuntimeError('neutral native IPAM fixture failed; no app or writer invoked')
+            doc=json.loads(z.stdout);require(doc['uuid']==uid and doc['boot']==b1 and doc['empty_daemon_original'] and doc['no_start'],'guest outcome not bound')
+            (d/'native-ipam.json').write_text(json.dumps(doc,indent=2,sort_keys=True)+'\n')
+            print('GF3_ENGINE_IPAM',json.dumps(doc,sort_keys=True),flush=True)
+            return
         finally:
             if vm.poll() is None:
                 try:ssh("sudo systemctl poweroff",limit=10,check=False);vm.wait(45)
@@ -282,5 +163,5 @@ with p.open('a') as f:f.write(line+'\\n')
                 print((d/'qemu.log').read_text(errors='replace')[-1200:],flush=True)
 if __name__=='__main__':
     os.umask(0o077);p=argparse.ArgumentParser();p.add_argument('--mode',choices=('base','v1','installed-a'),default='base');a=p.parse_args()
-    require(a.mode=='installed-a','this dedicated branch admits only a completely fresh installed-A run')
+    require(a.mode=='base','this dedicated branch admits only a sterile new Docker engine')
     t=jobroot();t.mkdir();inputs(t);start(t,a.mode)
