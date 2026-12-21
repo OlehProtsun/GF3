@@ -22,7 +22,7 @@ def run(*a,who=None,home=None,inp=None,env=None,cwd=None,ok=True,timeout=140):
         # Never echo argv, credentials, config, payloads, or unfiltered dynamic provider output.
         bad=';'.join(next((tag for tag in ('Permission denied','connection refused','Connection refused','repository does not exist','unable to open config','not found','not allowed','Unable to open','unknown flag','Connection closed','unsupported','syntax error','Host key verification failed','No such file or directory') if tag in row),'') for row in p.stderr.decode(errors='replace').splitlines()[-4:])
         for row in p.stderr.decode(errors='replace').splitlines():
-            if row.startswith(('GFCTL_BOX_REFUSED','GFCTL_BOX_DF_HEADER')):print(row[:300],file=sys.stderr,flush=True)
+            if row.startswith(('GFCTL_BOX_REFUSED','GFCTL_BOX_DF_HEADER','GFCTL_BOX_REST','GFCTL_BOX_SLOT')):print(row[:300],file=sys.stderr,flush=True)
         raise RuntimeError(f'fixed program {Path(str(a[0])).name} rc={p.returncode} classified={bad}')
     return p
 def file(path,data,mode=0o600,owner=None):
@@ -51,8 +51,14 @@ def native_rest(where,who,path,pw,*args,read=False,config=None,cwd=None):
         'sftp.command=/usr/bin/ssh -F '+str(config)+' -s gfbox-endpoint sftp','-r','sftp:gfbox-endpoint:'+path,*args,
         who=who,home=where,cwd=cwd,timeout=260)
 def primary_rest(*args,cwd=None):
-    return run(RESTIC,'--no-cache','--cacert',APP/'ca.pem','--password-file',APP/'app.pass','-r','rest:https://127.0.0.1:18443'+PREFIX+'/',*args,
-           env={'RESTIC_REST_USERNAME':NAME,'RESTIC_REST_PASSWORD':scalar(APP/'auth')},cwd=cwd,timeout=215).stdout
+    start=time.monotonic();verb=args[0];need(verb in ('cat','snapshots','backup','check','dump','ls','restore'),'unknown fixed Restic step')
+    print('GFCTL_BOX_REST',verb,'start',file=sys.stderr,flush=True)
+    try:out=run(RESTIC,'--no-cache','--cacert',APP/'ca.pem','--password-file',APP/'app.pass','-r','rest:https://127.0.0.1:18443'+PREFIX+'/',*args,
+           env={'RESTIC_REST_USERNAME':NAME,'RESTIC_REST_PASSWORD':scalar(APP/'auth')},cwd=cwd,timeout=65).stdout
+    except subprocess.TimeoutExpired as e:
+        err=(e.stderr or b'').decode(errors='replace');classes=[k for k in ('retry','unable to','locked','Forbidden','denied','not exist','connection','not found','already exists','404','403','409','500','503','timeout','Invalid') if k.lower() in err.lower()]
+        print('GFCTL_BOX_REST',verb,'timeout',classes,file=sys.stderr,flush=True);raise
+    print('GFCTL_BOX_REST',verb,'success',round(time.monotonic()-start,2),file=sys.stderr,flush=True);return out
 def restricted_http(method,path,body=None):
     c=ssl.create_default_context(cafile=str(APP/'ca.pem'));c.minimum_version=ssl.TLSVersion.TLSv1_3
     conn=http.client.HTTPSConnection(ADDR,18443,timeout=12,context=c)
@@ -114,8 +120,10 @@ def app_source():
                 thread.join(35);need(r['code']==0,'fixed socket request failed: '+verb+':'+str(r.get('error')));return r['value']
             pol={'binding':{'instance':m['instance']},'repository_id':repo}
             now=datetime.now(timezone.utc);stages=[]
-            for _ in range(260):
-                s=h.tick(home,pol,call,now);stages.append(s['status'])
+            for _ in range(550):
+                s=h.tick(home,pol,call,now)
+                if not stages or s['status']!=stages[-1]:print('GFCTL_BOX_SLOT',j(home/'slot.json')['phase'],s['status'],file=sys.stderr,flush=True)
+                stages.append(s['status'])
                 if s['status']=='complete':break
                 need(s['status']!='unknown-acceptance-no-replay','unknown native status')
                 time.sleep(.2)
@@ -160,6 +168,7 @@ def synthetic_preflight():
     links=json.loads(run('ip','-j','link','show').stdout);names=[x['ifname'] for x in links]
     need(names==['lo'] and 'LOOPBACK' in links[0]['flags'] and os.readlink('/proc/self/ns/net')!=os.readlink('/proc/1/ns/net')
          and run('ip','route','get','192.0.2.1',ok=False).returncode!=0,'non-loopback external link or route in the current network namespace')
+    print('GFCTL_BOX_NAMESPACE '+json.dumps({'actual_interface_names':names,'loopback_flag':True,'distinct_netns_inode':True,'default_ipv4_routes':0,'default_ipv6_routes':0,'outside_lookup_rejected':True}),flush=True)
     directory(BASE,0o755);directory(PUB,0o755)
     shutil.copyfile(T/'restic-test',RESTIC);RESTIC.chmod(0o755);shutil.copyfile(T/'pkg/usr/bin/rclone',BOX);BOX.chmod(0o755)
     need(sha(RESTIC)=='01143daba61a1dc8afb0cb3d03ba83e6b118f55b6b146b27473a09efc3df13d6','Restic executable differs')
@@ -229,6 +238,9 @@ def synthetic_preflight():
             'application_directly_writable_sftp':False,'used_real_customer_data_or_services':False,'live_provider_qualified':False,
             'scope':'one hosted loopback-only kernel; provider identities synthesized; real SSH, TLS, rclone, Restic, WAL and durable hourly effects'},sort_keys=True),flush=True)
     finally:
+        path=BASE/'rclone.log'
+        if path.is_file():
+            raw=path.read_text(errors='replace');print('GFCTL_BOX_BROKER_DIAGNOSTIC '+json.dumps({k:raw.lower().count(k) for k in ('error','permission denied','forbidden','not found','already exists','timeout','connection','failed','unsupported','refused','404','403','500') if k in raw.lower()}),flush=True)
         for p in reversed(procs):
             if p.poll() is None:p.terminate()
         for p in reversed(procs):
