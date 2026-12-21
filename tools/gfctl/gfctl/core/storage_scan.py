@@ -21,7 +21,7 @@ def filesystem(path):
 def locations(root,marker):
     data=Path("/var/lib/gfctl-lab-data")/marker["run_id"]/"primary"
     return {"system":Path("/"),"data":data,"docker":Path("/var/lib/docker"),"backups":root/"work"/"installed-vault","staging":root/"work","state":root,
-        "restore":root/"work"/"installed-restores","release-backups":data.parent/"release-vault","rehearsal":data.parent/"release-jobs"}
+        "restore":root/"work"/"installed-restores","release-backups":data.parent/"release-vault","rehearsal":data.parent/"release-jobs","release-policy":data.parent}
 def filesystems(loc):
     reach={};mapping={}
     for role,p in loc.items():
@@ -53,6 +53,12 @@ def reservations(fs,mapping,rows,evidence=None):
     restore_missing=[] if type(restored) is int else ["fresh confirmed manifest and complete members of latest retained backup"]
     deploy_missing=[] if cc else ["locally present next signed image and its verified incremental footprint"]
     if candidate.get("same_catalog") is not True:deploy_missing.append("qualified workload bound for candidate migration/schema growth")
+    from gfctl.core.release_space import release_floor
+    db=cats["sqlite"];media=cats["media"];db_bytes=db.get("logical_bytes") if db["coverage"]=="complete" else None
+    count=media.get("entry_count") if media["coverage"]=="complete" else None
+    policy_fs=mapping.get("release-policy");policy_ok=policy_fs in fsmap and all(type(x) is int and x>=0 for x in (db_bytes,total,count))
+    policy=release_floor(db_bytes,total,count) if policy_ok else None
+    if not policy_ok:deploy_missing.append("existing release broker filesystem, complete database footprint and media inventory")
     times=lambda n,i:n*i if n is not None else None
     out=[]
     for action,parts,missing,label in (
@@ -65,15 +71,20 @@ def reservations(fs,mapping,rows,evidence=None):
             dest=mapping.get(role)
             if not dest or type(n) is not int:missing.append("verified "+role+" filesystem and bounded operation size")
             else:needby[dest]=needby.get(dest,0)+n
-        costs_by=[]
+        costs_by=[];policy_blockers=[]
+        if action=="deploy" and policy is not None:
+            needby.setdefault(policy_fs,0)
+            if not policy.database_within_limit:policy_blockers.append("Source database exceeds the installed release broker size ceiling.")
         for key,n in needby.items():
             f=fsmap[key];reserve=max(64<<20,min(f["capacity_bytes"]//20,2<<30));need=n+reserve
             avail_inode=f.get("free_inodes");min_inode=max(32,int(last.get("members",0))*2+32) if action=="restore" else 32
+            if action=="deploy" and policy is not None and key==policy_fs:
+                need=max(need,policy.required_bytes);min_inode=max(min_inode,policy.required_free_inodes)
             costs_by.append({"filesystem":key,"peak_bytes":need,"reserve_bytes":reserve,"available_bytes":f["available_bytes"],
                              "deficit_bytes":max(0,need-f["available_bytes"]),"min_free_inodes":min_inode,"available_inodes":avail_inode})
         short=any(r["deficit_bytes"] or type(r["available_inodes"]) is int and r["available_inodes"]<r["min_free_inodes"] for r in costs_by)
-        state="insufficient" if short else ("unknown" if missing or not costs_by else "sufficient")
-        out.append({"operation":action,"state":state,"filesystems":costs_by,"missing":sorted(set(missing)),"cleanup_credit_bytes":0,"basis":label,
+        state="insufficient" if short or policy_blockers else ("unknown" if missing or not costs_by else "sufficient")
+        out.append({"operation":action,"state":state,"filesystems":costs_by,"missing":sorted(set(missing)),"policy_blockers":policy_blockers,"cleanup_credit_bytes":0,"basis":label,
           "backup_id":last.get("id") if action=="restore" else None,"candidate_release":candidate.get("release") if action=="deploy" else None})
     return out
 def scan(root,marker,cat,event,update,*,inventory=None,wall=4,cpu=1.5,budget=1800):
@@ -127,6 +138,7 @@ def scan(root,marker,cat,event,update,*,inventory=None,wall=4,cpu=1.5,budget=180
             except OSError:pass
         except (OSError,ValueError):partial=True
         if known:
+            r["entry_count"]=r.get("entry_count",0)+saw
             r["coverage"]="partial" if partial or r["coverage"]=="partial" else "complete";r["allocated_bytes"]=(r["allocated_bytes"] or 0)+alloc;r["logical_bytes"]=(r["logical_bytes"] or 0)+logical
             r["reason"]="Metadata only; confirmed allocation counts unique inodes, never follows mounts or symlinks." if not partial else "Partial: access, mount or scan budget limit; recorded bytes are a lower bound."
         else:r["coverage"]="partial" if r["allocated_bytes"] is not None else "unknown";r["reason"]="Missing or inaccessible enrolled location; never eligible for removal."

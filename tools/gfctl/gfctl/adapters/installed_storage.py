@@ -59,7 +59,7 @@ class Storage:
                         r.update(available_bytes=None,deficit_bytes=None,available_inodes=None);continue
                     r.update(available_bytes=f["available_bytes"],deficit_bytes=max(0,r["peak_bytes"]-f["available_bytes"]),available_inodes=f["free_inodes"])
                 short=any((r.get("deficit_bytes") or 0)>0 or type(r.get("available_inodes")) is int and r["available_inodes"]<r.get("min_free_inodes",32) for r in forecast["filesystems"])
-                forecast["state"]="insufficient" if short else "unknown" if forecast["missing"] or not forecast["filesystems"] else "sufficient"
+                forecast["state"]="insufficient" if short or forecast.get("policy_blockers") else "unknown" if forecast["missing"] or not forecast["filesystems"] else "sufficient"
             if self.job is None:out["notices"].append("Cached detailed analysis; opening this screen never starts a scan.")
             if out.get("measurement_boot")!=self.boot:out["notices"].append("Detailed accounting belongs to a previous boot; run a new analysis before planning.")
             return out

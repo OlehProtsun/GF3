@@ -128,7 +128,9 @@ class Controller:
             for ext in ("-wal","-shm","-journal"):
                 side=folder/(backup.DB+ext)
                 if os.path.lexists(side):footprint+=backup.regular(side).st_size
-            require(size<=384<<20 and available>=(2<<30)+12*footprint and os.statvfs(root).f_favail>=2048+10*len(photos),
+            from gfctl.core.release_space import release_floor
+            floor=release_floor(size,footprint,len(photos))
+            require(floor.database_within_limit and available>=floor.required_bytes and os.statvfs(root).f_favail>=floor.required_free_inodes,
                     "insufficient disk blocks or inodes for two rehearsals plus independent fenced recovery")
             h.dirs_checked(rt.root,0o700)
             if os.path.lexists(work):raise Recovery("operation already has a root intent; inspection only")
