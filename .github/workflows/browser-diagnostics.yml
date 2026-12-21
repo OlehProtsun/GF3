@@ -52,6 +52,7 @@ permissions:
 
 jobs:
   diagnose:
+    if: ${{ !startsWith(inputs.spec, 'gf3d1.') }}
     name: Diagnostic browser run
     runs-on: ubuntu-24.04
     env:
@@ -139,3 +140,65 @@ jobs:
           name: visual-evidence-${{ inputs.profile }}-${{ github.run_attempt }}
           path: GF3.Tests/TestResults/playwright/5179/**/*.png
           if-no-files-found: ignore
+
+  archived-case:
+    name: Replay one archived browser failure (diagnostic only)
+    if: ${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.spec, 'gf3d1.') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    env:
+      CASE: ${{ inputs.spec }}
+      PROFILE: ${{ inputs.profile }}
+    steps:
+      - name: Require only an exact-case reference
+        env:
+          SHARD: ${{ inputs.shard }}
+          SECOND_CASE: ${{ inputs.exact_case }}
+          GREP: ${{ inputs.grep }}
+          REPEAT: ${{ inputs.repeat }}
+          VISUALS: ${{ inputs.visuals }}
+        run: |
+          [[ -n "$CASE" && -z "$SHARD$SECOND_CASE$GREP" && "$REPEAT" == 1 && "$VISUALS" == false ]]
+      - uses: actions/checkout@v4
+        with:
+          path: controls
+          persist-credentials: false
+      - name: Verify the original CI failure and its two producer artifacts
+        id: origin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B controls/FrontEnd/scripts/ci-browser/archived_case.py origin "$CASE" "$RUNNER_TEMP/gf3-original" --profile "$PROFILE"
+      - name: Check out the actual tested tree, not the current PR head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.origin.outputs.checkout }}
+          path: source
+          persist-credentials: false
+      - name: Stage and bind the archived build
+        run: python3 -B controls/FrontEnd/scripts/ci-browser/archived_case.py stage "$CASE" "$RUNNER_TEMP/gf3-original" --source source --profile "$PROFILE"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - if: ${{ !contains(inputs.spec, '.smoke.') }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Prepare locked browser dependencies only
+        working-directory: source/FrontEnd
+        env:
+          ENGINE: ${{ steps.origin.outputs.engine }}
+        run: |
+          npm ci
+          node node_modules/@playwright/test/cli.js install --with-deps "$ENGINE"
+      - name: Run exactly one original case, one worker and zero retries
+        run: python3 -B controls/FrontEnd/scripts/ci-browser/archived_case.py run "$CASE" "$RUNNER_TEMP/gf3-original" --source source --profile "$PROFILE"
+      - if: ${{ !cancelled() && steps.origin.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostic-archived-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gf3-original/result/
+          if-no-files-found: warn
+          retention-days: 7

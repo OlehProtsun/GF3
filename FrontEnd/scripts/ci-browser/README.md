@@ -124,3 +124,15 @@ in the existing browser report artifact. The launcher does not authorize
 a release: authoritative application test results and all existing
 coverage, attempt and release gates are still required. Test the policy
 with node --test scripts/ci-browser/retry-launch.node-check.mjs from FrontEnd.
+
+## Fast exact diagnostic from an original hosted failure
+
+From a clean, reviewed tools branch containing this implementation, use the reference printed by the failed browser step. For example (substitute the actual branch, project and token):
+
+```sh
+gh workflow run ci.yml --repo OlehProtsun/GF3 --ref TOOLS_BRANCH -f profile=webkit-laptop -f spec=GF3D1_REFERENCE
+```
+
+As a UI alternative use **Actions → CI → Run workflow**, select that tools branch, set **profile** to the original project and **spec** to the complete lower-case `gf3d1.…` reference. Leave other diagnostic filters empty, repeat 1 and Docker only off. A reference is not executable input. In the archived path no release matrix, Docker, GHCR or deployment job runs. Existing spec names, ordinary full CI and release gates are unchanged.
+
+The read-only control step verifies the original same-repository CI run, attempt, naturally failed job, matching tested checkout (including historical PR merge revisions), unique artifact IDs, GitHub archive hashes and recorded failed case. It authenticates and reuses the original frontend and, for full shards, the original API publish, rather than rebuilding the application. It runs one literal case once, under its original Playwright config, lockfile, project and GF3_FULL setting. A separate diagnostic receipt and trace refer to both runs. A passing replay is not a repaired failure; a failing replay is a diagnostic failure. Neither qualifies a release. Expired artifacts, missing original-attempt producers, fork PRs, differing hashes, a mixed build ID or selection mismatch refuse the operation. For missing artifacts use the separate rebuild/local diagnostic; do not relabel an unverified replay as the original.
