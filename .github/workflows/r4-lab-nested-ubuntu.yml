@@ -55,5 +55,6 @@ jobs:
             ${{ runner.temp }}/gf3-r4-kvm/bootstrap-terminal.json
             ${{ runner.temp }}/gf3-r4-kvm/watch-terminal.json
             ${{ runner.temp }}/gf3-r4-kvm/enrolled-actual-reboot.json
+            ${{ runner.temp }}/gf3-r4-kvm/refused-passive-state.json
           retention-days: 7
           if-no-files-found: warn

@@ -224,7 +224,21 @@ with p.open('a') as f:f.write(line+'\\n')
                 print('Kernel observed native read-only GF3CTL in the same authenticated VM',positive['optical_block'],flush=True)
                 args=['--state',state,'--qmp-proof',d/'host-proof.json','--guest-facts',d/'volume-facts.json']
                 for stage,path in [('bootstrap-fresh-a','bootstrap-terminal.json'),('watch-over-two-ssh','watch-terminal.json')]:
-                    run(['/usr/bin/python3','-IB','-u',qualified,stage,*args],seconds=2040 if stage=='bootstrap-fresh-a' else 540)
+                    z=run(['/usr/bin/python3','-IB','-u',qualified,stage,*args],seconds=2040 if stage=='bootstrap-fresh-a' else 540,check=False)
+                    if z.returncode:
+                        # We do not rerun or release a durable claim. Independently observe only, then shut down this disposable VM.
+                        import sqlite3
+                        local=state/'inventory/host-requests.sqlite';locked={}
+                        if local.is_file():
+                            with contextlib.closing(sqlite3.connect(local.resolve().as_uri()+'?mode=ro',uri=True)) as db:
+                                r=db.execute('SELECT digest,result IS NULL FROM operations WHERE id=?',('first-'+ident['run'],)).fetchone()
+                                if r:locked={'plan_sha256':r[0],'terminal_missing':bool(r[1]),'active_hosts':[h[0] for h in db.execute('SELECT host FROM active_hosts WHERE id=?',('first-'+ident['run'],)) if h[0] in ('lab-a','lab-b')]}
+                        rez=ssh('sudo -n /usr/bin/python3 -IB - '+uid+' '+b1+' '+ident['run'],80,False,stdin=(H/'guest_failed_install.py').read_bytes())
+                        if rez.returncode==0:
+                            summary=json.loads(rez.stdout);summary.update(stage=stage,requested_tool=rev,controller_claim=locked)
+                            (d/'refused-passive-state.json').write_text(json.dumps(summary,indent=2,sort_keys=True)+'\n')
+                            print('GF3_RESULT independently read refused install states; unmodified claim; not a successful installation',json.dumps({'paths':summary['paths_present'],'app':summary['app'],'actual_health':summary['native_probe'],'controller_claim':locked}),flush=True)
+                        raise RuntimeError('stock '+stage+' refused; never replayed; review passive observations')
                     doc=json.loads((state/path).read_bytes())
                     require((stage=='bootstrap-fresh-a' and doc.get('status')=='installed' and doc.get('approved_plan_sha256') and doc.get('run_id')==ident['run']) or (stage=='watch-over-two-ssh' and doc.get('status')=='INSTALLED_SSH_DISCONNECT_PROVEN' and doc.get('run')==ident['run']),'terminal qualification absent')
                     shutil.copyfile(state/path,d/path)

@@ -1,0 +1,53 @@
+"""Read bounded state only on the already identified disposable guest after a refused install. No repair or retry."""
+import http.client,ipaddress,json,os,pwd,re,sqlite3,ssl,stat,subprocess,sys
+from pathlib import Path
+vm,boot,run=sys.argv[1:]
+assert os.geteuid()==0 and re.fullmatch('[a-f0-9]{32}',run)
+assert Path('/etc/gf3-qemu-attached').read_text().strip()==Path('/sys/class/dmi/id/product_uuid').read_text().strip().lower()==vm
+assert Path('/proc/sys/kernel/random/boot_id').read_text().strip()==boot and not Path('/opt/gf').exists()
+def cmd(*a,timeout=10):return subprocess.run(list(map(str,a)),stdin=subprocess.DEVNULL,timeout=timeout,capture_output=True,check=False)
+def uid(n):
+    try:return pwd.getpwnam(n).pw_uid
+    except KeyError:return None
+def system(n):
+    z=cmd('systemctl','show',n,'-p','LoadState','-p','UnitFileState','-p','ActiveState','-p','SubState','-p','Result','-p','ExecMainStatus')
+    return {k:v[:80] for k,v in (j.split('=',1) for j in z.stdout.decode().splitlines() if '=' in j)}
+assert not any(cmd('ip',af,'route','show','default').stdout.strip() for af in ('-4','-6'))
+paths=('/etc/gfctl-disposable.json','/etc/gfctl-lab-trust/publisher.gpg','/mnt/gfctl-offline/installed-manifest.json','/etc/gfctl-v2/installed-enrollment.json','/etc/gfctl-v2/installed-container.json','/etc/gfctl-v2/writer-boundary.json','/run/gfctl-lab/writer-permit.json','/opt/gfctl-lab/verified/bin/python','/usr/libexec/gfctl-lab/installed_host.py','/usr/local/bin/gfctl-v2','/run/gfctl-lab-monitor/cache.json','/var/lib/gfctl-lab')
+units=('docker.service','containerd.service','gfctl-lab-app.service','gfctl-lab-nginx.service','gfctl-lab.socket','gfctl-lab-release.socket','gfctl-lab-monitor.service','gfctl-lab-observe.timer','gfctl-lab-observe.service')
+roles=('gfctl-operator','gfctl-viewer','gfctl-runner','gfctl-proxy','gfctl-backup-operator','gfctl-restore-operator')
+out={'kind':'gfctl-enrollment-passive-failure/1','vm_uuid':vm,'boot_id':boot,'run':run,'paths_present':{n:Path(n).exists() for n in paths},'unit_states':{n:system(n) for n in units},'role_ids':{n:uid(n) for n in roles},'app':None,'native_probe':{},'guard_unchanged':True,'mutating_commands':0}
+def health(host,port,tls=False):
+    try:
+        if tls:
+            c=ssl.create_default_context(cafile='/etc/gfctl-v2/lab-tls.crt');h=http.client.HTTPSConnection('localhost',port,timeout=3,context=c)
+        else:h=http.client.HTTPConnection(host,port,timeout=3)
+        try:
+            h.request('GET','/api/health',headers={'Host':'localhost','Connection':'close'});r=h.getresponse();data=r.read(4097)
+            try:j=json.loads(data) if len(data)<=4096 else {}
+            except ValueError:j={}
+            return {'http':r.status,'can_connect':j.get('canConnect') is True if isinstance(j,dict) else False,'gf3_ok':j.get('status')=='ok' if isinstance(j,dict) else False}
+        finally:h.close()
+    except (OSError,ValueError,http.client.HTTPException) as e:
+        return {'http':None,'type':type(e).__name__,'errno':getattr(e,'errno',None)}
+dk=['/usr/bin/docker','--host','unix:///run/docker.sock'];ids=cmd(*dk,'ps','--no-trunc','-aq').stdout.decode().split()
+if len(ids)<=3 and all(re.fullmatch('[a-f0-9]{64}',x) for x in ids):
+    for iid in ids:
+        rows=json.loads(cmd(*dk,'inspect',iid).stdout)
+        if len(rows)!=1:continue
+        row=rows[0];cfg=row['Config'];img='localhost:5000/gfctl-disposable@sha256:4c1b3242a7d09a785451ff86f10f7c2d7f03132a926e11e0309ad3da8e49456d'
+        if cfg['Image']!=img or not row['Image'].startswith('sha256:'):continue
+        s=row['State'];h=row['HostConfig']
+        out['app']={'container':iid,'state':s['Status'],'exit':s['ExitCode'],'restarting':s['Restarting'],'oomkilled':s['OOMKilled'],'health':s.get('Health',{}).get('Status'),'restart':h['RestartPolicy']['Name'],'loopback_18080_requested':h.get('PortBindings')=={'8080/tcp':[{'HostIp':'127.0.0.1','HostPort':'18080'}]},'loopback_18080_effective':row['NetworkSettings'].get('Ports',{}).get('8080/tcp')==[{'HostIp':'127.0.0.1','HostPort':'18080'}]}
+        for nw in row['NetworkSettings'].get('Networks',{}).values():
+            nid=nw.get('NetworkID','');ip=nw.get('IPAddress','')
+            if not (re.fullmatch('[a-f0-9]{64}',nid) and re.fullmatch(r'172\.30\.246\.[0-9]{1,2}',ip)):continue
+            n=json.loads(cmd(*dk,'network','inspect',nid).stdout)[0]
+            if n['Id']==nid and n.get('Internal') is True and any(z.get('Subnet')=='172.30.246.0/28' for z in n['IPAM']['Config']) and ipaddress.ip_address(ip) in ipaddress.ip_network('172.30.246.0/28'):
+                out['native_probe']['inside_verified_internal_bridge']=health(ip,8080)
+        if s['Running']:
+            p=cmd(*dk,'exec',iid,'curl','--noproxy','*','--silent','--max-time','4','-o','/dev/null','-w','%{http_code}','http://127.0.0.1:8080/api/health')
+            out['native_probe']['inside_exact_container_curl_status']=p.stdout[:3].decode(errors='ignore')
+out['native_probe']['guest_loopback_app']=health('127.0.0.1',18080)
+out['native_probe']['private_pinned_TLS']=health('127.0.0.1',18443,True)
+print(json.dumps(out,sort_keys=True))
