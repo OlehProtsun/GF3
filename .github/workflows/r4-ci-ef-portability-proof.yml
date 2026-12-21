@@ -1,0 +1,43 @@
+name: R4 historical EF source portability proof
+on:
+  push:
+    branches: [codex/gf3-r4-ci-ef-portability-proof]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    if: ${{ github.repository_id == '1086715477' && github.ref == 'refs/heads/codex/gf3-r4-ci-ef-portability-proof' }}
+    name: Compare original compiled candidate with a separately built historical commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-dotnet10-${{ hashFiles('**/*.csproj', '**/Directory.*.props', '**/NuGet.config', '**/packages.lock.json') }}
+      - name: Fetch and authenticate the exact original native Linux publish archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/agent/linux_ef_probe.py fetch
+      - name: Warm only reviewed DAL dependencies for the independent old compilation
+        run: dotnet restore DataAccessLayer/DataAccessLayer.csproj --source https://api.nuget.org/v3/index.json -p:NuGetAudit=false
+      - name: Compile the independently pinned historical commit with both native source representations
+        run: python3 -B scripts/agent/linux_ef_probe.py historic
+      - name: Inspect the original candidate in the original pinned runtime without network
+        run: python3 -B scripts/agent/linux_ef_probe.py compute
+      - name: Compare exact compiled identities without updating any trust enrollment
+        run: python3 -B scripts/agent/linux_ef_probe.py compare
+      - uses: actions/upload-artifact@v4
+        with:
+          name: r4-ef-portability-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/r4-ef-identity/comparison.json
+          retention-days: 7
+          if-no-files-found: error
