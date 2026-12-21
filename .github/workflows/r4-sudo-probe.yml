@@ -28,6 +28,8 @@ jobs:
                   os.close(fd)
                   print(options,p.name,flush=True)
                   subprocess.run(['getfacl','-cp',p],check=True)
+                  check="import os,sys; p=sys.argv[1]; print('kernel checks',os.getuid(),*[os.access(p,x) for x in (os.X_OK,os.R_OK,os.W_OK)],flush=True); fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW);os.close(fd);print('read opened')"
+                  subprocess.run(['/usr/sbin/runuser','-u','gfctl-runner','--','/usr/bin/python3','-IB','-c',check,str(p)],cwd='/',env=env)
                   for mode in ('-x','-r','-w'):
                       print(mode,subprocess.run(['/usr/sbin/runuser','-u','gfctl-runner','--','/usr/bin/test',mode,str(p)],cwd='/',env=env).returncode,flush=True)
           PY

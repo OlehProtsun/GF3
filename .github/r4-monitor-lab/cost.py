@@ -54,7 +54,7 @@ def server():
     peer=pwd.getpwnam(VIEW).pw_uid
     allow={peer}; pids={}
     # Socket is root-created by the parent, with exactly the installed socket permissions.
-    with socket.socket(fileno=3) as listener:
+    with socket.socket(fileno=int(sys.argv[2])) as listener:
         need(listener.getsockname()==str(SOCK),'wrong socket')
         engine=DurableService(LAB,factory=None,identity=None,boot_id=BOOT,authorize=lambda uid,role: uid==peer and role=='view',snapshot=cache)
         try:
@@ -74,7 +74,7 @@ def ids(user):
 def launch(role,*fds):
     # Explicit, fresh processes with no inherited job or provider credentials.
     uid,gid=ids(RUNNER)
-    return subprocess.Popen([PY,'-I','-B',str(SRC),role],user=uid,group=gid,extra_groups=(),pass_fds=fds,
+    return subprocess.Popen([PY,'-I','-B',str(SRC),role,*map(str,fds)],user=uid,group=gid,extra_groups=(),pass_fds=fds,
         stdin=subprocess.DEVNULL,env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'})
 def readpid(pid):
     r=(Path('/proc',str(pid),'stat')).read_text().rsplit(')',1)[1].split()
@@ -140,11 +140,10 @@ LogLevel ERROR
     def tick():return json.loads(CACHE.read_text())
     running=[];sessions=[]
     try:
-        # Keep fd 3 for the root-created UNIX listener available to the isolated service.
+        # Pass only the root-created listener, regardless of descriptor allocation.
         listener=socket.socket(socket.AF_UNIX)
-        need(listener.fileno()==3,'unexpected inherited FD')
         listener.bind(str(SOCK));os.chown(SOCK,0,gid_ops);os.chmod(SOCK,0o660);listener.listen(5)
-        service=launch('server',3);running.append(service);listener.close()
+        service=launch('server',listener.fileno());running.append(service);listener.close()
         writer=launch('writer');running.append(writer)
         daemon=subprocess.Popen(['/usr/sbin/sshd','-D','-e','-f',str(config)],stdin=subprocess.DEVNULL);running.append(daemon)
         wait_for(lambda:tick()['tick']>=3,'fresh shared cache',running)
@@ -218,6 +217,6 @@ LogLevel ERROR
             except subprocess.TimeoutExpired:p.kill();p.wait(timeout=4)
 if __name__=='__main__':
     os.umask(0o077)
-    if sys.argv[1:]==['server']:server()
+    if len(sys.argv)==3 and sys.argv[1]=='server' and sys.argv[2].isdecimal() and int(sys.argv[2])>=3:server()
     elif sys.argv[1:]==['writer']:worker()
     else:driver()
