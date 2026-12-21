@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Independent admin witness for an enrolled synthetic guest release matrix. Standalone, no controller imports."""
-import contextlib,datetime,hashlib,http.client,json,os,re,sqlite3,ssl,subprocess,sys,uuid
+import contextlib,datetime,hashlib,http.client,json,os,re,sqlite3,ssl,subprocess,sys,time,uuid
 from pathlib import Path
 C=Path("/etc/gfctl-disposable.json");E=Path("/etc/gfctl-v2");F=Path("/run/gf3-evening-media")
 def need(v,tag):
@@ -30,7 +30,7 @@ def main(boot,vm,release,mode):
     slot=next(s for s in read(Path("/mnt/gfctl-offline/r4-release-set.json"))["slots"] if s["release"]==release)
     need(row["Image"] in {slot["image_id"],slot["image_digest"]} and read(E/"writer-boundary.json")["boot_id"]==boot,"WRITER_IDENTITY")
     ctx=ssl.create_default_context(cafile=str(E/"lab-tls.crt"))
-    def call(method,path,body=None,token=None):
+    def call(method,path,body=None,token=None,*,status_only=False):
         headers={"Connection":"close","Host":"localhost"}
         if token:headers["Authorization"]="Bearer "+token
         data=None if body is None else json.dumps(body,separators=(",",":")).encode()
@@ -38,6 +38,7 @@ def main(boot,vm,release,mode):
         conn=http.client.HTTPSConnection("127.0.0.1",18443,timeout=12,context=ctx)
         try:
             conn.request(method,path,body=data,headers=headers);res=conn.getresponse();b=res.read(2<<20)
+            if status_only:return res.status
             need(res.status==200,"PRIVATE_GF_HTTP");return b
         finally:conn.close()
     need(json.loads(call("GET","/api/health"))=={"status":"ok","canConnect":True},"PRIVATE_GF_HEALTH")
@@ -53,6 +54,27 @@ def main(boot,vm,release,mode):
         pushed=json.loads(call("POST","/api/communications",{"title":pin,"body":"Disposable installed release witness",
             "visibleFromUtc":(now-datetime.timedelta(minutes=1)).isoformat(),"deadlineAtUtc":(now+datetime.timedelta(days=1)).isoformat()},session["accessToken"]))
         need(type(pushed.get("id")) is int and pushed.get("title")==pin,"NO_CONFIRMED_WRITE")
+        # Fault only the enrolled guest's private TLS health route after the committed POST.
+        # Keep the original file and Docker writer in place. Never retry the POST.
+        conf=E/"private-nginx.conf";primary=conf.read_bytes();route=b"        location / {"
+        need(not conf.is_symlink() and conf.stat().st_uid==0 and primary.count(route)==1 and
+             b"listen 127.0.0.1:18443 ssl;" in primary,"UNRECOGNIZED_PROXY")
+        def reload_health(contents,status):
+            with conf.open("r+b") as output:
+                output.write(contents);output.truncate();output.flush();os.fsync(output.fileno())
+            sh(["/usr/bin/systemctl","kill","--kill-whom=main","--signal=HUP","gfctl-lab-nginx.service"])
+            end=time.monotonic()+10
+            while time.monotonic()<end:
+                if call("GET","/api/health",status_only=True)==status:return
+                time.sleep(.1)
+            need(False,"FAULT_RESPONSE")
+        try:
+            reload_health(primary.replace(route,b"        location = /api/health { return 503; }\n"+route),503)
+            need(sh([*docker,"ps","--no-trunc","--quiet"]).decode().split()==cid,"WRITER_CHANGED_ON_FAULT")
+        finally:
+            reload_health(primary,200)
+        need(conf.read_bytes()==primary and json.loads(call("GET","/api/health"))=={"status":"ok","canConnect":True},
+             "PROXY_RECOVERY")
     with contextlib.closing(sqlite3.connect(db.as_uri()+"?mode=ro",uri=True)) as sql:
         sql.execute("PRAGMA query_only=ON");sql.execute("BEGIN")
         need(sql.execute("PRAGMA integrity_check").fetchall()==[("ok",)] and not sql.execute("PRAGMA foreign_key_check").fetchall(),"SQLITE_CHECK")
@@ -61,9 +83,9 @@ def main(boot,vm,release,mode):
         meta=json.loads(gifs[0][1]);gid=uuid.UUID(meta["Key"]);gf=dr/"communication-gifs"/(gid.hex+".gif");b=gf.read_bytes()
         need(len(b)==meta["Size"] and sha(b)==read(F/"fixture.json")["original_gif_sha256"],"ORIGINAL_GIF_CHANGED")
         stores=sql.execute("SELECT id FROM communication_message WHERE title=?",(pin,)).fetchall()
-        need(len(stores)==(1 if guard.exists() else 0),"POST_WRITE_LOST_OR_DUPLICATED")
+        need(len(stores)==(1 if guard.exists() else 0) and (mode!="one-write" or stores==[(pushed["id"],)]),"POST_WRITE_LOST_OR_DUPLICATED")
     print(json.dumps({"format":"gfctl-native-installed-release-observation/1","release":release,"vm_uuid":vm,"boot_id":boot,"container_id":cid[0],
           "db_device":db.stat().st_dev,"db_inode":db.stat().st_ino,"volume_id":c["volume_id"],"ef_count":len(ids),"ef_head":ids[-1],
           "healthy":True,"integrity_ok":True,"fk_count":0,"gif_sha256":sha(b),"business_marker_count":len(stores),
-          "business_marker_id":stores[0][0] if stores else None}))
+          "post_commit_tls_503_then_200":mode=="one-write","business_marker_id":stores[0][0] if stores else None}))
 if __name__=="__main__":main(*sys.argv[1:])

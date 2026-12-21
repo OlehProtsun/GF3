@@ -39,6 +39,19 @@ def media_hashes(volume):
     return out
 
 
+def prepare_readonly_verification(path):
+    """Let SQLite open WAL state on the fenced host before a read-only container bind."""
+    backup.regular(path)
+    sidecars=[path.with_name(path.name+suffix) for suffix in ("-wal","-shm","-journal")]
+    for item in sidecars:
+        if os.path.lexists(item):backup.regular(item)
+    # Last-close checkpoint can leave a WAL-mode database without either
+    # sidecar. mode=ro creates the index if needed and sees all committed frames.
+    with closing(migrations._open(path)) as db:
+        if db.execute("PRAGMA journal_mode").fetchone()==("wal",):
+            for item in sidecars[:2]:backup.regular(item)
+
+
 def current_db(path):
     with closing(migrations._open(path)) as db:
         require(not migrations.doctor_lock(db)["blocking"],"unresolved EF lock")
@@ -148,6 +161,7 @@ class Runtime:
         if folder==h.datadir(self.base):
             require(mode in ("verify","migrate") and marker==h.ETC/"enrolled-volume","ordinary test startup may never target the enrolled volume")
             h.volume(self.base)
+        if mode=="verify":prepare_readonly_verification(folder/backup.DB)
         key=h.ETC/"runtime.key";h.trusted(key,private=True)
         env=h.compose(m,key.read_text().strip())["services"]["app"]["environment"]
         env.update(DatabaseStartup__BeforeSchemaSha256=target["before_schema"],DatabaseStartup__BeforeHistorySha256=target["before_history"])

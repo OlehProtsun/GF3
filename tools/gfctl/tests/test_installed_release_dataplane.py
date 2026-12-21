@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from gfctl.adapters.release_runtime import Runtime
+from gfctl.adapters.release_runtime import Runtime, prepare_readonly_verification
 from gfctl.adapters.release_broker import Controller
 from gfctl.contracts import digest
 from gfctl.core import backup, migrations
@@ -91,6 +91,26 @@ class ReleaseData(unittest.TestCase):
              patch("gfctl.adapters.release_broker.synced_remove",remove), \
              patch("gfctl.adapters.release_broker.profile_catalog",return_value=self.cat):
             return self.ctrl.apply("deploy","f"*32,p,digest(p))
+
+    def test_readonly_verification_after_last_wal_close_preserves_committed_frames(self):
+        path=self.dir/"probe.db"
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone(),("wal",))
+            db.execute("CREATE TABLE witness(id INTEGER)")
+        wal=self.dir/"probe.db-wal";shm=self.dir/"probe.db-shm"
+        self.assertFalse(wal.exists() or shm.exists())
+        original=path.read_bytes()
+        prepare_readonly_verification(path)
+        self.assertTrue(wal.is_file() and shm.is_file())
+        self.assertEqual(original,path.read_bytes())
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("INSERT INTO witness VALUES (73)");db.commit()
+            committed=wal.read_bytes()
+            self.assertTrue(committed)
+            prepare_readonly_verification(path)
+            self.assertEqual(wal.read_bytes(),committed)
+            with closing(migrations._open(path)) as ro:
+                self.assertEqual(ro.execute("SELECT id FROM witness").fetchall(),[(73,)])
 
     def test_nonempty_reference_plus_orphan_pass_private_and_final_projection(self):
         p=self.plan();result=self.apply_in_synthetic_volume(p)

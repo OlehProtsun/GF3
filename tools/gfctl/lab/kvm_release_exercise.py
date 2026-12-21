@@ -95,7 +95,7 @@ def execute(a):
     act("private","release-rehearse",baseline,one,1)
     unchanged=observe(baseline,"read");same(unchanged,90);need(unchanged["container_id"]==base["container_id"],"private rehearsal replaced the live writer");checkpoint(unchanged)
     act("first","deploy",baseline,one,1,ui=True)
-    after=observe(one,"one-write");mark=after["business_marker_id"];same(after,91,mark);need(type(mark) is int and mark>0,"no durable authorized GF canary");checkpoint(after)
+    after=observe(one,"one-write");mark=after["business_marker_id"];same(after,91,mark);need(type(mark) is int and mark>0 and after["post_commit_tls_503_then_200"] is True,"no durable authorized GF canary after 503");checkpoint(after)
     act("second","deploy",one,two,1);after=observe(two,"read");same(after,92,mark);checkpoint(after)
     rc,blocked=client(["rollback","plan"]);need(rc==3 and "error" in blocked,"incompatible image was not refused at plan")
     after_block=observe(two,"read");same(after_block,92,mark);need(after_block["container_id"]==after["container_id"],"blocked rollback changed live writer")

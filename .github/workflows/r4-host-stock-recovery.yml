@@ -1,4 +1,4 @@
-name: R4 planned move physical interlocks and isolated destination write
+name: R4 recovery and planned move with qualified wheel
 on:
   push:
     branches: [codex/gf3-r4-lab-1221-a7]
@@ -11,15 +11,24 @@ jobs:
     if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-1221-a7'
     runs-on: ubuntu-26.04
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        planned: ['0','1']
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Require exact candidate wheel from isolated lab sources
+        working-directory: tools/gfctl
+        run: |
+          python3 -B -c 'import os,wheel_backend; print(wheel_backend.build_wheel(os.environ["RUNNER_TEMP"]))'
+          echo "897aef504ff126e74fcafc45c0f5c741a81190b58c87fd305d379264f5910dbb  $RUNNER_TEMP/gfctl-2.0.0-py3-none-any.whl" | sha256sum --check -
       - name: Fetch two strictly pinned prior synthetic fixture objects
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -IBu tools/gfctl/lab/kvm_disk_loss/stock_inputs.py
       - name: Fence source and verify old route and exclusive destination after reboot
         env:
-          GF3_PLANNED_MOVE: "1"
+          GF3_PLANNED_MOVE: ${{ matrix.planned }}
         run: bash tools/gfctl/lab/kvm_disk_loss/prepare.sh

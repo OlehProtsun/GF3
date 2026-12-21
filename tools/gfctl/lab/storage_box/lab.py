@@ -101,12 +101,13 @@ def app_source():
     from gfctl.core import journal
     from gfctl.adapters.offsite_observations import observe
     before=primary_rest('cat','config');repo=json.loads(before)['id'];ids=j(APP/'public.json')
-    # Non-backup, unregistered test namespace: no DELETE is issued against any backup or existing object.
+    # Non-backup, unregistered test namespace: only disposable probe data is used for DELETE attempts.
     probe='/'+NAME+'/canary';need(restricted_http('POST',probe+'/?create=true')[0] in (200,201,204),'synthetic canary namespace creation failed')
     payload=b'not-a-backup-append-only-canary';obj=hashlib.sha256(payload).hexdigest();phantom=hashlib.sha256(b'never-created').hexdigest()
     need(restricted_http('POST',probe+'/data/'+obj,payload)[0] in (200,201,204),'canary add failed')
     a=restricted_http('POST',probe+'/data/'+obj,b'not-the-original')[0];b=restricted_http('DELETE',probe+'/data/'+phantom)[0]
-    need(a==403 and b==403 and restricted_http('GET',probe+'/data/'+obj)==(200,payload),'provider policy did not block overwrite and ordinary data deletion before lookup')
+    existing=restricted_http('DELETE',probe+'/data/'+obj)[0]
+    need(a==403 and b==403 and existing==403 and restricted_http('GET',probe+'/data/'+obj)==(200,payload),'provider policy did not block overwrite and ordinary data deletion before lookup')
     from concurrent.futures import ThreadPoolExecutor
     def read_slice(i):
         start=time.monotonic()
@@ -168,7 +169,7 @@ def app_source():
             need(summary['history']['capture_count']==summary['history']['verified_upload_count']==1 and summary['verification']['full_media'] and summary['rpo']['verified_capture_age_seconds'] is not None,'native service history does not prove complete point')
             return {'snapshot':slot['snapshot'],'manifest':slot['manifest'],'id':slot['backup'],'captured_at':out['captured_at'],'repository_id':repo,
                 'files':{v['name']:v['sha256'] for v in out['files']},'marker_sha256':hashlib.sha256(marker.encode()).hexdigest(),'actual_submit_count':stages.count('accepted'),
-                'overwrite_http_status':a,'delete_absent_canary_http_status':b,'no_storage_key_on_source':True,'rpo_seconds':summary['rpo']['verified_capture_age_seconds']}
+                'overwrite_http_status':a,'delete_absent_canary_http_status':b,'delete_existing_canary_http_status':existing,'no_storage_key_on_source':True,'rpo_seconds':summary['rpo']['verified_capture_age_seconds']}
         finally:service.close()
 def start_daemon(*a,who=None,home=None,label=None):
     f=(BASE/(label+'.log')).open('wb')
@@ -267,6 +268,14 @@ def synthetic_preflight():
                 manifest=json.loads(native_rest(REC,READER,ns,REC/'recover.pass','dump',listed[0]['id'],'/manifest.json',read=True).stdout)
                 print('GFCTL_BOX_INDEPENDENT_READ '+json.dumps({'separate_ssh_readonly':True,'restic_escrow_key':True,'entire_repository_read_data':True,'seconds':round(time.monotonic()-start,3),'kind':manifest['backup_type'],'file_count':len(manifest['files']),'original_source_job_succeeded':False}),flush=True)
             raise
+        # Target only the non-backup canary created by this invocation, using the old synthetic credential.
+        tag=hashlib.sha256(b'not-a-backup-append-only-canary').hexdigest()
+        canary,=(JAIL/'new'/'v2'/NAME/'canary').rglob(tag)
+        need(canary.is_file() and sha(canary)==tag,'canary not present')
+        name=canary.relative_to(JAIL).as_posix()
+        for path in ('/'+name,'../'+name):
+            denial=run('sftp','-q','-F',leg/'ssh_config','-b','-','gfbox-endpoint',inp=('ls /v1/config\nrm '+path+'\n').encode(),who=legacy_user,home=leg,ok=False)
+            need(denial.returncode!=0 and b'/v1/config' in denial.stdout and b'rm ' in denial.stdout and sha(canary)==tag,'legacy endpoint did not prove denial')
         # Quarantine the complete source home so the recovery process cannot reuse any source data, writer or repository credential.
         APP.rename(sealed/'source-credentials-and-volume')
         file(REC/'selected.json',json.dumps(a),0o600,READER);file(REC/'witness.json',json.dumps({**ids,'repository_id':a['repository_id']}),0o600,READER)
@@ -289,8 +298,8 @@ def synthetic_preflight():
         st=os.statvfs(JAIL);need(abs(measure['capacity_bytes']-st.f_blocks*st.f_frsize)<=1024,'SFTP unit/measurement differs from OS')
         after={str(q.relative_to(JAIL/'legacy')):sha(q) for q in (JAIL/'legacy').rglob('*') if q.is_file()}
         need(after==legacy_digest and not (JAIL/'reader-canary-that-must-not-be-created').exists(),'legacy bytes or readonly root changed')
-        print('GFCTL_BOX_PROTOCOL_VERIFIED '+json.dumps({**result,**{k:a[k] for k in ('no_storage_key_on_source','actual_submit_count','overwrite_http_status','delete_absent_canary_http_status','rpo_seconds')},
-            'signed_independent_observation_verified':True,'tampered_metric_refused':True,'legacy_restic_format':1,'new_restic_format':2,'sftp_report_kibibyte_units_checked':True,'legacy_writer_cannot_see_new_namespace':True,'legacy_repo_byte_for_byte_unchanged':True,
+        print('GFCTL_BOX_PROTOCOL_VERIFIED '+json.dumps({**result,**{k:a[k] for k in ('no_storage_key_on_source','actual_submit_count','overwrite_http_status','delete_absent_canary_http_status','delete_existing_canary_http_status','rpo_seconds')},
+            'signed_independent_observation_verified':True,'tampered_metric_refused':True,'legacy_restic_format':1,'new_restic_format':2,'sftp_report_kibibyte_units_checked':True,'legacy_writer_cannot_see_new_namespace':True,'legacy_remove_existing_canary_denied':True,'legacy_repo_byte_for_byte_unchanged':True,
             'application_directly_writable_sftp':False,'used_real_customer_data_or_services':False,'live_provider_qualified':False,
             'scope':'one hosted loopback-only kernel; provider identities synthesized; real SSH, TLS, rclone, Restic, WAL and durable hourly effects'},sort_keys=True),flush=True)
     finally:

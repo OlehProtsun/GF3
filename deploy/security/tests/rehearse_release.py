@@ -1256,7 +1256,7 @@ def verify_dynamic_v2_modes(root, image_id, baseline, candidate, proof, frozen, 
         try:
             release.command("docker","create","--name",name,"--pull","never","--network","none","--read-only",
                 "--cap-drop","ALL","--security-opt","no-new-privileges","--pids-limit","128","--memory","1g",
-                "--tty","--log-driver","local","--log-opt","max-size=1m","--log-opt","max-file=1","--log-opt","compress=false",
+                "--log-driver","local","--log-opt","max-size=1m","--log-opt","max-file=1","--log-opt","compress=false",
                 "--user",f"{uid}:{gid}","--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=32m",
                 "--health-interval","1s","--health-timeout","4s","--mount",mount,
                 "--mount",f"type=bind,src={enrolled},dst=/run/gfctl/enrolled-generation,readonly",
@@ -1281,7 +1281,10 @@ def verify_dynamic_v2_modes(root, image_id, baseline, candidate, proof, frozen, 
                     raise RuntimeError("Controlled shutdown failed")
             else:
                 code=release.command("docker","wait",name,timeout=155).strip()
-                output=release.command("docker","logs","--tail","120",name)
+                # The refusal is on stderr. Avoid pseudo-terminal control sequences and
+                # capture both streams without changing the general command wrapper.
+                output=subprocess.run(["docker","logs","--tail","120",name],env=release.ENV,
+                    stdout=subprocess.PIPE,stderr=subprocess.STDOUT,check=True,text=True,timeout=20).stdout
                 if reason: check_refusal(code,output,reason)
                 else: check_private(code,output,mode)
             print(f"v2 container check {name_seq}: {mode} -> {reason or 'verified'} ({image_id})")
@@ -1329,6 +1332,8 @@ def verify_dynamic_v2_modes(root, image_id, baseline, candidate, proof, frozen, 
     case(current,"migrate",before=pending_schema,history=previous_history)
     assert_same(candidate,pending/"SQLite.db",current,proof["targetSchema"])
     maintenance.checkpoint_for_read_only_health(current/"SQLite.db")
+    from gfctl.adapters.release_runtime import prepare_readonly_verification
+    prepare_readonly_verification(current/"SQLite.db")
     case(current,"restore")
     case(current,"health")
     assert_same(candidate,pending/"SQLite.db",current,proof["targetSchema"])
@@ -1406,6 +1411,7 @@ def rehearse_dynamic_candidate(repo, root, fixture):
         maintenance.remove_clone(release.command, reader_name)
     trusted = json.loads((repo/"tools/gfctl/lab/fixtures/hero-history-v1.json").read_text("utf8"))
     baseline = migrations.pinned_prefix(candidate, trusted)
+    print(f"Compiled EF prefix verified for {sha} image={image['Id']} entries={len(trusted['identities'])}")
     frozen = fixture/"prefixes"/"prefix-1.db"
     with closing(maintenance.open_db(frozen,"ro")) as db:
         initial = migrations.plan(baseline, candidate, migrations.read_history(db),
