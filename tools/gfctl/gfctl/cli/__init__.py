@@ -21,8 +21,9 @@ GROUPS={
  "ops":"list show attach recheck observe-health","backup":"create list verify restore-plan restore rehearse","offsite":"status upload verify restore-plan restore",
  "rollback":"qualify plan apply","cleanup":"plan apply","maintenance":"status on off","cert":"status","config":"validate",
  "self":"check update rollback","legacy":"inventory compare",
+ "storage":"summary scan show cancel history result",
 }
-SINGLES={"status","dashboard","demo","doctor","drift","rescue","version","help","storage","logs","monitor","history","bootstrap","migrate","postboot","guard"}
+SINGLES={"status","dashboard","demo","doctor","drift","rescue","version","help","logs","monitor","history","bootstrap","migrate","postboot","guard"}
 ACTIONS={"ops observe-health":"observe-health","app start":"app-start","app stop":"app-stop","app restart":"app-restart","server reboot":"reboot",
          "server shutdown":"shutdown","server power-on":"power-on","container restart":"container-restart","nginx restart":"nginx-restart",
          "deploy plan":"deploy","deploy apply":"deploy","rollback plan":"rollback","rollback apply":"rollback",
@@ -67,6 +68,8 @@ def parser():
     p.add_argument("--follow",action="store_true",help="follow with bounded reconnect; JSON writes one page per line")
     p.add_argument("--wait-seconds",type=int,default=180,help="total attach-watch timeout (1..3600 seconds)")
     p.add_argument("--backup-id")
+    p.add_argument("--scan-id",help="exact installed Storage scan ID for cleanup plan")
+    p.add_argument("--object-id",action="append",default=[],help="reviewed Storage object ID; repeat up to 16 times")
     p.add_argument("--release-fixture",choices=("same-schema",),help="lab init ONLY: enroll two same-schema synthetic binaries; no effect on existing installs")
     p.add_argument("--from", dest="from_host", choices=tuple(PROFILES), action=UniqueOption)
     p.add_argument("--target-host", choices=tuple(PROFILES), action=UniqueOption)
@@ -103,15 +106,19 @@ def execute(a):
         raise Invalid("unexpected positional argument")
     if g is not None and g not in GROUPS and g not in SINGLES:
         raise Invalid("unknown command")
-    if g in GROUPS and c not in GROUPS[g].split():
+    if g in GROUPS and not (g=="storage" and c is None) and c not in GROUPS[g].split():
         raise Invalid("expected: " + g+" "+GROUPS[g])
     if g=="demo" and (a.lab or a.service or a.host):
         raise Invalid("demo never connects to a host or reads a laboratory")
     if a.service and a.lab:
         raise Invalid("select either a local fixture or the fixed Linux lab socket")
-    if a.identifier and not (g=="ops" and c in ("attach","show","recheck") or g=="backup" and c in ("verify","restore-plan","restore") or (g,c)==("container","show")):
+    if a.identifier and not (g=="ops" and c in ("attach","show","recheck") or g=="backup" and c in ("verify","restore-plan","restore") or (g,c)==("container","show") or g=="storage" and c in {"show","cancel","result"}):
         raise Invalid("unexpected identifier")
     k=(g or "")+(" "+c if c else "")
+    if (a.scan_id is not None or a.object_id) and k!="cleanup plan":
+        raise Invalid("Storage selection is only accepted by cleanup plan")
+    if k=="cleanup plan" and a.service and a.confirm is not None:
+        raise Invalid("cleanup plan is read-only; use apply with the reviewed plan")
     if a.release_fixture is not None and k!="lab init":
         raise Invalid("--release-fixture is only for a newly created disposable lab")
     if k!="ops attach" and (a.after or a.limit!=20 or a.follow or a.wait_seconds!=180):
@@ -166,6 +173,11 @@ def execute(a):
             raise Blocked("local channel host mismatch")
         report=(guard_report if k=="guard" else postboot_report)(evidence)
         return report,{"ok":0,"pending":0,"failed":5}.get(report["state"],7)
+    if (g=="storage" and (a.service or c is not None)) or (k=="cleanup plan" and a.service):
+        from gfctl.cli.storage import installed_storage
+        return installed_storage(a, k, service_call)
+    if a.scan_id is not None or a.object_id:
+        raise Invalid("Storage object IDs require the fixed installed service")
     base=Engine(root) if root is not None else None
     if base and a.host and base.marker["host_id"]!=a.host:
         raise Blocked("selected host does not match the lab")

@@ -9,6 +9,7 @@ from gfctl.core.lab import Blocked,Dependency,Recovery
 from .lab import LabAdapter
 from .model import Row, View, rows, safe
 from .postboot import boot_view, dashboard_boot_rows, guard_view
+from .storage import StorageSession, quantity, items as storage_items, object_ids as storage_object_ids
 
 @dataclass(frozen=True)
 class Review:
@@ -29,6 +30,8 @@ class InstalledConsoleAdapter(LabAdapter):
         self.records=[];self.entries=[];self.cursor=0;self.subject=None
         self.error="";self.page_id="dashboard";self.last_request=None;self.copy_ids=[]
         self.latest=None;self.remote_ids=[];self._cap_until=0;self._cap_host=None
+        self.storage=StorageSession()
+        self.storage_request=None
 
     def select(self,name):
         self.page_id=name
@@ -37,7 +40,15 @@ class InstalledConsoleAdapter(LabAdapter):
         super().refresh()
         if not self.snapshot:
             self._cap_until=0;self.plan=None;self.actions={};self.records=[];self.entries=[];self.latest=None;self.subject=None;self.cursor=0;self.copy_ids=[];self.remote_ids=[]
+            self.storage.reset()
             self.error="Service disconnected or identity unknown. No fixture fallback. Inspect the same request after reconnect."
+            return
+        if self.page_id=="storage":
+            try:
+                self.storage.refresh(self.call,self.host)
+            except (Blocked,Dependency,OSError,RuntimeError,ValueError,TypeError,KeyError):
+                self.storage.reset()
+                self.error="Installed Storage is unavailable. No action was started or repeated."
             return
         if "collector_state" in self.snapshot and self.page_id in ("dashboard","monitor","database","containers","diagnostics","settings","postboot","guard"):
             self.actions={};self._cap_until=0;self.plan=None;self.error=""
@@ -61,6 +72,16 @@ class InstalledConsoleAdapter(LabAdapter):
                         self.entries=[]
                     self.entries=(self.entries+page["events"])[-120:]
                     self.cursor=page["next_cursor"];self.latest=page
+                    op=self.storage_job_id()
+                    if op:
+                        try:
+                            result=self.call("storage-result",{"id":op})
+                            if (isinstance(result,dict) and result.get("schema_version")==1
+                                    and result.get("operation_id")==op and result.get("host_id")==self.host
+                                    and result.get("environment")=="lab"):
+                                self.storage.result=result
+                        except (Blocked,Dependency,OSError,RuntimeError,ValueError,TypeError,KeyError):
+                            self.storage.result=None
                 if not self.attached:self.entries=[];self.cursor=0;self.subject=None;self.latest=None
             if self.page_id=="backups" and (self.actions.get("offsite-verify") or self.actions.get("offsite-restore")):
                 inventory=self.call("offsite-status")
@@ -76,6 +97,25 @@ class InstalledConsoleAdapter(LabAdapter):
             self._cap_until=0;self.actions={};self.copy_ids=[];self.remote_ids=[];self.plan=None;self.latest=None;self.state="Disconnected"
             self.error="Capabilities or journal unavailable. No action was resubmitted."
 
+    def storage_key_available(self,key):
+        if not self.snapshot or self.state in ("Disconnected","Denied","Stale"):return False
+        if key=="cleanup-selected":return self.can_plan(key)
+        if key=="scan-start":return self.storage.scan.get("state")!="running"
+        if key=="scan-cancel":return self.storage.scan.get("state")=="running"
+        if key=="storage-select":return bool(storage_object_ids(self.storage.scan))
+        return True
+
+    def storage_action(self,key):
+        if not self.snapshot or self.state in ("Disconnected","Denied","Stale"):
+            self.error="No fresh installed identity; Storage action blocked."
+            return ""
+        try:
+            self.error=""
+            return self.storage.choose(key,self.call,self.host)
+        except (Blocked,Dependency,OSError,RuntimeError,ValueError,TypeError,KeyError):
+            self.error="Installed Storage action was blocked or unverified. It was not repeated."
+            return ""
+
     def selection(self,row):
         if not isinstance(row,str): return None,None
         action,_,sel=row.partition(":")
@@ -87,11 +127,23 @@ class InstalledConsoleAdapter(LabAdapter):
         return (action,None) if action in ("app-start","app-stop","app-restart","observe-health","backup",*ACTIONS) and not sel else (None,None)
 
     def can_plan(self,row):
+        if row=="cleanup-selected":
+            return bool(self.storage.ready() and self.snapshot and self.state not in ("Disconnected","Denied","Stale"))
         a,_=self.selection(row)
         return bool(a and self.actions.get(a) and self.snapshot and self.state not in ("Disconnected","Denied","Stale"))
 
     def request_plan(self,row):
         self.plan=None; self.error=""
+        if row=="cleanup-selected":
+            if self.can_plan(row):
+                try:
+                    self.plan=Review(self.storage.review(self.call,self.host))
+                    self.actions["cleanup"]=True
+                    return self.plan
+                except (Blocked,Dependency,OSError,RuntimeError,ValueError,TypeError,KeyError):
+                    pass
+            self.error="Cleanup plan unavailable. Recheck the scan, exact selection and installed role."
+            return None
         a,sel=self.selection(row)
         if not self.can_plan(row):
             self.error="No qualified installed capability for this selection.";return None
@@ -112,6 +164,31 @@ class InstalledConsoleAdapter(LabAdapter):
             or not self.actions.get(d["action"]) or not utc(d["timestamp"])<=datetime.now(timezone.utc)<utc(d["expires_at"])):
             return "Source or plan stale; review again."
         return "" if phrase==p.phrase else "Enter the exact environment, target and plan ID"
+
+    def storage_job_id(self):
+        if not (self.latest and self.subject==self.attached):
+            return None
+        op=self.latest.get("operation_id")
+        if not isinstance(op,str) or not re.fullmatch(r"[a-f0-9]{32}",op):
+            return None
+        if any(e.get("operation_id")==op and (e.get("result") or {}).get("action")=="cleanup"
+               for e in (*self.entries,*self.records)):
+            return op
+        if self.storage_request and self.latest.get("request_id")==self.storage_request:
+            return op
+        return None
+
+    def cancel_storage_job(self):
+        op=self.storage_job_id()
+        if not op or self.latest.get("terminal") is True:
+            return ""
+        try:
+            self.call("storage-cancel",{"id":op})
+            self.refresh()
+            return "Cancellation requested. Already removed objects cannot be returned by cancellation."
+        except (Blocked,Dependency,OSError,RuntimeError,ValueError,TypeError,KeyError):
+            self.error="Cancellation could not be verified. Inspect the same job; do not reapply."
+            return ""
 
     def recovery_release(self):
         from gfctl.adapters.installed_release import ACTIONS
@@ -137,6 +214,10 @@ class InstalledConsoleAdapter(LabAdapter):
         self.error=self.reason(phrase)
         if self.error:return None
         doc=self.plan.document;self.plan=None;self.last_request=uuid4().hex;self.attached=self.last_request
+        if doc["action"]=="cleanup":
+            self.storage_request=self.last_request
+            self.storage.selection.clear()
+            self.storage.result=None
         try:
             result=self.call("apply",{"plan":doc,"request_id":self.last_request,"confirm":digest(doc)})
             self.attached=result["operation_id"];return self.attached
@@ -145,6 +226,7 @@ class InstalledConsoleAdapter(LabAdapter):
             return None
 
     def page(self,name,**opts):
+        if name=="storage":return self.storage.page()
         if name=="postboot":return boot_view(self.snapshot)
         if name=="guard":return guard_view(self.snapshot)
         if name=="dashboard":
@@ -154,6 +236,18 @@ class InstalledConsoleAdapter(LabAdapter):
         if name=="confirm" and self.plan:
             p=self.plan;d=p.document;t=d["target"]
             extras=tuple(Row(key,label,safe((", ".join(t[key]) or "None") if key=="pending" else t[key],128),"Exact value from the reviewed server plan.") for key,label in (("from_release","From revision"),("release","To revision"),("platform_digest","Target platform manifest"),("schema_sha256","Target database schema"),("risk","Migration class"),("pending","Pending migrations"),("volume_id","Enrolled volume"),("ci_run_id","Qualification run"),("qualification_lane","Evidence (LAB is not a release)")) if key in t)
+            if d["action"]=="cleanup":
+                extras+=tuple(Row("cleanup-object-"+str(i),safe(obj.get("label",obj.get("id")),32),
+                    quantity(obj.get("allocated_bytes"))+" / "+safe(obj.get("id"),42),
+                    "Age: "+safe(obj.get("age_seconds"),22)+" s. "+safe(obj.get("reason"),94)+" / "+
+                    ("Reproducible" if obj.get("recoverable") is True else "Recovery not promised"))
+                    for i,obj in enumerate(storage_items(t,"objects",bound=16)))
+                extras+=rows(("cleanup-estimate","Estimated recovery",quantity(t.get("estimated_bytes")),
+                    "Projected blocks, not newly free space. Already removed objects cannot be restored by cancelling."),
+                    ("cleanup-fs","Filesystem",safe(t.get("filesystem"),40)),
+                    ("cleanup-actor","Bound operator",safe(d["consent"].get("actor"),48)),
+                    ("cleanup-scope","Scope",str(len(t.get("ids",[])))+" explicitly selected / nothing else",
+                     "Protected, separate-review and unknown objects not selected are left untouched."))
             return View("Installed LAB / review exact plan",rows(
                 ("action","Operation",d["action"]),("target","Target",f"{d['host_id']} / {t['component']}"),
                 ("change","Intended state",safe(t.get("state"))),("basis","Observed state",safe(d["current"].get("app"))),
@@ -190,6 +284,16 @@ class InstalledConsoleAdapter(LabAdapter):
                               safe(e["checkpoint"])+" / "+safe(e["timestamp"])) for e in self.entries)
             state=(self.latest or {}).get("state")
             summary=rows(("state","Verified job state",state)) if state and self.subject==self.attached else ()
+            if self.storage_job_id():
+                result=self.storage.result or {}
+                summary+=rows(("storage-forecast","Estimated recovery",quantity(result.get("estimated_bytes"))),
+                    ("storage-actual","Observed free-space change",quantity(result.get("free_delta_bytes"),delta=True),
+                     "The same filesystem was measured before and after; unrelated writes can affect the observation."),
+                    ("storage-inodes","Observed free-inode change",safe(result.get("inode_delta"))),
+                    ("storage-cancel-help","Stop remaining cleanup","Press U; already removed files remain removed."))
+                for i,entry in enumerate(storage_items(result,"objects",bound=16)):
+                    summary+=rows(("storage-result-"+str(i),safe(entry.get("id"),44),
+                                   safe(entry.get("state"),36),safe(entry.get("reason"),100)))
             if state=="RECOVERY_REQUIRED":
                 summary+=rows(("writes","Write boundary","Writes may have resumed" if any(e.get("writes")=="may_resume" for e in self.entries) else "Not independently resolved",
                                "Do not repeat the change or restore an older database. Recheck inspects the exact job."))

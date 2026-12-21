@@ -99,6 +99,7 @@ class GFConsole(App):
         Binding("t","attach","Attach"), Binding("f","fault","Demo failure"),
         Binding("l","logs","Logs"), Binding("h","history","History"), Binding("m","monitor","Monitoring"),
         Binding("b","postboot","Post-reboot checks"), Binding("g","guard","Guard"),
+        Binding("s","storage","Storage"), Binding("u","storage_cancel_job","Stop cleanup"),
         Binding("c","source","Source"), Binding("w","window","Time range"),
     ]
 
@@ -111,13 +112,15 @@ class GFConsole(App):
         self.operations_client=self.fixture or self.installed
         self.can_submit=self.demo or self.operations_client
         self._service_busy=False
-        live_pages={"postboot":"Post-reboot checks","guard":"Guard"} if self.installed else {}
+        live_pages={"postboot":"Post-reboot checks","guard":"Guard","storage":"Storage"} if self.installed else {}
         self.pages=PAGES|live_pages
         self.nav={}
         for name,label in NAV.items():
             self.nav[name]=label
             if name=="dashboard" and self.installed:self.nav["postboot"]=live_pages["postboot"]
-            if name=="monitor" and self.installed:self.nav["guard"]=live_pages["guard"]
+            if name=="monitor" and self.installed:
+                self.nav["guard"]=live_pages["guard"]
+                self.nav["storage"]=live_pages["storage"]
         self.page=start if start in self.pages else "dashboard"
         self.ticking=ticking
         self.ascii_mode=(os.getenv("TERM")=="dumb" or os.getenv("GFCTL_ASCII")=="1") if ascii_mode is None else ascii_mode
@@ -206,9 +209,9 @@ class GFConsole(App):
                 nav.replace_option_prompt(key,Text(labels.get(key,title) if compact else title,no_wrap=True))
 
     def check_action(self, action, parameters):
-        if action in ("postboot","guard") and not self.installed:return False
+        if action in ("postboot","guard","storage","storage_cancel_job") and not self.installed:return False
         if isinstance(self.focused,Input) and action not in ("back","quit") and action in {
-              "read_now","expand","pause","help","search","plan","attach","fault","logs","history","monitor","postboot","guard","source","window","navigation","detail"}:
+              "read_now","expand","pause","help","search","plan","attach","fault","logs","history","monitor","postboot","guard","storage","storage_cancel_job","source","window","navigation","detail"}:
             return False
         if isinstance(self.focused,Input) and action=="quit":
             return False
@@ -349,7 +352,7 @@ class GFConsole(App):
         alt=self.query_one("#secondary",Button)
         label={"deploy":"Prepare plan", "server":"Review action", "containers":"Plan restart","backups":"Restore plan",
                "progress":"Attach / detach","logs":"Source","monitor":"Time range","history":"View operation",
-               "settings":"Change setting"}.get(self.page)
+               "settings":"Change setting","storage":"Select / review"}.get(self.page)
         primary.display=bool(label) and not confirm
         if label:
             primary.label="Recheck evidence" if self.installed and self.page=="progress" and self.adapter.recovery_release() else label
@@ -360,6 +363,9 @@ class GFConsole(App):
         if self.installed and self.page in ("server","backups","deploy"):
             selected=self.selected()
             primary.disabled=not (selected and self.adapter.can_plan(selected.key))
+        if self.installed and self.page=="storage":
+            selected=self.selected()
+            primary.disabled=not bool(selected and self.adapter.storage_key_available(selected.key))
         alt.display=not confirm
         inspector_visible=(self.show_details if self.size.width<104 else not self.show_details)
         alt.label="Hide details" if inspector_visible else "Show details"
@@ -372,8 +378,9 @@ class GFConsole(App):
             badge="No running job" if self.demo else ("Fixture only" if self.fixture else "Installed LAB" if self.installed else "Read-only")
         hint={"logs":" / Search  C Source  Space Pause","monitor":" W Range  Space Pause",
               "progress":" T Attach/detach","confirm":" Esc Cancel","settings":" Enter Change",
-              "server":" Enter Inspect","containers":" L Logs","deploy":" P Plan","backups":" Enter Inspect"}.get(self.page," I Details")
-        keys="N Menu  |  M Monitor  |"
+              "server":" Enter Inspect","containers":" L Logs","deploy":" P Plan","backups":" Enter Inspect",
+              "storage":" Enter Select  I Details"}.get(self.page," I Details")
+        keys="N Menu  |  M Monitor  |" if not self.installed else "N Menu  |  S Storage  |"
         if self.installed and self.page in {"dashboard","postboot","guard"}:
             hint=" B Post-reboot  G Guard"
         self.query_one("#shortcuts",Static).update(Text(keys+hint+"  |  ? Help  |  Q Quit",no_wrap=True,overflow="crop"))
@@ -448,6 +455,10 @@ class GFConsole(App):
             selected=self.selected()
             self.query_one("#primary",Button).disabled=not (selected and self.adapter.can_plan(selected.key))
 
+        if self.installed and self.page=="storage" and self._mounted_ui:
+            selected=self.selected()
+            self.query_one("#primary",Button).disabled=not bool(selected and self.adapter.storage_key_available(selected.key))
+
     @on(OptionList.OptionSelected,"#nav")
     def change_page(self,event):
         self.activate(event.option.id)
@@ -456,6 +467,8 @@ class GFConsole(App):
     def choose_row(self,event):
         if self.page in ("server","containers","backups") or (self.installed and self.page=="deploy"):
             self.action_plan()
+        elif self.installed and self.page=="storage":
+            self.storage_select(event.option.id)
         elif self.page=="settings":
             self.pref()
         elif self.page=="history" and self.can_submit:
@@ -509,6 +522,8 @@ class GFConsole(App):
         elif key=="primary":
             if self.page in ("server","containers","deploy","backups"):
                 self.action_plan()
+            elif self.installed and self.page=="storage" and self.selected():
+                self.storage_select(self.selected().key)
             elif self.page=="progress":
                 if self.installed and self.adapter.recovery_release():
                     self._installed_task(self.adapter.recheck,lambda _:None)
@@ -709,6 +724,26 @@ class GFConsole(App):
 
     def action_guard(self):
         if self.installed:self.activate("guard")
+
+    def action_storage(self):
+        if self.installed:self.activate("storage")
+
+    def storage_select(self,key):
+        if key=="cleanup-selected":
+            if self.adapter.can_plan(key):
+                self.action_plan()
+            else:
+                self.msg("Choose objects from a completed Storage analysis first.")
+            return
+        if key not in {"scan-start","scan-cancel","storage-sort","storage-mode","storage-select"} and not key.startswith("object:"):
+            self.action_detail()
+            return
+        if not self._service_busy:
+            self._installed_task(lambda:self.adapter.storage_action(key),lambda msg:self.msg(msg or self.adapter.error))
+
+    def action_storage_cancel_job(self):
+        if self.installed and self.page=="progress" and self.adapter.storage_job_id() and not self._service_busy:
+            self._installed_task(self.adapter.cancel_storage_job,lambda msg:self.msg(msg or self.adapter.error))
 
     def action_logs(self):
         row=self.selected()
