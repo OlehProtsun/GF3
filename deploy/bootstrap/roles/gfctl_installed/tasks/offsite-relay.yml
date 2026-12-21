@@ -14,6 +14,10 @@
     owner: root
     group: root
     mode: '0644'
+- name: Install only immutable public Restic, CA and registration from offline media without overwriting foreign state
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, -B, /usr/libexec/gfctl-lab/offsite_network.py, stage-public, "{{ gfctl_network_pins[0] }}"]
+  changed_when: false
 - name: Check signed read-only media, independent console, endpoint CA, enrolled credentials and kernel restrictions
   ansible.builtin.command:
     argv: [/usr/bin/python3, -I, -B, /usr/libexec/gfctl-lab/offsite_network.py, record, "{{ gfctl_network_pins[0] }}"]

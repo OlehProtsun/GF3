@@ -101,6 +101,11 @@ async def forward(sock,host,ctx):
 def main():
     try:
         require(sys.platform=="linux" and len(sys.argv)==1 and os.geteuid()>0,"nonroot activated transport required")
+        import pwd,grp
+        groups={os.getgid(),*os.getgroups()}
+        require(pwd.getpwuid(os.geteuid()).pw_name=="gfctl-offsite-relay" and os.geteuid()!=pwd.getpwnam("gfctl-runner").pw_uid
+            and groups.isdisjoint({grp.getgrnam("gfctl-runner").gr_gid,grp.getgrnam("gfctl-operators").gr_gid}),
+            "offsite relay identity must have no access to credentials, journal or operator socket")
         host,ctx=settings()
         with socket.socket(fileno=os.dup(0)) as s:
             asyncio.run(asyncio.wait_for(forward(s,host,ctx),1200))
