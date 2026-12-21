@@ -34,6 +34,7 @@ jobs:
           sudo /opt/gfctl-lab/verified/bin/python -I -m pip --isolated install --no-index --no-deps "$RUNNER_TEMP"/r4-wheels/gfctl-*.whl
           sudo install -m 755 deploy/bootstrap/roles/gfctl_installed/files/gfctl-installed /usr/local/bin/gfctl-v2
           sudo install -m 644 .github/r4-monitor-lab/cost.py /opt/gfctl-lab/cost.py
+          sudo install -m 644 tools/gfctl/lab/monitor_viewer.py /opt/gfctl-lab/monitor_viewer.py
           sudo groupadd --system gfctl-operators
           sudo useradd --system --no-create-home --user-group --shell /usr/sbin/nologin gfctl-runner
           sudo useradd --create-home --user-group --shell /bin/sh --password NP --groups gfctl-operators gfctlview

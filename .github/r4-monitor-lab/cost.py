@@ -102,6 +102,9 @@ def cold_guard():
     need(not SOCK.exists() and not SOCK.is_symlink() and not BASE.exists() and not BASE.is_symlink(),'existing lab inputs')
 def driver():
     cold_guard()
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('r4_monitor_viewer','/opt/gfctl-lab/monitor_viewer.py')
+    witness=importlib.util.module_from_spec(spec);spec.loader.exec_module(witness)
     uid,gid=ids(RUNNER); gid_ops=grp.getgrnam('gfctl-operators').gr_gid
     BASE.mkdir(mode=0o755);BASE.chmod(0o755); LAB.mkdir(mode=0o700);os.chown(LAB,uid,gid)
     INFO.write_text(json.dumps({'root':str(LAB),'host_id':'lab-a','instance':secrets.token_hex(16),'machine_id':secrets.token_hex(16),'run_id':secrets.token_hex(16)}));INFO.chmod(0o644)
@@ -169,11 +172,12 @@ LogLevel ERROR
                 data=re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]',b'',bytes(out))
                 return MARK in data
             wait_for(marker,'visible M / shared measurements',running+[shell])
-            row['pid']=pid
+            row['pid']=pid;row['proof']=witness.witness(pid,'fresh',{str(vp):['view']})
         results=[]
         for n in (0,1,3):
             while len(sessions)<n:new_session()
             need(ssh_count()==n,'SSH count before window')
+            need(len({s['proof'][2] for s in sessions})==n,'duplicate terminal')
             start_rows=rows();first=tick();before=net()
             pids={'collector':writer.pid,'snapshot_service':service.pid}
             pids.update({'tui_'+str(i+1):p['pid'] for i,p in enumerate(sessions)})
@@ -186,6 +190,7 @@ LogLevel ERROR
                 samples+=1;time.sleep(.4)
             end=time.monotonic();after=net();last=tick();end_rows=rows();elapsed=end-t
             need(ssh_count()==n and last['tick']-first['tick']>=6,'stalled shared collector')
+            need(all(s['proof']==witness.witness(s['pid'],'fresh',{str(vp):['view']}) for s in sessions),'different SSH foreground viewer at end of window')
             need(last['signals']['cpu_percent']['quality']=='fresh' and last['signals']['db_connectivity']['quality']=='fresh','CPU or synthetic DB unknown')
             need(last['signals']['private_health']['value'] is None,'unavailable role reported health')
             stats={k:{'cpu_percent_one_core':round(100*(readpid(p)[0]-initial[k][0])/os.sysconf('SC_CLK_TCK')/elapsed,3),
@@ -193,9 +198,9 @@ LogLevel ERROR
             calls=[end_rows[str(s['pid'])]['calls']-start_rows[str(s['pid'])]['calls'] for s in sessions]
             need(all(v>=2 for v in calls) and len(end_rows)==n,'unrefreshed or unexpected peer')
             results.append({'ssh_viewers':n,'elapsed_s':round(elapsed,3),'samples':samples,'processes':stats,'collector_ticks':last['tick']-first['tick'],
-               'socket_reads_per_tui':calls,'confirmed_monitor_terminals':n,
+               'socket_reads_per_tui':calls,'confirmed_monitor_terminals':n,'kernel_ssh_foreground_viewers_bound':n,
                'loopback_rx_bytes':after[0]-before[0],'loopback_tx_bytes':after[1]-before[1]})
-        receipt={'evidence':'r4-hosted-monitor-component/1','source_sha':os.environ['LAB_SHA'],'entry':'/usr/local/bin/gfctl-v2 dashboard; M',
+        receipt={'evidence':'r4-hosted-monitor-component/2','source_sha':os.environ['LAB_SHA'],'entry':'/usr/local/bin/gfctl-v2 dashboard; M',
             'hostname_contacted':'127.0.0.1 in sealed network namespace','platform':'disposable hosted Ubuntu component, NOT enrolled target VM',
             'store':'synthetic SQLite WAL, three stable sampling windows; absent roles unknown','rows':results,
             'limits':'CPU per process per core; RSS sampled and non-additive. Loopback RX and TX each include both directions and protocol overhead. Not per-direction application payload, a production load claim, a real GF3 container, or side-by-side enrollment proof.'}
