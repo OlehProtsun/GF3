@@ -1,0 +1,27 @@
+{
+  "r3": {
+    "id": 17447070793,
+    "size": 310364744,
+    "sha256": "02804ec3fee9eeecd1b5ec2fd2b7cef2ba028e2a0eea9995174ec26c59b48bc8"
+  },
+  "baseline": {
+    "id": 17449959734,
+    "size": 310362100,
+    "sha256": "2eea5f04c33aeac2d149f12b41a3fa8ed45b11e5117e6ec811beb0a00a8194c4"
+  },
+  "first": {
+    "id": 17452655284,
+    "size": 310362612,
+    "sha256": "8249be491890eddf6287a83b9c52d7a293ed7f70759b93f687df9c5591e94137"
+  },
+  "second": {
+    "id": 17451911723,
+    "size": 310364148,
+    "sha256": "34660b468e50e9dbdb2737490e1846e69a8ee55dd5accda5b6442d3c6dc6382d"
+  },
+  "control": {
+    "id": 17450299057,
+    "size": 310363124,
+    "sha256": "bc08b73b59de7e2a89b760adcccec93351ccf95055bb13635b67446e10f2be86"
+  }
+}

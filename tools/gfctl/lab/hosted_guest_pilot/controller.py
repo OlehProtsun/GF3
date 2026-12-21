@@ -57,8 +57,8 @@ def console(sock,cmd,params=None):
             z=json.loads(f.readline())
             if z.get("id")==2:
                 require("return" in z,"QMP command failed");return z['return']
-def start(d,mode):
-    require(mode in ('base','v1','installed-a'),'unexpected native scenario')
+def start(d,mode,*,clean=None):
+    require(mode in ('base','v1','installed-a','clean-slot') and (clean is not None)==(mode=='clean-slot'),'unexpected native scenario')
     v1=Path(os.environ['RUNNER_TEMP'])/'gf3-r4-v1-work'
     second=v1/'v1-fixture.iso'
     slots={}
@@ -79,6 +79,10 @@ def start(d,mode):
     cfg={"hostname":name,"preserve_hostname":False,"prefer_fqdn_over_hostname":False,"fqdn":name+".invalid","manage_etc_hosts":True,"disable_root":True,"ssh_pwauth":False,"ssh_keys":{"ed25519_private":hk.read_text(),"ed25519_public":hostkey},"package_update":False,"package_upgrade":False,"ssh_quiet_keygen":True,"ssh":{"emit_keys_to_console":False},"no_ssh_fingerprints":True,
          "users":[{"name":"gfctl-lab","shell":"/bin/bash","lock_passwd":True,"sudo":"ALL=(ALL) NOPASSWD:ALL","ssh_authorized_keys":[key.with_suffix('.pub').read_text().strip()]}],
          "write_files":[{"path":"/etc/gf3-qemu-attached","owner":"root:root","permissions":"0444","content":uid+"\n"}]}
+    if clean:
+        cfg["write_files"] += [{"path":"/etc/gf3-independent-source.gpg","owner":"root:root","permissions":"0444","encoding":"b64","content":base64.b64encode(clean["ring"].read_bytes()).decode()},
+                               {"path":"/etc/gf3-independent-source.sha256","owner":"root:root","permissions":"0444","content":digest(clean["ring"])+"\n"},
+                               {"path":"/etc/gf3-expected-stock.json","owner":"root:root","permissions":"0444","content":json.dumps(clean["expected"])}]
     protected(d/'user-data','#cloud-config\n'+json.dumps(cfg)+'\n');protected(d/'meta',json.dumps({'instance-id':uid,'local-hostname':name}))
     net={"version":2,"ethernets":{"lab0":{"match":{"macaddress":mac},"optional":True,"dhcp4":False,"dhcp6":False,"accept-ra":False,"link-local":[],"addresses":["192.0.2.15/24"]}}}
     protected(d/'net',json.dumps(net))
@@ -87,11 +91,14 @@ def start(d,mode):
     run(['qemu-img','create','-f','qcow2','-F','qcow2','-b',parent,disk,'12G'])
     # Digital input set contains test-only data and no workstation secret. Private per-run synthetic credentials never leave this job.
     i=d/'cd';i.mkdir()
-    before=Path(os.environ['RUNNER_TEMP'])/'gf3-r3-hosted-input'
+    before=clean['source'] if clean else Path(os.environ['RUNNER_TEMP'])/'gf3-r3-hosted-input'
     for n in ('seed','distribution.py','manager-name','manager-password','fixture.json','offhost-oci.json','offhost-oci.json.sig','producer.json','issuer.gpg','installed-oci-manifest.json','installed-oci-config.json','application.oci.tar'):
         src=before/n
         if src.is_dir():shutil.copytree(src,i/n)
         else:os.link(src,i/n)
+    if clean:
+        for n in ('guest_check.py','strict_import.py','installed_host.py','inspect_oci.py'):
+            shutil.copyfile(before/n,i/n)
     shutil.copyfile(H/'guest_install_debs.py',i/'guest_install_debs.py');os.link(d/'ubuntu-debs.tar',i/'ubuntu-debs.tar')
     run(['genisoimage','-quiet','-R','-J','-uid','0','-gid','0','-file-mode','0400','-dir-mode','0555','-V','GF3TEST','-o',d/'input.iso',i])
     # Persistent OS and two read-only CDs, no shared directory, no graphics, no tap or bridge into the facility network.
@@ -145,6 +152,20 @@ print(json.dumps(dict(host=socket.gethostname(),console=p('/etc/gf3-qemu-attache
             a=ssh(shell,600,False)
             if a.returncode:print((a.stdout+a.stderr).decode(errors='replace')[-1600:],flush=True);raise RuntimeError('guest refused pinned package prep')
             print(a.stdout.decode(errors='replace')[-1000:],flush=True)
+            if clean:
+                check=ssh("sudo -n /usr/bin/python3 -IB /run/gf3-evening-media/guest_check.py "+uid+" "+b1,980,False)
+                if check.returncode:
+                    # Only known lab reason from the fixed checks; do not dump application logs, tokens or passwords.
+                    why=[l for l in check.stderr.decode(errors="replace").splitlines() if l.startswith(("RuntimeError:","ValueError:","AssertionError:"))]
+                    print("Fixed guest check failed",why[-1][:260] if why else "no terminal observation",flush=True)
+                    raise RuntimeError("no verified native stock consumer result")
+                obs=json.loads(check.stdout);live=proof(b1)
+                require(obs["consumer_machine_id"]==live["machine_id"] and obs["consumer_vm_uuid"]==uid and obs["boot_id"]==b1,"wrong consumer identity after app stopped")
+                catalog=ssh("sudo -n /usr/bin/cat /root/gf3-clean-case/compiled-ef.json",50,True).stdout
+                require(len(catalog)<8<<20 and hashlib.sha256(catalog).hexdigest()==obs["compiled_bytes_sha256"],"wrong actual OCI catalog")
+                (d/"compiled-ef.json").write_bytes(catalog);(d/"guest-observed.json").write_bytes(check.stdout)
+                (d/"guest-base-receipt.json").write_text(json.dumps({**live,"consumer_observed":True},sort_keys=True))
+                return
             persist=ssh("sudo -n /usr/bin/python3 -IB -c "+__import__('shlex').quote(r'''from pathlib import Path
 p=Path('/etc/fstab');assert 'GF3TEST' not in p.read_text()
 with p.open('a') as f:f.write('\nLABEL=GF3TEST /run/gf3-evening-media iso9660 ro,nosuid,nodev,noexec,nofail 0 0\n')
