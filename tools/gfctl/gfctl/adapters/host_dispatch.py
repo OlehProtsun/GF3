@@ -109,18 +109,32 @@ def status(root,rid,source,destination):
     empty={"request_id":rid,"source":source,"destination":destination,"state":"UNKNOWN","verified_checkpoints":[],
            "writer_status":"not inferred","next_action":"do not retry a possibly dispatched operation"}
     path=root/"host-requests.sqlite"
-    if not path.exists(): return empty
+    folder=root/"host-evidence"/rid
+    # Dispatch records the ledger first. Observe possible orphan files before
+    # taking the ledger snapshot so a concurrent dispatch cannot look orphaned.
+    evidence_present=folder.exists() or folder.is_symlink()
+    if not path.exists() and not path.is_symlink():
+        if evidence_present: raise Recovery("orphan move evidence; independently reconcile")
+        return empty
     private_path(path)
     with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=5)) as db:
+        db.execute("BEGIN")
         row=db.execute("SELECT digest,result FROM operations WHERE id=?",(rid,)).fetchone()
         locks=[x[0] for x in db.execute("SELECT host FROM active_hosts WHERE id=? ORDER BY host",(rid,))]
-    if not row: return empty
+    if not row:
+        if locks or evidence_present: raise Recovery("orphan move evidence; independently reconcile")
+        return empty
+    if row[1] is None:
+        if locks!=["lab-a","lab-b"]: raise Recovery("missing or inconsistent move claims; independently reconcile")
+    elif locks:
+        raise Recovery("terminal result retained with outstanding claims; independently reconcile")
     empty.update(state="RECONCILE_OR_STILL_RUNNING",locked_hosts=locks)
-    folder=root/"host-evidence"/rid
-    if not folder.exists(): return empty
-    private_path(folder,directory=True)
-    if not (folder/"approved-plan.json").exists():return empty
-    plan=read_private(folder/"approved-plan.json",limit=32768)
+    approved=folder/"approved-plan.json"
+    if folder.exists() or folder.is_symlink(): private_path(folder,directory=True)
+    if not approved.exists() and not approved.is_symlink():
+        if row[1] is not None: raise Recovery("terminal result missing reviewed move evidence; independently reconcile")
+        return empty
+    plan=read_private(approved,limit=32768)
     if row[0]!=review_digest(plan) or row[0]!=plan["consent"]["review_digest"] or (
             plan["target"]["source"],plan["target"]["destination"])!=(source,destination):
         raise Blocked("request is not for this exact reviewed direction and plan")
@@ -137,7 +151,6 @@ def status(root,rid,source,destination):
             if last.get("request_id")==rid and name in (*hosts.MOVE_STAGES,"restore-private-volume",None):
                 empty.update(last_local_intent=name)
         return empty # an intent/request ACK is not proof that the external action completed
-    if locks: raise Recovery("terminal result retained with outstanding claims; independently reconcile")
     verified=hosts.read_move_records(root,plan,rid,hosts.verified_move(json.loads(row[1]),plan,rid))
     return {**empty,"state":"VERIFIED_COMPLETED","verified_checkpoints":verified["checkpoints"],
             "final_backup_sha256":verified["final_backup_sha256"],"locked_hosts":[],

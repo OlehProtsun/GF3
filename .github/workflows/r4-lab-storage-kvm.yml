@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 18
     env:
-      GF3_STORAGE_PRODUCT: 73626ee8771f1f614e5e2a1b99be28111a97ce74
+      GF3_STORAGE_PRODUCT: 8b021cacc31bb7fa6e44ec04bb4c2672756ff902
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -19,7 +19,7 @@ jobs:
       - name: Fetch immutable tested product
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 73626ee8771f1f614e5e2a1b99be28111a97ce74
+          ref: 8b021cacc31bb7fa6e44ec04bb4c2672756ff902
           path: storage-product
           persist-credentials: false
       - name: Verify the isolated runner and stage official host tools

@@ -1,7 +1,6 @@
 [Unit]
 Description=Summarize witnessed backup state and report missed full captures without contacting any provider
 After=gfctl-lab.socket
-ConditionPathExists=/etc/gfctl-v2/offsite-hourly.json
 
 [Service]
 Type=oneshot

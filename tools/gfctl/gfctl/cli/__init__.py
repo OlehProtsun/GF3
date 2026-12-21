@@ -117,7 +117,7 @@ def execute(a):
         raise Invalid("demo never connects to a host or reads a laboratory")
     if a.service and a.lab:
         raise Invalid("select either a local fixture or the fixed Linux lab socket")
-    if a.identifier and not (g=="ops" and c in ("attach","show","recheck") or g=="backup" and c in ("verify","restore-plan","restore") or (g,c)==("container","show") or g=="storage" and c in {"show","cancel","result"}):
+    if a.identifier and not (g=="ops" and c in ("attach","show","recheck") or g=="backup" and c in ("page","verify","restore-plan","restore") or (g,c)==("container","show") or g=="storage" and c in {"show","cancel","result"}):
         raise Invalid("unexpected identifier")
     k=(g or "")+(" "+c if c else "")
     if (a.scan_id is not None or a.object_id) and k!="cleanup plan":

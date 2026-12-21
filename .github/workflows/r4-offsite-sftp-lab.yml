@@ -18,7 +18,7 @@ jobs:
         working-directory: tools/gfctl
         run: |
           python3 -B -c 'import os,wheel_backend; print(wheel_backend.build_wheel(os.environ["RUNNER_TEMP"]))'
-          echo "897aef504ff126e74fcafc45c0f5c741a81190b58c87fd305d379264f5910dbb  $RUNNER_TEMP/gfctl-2.0.0-py3-none-any.whl" | sha256sum --check -
+          echo "bf7f618ae288a9250504b75430708b4e4da502fe6e348e47acbdc315b600a60f  $RUNNER_TEMP/gfctl-2.0.0-py3-none-any.whl" | sha256sum --check -
       - name: Reproduce Docker rejection and prove both bounded local drivers start
         if: github.event.created
         run: |

@@ -315,6 +315,13 @@ class Boundary(unittest.TestCase):
         console.select("backups")
         return cli, console
 
+    def test_installed_public_backup_page_reaches_service_and_bounds_numbers(self):
+        cli,_=self.inventory_clients()
+        code,result=cli("page","0")
+        self.assertEqual((code,result.get("copies")),(0,[]))
+        for value in ("01","1025","not-a-number"):
+            with self.subTest(value=value):self.assertEqual(cli("page",value)[0],2)
+
     def test_backup_list_empty_is_successful_and_not_a_restore(self):
         cli, console = self.inventory_clients()
         code, result = cli("list")

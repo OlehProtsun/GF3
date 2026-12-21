@@ -260,6 +260,7 @@ def ledger(root):
     c.execute("CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, digest TEXT NOT NULL, result TEXT)")
     c.execute("CREATE TABLE IF NOT EXISTS active_hosts (host TEXT PRIMARY KEY, id TEXT NOT NULL)")
     c.execute("CREATE TABLE IF NOT EXISTS attempt_diagnostics (id TEXT PRIMARY KEY, digest TEXT NOT NULL, detail TEXT NOT NULL)")
+    c.execute("CREATE TABLE IF NOT EXISTS bootstrap_bindings (id TEXT PRIMARY KEY, host TEXT NOT NULL, scenario TEXT NOT NULL, proof_digest TEXT NOT NULL)")
     return c
 
 
@@ -277,9 +278,14 @@ def bootstrap_status(root, rid, host, scenario):
         db.execute("BEGIN")
         row=db.execute("SELECT digest,result FROM operations WHERE id=?",(rid,)).fetchone()
         owners=db.execute("SELECT host FROM active_hosts WHERE id=?",(rid,)).fetchall()
-        diagnostic=db.execute("SELECT digest,detail FROM attempt_diagnostics WHERE id=?",(rid,)).fetchone()
+        tables={x[0] for x in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+        diagnostic=(db.execute("SELECT digest,detail FROM attempt_diagnostics WHERE id=?",(rid,)).fetchone()
+                    if "attempt_diagnostics" in tables else None)
+        binding=(db.execute("SELECT host,scenario,proof_digest FROM bootstrap_bindings WHERE id=?",(rid,)).fetchone()
+                 if "bootstrap_bindings" in tables else None)
+    if binding and binding[:2]!=(host,scenario):raise Blocked("different installation host or scenario")
     if not row:
-        if owners or diagnostic:raise Recovery("orphan installation evidence")
+        if owners or diagnostic or binding:raise Recovery("orphan installation evidence")
         return result
     sha,raw=row
     if not re.fullmatch("[a-f0-9]{64}",str(sha)):raise Recovery("invalid approval digest")
@@ -293,12 +299,17 @@ def bootstrap_status(root, rid, host, scenario):
         return result
     if owners or diagnostic:raise Recovery("terminal receipt conflicts with installation evidence")
     mod=source_controller()
-    proof=load_receipt(mod,root,host,scenario)
+    if binding:
+        # Only a historical read may use the exact proof previously validated at dispatch.
+        proof=mod.read_private(proof_path(root,host))
+        if digest(proof)!=binding[2]:raise Recovery("the original console proof has changed")
+    else:
+        proof=load_receipt(mod,root,host,scenario)
     verified=mod.verified_terminal(json.loads(raw),host,scenario,proof,sha)
     return {**result,"state":"VERIFIED_COMPLETED","receipt":verified,"locked_hosts":[]}
 
 
-def once(root, rid, sha, hosts, check, execute):
+def once(root, rid, sha, hosts, check, execute, *, bootstrap_binding=None):
     with closing(ledger(root)) as c:
         with c:
             c.execute("BEGIN IMMEDIATE")
@@ -318,6 +329,8 @@ def once(root, rid, sha, hosts, check, execute):
             check()
             c.execute("INSERT INTO operations (id,digest) VALUES (?,?)",(rid,sha))
             c.executemany("INSERT INTO active_hosts VALUES (?,?)",[(h,rid) for h in hosts])
+            if bootstrap_binding:
+                c.execute("INSERT INTO bootstrap_bindings VALUES (?,?,?,?)",(rid,*bootstrap_binding))
         # Durable claims before external dispatch: no retry after crash or loss of acknowledgement.
         try:
             result = execute()
@@ -352,10 +365,13 @@ def apply(root, doc, rid, *, recheck):
         host = names[0]
         exe = pinned(ANSIBLE,a["executor_sha256"],mod)
         path = proof_path(root,host)
-        cur = mod.plan(host,t["scenario"],load_receipt(mod,root,host,t["scenario"]),installed=True)
+        proof = load_receipt(mod,root,host,t["scenario"])
+        cur = mod.plan(host,t["scenario"],proof,installed=True)
         if cur["digest"] != a["controller_plan_digest"]:
             raise Blocked("installed playbook or scoped console proof changed")
         mod.trusted_file(path.parent / "id_gfctl_lab", True)
         work = lambda: mod._ansible(host,t["scenario"],path,exe,cur,installed=True,request_id=rid,
                                     approval=doc["consent"]["review_digest"])
+        return once(root,rid,doc["consent"]["review_digest"],names,recheck,work,
+                    bootstrap_binding=(host,t["scenario"],digest(proof)))
     return once(root,rid,doc["consent"]["review_digest"],names,recheck,work)

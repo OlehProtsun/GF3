@@ -88,6 +88,34 @@ class PublicHostEntry(unittest.TestCase):
         proof["volume_id"]="vol-"+"c"*32;self.write("lab-a")
         self.assertNotEqual(public(*args)[0],0)
 
+    def test_historical_bootstrap_reads_exact_binding_after_expiry_without_authorizing_apply(self):
+        proof=self.proofs["lab-a"]
+        proof["expires_at"]=(datetime.now(timezone.utc)-timedelta(seconds=30)).isoformat()
+        self.write("lab-a")
+        receipt=dict(host_id="lab-a",run_id=proof["run"],installation_id=proof["installation_id"],
+            volume_id=proof["volume_id"],image_digest=proof["image_digest"],service="gfctl-lab.socket",
+            generation="v2",approved_plan_sha256="a"*64,status="installed",private_healthy=True,proxy_healthy=True,container_id="b"*64)
+        bridge.once(self.root,"prior","a"*64,["lab-a"],lambda:None,lambda:receipt,
+                    bootstrap_binding=("lab-a","new",bridge.digest(proof)))
+        result=bridge.bootstrap_status(self.root,"prior","lab-a","new")
+        self.assertEqual((result["receipt"],result["writer_status"]),(receipt,"not inferred"))
+        with self.assertRaises(Blocked):bridge.load_receipt(bridge.source_controller(),self.root,"lab-a","new")
+        proof["host_key"]="ssh-ed25519 "+"C"*64;self.write("lab-a")
+        with self.assertRaises(Recovery):bridge.bootstrap_status(self.root,"prior","lab-a","new")
+
+    def test_readonly_attach_to_original_two_table_ledger(self):
+        import sqlite3
+        from contextlib import closing
+        path=self.root/"host-requests.sqlite"
+        with closing(sqlite3.connect(path)) as db:
+            db.executescript("CREATE TABLE operations (id TEXT PRIMARY KEY, digest TEXT, result TEXT);"
+                             "CREATE TABLE active_hosts (host TEXT PRIMARY KEY,id TEXT);"
+                             "INSERT INTO active_hosts VALUES ('lab-a','old');")
+            db.execute("INSERT INTO operations VALUES ('old',?,NULL)",("a"*64,));db.commit()
+        path.chmod(0o600);before=path.read_bytes()
+        self.assertEqual(bridge.bootstrap_status(self.root,"old","lab-a","new")["locked_hosts"],["lab-a"])
+        self.assertEqual(before,path.read_bytes())
+
     def test_public_bootstrap_all_scenarios_are_valid_typed_plans(self):
         for scenario in SCENARIOS:
             with self.subTest(scenario=scenario):

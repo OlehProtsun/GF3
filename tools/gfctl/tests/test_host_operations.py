@@ -83,7 +83,7 @@ class InstalledCLI:
             return out
 
 
-class Controller(unittest.TestCase):
+class ControllerFixture:
     def setUp(self):
         self.root=Path(self.enterContext(tempfile.TemporaryDirectory(prefix="gfctl-controller-unit-"))).resolve()
         self.proofs={h:sample(h) for h in ("lab-a","lab-b")};self.hit=[]
@@ -91,19 +91,11 @@ class Controller(unittest.TestCase):
         self.proofs["lab-b"]["backup_manifest_sha256"]=self.peer.selection["manifest"]
         for h,p in self.proofs.items():
             folder=mkdir(self.root,h);atomic_json(folder/"proof.json",p)
-        self.adm={"authority_epoch":"1"*32,"authority_key_sha256":"a"*64,"admission_sha256":"c"*64,
-                  "expires_at":(datetime.now(timezone.utc)+timedelta(seconds=150)).isoformat()}
-        self.enterContext(patch.object(hosts,"move_admission",return_value=self.adm))
+        self.configure_authority()
         self.argv=["migrate","--from","lab-a","--to","lab-b","--controller-dir",str(self.root)]
         self.plan=make(parser().parse_args(self.argv));self.rid="test-move"
         self.pin=self.plan["consent"]["review_digest"]
-        self.enterContext(patch.object(cutover_authority,"verify_stage",side_effect=self.verify))
         self.change=None
-
-    def verify(self,raw,sig,adm):
-        # Test-only stand-in. Absence of the real independent verifier MUST NOT qualify a hardware move.
-        self.assertEqual(adm,self.adm)
-        if sig!=b"s"*64: raise Blocked("no independent signature")
 
     def exchange(self,request):
         i=len(self.hit);self.hit.append(request["action"]);stage=fence.STAGES[i]
@@ -130,9 +122,7 @@ class Controller(unittest.TestCase):
         doc={k:request[k] for k in ("request_id","plan_digest","source_uuid","destination_uuid","source_volume","destination_volume",
                                     "fence_authority","authority_epoch","previous_evidence_sha256","stage")}
         doc.update(observations=facts,observed_at=now())
-        sig=b"s"*64
-        if self.change: sig=self.change(i,doc,sig)
-        return canonical(doc),sig
+        return self.attest(i,doc)
 
     def apply(self):
         # Public approval and durable host claims are real; replace only Linux site admission/physical dispatch.
@@ -141,6 +131,23 @@ class Controller(unittest.TestCase):
                               lambda:driver.drive(self.root,rid,doc,self.peer,exchange=self.exchange))
         with patch.object(hosts,"apply",side_effect=dispatch),patch("sys.stdin",StringIO(json.dumps(self.plan))):
             return execute(parser().parse_args([*self.argv,"--apply","--request-id",self.rid,"--confirm",self.pin]))[0]
+
+
+class Controller(ControllerFixture,unittest.TestCase):
+    def configure_authority(self):
+        self.adm={"authority_epoch":"1"*32,"authority_key_sha256":"a"*64,"admission_sha256":"c"*64,
+                  "expires_at":(datetime.now(timezone.utc)+timedelta(seconds=150)).isoformat()}
+        self.enterContext(patch.object(hosts,"move_admission",return_value=self.adm))
+        self.enterContext(patch.object(cutover_authority,"verify_stage",side_effect=self.verify))
+
+    def verify(self,raw,sig,adm):
+        self.assertEqual(adm,self.adm)
+        if sig!=b"s"*64: raise Blocked("no independent signature")
+
+    def attest(self,i,doc):
+        sig=b"s"*64
+        if self.change: sig=self.change(i,doc,sig)
+        return canonical(doc),sig
 
     def test_public_move_drives_actual_installed_restore_role_and_materializes_wal_and_media(self):
         ans=self.apply()
@@ -236,6 +243,77 @@ class Controller(unittest.TestCase):
         for verb,kwargs in (("app-start",{}),("plan",dict(copy="../wrong")),("submit",dict(copy="gf-"+"a"*32,request="invalid",pin="f"*64)),
                             ("show",dict(request="x y")),("shell",{})):
             with self.assertRaises(Blocked):peer.command(verb,**kwargs)
+
+
+class MoveStatus(unittest.TestCase):
+    def setUp(self):
+        self.root=Path(self.enterContext(tempfile.TemporaryDirectory(prefix="gfctl-status-unit-"))).resolve()
+        self.rid="status-test"
+        self.pin="a"*64
+
+    def status(self):
+        return host_dispatch.status(self.root,self.rid,"lab-a","lab-b")
+
+    def test_completion_between_ledger_reads_keeps_pending_pair_from_one_snapshot(self):
+        with closing(hosts.ledger(self.root)) as writer:
+            self.assertEqual(writer.execute("PRAGMA journal_mode=WAL").fetchone()[0],"wal")
+            with writer:
+                writer.execute("INSERT INTO operations (id,digest) VALUES (?,?)",(self.rid,self.pin))
+                writer.executemany("INSERT INTO active_hosts VALUES (?,?)",[(h,self.rid) for h in ("lab-a","lab-b")])
+            commits=[]
+            rid=self.rid
+
+            class InterleavedReader(sqlite3.Connection):
+                def execute(self,sql,parameters=()):
+                    if "FROM active_hosts" in sql:
+                        with writer:
+                            writer.execute("UPDATE operations SET result=? WHERE id=?",("{}",rid))
+                            writer.execute("DELETE FROM active_hosts WHERE id=?",(rid,))
+                        commits.append(writer.execute("SELECT COUNT(*) FROM active_hosts").fetchone()[0])
+                    return super().execute(sql,parameters)
+
+            connect=sqlite3.connect
+            with patch.object(sqlite3,"connect",side_effect=lambda *a,**kw:connect(*a,factory=InterleavedReader,**kw)):
+                outcome=self.status()
+        self.assertEqual(commits,[0])
+        self.assertEqual(outcome["state"],"RECONCILE_OR_STILL_RUNNING")
+        self.assertEqual(outcome["locked_hosts"],["lab-a","lab-b"])
+
+    def test_missing_or_unexpected_pending_claims_require_reconciliation(self):
+        with closing(hosts.ledger(self.root)) as ledger:
+            with ledger:
+                ledger.execute("INSERT INTO operations (id,digest) VALUES (?,?)",(self.rid,self.pin))
+            for claims in ([],["lab-a"],["lab-b","lab-c"],["lab-a","lab-b","lab-c"]):
+                with self.subTest(claims=claims):
+                    with ledger:
+                        ledger.execute("DELETE FROM active_hosts")
+                        ledger.executemany("INSERT INTO active_hosts VALUES (?,?)",[(h,self.rid) for h in claims])
+                    with self.assertRaisesRegex(Recovery,"inconsistent move claims"):
+                        self.status()
+
+    def test_orphan_claim_and_request_folder_require_reconciliation(self):
+        with closing(hosts.ledger(self.root)) as ledger:
+            with ledger:
+                ledger.execute("INSERT INTO active_hosts VALUES (?,?)",("lab-a",self.rid))
+            with self.assertRaisesRegex(Recovery,"orphan move evidence"):
+                self.status()
+            with ledger:
+                ledger.execute("DELETE FROM active_hosts")
+            driver.new_run(self.root,self.rid)
+            with self.assertRaisesRegex(Recovery,"orphan move evidence"):
+                self.status()
+
+    def test_terminal_row_requires_released_pair_and_reviewed_evidence(self):
+        with closing(hosts.ledger(self.root)) as ledger:
+            with ledger:
+                ledger.execute("INSERT INTO operations VALUES (?,?,?)",(self.rid,self.pin,"{}"))
+                ledger.execute("INSERT INTO active_hosts VALUES (?,?)",("lab-a",self.rid))
+            with self.assertRaisesRegex(Recovery,"outstanding claims"):
+                self.status()
+            with ledger:
+                ledger.execute("DELETE FROM active_hosts")
+            with self.assertRaisesRegex(Recovery,"missing reviewed move evidence"):
+                self.status()
 
 
 class Detachment(unittest.TestCase):

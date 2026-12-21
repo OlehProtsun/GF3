@@ -2,6 +2,8 @@
 
 **Status: development and disposable laboratory only.** This branch does not install or activate production control, does not remove legacy tools and does not use a production profile. The existing `PROD2` path remains authoritative. Never point a test at a host or working tree you did not explicitly create for the test.
 
+[R4: Ukrainian operator guide, disconnects and transition gates](R4-operator.uk.md)
+
 ## Entry points
 
 - Python package: `tools/gfctl/pyproject.toml`, Python 3.11 or newer. The core requires no dependency beyond Python. Optional Textual is locked separately where the TUI dependency proof is described.

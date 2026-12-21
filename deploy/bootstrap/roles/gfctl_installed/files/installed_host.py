@@ -1203,6 +1203,13 @@ def packages(m, approved_digest):
     return {"offline_packages_checked":len(rows),"packages_applied":len(needed),"daemon_started":False}
 
 def main(argv):
+    if len(argv)==2 and argv[0]=="verify-writer":
+        need(match(argv[1],HEX),"exact operator approval required")
+        m=guest()
+        checks=verify_peers(m)
+        need(doc(ETC/"writer-boundary.json").get("approved_plan_sha256")==argv[1],"writer approval changed")
+        checks.update(enrolled_writer(m))
+        return checks
     if len(argv)==2 and argv[0]=="enroll-writer":
         need(match(argv[1],HEX),"exact operator approval required")
         m=guest();sealed(m);volume(m);docker_local();verify_peers(m);return enrolled_writer(m,approve=argv[1])
@@ -1219,10 +1226,9 @@ def main(argv):
     if verb=="qualify":return receipt(m)
     if verb=="admission":return admission(m)
     if verb=="verify-peers":
-        checks=verify_peers(m)
-        if any(os.path.lexists(p) for p in (ETC/"writer-boundary.json",RUN/"writer-permit.json")):
-            checks.update(enrolled_writer(m))
-        return checks
+        need(not any(os.path.lexists(p) for p in (ETC/"writer-boundary.json",RUN/"writer-permit.json")),
+             "prior writer evidence requires reconciliation")
+        return verify_peers(m)
     if verb=="preflight":return {**preflight(m),"operator_keys":operator_keys(doc(CONSOLE)),"manifest_sha256":hashlib.sha256((MEDIA/MANIFEST).read_bytes()).hexdigest()}
     if verb in {"observe","observe-periodic"}:
         # Journal still refreshes when Docker failed to start. Do not query or wake its socket.

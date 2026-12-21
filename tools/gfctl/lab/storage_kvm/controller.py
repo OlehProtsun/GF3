@@ -1,5 +1,6 @@
 """Actual SSH keyboard + physical ext4 component proof, never an installer or live host adapter."""
 import concurrent.futures
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -207,6 +208,11 @@ class Lab:
         value=self.ssh(actor,shlex.join([TOOL,*args,"--json"]),codes=codes,data=data)
         return read(value),value.returncode
 
+    def worker_invocation(self):
+        value=self.ssh("labsetup","systemctl show gfctl-lab.service -p InvocationID --value").stdout.decode().strip()
+        need(re.fullmatch(r"[a-f0-9]{32}",value) and value!="0"*32,"missing installed worker invocation")
+        return value
+
     def root(self,mode):
         need(mode in {"fixture","witness","verify-pty","synthetic-guard","restart-worker"},"unrecognized guest proof step")
         return self.ssh("labsetup","sudo -n /usr/bin/python3 -IB /opt/gfctl-storage-witness/guest.py "+mode,timeout=45)
@@ -350,6 +356,16 @@ class Lab:
                            "second exact review was not available")
         confirm=phrase.search(review)[1]
         need(confirm!=original,"review reused a previously cancelled plan")
+        # Reserve a separate, valid operator plan while the exact object still exists.
+        invocation=self.worker_invocation()
+        stale,_=self.tool(*plan_args)
+        stale_plan=stale["plan"]
+        need(stale_plan["id"] not in (original.split()[-1],confirm.split()[-1]) and
+             stale_plan["action"]=="cleanup" and stale_plan["target"]["scan_id"]==sid and
+             stale_plan["target"]["ids"]==[obj] and stale_plan["target"]["filesystem"]==before["filesystem"] and
+             stale_plan["consent"]["actor"]==f"uid-{pty['operator_uid']}" and
+             re.fullmatch(r"[a-f0-9]{64}",stale["digest"]),
+             "separate CLI plan did not bind the same live operator and exact candidate")
         self.save(checkpoint="exact-review-cancelled-before-effect; ready-once",
                   negative={"readonly_plan":reader_status,"readonly_use_of_operator_plan":cross_status,
                             "unexpired_cache_plan":fresh_status,"review_cancelled_without_changes":True})
@@ -395,6 +411,30 @@ class Lab:
         self.screen(lambda x:"Observed free-space" in x and "deleted" in x.lower(),
                     "the result of the keyboard action was not presented in the actual installed dashboard",18)
         self.save(checkpoint="terminal-verified",operator_tui_observed_verified_effect=True)
+        # The keyboard effect invalidated the CLI plan's selection while the issuing worker and
+        # its plan are still live. A distinct request exercises admission, not idempotent lookup.
+        now=int(self.ssh("labsetup","date -u +%s").stdout)
+        need(self.worker_invocation()==invocation and
+             datetime.fromisoformat(stale_plan["timestamp"]).timestamp()<=now and
+             now+15<datetime.fromisoformat(stale_plan["expires_at"]).timestamp() and
+             result["plan_digest"]!=stale["digest"],
+             "stale-plan probe lost its distinct, unexpired offer on the original worker")
+        stale_request=secrets.token_hex(16)
+        need(stale_request not in (head["request_id"],op),"stale-plan request must have a new identity")
+        refusal,stale_status=self.tool("cleanup","apply","--confirm",stale["digest"],"--request-id",stale_request,
+                                       codes=(3,),data=json.dumps(stale_plan).encode())
+        need(refusal.get("code")==3 and refusal.get("error")=="Request blocked by lab policy; inspect identity, state and role.",
+             "stale cleanup plan was not refused by the installed service")
+        after_stale=read(self.root("witness"))
+        stable_fields=("cache","origins","current","receipts","hold","unchanged","filesystem")
+        need(self.worker_invocation()==invocation and
+             self.tool("ops","list")[0].get("operations")==[head] and self.tool("storage","result",op)[0]==result and
+             all(after_stale[k]==after[k] for k in stable_fields),
+             "stale-plan refusal changed the operation ledger, deletion receipt or protected storage")
+        self.save(checkpoint="stale-plan-refused-with-no-second-deletion",
+                  stale_plan_refusal={"cli_exit":stale_status,"same_worker_unexpired_offer":True,
+                                      "exact_candidate_removed_by_keyboard":True,"fresh_request":True,
+                                      "unique_operation_and_receipt_unchanged":True,"protected_unchanged":True})
         self.root("restart-worker")
         found,_=self.tool("storage","result",op)
         after_restart=read(self.root("witness"))
