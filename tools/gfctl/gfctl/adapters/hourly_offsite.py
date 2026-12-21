@@ -25,13 +25,32 @@ def tiers(values):
          "four positive retention tiers with independent safety floors are required")
     return dict(values)
 
+def legacy_boundary(s,c,binding,new_repo,now):
+    """Storage observer + independent source console. A writable main login or sibling path alone NEVER qualifies."""
+    required={"kind","binding","legacy_repository_id","new_repository_id","observed_utc","legacy_backup_utc","legacy_principal",
+      "v1_new_namespace_rejected","v1_backup_read_verified","v1_schedule_preserved","primary_has_provider_main_credentials",
+      "primary_has_new_writable_sftp","transition","approval_id"}
+    need(type(s) is dict and set(s)==required and s["kind"]=="gfctl-legacy-scope/1" and s["binding"]==binding
+         and re.fullmatch(r"[a-f0-9]{64}",str(s["legacy_repository_id"])) and s["legacy_repository_id"]!=new_repo
+         and s["new_repository_id"]==new_repo and s["legacy_principal"]=="scoped-subaccount" and s["v1_new_namespace_rejected"] is True
+         and s["v1_backup_read_verified"] is True and s["v1_schedule_preserved"] is True and s["primary_has_provider_main_credentials"] is False
+         and s["primary_has_new_writable_sftp"] is False and s["transition"] in ("already-scoped-verified","separately-approved-credential-change")
+         and re.fullmatch(r"[a-f0-9]{64}",str(s["approval_id"])) and c.get("legacy_scope_owner_review")=={
+           "approval_id":s["approval_id"],"new_repository_id":new_repo,"legacy_repository_id":s["legacy_repository_id"],"transition":s["transition"],
+           "main_account_absent_on_primary":True,"legacy_schedule_preserved":True},"legacy deletion scope is unknown, unapproved, or includes new storage")
+    observed=datetime.fromisoformat(s["observed_utc"].replace("Z","+00:00"));latest=datetime.fromisoformat(s["legacy_backup_utc"].replace("Z","+00:00"))
+    need(observed.tzinfo is not None and latest.tzinfo is not None and 0<=(now-observed).total_seconds()<=30*86400
+         and 0<=(observed-latest).total_seconds()<=36*3600,"legacy credential scope or last known daily copy is stale")
+    return s
+
 def schedule_policy(doc,m,c,network):
-    need(type(doc) is dict and set(doc)=={"kind","binding","repository_id","network_grant_sha256","cadence_seconds","capture","retention","allow_automatic_deletion"}
+    need(type(doc) is dict and set(doc)=={"kind","binding","repository_id","network_grant_sha256","cadence_seconds","capture","retention","allow_automatic_deletion","legacy_scope_sha256"}
          and doc["kind"]=="gfctl-hourly-complete/1" and m["host_id"]=="lab-a" and m["scenario"]=="new"
          and doc["binding"]=={k:m[k] for k in FIELDS} and doc["repository_id"]==network["repository_id"]
          and re.fullmatch(r"[a-f0-9]{64}",doc["repository_id"]) and doc["network_grant_sha256"]==c.get("offsite_network_sha256")
          and re.fullmatch(r"[a-f0-9]{64}",str(doc["network_grant_sha256"])) and doc["cadence_seconds"]==3600
-         and doc["capture"]=="full-dr" and doc["allow_automatic_deletion"] is False,
+         and doc["capture"]=="full-dr" and doc["allow_automatic_deletion"] is False and re.fullmatch(r"[a-f0-9]{64}",str(doc["legacy_scope_sha256"]))
+         and c.get("offsite_legacy_scope_sha256")==doc["legacy_scope_sha256"],
          "unreviewed or foreign hourly backup policy")
     tiers(doc["retention"]);return doc
 
@@ -40,7 +59,10 @@ def installed_policy():
     # This file was installed byte-for-byte from a signed source. Compare it to the independent console again on every tick.
     need(hashlib.sha256(buf).hexdigest()==c.get("offsite_hourly_sha256"),"hourly policy is not independently pinned")
     m={**conf,"scenario":"new",**{k:c[k] for k in ("installation_id","volume_id")}}
-    return schedule_policy(p,m,c,c.get("offsite",{}))
+    p=schedule_policy(p,m,c,c.get("offsite",{}))
+    scope=trusted_file(POLICY.with_name('offsite-legacy-scope.json'))
+    need(hashlib.sha256(scope).hexdigest()==p['legacy_scope_sha256'],'separate credential boundary is not independently enrolled')
+    legacy_boundary(json.loads(scope),c,p['binding'],p['repository_id'],datetime.now(timezone.utc));return p
 
 def service_call(verb,payload):
     from gfctl.adapters.channel import request

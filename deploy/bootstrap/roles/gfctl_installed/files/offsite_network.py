@@ -94,7 +94,8 @@ def stage_selection(h,pin):
     return {"status":"initial-private-recovery-selection-staged","backup_id":d["backup_id"],"restore_started":False,"writer_enabled":False}
 
 def stage_hourly(h,pin):
-    from gfctl.adapters.hourly_offsite import schedule_policy
+    from datetime import datetime,timezone
+    from gfctl.adapters.hourly_offsite import schedule_policy,legacy_boundary
     m=h.guest();c=h.doc(h.CONSOLE);p=h.MEDIA/"offsite-hourly.json";s=h.MEDIA/"offsite-hourly.json.sig"
     h.trusted(p,bounded=8192);h.trusted(s,bounded=16384)
     body=p.read_bytes()
@@ -104,7 +105,17 @@ def stage_hourly(h,pin):
     h.verified_signature(result.stdout.decode("ascii"),m["signer"])
     _,w=grant(h,c.get("offsite_network_sha256"))
     need(h.doc(h.ETC/"offsite-lab.json")==w,"storage grant is not installed")
-    schedule_policy(h.doc(p),m,c,w)
+    policy=schedule_policy(h.doc(p),m,c,w)
+    scope=h.MEDIA/"offsite-legacy-scope.json";ss=h.MEDIA/"offsite-legacy-scope.json.sig";pub=h.TRUST/"storage-observer.gpg"
+    h.trusted(scope,bounded=8192);h.trusted(ss,bounded=16384);h.trusted(pub,bounded=131072)
+    old=scope.read_bytes();observer=c.get("offsite_observer_fingerprint")
+    need(hashlib.sha256(old).hexdigest()==policy["legacy_scope_sha256"] and re.fullmatch(r"[A-F0-9]{40,64}",str(observer))
+         and observer!=m["signer"] and hashlib.sha256(pub.read_bytes()).hexdigest()==c.get("offsite_observer_key_sha256"),
+         "no independent storage observer or pinned legacy credential scope")
+    checked=h.execute(["/usr/bin/gpgv","--homedir",str(h.TRUST),"--keyring",str(pub),"--status-fd","1",str(ss),str(scope)])
+    h.verified_signature(checked.stdout.decode("ascii"),observer)
+    legacy_boundary(h.doc(scope),c,policy["binding"],policy["repository_id"],datetime.now(timezone.utc))
+    seal_public(h,h.ETC/"offsite-legacy-scope.json",old,0o644)
     seal_public(h,h.ETC/"offsite-hourly.json",body,0o644)
     return {"status":"hourly-policy-staged","automatic_deletion":False,"timer_started":False}
 
