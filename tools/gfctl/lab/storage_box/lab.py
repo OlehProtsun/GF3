@@ -56,7 +56,7 @@ def primary_rest(*args,cwd=None):
     try:out=run(RESTIC,'--no-cache','--cacert',APP/'ca.pem','--password-file',APP/'app.pass','-r','rest:https://127.0.0.1:18443'+PREFIX+'/',*args,
            env={'RESTIC_REST_USERNAME':NAME,'RESTIC_REST_PASSWORD':scalar(APP/'auth')},cwd=cwd,timeout=65).stdout
     except subprocess.TimeoutExpired as e:
-        err=(e.stderr or b'').decode(errors='replace');classes=[k for k in ('retry','unable to','locked','Forbidden','denied','not exist','connection','not found','already exists','404','403','409','500','503','timeout','Invalid') if k.lower() in err.lower()]
+        err=((e.stderr or b'')+b'\n'+(e.stdout or b'')).decode(errors='replace');classes=[k for k in ('temporary cache','lock','load indexes','check all packs','check snapshots','read all data','read all data packs','pack','retry','unable to','locked','Forbidden','denied','not exist','connection','not found','already exists','404','403','409','500','503','timeout','Invalid') if k.lower() in err.lower()]
         print('GFCTL_BOX_REST',verb,'timeout',classes,file=sys.stderr,flush=True);raise
     print('GFCTL_BOX_REST',verb,'success',round(time.monotonic()-start,2),file=sys.stderr,flush=True);return out
 def restricted_http(method,path,body=None):
@@ -216,16 +216,26 @@ def synthetic_preflight():
         # After offline provisioning the broker cannot retain either Restic repository password; provider backend SSH key stays only on the independent broker.
         sealed=BASE/'offline-publisher-custody';directory(sealed,0o700)
         for k in ('initial.pass','initial-independent.pass'):(BR/k).rename(sealed/k)
-        names="\n".join(['[bx]','type = sftp','host = 127.0.0.1','port = 12023','user = '+STORE,'key_file = '+str(BR/'sftp.key'),'known_hosts_file = '+str(BR/'known_hosts'),'shell_type = none','disable_hashcheck = true',''])
+        sys.path.insert(0,str(PUB/'pkg'));from gfctl.adapters.storage_broker import render
+        names,broker_args=render(host=ADDR,port=12023,user=STORE,identity=BR/'sftp.key',known_hosts=BR/'known_hosts',root='v2',listen=ADDR+':18443',cert=BR/'service.crt',key=BR/'service.key',htpasswd=BR/'htpasswd',config=BR/'rclone.conf',binary=BOX,lab=True)
         file(BR/'rclone.conf',names,0o600,BROKER)
         scheme=run('htpasswd','-niB',NAME,inp=(http+'\n').encode()).stdout;file(BR/'htpasswd',scheme,0o600,BROKER)
         run('openssl','req','-x509','-newkey','rsa:2048','-sha256','-nodes','-days','1','-subj','/CN=synthetic-broker','-addext','subjectAltName=IP:127.0.0.1','-keyout',BR/'service.key','-out',BR/'service.crt')
         w=pwd.getpwnam(BROKER);os.chown(BR/'service.key',w.pw_uid,w.pw_gid);os.chown(BR/'service.crt',w.pw_uid,w.pw_gid)
         file(APP/'ca.pem',(BR/'service.crt').read_bytes(),0o644,SRC)
-        p=start_daemon(BOX,'serve','restic','bx:v2','--config',BR/'rclone.conf','--addr','127.0.0.1:18443','--cert',BR/'service.crt','--key',BR/'service.key','--min-tls-version','tls1.3','--htpasswd',BR/'htpasswd','--append-only','--private-repos',who=BROKER,home=BR,label='rclone');procs.append(p);waitport(p,18443,'rclone')
+        p=start_daemon(*broker_args,'--log-level','DEBUG',who=BROKER,home=BR,label='rclone');procs.append(p);waitport(p,18443,'rclone')
         ids={'run_id':uuid.uuid4().hex,'storage_vm_uuid':str(uuid.uuid4()),'storage_disk_uuid':str(uuid.uuid4())};file(APP/'public.json',json.dumps(ids),0o600,SRC)
         print('Actual isolated SFTP read/write, independent read-only, scoped legacy endpoints and TLS append-only broker ready',flush=True)
-        a=actor_program('source',SRC,APP)
+        try:a=actor_program('source',SRC,APP)
+        except RuntimeError:
+            # Comparison only, after the source actor and its service-owned job are truly terminated. Never convert an incomplete source job into success.
+            ns='new/v2/'+NAME+'/complete';listed=json.loads(native_rest(REC,READER,ns,REC/'recover.pass','snapshots','--json',read=True).stdout)
+            print('GFCTL_BOX_INDEPENDENT_READ snapshot_count',len(listed),flush=True)
+            if len(listed)==1:
+                start=time.monotonic();native_rest(REC,READER,ns,REC/'recover.pass','check','--read-data',read=True)
+                manifest=json.loads(native_rest(REC,READER,ns,REC/'recover.pass','dump',listed[0]['id'],'/manifest.json',read=True).stdout)
+                print('GFCTL_BOX_INDEPENDENT_READ '+json.dumps({'separate_ssh_readonly':True,'restic_escrow_key':True,'entire_repository_read_data':True,'seconds':round(time.monotonic()-start,3),'kind':manifest['backup_type'],'file_count':len(manifest['files']),'original_source_job_succeeded':False}),flush=True)
+            raise
         # Quarantine the complete source home so the recovery process cannot reuse any source data, writer or repository credential.
         APP.rename(sealed/'source-credentials-and-volume')
         file(REC/'selected.json',json.dumps(a),0o600,READER);file(REC/'witness.json',json.dumps({**ids,'repository_id':a['repository_id']}),0o600,READER)
@@ -240,7 +250,7 @@ def synthetic_preflight():
     finally:
         path=BASE/'rclone.log'
         if path.is_file():
-            raw=path.read_text(errors='replace');print('GFCTL_BOX_BROKER_DIAGNOSTIC '+json.dumps({k:raw.lower().count(k) for k in ('error','permission denied','forbidden','not found','already exists','timeout','connection','failed','unsupported','refused','404','403','500') if k in raw.lower()}),flush=True)
+            raw=path.read_text(errors='replace');print('GFCTL_BOX_BROKER_DIAGNOSTIC '+json.dumps({k:raw.lower().count(k) for k in ('error','permission denied','forbidden','not found','already exists','timeout','connection','failed','unsupported','refused','404','403','500','500 internal server','invalid range','range','directory not found','object not found','not supported','locking','mandatory','storage quota','reading directory','creating directory','unable to calculate','checking for','starting transaction') if k in raw.lower()}),flush=True)
         for p in reversed(procs):
             if p.poll() is None:p.terminate()
         for p in reversed(procs):
