@@ -5,8 +5,7 @@ ConditionVirtualization=vm
 ConditionPathExists=/etc/gfctl-v2/installed-container.json
 [Service]
 Type=oneshot
-ExecCondition=/usr/bin/systemctl is-active --quiet docker.service
-ExecStart=/usr/bin/python3 -I -B /usr/libexec/gfctl-lab/installed_host.py observe
+ExecStart=/usr/bin/python3 -I -B /usr/libexec/gfctl-lab/installed_host.py observe-periodic
 ProtectSystem=strict
 ReadWritePaths=/run/gfctl-lab
 ProtectHome=true

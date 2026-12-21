@@ -45,7 +45,7 @@ class Rig:
             return {"cpu_percent":src.reading(cpu,now),"swap_total_bytes":src.reading(0,now)}
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(self.writer,"host",side_effect=host))
-            for fn in ("resolve_volume","app_signals","backups","timer_signals","proxy_signals","cert_signals"):
+            for fn in ("resolve_volume","app_signals","backups","system_signals","kernel_signals","reboot_signals","proxy_signals","cert_signals"):
                 stack.enter_context(patch.object(mon,fn,side_effect=Blocked("no proof")))
             yield
 
@@ -245,9 +245,9 @@ class SourceTests(unittest.TestCase):
         path=Path(__file__).resolve().parents[3]/"deploy/bootstrap/roles/gfctl_installed/files/installed_host.py"
         spec=importlib.util.spec_from_file_location("enrolled_monitor_host_test",path);host=importlib.util.module_from_spec(spec);spec.loader.exec_module(host)
         record={"last_run_id":CID,"outcome":"completed","reloaded":False,"last_error":None}
-        with patch.object(host,"doc",side_effect=FileNotFoundError),patch.object(host,"publish"),patch.object(host,"execute") as cmd,patch.object(host.time,"time",return_value=NOW):
+        with patch.object(host,"doc",side_effect=FileNotFoundError),patch.object(host,"publish"),patch.object(host,"execute") as cmd,patch.object(host.time,"time",return_value=NOW),patch.object(host.time,"monotonic_ns",return_value=450_000_000_000):
             for r,qualifies in ((record,True),({**record,"outcome":"skipped"},False),({**record,"last_error":"error"},False),({},False)):
-                cmd.return_value=SimpleNamespace(returncode=0,stdout=json.dumps({"__REALTIME_TIMESTAMP":str((NOW-45)*1000000),"MESSAGE":json.dumps(r)}).encode())
+                cmd.return_value=SimpleNamespace(returncode=0,stdout=json.dumps({"__REALTIME_TIMESTAMP":str((int(NOW)-45)*1000000),"__MONOTONIC_TIMESTAMP":"405000000","_BOOT_ID":BOOT.replace("-",""),"MESSAGE":json.dumps(r)}).encode())
                 ans=host.guard_completion(BOOT);self.assertEqual("completed_at" in ans,qualifies)
                 self.assertIn("_SYSTEMD_UNIT=gf3-guard.service",cmd.call_args.args[0]);self.assertIn("_UID=0",cmd.call_args.args[0])
         with patch.object(host,"guest",return_value={}),patch.object(host,"sealed"),patch.object(host,"execute",return_value=SimpleNamespace(returncode=3)),patch.object(host,"dock") as docker:

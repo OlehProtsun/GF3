@@ -22,7 +22,7 @@ GROUPS={
  "rollback":"qualify plan apply","cleanup":"plan apply","maintenance":"status on off","cert":"status","config":"validate",
  "self":"check update rollback","legacy":"inventory compare",
 }
-SINGLES={"status","dashboard","demo","doctor","drift","rescue","version","help","storage","logs","monitor","history","bootstrap","migrate"}
+SINGLES={"status","dashboard","demo","doctor","drift","rescue","version","help","storage","logs","monitor","history","bootstrap","migrate","postboot","guard"}
 ACTIONS={"ops observe-health":"observe-health","app start":"app-start","app stop":"app-stop","app restart":"app-restart","server reboot":"reboot",
          "server shutdown":"shutdown","server power-on":"power-on","container restart":"container-restart","nginx restart":"nginx-restart",
          "deploy plan":"deploy","deploy apply":"deploy","rollback plan":"rollback","rollback apply":"rollback",
@@ -159,6 +159,13 @@ def execute(a):
     if g=="rescue":
         doc=rescue(root)
         return doc,{"observed":0,"unknown":7,"recovery-required":6}[doc["state"]]
+    if k in {"postboot","guard"}:
+        from gfctl.postboot import guard_report,postboot_report
+        evidence=service_call("snapshot") if a.service else None
+        if a.service and a.host and evidence.get("host_id")!=a.host:
+            raise Blocked("local channel host mismatch")
+        report=(guard_report if k=="guard" else postboot_report)(evidence)
+        return report,{"ok":0,"pending":0,"failed":5}.get(report["state"],7)
     base=Engine(root) if root is not None else None
     if base and a.host and base.marker["host_id"]!=a.host:
         raise Blocked("selected host does not match the lab")

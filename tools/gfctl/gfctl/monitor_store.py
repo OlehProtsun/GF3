@@ -15,7 +15,7 @@ from pathlib import Path
 from .core.lab import Blocked, open_lab, private_path
 from .monitor_doctor import RULE_BY_CODE
 from .monitor_drift import small_json
-from .monitor_signals import SPECS, epoch, sample, snapshot, utc
+from .monitor_signals import INSTALLED_ONLY, SPECS, epoch, sample, snapshot, utc
 
 STORE = "monitor-store.sqlite3"
 HISTORY_LIMIT = 256
@@ -179,7 +179,7 @@ def sample_lab(lab_root, *, now=None, live=False, producer=None):
     host = open_lab(root)["host_id"]
     with _store(root, True) as db:
         records, checks = _cached(db)
-        due = [k for k, s in SPECS.items() if (not s.live or live)
+        due = [k for k, s in SPECS.items() if k not in INSTALLED_ONLY and (not s.live or live)
                and (k not in checks or checks[k] > now or now - checks[k] >= s.interval)]
         if due:
             readings = producer(tuple(due), now) if producer else fixture_evidence(root, due, now)

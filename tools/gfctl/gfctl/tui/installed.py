@@ -8,6 +8,7 @@ from gfctl.contracts import digest, utc, validate
 from gfctl.core.lab import Blocked,Dependency,Recovery
 from .lab import LabAdapter
 from .model import Row, View, rows, safe
+from .postboot import boot_view, dashboard_boot_rows, guard_view
 
 @dataclass(frozen=True)
 class Review:
@@ -38,7 +39,7 @@ class InstalledConsoleAdapter(LabAdapter):
             self._cap_until=0;self.plan=None;self.actions={};self.records=[];self.entries=[];self.latest=None;self.subject=None;self.cursor=0;self.copy_ids=[];self.remote_ids=[]
             self.error="Service disconnected or identity unknown. No fixture fallback. Inspect the same request after reconnect."
             return
-        if "collector_state" in self.snapshot and self.page_id in ("dashboard","monitor","database","containers","diagnostics","settings"):
+        if "collector_state" in self.snapshot and self.page_id in ("dashboard","monitor","database","containers","diagnostics","settings","postboot","guard"):
             self.actions={};self._cap_until=0;self.plan=None;self.error=""
             return  # These read-only pages never enumerate/verify mutation backends per viewer.
         try:
@@ -144,6 +145,12 @@ class InstalledConsoleAdapter(LabAdapter):
             return None
 
     def page(self,name,**opts):
+        if name=="postboot":return boot_view(self.snapshot)
+        if name=="guard":return guard_view(self.snapshot)
+        if name=="dashboard":
+            view=super().page(name,**opts)
+            return View(view.subtitle,dashboard_boot_rows(self.snapshot)+view.rows,
+                        "B: Post-reboot checks / G: Guard details. Opening either view only reads the shared cache.")
         if name=="confirm" and self.plan:
             p=self.plan;d=p.document;t=d["target"]
             extras=tuple(Row(key,label,safe((", ".join(t[key]) or "None") if key=="pending" else t[key],128),"Exact value from the reviewed server plan.") for key,label in (("from_release","From revision"),("release","To revision"),("platform_digest","Target platform manifest"),("schema_sha256","Target database schema"),("risk","Migration class"),("pending","Pending migrations"),("volume_id","Enrolled volume"),("ci_run_id","Qualification run"),("qualification_lane","Evidence (LAB is not a release)")) if key in t)
