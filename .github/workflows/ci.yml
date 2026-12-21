@@ -537,7 +537,9 @@ jobs:
       - name: Require this job's completed historical builds and record inputs
         if: env.GF3_WALL_LAB != 'off'
         env:
-          GF3_R4_CANDIDATE_METADATA: ${{ steps.candidate_build.outputs.metadata }}
+          # Full max provenance can exceed execve's per-string environment limit.
+          # Let Actions project the four small content digests before it launches bash.
+          GF3_R4_CANDIDATE_MATERIALS: ${{ toJSON(fromJSON(steps.candidate_build.outputs.metadata)['buildx.build.provenance'].materials) }}
         run: |
           python3 -B scripts/agent/wall_lab.py join
           python3 -B scripts/agent/wall_lab.py inventory

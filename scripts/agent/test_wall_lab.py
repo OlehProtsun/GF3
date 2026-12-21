@@ -21,6 +21,19 @@ class WallLabTest(unittest.TestCase):
         with mock.patch.object(sys,"platform","linux"), mock.patch.object(wall.subprocess,"check_output",return_value=self.stamp[0]+"\n"):
             return wall.identity(env, wall.SOURCE)
 
+    def test_export_only_small_resolved_digests_not_full_build_provenance(self):
+        image_uri = "pkg:docker/node@22-alpine?platform=linux%2Famd64"
+        metadata = {"buildx.build.provenance":{"materials":[{"uri":image_uri,"digest":{"sha256":"a"*64}}],
+                      "buildConfig":{"llbDefinition":["x"*229956]}}}
+        projected = wall.materials_only(metadata["buildx.build.provenance"]["materials"])
+        self.assertGreater(len(json.dumps(metadata)),131072)
+        self.assertLess(len(json.dumps(projected)),1024)
+        src = (wall.SOURCE / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("toJSON(fromJSON(steps.candidate_build.outputs.metadata)['buildx.build.provenance'].materials)",src)
+        self.assertNotIn("GF3_R4_CANDIDATE_METADATA:",src)
+        for bad in ([], [{"uri":image_uri,"digest":{"sha256":"tag"}}], projected+projected):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):wall.materials_only(bad)
+
     def test_strict_scope(self):
         self.assertEqual(self.get(self.env), self.stamp)
         for k,v in (("GITHUB_REF","refs/heads/PROD2"), ("GITHUB_EVENT_NAME","push"),("GITHUB_JOB","other"),

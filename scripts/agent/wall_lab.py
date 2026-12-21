@@ -96,6 +96,20 @@ def join(root, stamp):
     print("All historical image builds completed in %.1f seconds." % (result["duration_ns"] / 1e9))
 
 
+def materials_only(materials):
+    check(isinstance(materials, list) and 0 < len(materials) <= 24, "missing or excessive Docker build materials")
+    selected = []
+    for material in materials:
+        uri = material.get("uri", "")
+        if not uri.startswith("pkg:docker/"):
+            continue
+        sha = material.get("digest", {}).get("sha256", "")
+        check(len(uri) < 768 and re.fullmatch(r"[a-f0-9]{64}", sha), "invalid base material digest")
+        selected.append({"uri":uri,"digest":{"sha256":sha}})
+    check(selected and len({m["uri"] for m in selected}) == len(selected), "missing or duplicate base material")
+    return selected
+
+
 def inventory(root, stamp):
     import importlib.util
     spec = importlib.util.spec_from_file_location("gf3_rehearse_for_wall_lab", PREPARE)
@@ -120,9 +134,13 @@ def inventory(root, stamp):
         check(len(raw)==1 and raw[0]["Config"]["Labels"]["org.opencontainers.image.revision"]==rev, "stale image "+tag)
         check(raw[0]["Os"]=="linux" and raw[0]["Architecture"]=="amd64" and
               re.fullmatch(r"sha256:[0-9a-f]{64}",raw[0]["Id"]), "unexpected image platform or ID")
-        meta = (json.loads(os.environ["GF3_R4_CANDIDATE_METADATA"]) if tag==rehearsal.CANDIDATE_IMAGE
-                else read(root / "hist" / (rev + ".json")))
-        materials = meta.get("buildx.build.provenance", {}).get("materials", [])
+        if tag == rehearsal.CANDIDATE_IMAGE:
+            compact = os.environ["GF3_R4_CANDIDATE_MATERIALS"]
+            check(len(compact.encode("utf-8")) <= 24*1024, "oversized candidate build materials")
+            materials = materials_only(json.loads(compact))
+        else:
+            meta = read(root / "hist" / (rev + ".json"))
+            materials = materials_only(meta.get("buildx.build.provenance", {}).get("materials", []))
         cases.append({"source":rev, "tag":tag, "id":raw[0]["Id"],
              "tree":subprocess.check_output(["git","rev-parse",rev+"^{tree}"],cwd=SOURCE,text=True).strip(),
              "platform":"linux/amd64", "materials":materials})
