@@ -234,6 +234,10 @@ def build(a):
     c={**ident,"kind":"gfctl-disposable-vm","host":"lab-a","uuid":q["vm_uuid"],"block_external_egress":True,
        "independent_console":True,"delivery_sinks":"loopback-only","v1_disabled":True,"image_digest":m["image_digest"],
        "backup_manifest_sha256":None,"qualified_guest":{"distribution":"Ubuntu","version":"26.04","architecture":"amd64","qualification":"candidate-only"}}
+    release_bundle=getattr(a,"release_bundle",None)
+    if release_bundle is not None:
+        import kvm_release_media
+        c=kvm_release_media.build(sys.modules[__name__],s,mdir,m,c,release_bundle)
     HOST.validate(m,c);HOST.operator_keys(c)
     put(s/"console.json",raw(c));put(mdir/HOST.MANIFEST,raw(m))
     keytool(s,"--local-user",m["signer"],"--digest-algo","SHA256","--detach-sign","--output",mdir/(HOST.MANIFEST+".sig"),mdir/HOST.MANIFEST)
@@ -249,23 +253,30 @@ def build(a):
     put(mdir/"gfctl-guard.py",cmd("git","show",a.tool_sha+":deploy/security/gf3_guard.py"))
     put(mdir/"qualify_installed_watch.py",cmd("git","show",a.tool_sha+":tools/gfctl/lab/qualify_installed_watch.py"))
     # Rock Ridge must materialize root ownership and preserve 0400 for the disposable TLS key.
-    for p in mdir.iterdir():p.chmod(0o400 if p.name=="lab-tls.key" else 0o444)
+    for p in mdir.rglob("*"):
+        need(not p.is_symlink() and (p.is_dir() or p.is_file()),"foreign media member")
+        p.chmod(0o555 if p.is_dir() else 0o400 if p.name=="lab-tls.key" else 0o444)
     cmd("/usr/bin/genisoimage","-quiet","-R","-J","-uid","0","-gid","0","-dir-mode","0555","-V","GF3CTL","-o",s/"installed.iso",mdir)
     listing=cmd("/usr/bin/isoinfo","-R","-i",s/"installed.iso","-f").decode().splitlines()
-    need(set(listing)=={"/"+p.name for p in mdir.iterdir()},"generated ISO directory differs")
-    for n in listing:
-        need(hashlib.sha256(cmd("/usr/bin/isoinfo","-R","-i",s/"installed.iso","-x",n)).hexdigest()==digest(mdir/n[1:]),
-             "reread of emitted ISO differs")
+    files_by_name={"/"+p.relative_to(mdir).as_posix():p for p in mdir.rglob("*")}
+    need(len(listing)==len(files_by_name) and set(listing)==set(files_by_name),"generated ISO directory differs")
+    for n,p in files_by_name.items():
+        if p.is_dir():continue
+        # The independent media readback is streaming, including four complete large OCI archives.
+        with subprocess.Popen(["/usr/bin/isoinfo","-R","-i",str(s/"installed.iso"),"-x",n],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                              stdin=subprocess.DEVNULL,cwd=REPO,env=ENV) as reader:
+            measured=hashlib.file_digest(reader.stdout,"sha256").hexdigest()
+            need(reader.wait(timeout=45)==0 and measured==digest(p),"reread of emitted ISO differs")
     ans=Path("/usr/bin/ansible-playbook");need(a.ansible==ans and ans.resolve()==ans and ans.stat().st_uid==0,"stock controller not installed")
     inventory=s/"inventory/lab-a";inventory.mkdir(mode=0o700,parents=True)
     tz=datetime.now(timezone.utc)
     controller={**c,"port":q["port"],"ssh_user":"gfctl-lab","host_key":q["host_key"],
-                "artifacts":[{"name":p.name,"sha256":digest(p)} for p in sorted(mdir.iterdir())],"packages":[],
+                "artifacts":[{"name":p.name,"sha256":digest(p)} for p in sorted(mdir.iterdir()) if p.is_file()],"packages":[],
                 "controller_sha256":digest(ans),"policy_rc_sha256":f["policy_rc_sha256"],"expires_at":(tz+timedelta(minutes=55)).isoformat()}
     validate_console_proof("lab-a","new",controller)
     live_qmp(q,net) # signing, source decompression and ISO generation must not outlive this exact guest.
     put(inventory/"proof.json",raw(controller))
-    out={"status":"MEDIA_CHECKED","scope":"fresh synthetic A; no release set, clean-consumer attestation or applied installation",
+    out={"status":"MEDIA_CHECKED","scope":"fresh synthetic A; signed per-host sealed release data, not an installed release" if release_bundle is not None else "fresh synthetic A; no release set, clean-consumer attestation or applied installation",
          "tool_sha":a.tool_sha,"app_sha":BASE_APP,"schema_sha256":schema,"oci_platform_digest":m["image_digest"],
          "oci_config_digest":m["image_id"],"manifest_sha256":pin,"iso_sha256":digest(s/"installed.iso"),
          "source_oci_sha256":BASE_OCI,"wheel_sha256":files[HOST.WHEEL],"vm_uuid":q["vm_uuid"],"boot_id":q["boot_id"],
@@ -279,6 +290,7 @@ def main():
     for p in (ini,buildp): p.add_argument("--state",required=True,type=Path)
     for k in ("qmp-proof","guest-facts","fixture","oci","wheels","ansible"):
         buildp.add_argument("--"+k,required=True,type=Path)
+    buildp.add_argument("--release-bundle",type=Path,help="independently verified five-guest public evidence, lab only")
     for k in ("tool-sha","release","code-archive-sha256"):
         buildp.add_argument("--"+k,required=True)
     a=parser.parse_args();os.umask(0o077);owned(a.state,new=a.action=="init")

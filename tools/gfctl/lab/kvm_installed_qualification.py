@@ -50,7 +50,7 @@ def skey(path):
 
 def ssh(proof,s,role,command,*,stdin=None,timeout=60):
     # A new ssh binary process, TCP connection and authentication per invocation. No agent, proxy, shell rc or forwarding.
-    need(role in ("gfctl-lab","gfctl-operator","gfctl-viewer"),"unsupported account")
+    need(role in ("gfctl-lab","gfctl-operator","gfctl-viewer","gfctl-backup-operator"),"unsupported account")
     key=skey((Path(proof["qmp_path"]).parent/"id_ssh") if role==EXPECTED_USER else s/"operators"/role)
     known=s/"fixed-known-hosts"
     expected=f'[127.0.0.1]:{proof["port"]} {proof["host_key"]}\n'.encode()
@@ -138,6 +138,14 @@ z=call("/usr/bin/gpgv","--homedir",str(trust),"--keyring",str(trust/"publisher.g
        str(src/"installed-manifest.json.sig"),str(src/"installed-manifest.json"),check=False)
 good=[l.split() for l in z.stdout.decode().splitlines() if l.startswith("[GNUPG:] VALIDSIG ")]
 ok(z.returncode==0 and len(good)==1 and c["signer"] in (good[0][2],good[0][-1]),"SIGNER")
+if c.get("r4_release_lane")=="isolated-qualification@1":
+    rings=env.get("release_rings")
+    ok(type(rings) is dict and set(rings)=={"r4-source.gpg","r4-consumer.gpg"} and len({c["signer"],c["r4_lab_source_signer"],c["r4_lab_consumer_signer"]})==3,"SLOT_RINGS")
+    for n in ("r4-source.gpg","r4-consumer.gpg"):
+        v=rings[n];raw=base64.b64decode(v["data"],validate=True)
+        ok(0<len(raw)<=65536 and hashlib.sha256(raw).hexdigest()==v["sha256"],"SLOT_RING_PIN")
+        save(trust/n,raw,0o444)
+else:ok("release_rings" not in env,"UNEXPECTED_SLOTS")
 save(Path("/etc/gfctl-disposable.json"),(json.dumps(c,sort_keys=True,separators=(",",":"))+"\n").encode(),0o444)
 print(json.dumps({"enrolled":True,"vm_uuid":c["uuid"],"boot_id":f["boot_id"],"volume_id":c["volume_id"],"manifest_sha256":env["manifest_sha256"]}))
 """
@@ -161,11 +169,26 @@ def bootstrap(a):
     key=skey(Path(q["qmp_path"]).parent/"id_ssh");shutil.copyfile(key,inv/"id_gfctl_lab");(inv/"id_gfctl_lab").chmod(0o600)
     env={"console":c,"facts":f,"manifest_sha256":r["manifest_sha256"],"public_ring":base64.b64encode((s/"publisher.gpg").read_bytes()).decode(),
          "public_ring_sha256":m.digest(s/"publisher.gpg")}
+    if c.get("r4_release_lane")=="isolated-qualification@1":
+        env["release_rings"]={}
+        for visible,source in (("r4-source.gpg","source-issuer.gpg"),("r4-consumer.gpg","r4-consumer.gpg")):
+            ring=s/source
+            raw=ring.read_bytes();need(0<len(raw)<=65536,"unbounded public release ring")
+            env["release_rings"][visible]={"data":base64.b64encode(raw).decode(),"sha256":m.digest(ring)}
     need(m.cmd("git","rev-parse","HEAD").decode().strip()==r["tool_sha"],"different controller source")
     m.put(once,m.raw({"phase":"enroll-and-install-possibly-dispatched","run":c["run"]}))
     stage=ssh(q,s,EXPECTED_USER,"sudo -n /usr/bin/python3 -IB -",stdin=("ENVELOPE="+repr(base64.b64encode(m.raw(env)).decode())+"\n"+ENROLL).encode())
     seen=json.loads(stage);need(seen["enrolled"] is True and seen["boot_id"]==f["boot_id"] and seen["manifest_sha256"]==r["manifest_sha256"],"missing independent enrollment")
     # Isolated Python entry point with the *exact existing* public command and stock Ansible controller.
+    if "release_rings" in env:
+        need(m.HOST.match(q["vm_uuid"],m.HOST.UUID) and m.HOST.match(f["boot_id"],m.HOST.UUID),"bad fresh guest or boot identity")
+        cmd="sudo -n /usr/bin/python3 -IB - "+q["vm_uuid"]+" "+f["boot_id"]
+        code=m.cmd("git","show",r["tool_sha"]+":tools/gfctl/lab/kvm_stage_stock_slots.py")
+        imported=json.loads(ssh(q,s,EXPECTED_USER,cmd,stdin=code,timeout=1400))
+        need(imported["format"]=="gfctl-native-imported-five/1" and imported["boot_id"]==f["boot_id"] and imported["vm_uuid"]==q["vm_uuid"]
+             and imported["container_count"]==0 and set(x["release"] for x in imported["slots"])==set(c["r4_qualification_receipts"]),
+             "no native preinstall image proof")
+        m.put(s/"native-slots.json",m.raw(imported))
     cli=["/usr/bin/python3","-IB","-c","import sys;sys.path.insert(0,"+repr(str(m.HERE.parent))+");from gfctl.cli import main;raise SystemExit(main())",
          "--json","bootstrap","--host","lab-a","--scenario","new","--controller-dir",str(s/"inventory")]
     def run(argv,inp=None,timeout=120):
