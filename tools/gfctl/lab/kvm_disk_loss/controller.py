@@ -203,10 +203,12 @@ def signed_b(b,a,storage,permit,obs,point,fpr,wheel):
             'repository_id':point['repository'],'source_host':'lab-a','source_vm_uuid':a.vm,'source_disk_uuid':a.disk,'source_instance':permit,
             'backup_id':point['backup'],'snapshot':point['snapshot'],'manifest':point['manifest'],'release':point['release'],
             'image_digest':point['image'],'captured_at':point['captured_at'],'backup_type':point['backup_type']}
+    proposal={'kind':'gfctl-offsite-selection/1','binding':binding,'network_grant_sha256':sha(auth/'offsite-network.json'),'selection':select}
+    write(auth/'offsite-selection.json',packed(proposal));sign(auth/'offsite-selection.json')
     console={**{k:attrs[k] for k in ('installation_id','volume_id','instance','backup_manifest_sha256','signer','image_digest')},
            'kind':'gfctl-disposable-vm','uuid':b.vm,'run':b.runid,'host':'lab-b','independent_console':True,'block_external_egress':True,'delivery_sinks':'loopback-only',
            'v1_disabled':True,'qualified_guest':{'distribution':'Ubuntu','version':'26.04','architecture':'amd64','qualification':'candidate-only'},
-           'offsite':witness,'offsite_network_sha256':sha(auth/'offsite-network.json'),'restore_selection':select}
+           'offsite':witness,'offsite_network_sha256':sha(auth/'offsite-network.json'),'offsite_selection_sha256':sha(auth/'offsite-selection.json'),'restore_selection':select}
     run('genisoimage','-quiet','-R','-J','-uid','0','-gid','0','-file-mode','0400','-dir-mode','0555','-V','GF3_DR_AUTH','-o',T/'signed.iso',auth)
     return console
 def public_restore(b,point):
@@ -253,11 +255,15 @@ def main():
         op=public_restore(b,point);out=b.guest('target-files')
         require(out['operation']==op and out['disk']==b.disk and out['bytes']==sum(x['size'] for x in point['files'])
                 and out['files']=={x['name']:x['sha256'] for x in point['files']},'B restored foreign or unexpected data')
+        # All service processes, mounts and RAM are gone; independently read the isolated B data disk after a cold boot.
+        b.shutdown();b.start(auth=True);obs3=b.wait()
+        require(len({x['boot'] for x in (obs1,obs2,obs3)})==3 and obs2['machine']==obs3['machine'],'no genuine post-restore B cold boot')
+        require(b.guest('cold-target-files')==out,'restored B data or receipt did not survive its subsequent cold reboot')
         require(a.ssh('true',check=False,timeout=6).returncode and not a.root.exists() and not a.data.exists(),'lost source returned')
         require(not ({str(a.root),str(a.data)} & (s.hardware()|b.hardware())),'source disk exposed elsewhere')
         result={'kind':'actual-three-Ubuntu-KVM-synthetic-data-path','distinct_VMs':3,'distinct_data_disks':3,'verified_files':len(point['files']),
           'bytes':out['bytes'],'real_candidate_cli_service':'gfctl-v2 offsite restore','separate_GPG_signed_enrollment':True,'physical_site':'one hosted runner',
-          'public_Ansible_bootstrap_exercised':False,'real_GF3_boot':False,'D05_writer_cutover':False,'external_geographic_offsite':False,
+          'signed_initial_selection_idempotent':True,'post_restore_B_cold_readback':True,'public_Ansible_bootstrap_exercised':False,'real_GF3_boot':False,'D05_writer_cutover':False,'external_geographic_offsite':False,
           'duration_seconds':round(time.monotonic()-started,3),'source_postbackup_mutation_absent':True,'matches_independent_repository':True,**custody}
         print('GFCTL_KVM_DR_VERIFIED '+json.dumps(result,sort_keys=True),flush=True)
     finally:

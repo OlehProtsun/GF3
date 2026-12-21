@@ -87,10 +87,12 @@ def expose_target_observations():
         with closing(sqlite3.connect(db)) as q:q.execute('CREATE TABLE empty_enrollment(x)');q.commit()
     return {'volume_device':mount.stat().st_dev,'volume_inode':mount.stat().st_ino,'db_device':db.stat().st_dev,
             'db_inode':db.stat().st_ino,'machine_id':Path('/etc/machine-id').read_text().strip()}
-def read_target():
+def read_target(cold=False):
     need(INFO['role']=='b','B only');wheel_load();from gfctl.core import dr_lab,backup
-    d=json.loads((Path('/mnt/gfctl-offline')/'offsite-network.json').read_bytes()); cfg=d['binding']; store=Path('/var/lib/gfctl-lab')/('gfctl-lab-'+cfg['instance'])
     inv=json.loads((Path('/etc/gfctl-disposable.json')).read_bytes()); selected=inv['restore_selection']
+    # On a cold boot the optional worker bind mount is deliberately absent. Read the actual B disk, without rebuilding a worker or re-running restore.
+    root=(DATA/'private-worker' if cold else Path('/var/lib/gfctl-lab'))
+    store=root/('gfctl-lab-'+inv['instance'])
     receipt=json.loads((store/'work'/'installed-independent-recovery.json').read_bytes())
     e=receipt['evidence'];p=store/'work'/'installed-restores'/e['private_volume']
     need(e['backup']==selected['backup_id'] and e['snapshot']==selected['snapshot'] and e['manifest']==selected['manifest'] and dr_lab.synthetic_smoke(p),'wrong or incomplete independent materialization')
@@ -101,7 +103,7 @@ def read_target():
 if __name__=='__main__':
     os.umask(0o077)
     try:
-        g=guard();ops={'source':source,'storage':storage_init,'storage-read':read_storage,'target-files':read_target,'target-prepare':expose_target_observations,'probe':lambda:g}
+        g=guard();ops={'source':source,'storage':storage_init,'storage-read':read_storage,'target-files':read_target,'cold-target-files':lambda:read_target(cold=True),'target-prepare':expose_target_observations,'probe':lambda:g}
         need(len(sys.argv)==2 and sys.argv[1] in ops,'unknown guest step')
         print(json.dumps(ops[sys.argv[1]](),sort_keys=True),flush=True)
     except Exception as e:

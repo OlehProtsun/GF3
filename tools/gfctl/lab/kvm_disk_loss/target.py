@@ -54,9 +54,11 @@ def main():
     profile={'host_id':'lab-b','machine_id':g['machine'],'root':str(root),'instance':inst,'operator_console':True,'isolated':True,
              'v1_disabled':True,'vm_uuid':g['vm_uuid'],'run_id':i['run'],'roles':{str(u.pw_uid):['view','restore']}}
     f.write(etc/'disposable-lab.json',json.dumps(profile).encode(),0o644)
-    f.write(etc/'offsite-recovery.json',json.dumps(c['restore_selection']).encode(),0o644)
     f.write(Path('/run/lock/gf3-prod-deploy.lock'),b'',0o644)
     pin=c['offsite_network_sha256'];f.run('/usr/bin/python3','-I','-B',lib/'offsite_network.py','stage-public',pin)
+    selection=c['offsite_selection_sha256'];f.run(py,'-I','-B',lib/'offsite_network.py','stage-selection',selection)
+    before=(etc/'offsite-recovery.json').stat().st_ino;f.run(py,'-I','-B',lib/'offsite_network.py','stage-selection',selection)
+    f.need((etc/'offsite-recovery.json').stat().st_ino==before and json.loads((etc/'offsite-recovery.json').read_bytes())==c['restore_selection'],'B signed recovery selection is not exact or idempotent')
     f.run('/usr/bin/python3','-I','-B',lib/'offsite_network.py','record',pin)
     f.run('runuser','-u','gfctl-runner','--',py,'-I','-B','-m','gfctl.adapters.linux_lab','init-state')
     for n in ('gfctl-lab.socket','gfctl-lab.service','gfctl-lab-offsite.socket','gfctl-lab-offsite@.service'):
@@ -71,7 +73,7 @@ if __name__=='__main__':
     except Exception as e:
         print('GFCTL_DR_TARGET_REFUSAL',type(e).__name__,getattr(e,'returncode',None),file=sys.stderr)
         if isinstance(e,subprocess.CalledProcessError):
-            a=e.cmd;print('program:',Path(str(a[0])).name,'subcommand:',next((v for v in ('stage-public','record','init-state','install','-i','venv') if v in a),'other'),file=sys.stderr)
+            a=e.cmd;print('program:',Path(str(a[0])).name,'subcommand:',next((v for v in ('stage-public','stage-selection','record','init-state','install','-i','venv') if v in a),'other'),file=sys.stderr)
             # Fixed helper prefixes only; never output a credential or incoming guest data.
             for row in (e.stderr or b'').decode(errors='replace').splitlines():
                 if row.startswith(('Offsite relay refused: ','dpkg: dependency problems','dpkg: error processing package')):print(row[:180],file=sys.stderr)
