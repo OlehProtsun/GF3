@@ -13,6 +13,7 @@ def module(name):
 
 publisher=module("kvm_enrollment")
 probe=module("kvm_guest_volume")
+wrapper=module("kvm_installed_qualification")
 
 def records():
     uid="fb195e13-17a4-4c0a-a608-936e486ed3e0"
@@ -42,6 +43,26 @@ class TestQemuEnrollment(unittest.TestCase):
         for key,bad in (("port",24911),("accel","TCG"),("shared_mounts",1),("serial_console",False),("egress_denied",False),
                        ("firmware_console_independent",False),("guest_address","127.0.0.1"),("kind","gfctl-clean-oci-hosted-netns/1")):
             with self.subTest(key=key),self.assertRaises(ValueError):publisher.observed({**q,key:bad},f,id_)
+
+    def test_exact_public_plan_and_wrong_fresh_source(self):
+        from test_public_host_commands import sample, public
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp);h=path/"lab-a";h.mkdir();proof=h/"proof.json"
+            doc=sample("lab-a");proof.write_text(json.dumps(doc));proof.chmod(0o600);h.chmod(0o700);path.chmod(0o700)
+            code,plan,_=public("bootstrap","--host","lab-a","--scenario","new","--controller-dir",str(path))
+            self.assertEqual(code,0)
+            wrapper.eligible(plan,doc,{"oci_platform_digest":doc["image_digest"]})
+            bad=deepcopy(plan);bad["current"]["vms"][0]["volume_id"]="vol-"+"e"*32
+            with self.assertRaises(ValueError):wrapper.eligible(bad,doc,{"oci_platform_digest":doc["image_digest"]})
+            with self.assertRaises(ValueError):wrapper.eligible(plan,doc,{"oci_platform_digest":"sha256:"+"e"*64})
+            bad=deepcopy(plan);bad["consent"]["review_digest"]="e"*64
+            with self.assertRaises(ValueError):wrapper.eligible(bad,doc,{"oci_platform_digest":doc["image_digest"]})
+
+    def test_disconnected_session_is_an_actual_private_ssh_connection(self):
+        self.assertEqual(wrapper.conn("CONN 192.0.2.2 55322 192.0.2.15 22"),["192.0.2.2","55322","192.0.2.15","22"])
+        for src in ("CONN 203.0.113.1 55432 192.0.2.15 22","CONN 192.0.2.2 xx 192.0.2.15 22",
+                    "CONN 192.0.2.2 42111 192.0.2.15 443","NO_SSH"):
+            with self.subTest(src=src),self.assertRaises(ValueError):wrapper.conn(src)
 
     def test_raw_json_enrollment_rejects_duplicate_fields(self):
         with tempfile.TemporaryDirectory() as tmp:
