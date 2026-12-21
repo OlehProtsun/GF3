@@ -65,15 +65,20 @@ def ssh(proof,s,role,command,*,stdin=None,timeout=60):
                           stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=m.ENV,timeout=timeout)
     if result.returncode:
         # Only the local, fixed sentinel identifies failure, never dump data/passwords/keys.
-        tag=re.findall(rb"GFCTL_ENROLL_[A-Z_]{1,48}",result.stderr)
-        raise ValueError(f"{role} fixed lab request failed (rc={result.returncode}): "+(tag[-1].decode() if tag else "no verified terminal receipt"))
+        tag=re.findall(rb"^GFCTL_ENROLL_[A-Z_]{1,48}(?::[0-9]{1,3})?$",result.stderr,re.MULTILINE)
+        source=[int(v) for v in re.findall(rb'File "<stdin>", line ([0-9]{1,4})',result.stderr)]
+        classes=re.findall(rb"^(FileNotFoundError|PermissionError|OSError|ValueError|KeyError|IndexError|TimeoutError|subprocess[.]CalledProcessError|subprocess[.]TimeoutExpired):",result.stderr,re.MULTILINE)
+        hint=tag[-1].decode() if tag else "no verified terminal receipt"
+        if source:hint+=" at fixed guest script lines "+",".join(str(v) for v in source[-3:])
+        if classes:hint+=" ("+classes[-1].decode()+")"
+        raise ValueError(f"{role} fixed lab request failed (rc={result.returncode}): "+hint)
     need(len(result.stdout)<=65536,"unbounded guest response")
     return result.stdout
 
 
 # This trusted helper and public pins travel through independent administrative SSH, not through the candidate media.
 ENROLL=r"""
-import base64,hashlib,json,os,platform,stat,subprocess
+import base64,hashlib,json,os,platform,stat,subprocess,time
 from pathlib import Path
 def ok(v,tag):
     if not v:raise SystemExit("GFCTL_ENROLL_"+tag)
@@ -103,7 +108,13 @@ st=src.lstat()
 ok(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and not st.st_mode&0o022 and not src.is_symlink(),"MEDIA_DESTINATION")
 if not any(x.split()[4]==str(src) for x in mounts):
     ok(not any(src.iterdir()),"NONEMPTY_MEDIA_DESTINATION")
-    call("/usr/bin/mount","-t","iso9660","-o","ro,nodev,nosuid,noexec","/dev/disk/by-label/GF3CTL",str(src))
+    label=Path("/dev/disk/by-label/GF3CTL")
+    for _ in range(50):
+        if label.exists() and stat.S_ISBLK(label.stat().st_mode):break
+        time.sleep(.2)
+    else: raise SystemExit("GFCTL_ENROLL_MEDIA_LABEL_NOT_READY")
+    z=call("/usr/bin/mount","-t","iso9660","-o","ro,nodev,nosuid,noexec",str(label),str(src),check=False)
+    if z.returncode:raise SystemExit("GFCTL_ENROLL_MEDIA_MOUNT_FAILED:"+str(z.returncode))
 rows=[x for x in Path("/proc/self/mountinfo").read_text().splitlines() if x.split()[4]==str(src)]
 ok(len(rows)==1 and rows[0].split(" - ",1)[1].split()[0]=="iso9660" and "ro" in rows[0].split()[5].split(","),"MEDIA_READ_ONLY")
 ok(sha(src/"installed-manifest.json")==env["manifest_sha256"],"MEDIA_PIN")
