@@ -1,0 +1,20 @@
+name: R4 isolated SFTP storage qualification
+on:
+  push:
+    branches: [codex/gf3-r4-lab-offsite-sftp]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-offsite-sftp'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check typed hourly scheduling and offline reports
+        working-directory: tools/gfctl
+        run: python3 -B -m unittest -q tests.test_hourly_offsite tests.test_installed_backup tests.test_offsite_relay tests.test_host_operations tests.test_public_host_commands
+      - name: Exercise local pinned SSH provider and independent read-only recovery
+        run: bash tools/gfctl/lab/storage_box/prepare.sh
