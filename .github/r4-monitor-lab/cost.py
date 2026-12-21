@@ -45,7 +45,7 @@ def worker():
         vol=SimpleNamespace(path=LAB,identity=dict(mount_device=mount.st_dev,mount_inode=mount.st_ino,db_device=file.st_dev,db_inode=file.st_ino))
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(mon,'resolve_volume',return_value=vol))
-            for fn in ('app_signals','proxy_signals','timer_signals','cert_signals','backups'):
+            for fn in ('app_signals','proxy_signals','system_signals','automatic_backup_signals','kernel_signals','reboot_signals','cert_signals','backups'):
                 stack.enter_context(patch.object(mon,fn,no_source))
             while True:
                 begin=time.monotonic();wall.tick()
