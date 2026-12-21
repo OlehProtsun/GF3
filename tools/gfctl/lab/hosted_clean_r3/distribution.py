@@ -7,7 +7,7 @@ from pathlib import Path
 from contextlib import contextmanager, closing
 
 @contextmanager
-def exact_pull_source(archive,platform,manifest):
+def exact_pull_source(archive,platform,manifest,tls=None):
     content={}
     with tarfile.open(archive,mode="r:") as t:
         for d in [platform,manifest["config"]["digest"],*(l["digest"] for l in manifest["layers"])]:
@@ -51,6 +51,10 @@ def exact_pull_source(archive,platform,manifest):
                         if not b: raise OSError("short OCI source")
                         self.wfile.write(b);rem-=len(b)
     with ThreadingHTTPServer(("127.0.0.1",5000),Data) as s:
+        if tls is not None:
+            import ssl
+            if not isinstance(tls,ssl.SSLContext) or tls.protocol!=ssl.PROTOCOL_TLS_SERVER:raise RuntimeError("local TLS server context required")
+            s.socket=tls.wrap_socket(s.socket,server_side=True)
         if s.server_address!=("127.0.0.1",5000):raise RuntimeError("local only")
         th=threading.Thread(target=s.serve_forever,daemon=True);th.start()
         try:yield seen
