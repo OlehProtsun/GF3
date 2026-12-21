@@ -44,6 +44,25 @@ class Relay(unittest.TestCase):
         for omitted in ([],rows[:1],rows[1:],[dict(id=False,attach_type="ingress"),rows[1]],["not-proven"]):
             with self.assertRaises(ValueError):net.bpf_types(omitted)
 
+    def test_initial_recovery_selection_binds_real_source_storage_and_target_without_executing(self):
+        pin="9"*64;ih="sha256:"+"5"*64;release="4"*40;manifest="6"*64
+        m={**self.m,"scenario":"disk-loss","image_digest":ih,"release":release,"backup_manifest_sha256":manifest}
+        d={"format":1,"run_id":m["run_id"],"recovery_host":"lab-b","recovery_vm_uuid":m["vm_uuid"],
+            **{k:self.w[k] for k in ("storage_vm_uuid","storage_disk_uuid","repository_id","source_disk_uuid")},
+            "source_host":"lab-a","source_vm_uuid":str(uuid.uuid4()),"source_instance":"4"*32,"backup_id":"gf-"+"8"*32,
+            "snapshot":"7"*64,"manifest":manifest,"release":release,"image_digest":ih,"captured_at":"2020-01-01T00:00:00+00:00","backup_type":"regular-dr"}
+        c={**self.c,"offsite_selection_sha256":pin,"restore_selection":d}
+        body={"kind":"gfctl-offsite-selection/1","binding":self.m,"network_grant_sha256":self.pin,"selection":d}
+        self.assertEqual(net.selected(m,c,self.w,body,pin),d)
+        for k,bad in (("source_disk_uuid",str(uuid.uuid4())),("manifest","0"*64),("image_digest","sha256:"+"9"*64),
+                      ("repository_id","8"*64),("source_host","lab-b"),("captured_at","2100-01-01T00:00:00+00:00")):
+            z={**d,k:bad}
+            with self.subTest(field=k),self.assertRaises((ValueError,Blocked)):
+                net.selected(m,{**c,"restore_selection":z},self.w,{**body,"selection":z},pin)
+        for field,bad in (("network_grant_sha256","2"*64),("kind","unbound")):
+            with self.assertRaises((ValueError,Blocked)):net.selected(m,c,self.w,{**body,field:bad},pin)
+        with self.assertRaises((ValueError,Blocked)):net.selected({**m,"scenario":"new"},c,self.w,body,pin)
+
     def test_parent_worker_remains_unix_only_and_has_no_direct_http_fallback(self):
         s=(ROOT/"deploy/bootstrap/roles/gfctl/files/gfctl-lab.service").read_text()
         self.assertIn("RestrictAddressFamilies=AF_UNIX\n",s)

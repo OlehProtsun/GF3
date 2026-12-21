@@ -44,5 +44,14 @@ The grant has **exactly** these fields:
 - `offsite`: exact existing independent console/storage enrollment, including its run, host, guest and
   disk identities, repository ID, CA hash, private network ID and `append_only: true`. Do not add a selectable endpoint.
 
-Without this grant the installation does not activate that socket; the normal local GF controller stays offline.
+For a fresh **restore-only B**, the independently selected *initial* point can also be installed from
+`offsite-selection.json` and its detached signature on the same read-only media. Its digest must be
+in the approved artifact list and in the console's `offsite_selection_sha256`. The selection has
+`kind: gfctl-offsite-selection/1`, the same host `binding`, the exact `network_grant_sha256`, and
+the `selection` object independently supplied in the console's `restore_selection`. The captured
+source disk, repository, image, release and manifest must all agree. Identical reinstallation is
+safe, but a different existing ticket is never overwritten. Staging does not execute a restore,
+update a final post-fence recovery point or release any writer.
+
+Without the network grant the installation does not activate that socket; the normal local GF controller stays offline.
 This is lab infrastructure, **not** independent physical/offsite or live GF3 boot evidence.

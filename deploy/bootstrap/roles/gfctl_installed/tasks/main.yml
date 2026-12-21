@@ -189,7 +189,7 @@
   changed_when: false
 - name: Admit the optional scoped offsite Unix transport independently of the GF service
   ansible.builtin.include_tasks: offsite-relay.yml
-  when: gfctl_offline_artifacts | selectattr('name','equalto','offsite-network.json') | list | length > 0
+  when: (gfctl_offline_artifacts | selectattr('name','equalto','offsite-network.json') | list | length > 0) or (gfctl_offline_artifacts | selectattr('name','equalto','offsite-selection.json') | list | length > 0)
 - name: Install operator CLI after enrolled package passes self-check
   ansible.builtin.copy:
     src: gfctl-installed
