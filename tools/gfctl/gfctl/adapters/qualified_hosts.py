@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from gfctl.adapters import cutover_authority, host_fence_channel
 from gfctl.contracts import canonical, digest, utc
 from gfctl.core.host_inventory import validate_console_proof
+from gfctl.core import install_attempt
 from gfctl.core.lab import Blocked, Dependency, Recovery, local_candidate, private_path, sync_dir
 
 PACKAGED = Path("/usr/share/gfctl-lab/bootstrap")
@@ -258,6 +259,7 @@ def ledger(root):
     c.execute("PRAGMA synchronous=FULL")
     c.execute("CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, digest TEXT NOT NULL, result TEXT)")
     c.execute("CREATE TABLE IF NOT EXISTS active_hosts (host TEXT PRIMARY KEY, id TEXT NOT NULL)")
+    c.execute("CREATE TABLE IF NOT EXISTS attempt_diagnostics (id TEXT PRIMARY KEY, digest TEXT NOT NULL, detail TEXT NOT NULL)")
     return c
 
 
@@ -270,7 +272,11 @@ def once(root, rid, sha, hosts, check, execute):
                 if row[0]!=sha:
                     raise Blocked("request ID already binds another approved plan")
                 if row[1] is None:
-                    raise Recovery("already dispatched without a terminal receipt; reconcile, never replay")
+                    row=c.execute("SELECT detail FROM attempt_diagnostics WHERE id=? AND digest=?",(rid,sha)).fetchone()
+                    try:detail=install_attempt.validated(json.loads(row[0])) if row else None
+                    except (ValueError,TypeError):detail=None
+                    raise Recovery("already dispatched without a terminal receipt; reconcile, never replay"+
+                                   ("; "+install_attempt.summary(detail) if detail else ""))
                 return json.loads(row[1])
             if any(c.execute("SELECT 1 FROM active_hosts WHERE host=?",(h,)).fetchone() for h in hosts):
                 raise Blocked("another host operation is active or awaiting independent reconciliation")
@@ -284,6 +290,11 @@ def once(root, rid, sha, hosts, check, execute):
                 c.execute("UPDATE operations SET result=? WHERE id=?",(canonical(result),rid))
                 c.execute("DELETE FROM active_hosts WHERE id=?",(rid,))
             return result
+        except install_attempt.AttemptFailure as exc:
+            detail=install_attempt.validated(exc.detail)
+            if detail:
+                with c:c.execute("INSERT INTO attempt_diagnostics (id,digest,detail) VALUES (?,?,?)",(rid,sha,canonical(detail)))
+            raise Recovery("operation dispatched; retain host locks and independently reconcile request "+rid+"; "+install_attempt.summary(detail)) from exc
         except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError,sqlite3.Error,RuntimeError) as exc:
             raise Recovery("operation dispatched or interrupted; retain both host locks and independently reconcile request "+rid) from exc
 

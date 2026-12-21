@@ -20,6 +20,7 @@ _SOURCE = HERE.parents[1] / "tools" / "gfctl"
 if str(_SOURCE) not in sys.path and (_SOURCE / "gfctl" / "core" / "host_schema.py").is_file():
     sys.path.insert(0, str(_SOURCE))
 from gfctl.core.host_schema import SCENARIOS
+from gfctl.core import install_attempt
 from gfctl.core.host_inventory import validate_console_proof
 from gfctl.core.lab import HOSTS as LABS
 
@@ -151,7 +152,8 @@ def _ansible(host, scenario, proof_path, executable, d, *, installed=False, requ
              "ANSIBLE_LOCAL_TEMP":str(t/"ansible-tmp"),"ANSIBLE_HOST_KEY_CHECKING":"True"}
         if installed:
             env.update(ANSIBLE_STDOUT_CALLBACK="gfctl_attestation", ANSIBLE_CALLBACK_PLUGINS=str(HERE/"callback_plugins"),
-                       GFCTL_ATTEST_PATH=str(t/"attestation.json"), GFCTL_ATTEST_HOST=host)
+                       GFCTL_ATTEST_PATH=str(t/"attestation.json"), GFCTL_ATTEST_HOST=host,
+                       GFCTL_FAILURE_VOCAB=json.dumps({"stages":install_attempt.STAGES,"units":install_attempt.UNITS,"reasons":install_attempt.REASONS}))
         rc = subprocess.run([str(executable), "-i", str(inventory), str(HERE / ("installed-lab.yml" if installed else "site.yml")),
                                "--extra-vars", "@"+str(variables)], cwd=t, env=env, shell=False, timeout=1800,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL if installed else None,
@@ -160,6 +162,11 @@ def _ansible(host, scenario, proof_path, executable, d, *, installed=False, requ
             return rc
         from gfctl.core.lab import Recovery
         if rc or not (t/"attestation.json").is_file() or (t/"attestation.json.duplicate").exists():
+            failure=t/"attestation.json.failure"
+            if failure.exists():
+                try:detail=install_attempt.validated(read_private(failure))
+                except (OSError,ValueError,TypeError):detail=None
+                if detail:raise install_attempt.AttemptFailure(detail)
             raise Recovery("installation was dispatched; changed state is possible; no verified terminal receipt")
         receipt = read_private(t/"attestation.json")
         return verified_terminal(receipt,host,scenario,proof,approval)
