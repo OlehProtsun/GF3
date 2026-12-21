@@ -14,7 +14,7 @@ MAX=32768
 FIELDS={"snapshot":(set(),),"capabilities":(set(),),"plan":({"action"},{"action","backup_id"}),
         "apply":({"plan","request_id","confirm"},),"ops":(set(),),"attach":({"id"},),
         "show":({"id"},),"recheck-release":({"id"},),"page":({"id","cursor","limit"},),
-        "backup-list":(set(),),"backup-verify":({"backup_id"},),"offsite-status":(set(),)}
+        "backup-list":(set(),),"backup-verify":({"backup_id"},),"offsite-status":(set(),),"offsite-observations":(set(),)}
 
 FIELDS.update({"storage-summary":(set(),),"storage-start":(set(),),"storage-show":({"id"},),"storage-cancel":({"id"},),
  "storage-plan":({"scan_id","ids"},),"storage-history":(set(),),"storage-result":({"id"},)})
@@ -97,6 +97,9 @@ def dispatch(engine, frame, uid, allowed_uids):
                 op=resolve(db,body["id"])
                 rows=db.execute("SELECT body FROM events WHERE op=? ORDER BY seq DESC LIMIT 20",(op,))
                 return list(reversed([bounded(x[0],800) for x in rows]))
+        if verb=="offsite-observations":
+            from gfctl.adapters.offsite_observations import cached
+            return cached(engine.root)  # fixed private cache only; no journal, network or provider probes
         if verb in {"backup-list","backup-verify","offsite-status"}:
             from gfctl.adapters.installed_backup import installed_backend
             adapter=installed_backend(engine.root,verb,backup_id=body.get("backup_id"))

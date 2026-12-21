@@ -1,0 +1,26 @@
+[Unit]
+Description=Capture and independently verify the signed hourly GF3 backup policy on disposable A
+After=gfctl-lab.socket
+Requires=gfctl-lab.socket
+ConditionPathExists=/etc/gfctl-v2/offsite-hourly.json
+
+[Service]
+Type=oneshot
+User=gfctl-backup-operator
+Group=gfctl-operators
+StateDirectory=gfctl-lab-hourly
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/gfctl-lab/verified/bin/python -I -B -m gfctl.adapters.hourly_offsite
+TimeoutStartSec=210
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+RestrictSUIDSGID=yes

@@ -1,0 +1,21 @@
+---
+- name: Refuse implicit backup scheduling or rollback/restore target B
+  ansible.builtin.assert:
+    that:
+      - gfctl_host_id == 'lab-a' and gfctl_scenario == 'new'
+      - gfctl_hourly_pins | length == 1 and gfctl_network_pins | length == 1
+- name: Install only dedicated backup peer and read-only report timers
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [gfctl-lab-hourly.service, gfctl-lab-hourly.timer, gfctl-lab-offsite-report.service, gfctl-lab-offsite-report.timer]
+- name: Enable only the independently approved private source backup and report
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    daemon_reload: true
+    enabled: true
+    state: started
+  loop: [gfctl-lab-offsite-report.timer, gfctl-lab-hourly.timer]

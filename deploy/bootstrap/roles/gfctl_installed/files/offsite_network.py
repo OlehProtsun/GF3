@@ -93,6 +93,21 @@ def stage_selection(h,pin):
     else:seal_public(h,dest,(json.dumps(d,sort_keys=True,separators=(",",":"))+"\n").encode(),0o644)
     return {"status":"initial-private-recovery-selection-staged","backup_id":d["backup_id"],"restore_started":False,"writer_enabled":False}
 
+def stage_hourly(h,pin):
+    from gfctl.adapters.hourly_offsite import schedule_policy
+    m=h.guest();c=h.doc(h.CONSOLE);p=h.MEDIA/"offsite-hourly.json";s=h.MEDIA/"offsite-hourly.json.sig"
+    h.trusted(p,bounded=8192);h.trusted(s,bounded=16384)
+    body=p.read_bytes()
+    need(hashlib.sha256(body).hexdigest()==pin and c.get("offsite_hourly_sha256")==pin,"reviewed hourly policy changed")
+    result=h.execute(["/usr/bin/gpgv","--homedir",str(h.TRUST),"--keyring",str(h.TRUST/"publisher.gpg"),
+                      "--status-fd","1",str(s),str(p)])
+    h.verified_signature(result.stdout.decode("ascii"),m["signer"])
+    _,w=grant(h,c.get("offsite_network_sha256"))
+    need(h.doc(h.ETC/"offsite-lab.json")==w,"storage grant is not installed")
+    schedule_policy(h.doc(p),m,c,w)
+    seal_public(h,h.ETC/"offsite-hourly.json",body,0o644)
+    return {"status":"hourly-policy-staged","automatic_deletion":False,"timer_started":False}
+
 def already_public(h,dest,source,mode):
     h.trusted(dest.parent,directory=True)
     if not dest.exists() and not dest.is_symlink():return False
@@ -178,6 +193,8 @@ def main(args):
     h=load_host()
     if len(args)==2 and args[0]=="stage-public" and re.fullmatch(r"[a-f0-9]{64}",args[1]):
         return stage_public(h,args[1])
+    if len(args)==2 and args[0]=="stage-hourly" and re.fullmatch(r"[a-f0-9]{64}",args[1]):
+        return stage_hourly(h,args[1])
     if len(args)==2 and args[0]=="stage-selection" and re.fullmatch(r"[a-f0-9]{64}",args[1]):
         return stage_selection(h,args[1])
     if len(args)==2 and args[0]=="record" and re.fullmatch(r"[a-f0-9]{64}",args[1]):

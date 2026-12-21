@@ -387,7 +387,8 @@ class Boundary(unittest.TestCase):
             self.assertFalse(a["restore_tested"])
         ledger=installed_backend(self.root,"backup-list")
         self.assertEqual(ledger.list_copies()["copies"],[key])
-        self.assertEqual(ledger.verify_copy(key)["files"],2)
+        self.assertEqual(ledger.verify_copy(key)["files"],3)  # database, referenced GIF, and independently retained orphan
+        self.assertTrue(a['full_media']); self.assertEqual(backup.verify(ledger.vault/key)['backup_type'],'full-dr')
         with self.assertRaises(Blocked):ledger.verify_copy("gf-"+"f"*32)
         with patch("gfctl.adapters.installed_backup.resolve_volume",side_effect=AssertionError("don't touch original when recovering")):
             r=self.apply("restore",key=key)

@@ -207,7 +207,7 @@ def ticket(doc, console, peer):
             and matches(HEX32, doc["source_instance"]) and isinstance(doc["backup_id"], str)
             and re.fullmatch(r"gf-[a-f0-9]{32}", doc["backup_id"]) and matches(HEX64, doc["snapshot"])
             and matches(HEX64, doc["manifest"]) and matches(SHA, doc["image_digest"]) and matches(SHA1, doc["release"])
-            and doc["backup_type"] in ("pre-release", "regular-dr"), "unknown recovery source point")
+            and doc["backup_type"] in ("pre-release", "regular-dr", "full-dr"), "unknown recovery source point")
     t=datetime.fromisoformat(doc["captured_at"].replace("Z","+00:00"))
     require(t.tzinfo is not None and t <= datetime.now(timezone.utc), "unknown or future capture time")
     return doc

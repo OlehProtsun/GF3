@@ -18,6 +18,19 @@
   ansible.builtin.command:
     argv: [/usr/bin/python3, -I, -B, /usr/libexec/gfctl-lab/offsite_network.py, stage-public, "{{ gfctl_network_pins[0] }}"]
   changed_when: false
+- name: Select the optional independently authorized hourly A schedule
+  ansible.builtin.set_fact:
+    gfctl_hourly_pins: "{{ gfctl_offline_artifacts | selectattr('name','equalto','offsite-hourly.json') | map(attribute='sha256') | list }}"
+- name: Deny an unattended schedule on B or without a unique exact policy
+  ansible.builtin.assert:
+    that:
+      - gfctl_hourly_pins | length <= 1
+      - gfctl_hourly_pins | length == 0 or (gfctl_host_id == 'lab-a' and gfctl_scenario == 'new' and gfctl_hourly_pins[0] is match('^[a-f0-9]{64}$'))
+- name: Stage signed hourly source policy without starting it or changing any existing scheduler
+  ansible.builtin.command:
+    argv: [/opt/gfctl-lab/verified/bin/python, -I, -B, /usr/libexec/gfctl-lab/offsite_network.py, stage-hourly, "{{ gfctl_hourly_pins[0] }}"]
+  when: gfctl_hourly_pins | length == 1
+  changed_when: false
 - name: Select optional immutable B recovery input from the operator's approved artifacts
   ansible.builtin.set_fact:
     gfctl_selection_pins: "{{ gfctl_offline_artifacts | selectattr('name','equalto','offsite-selection.json') | map(attribute='sha256') | list }}"

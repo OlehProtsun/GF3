@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh GF3 offsite observations and record local backup alerts
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=5min
+AccuracySec=30s
+Unit=gfctl-lab-offsite-report.service
+
+[Install]
+WantedBy=timers.target

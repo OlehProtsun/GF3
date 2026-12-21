@@ -1,0 +1,126 @@
+"""Synthetic-only scheduler, observation, retention, full-media, and public protocol boundaries."""
+from __future__ import annotations
+from datetime import datetime,timezone,timedelta
+from pathlib import Path
+import copy, json, os, tempfile, unittest, uuid
+from unittest.mock import patch
+from gfctl.adapters import hourly_offsite as h, offsite_observations as o
+from gfctl.adapters import channel
+from gfctl.core import backup,dr_lab
+from gfctl.core.backup_fs import mkdir
+from gfctl.core.lab import Blocked,atomic_json
+from gfctl.core.service_jobs import DurableService
+from gfctl import PROTOCOL
+NOW=datetime(2026,1,1,12,tzinfo=timezone.utc)
+def t(n):return (NOW+timedelta(seconds=n)).isoformat()
+BID="gf-"+"a"*32;PIN="b"*64;SID="c"*64;REPO="d"*64
+class Suite(unittest.TestCase):
+ def setUp(self):
+    self.home=Path(self.enterContext(tempfile.TemporaryDirectory()));self.home.chmod(0o700)
+    self.m={k:uuid.uuid4().hex for k in h.FIELDS};self.m.update(host_id="lab-a",scenario="new")
+    self.c={"offsite_network_sha256":"a"*64};self.p={"kind":"gfctl-hourly-complete/1","binding":{k:self.m[k] for k in h.FIELDS},
+      "repository_id":REPO,"network_grant_sha256":"a"*64,"cadence_seconds":3600,"capture":"full-dr","retention":h.DEFAULT.copy(),"allow_automatic_deletion":False}
+    self.cap={"action":"backup","backup":BID,"stage":"CREATED","full_media":True,"manifest_digest":PIN,"captured_at":t(-7300)}
+    self.upl={"action":"offsite-upload","verification":"VERIFIED","backup":BID,"snapshot":SID,"manifest":PIN,"full_media":True,"captured_at":t(-7300)}
+    self.restore={"action":"offsite-restore","stage":"VERIFIED","backup":BID,"snapshot":SID,"manifest":PIN,"private_volume":"independent-"+"4"*32,"full_media":True,"duration_seconds":3.2}
+ def ev(self,r,when):return {"phase":"succeeded","checkpoint":"observed-effect","timestamp":t(when),"result":r}
+ def policy(self,p):return h.schedule_policy(p,self.m,self.c,{"repository_id":REPO})
+ def test_exact_signed_policy_only(self):
+    self.assertEqual(self.policy(self.p),self.p)
+    for k,value in (("allow_automatic_deletion",True),("repository_id","e"*64),("cadence_seconds",600),("capture","regular-dr"),
+                    ("extra",True),("retention",dict(h.DEFAULT,week=3))):
+        with self.subTest(k=k),self.assertRaises(Blocked):self.policy({**self.p,k:value})
+    self.m["host_id"]="lab-b"
+    with self.assertRaises(Blocked):self.policy(self.p)
+ def client(self,*,drop=False,suppress=False,wrong=None):
+    calls=[];jobs={};inst=self.m["instance"]
+    def f(verb,x):
+      calls.append((verb,x))
+      if verb=="plan":
+        action=x["action"];tar=dict(instance=inst,host_id="lab-a",component="installed-gf3",state="capture-identified-gf3")
+        if action=="offsite-upload":tar.update(component="append-only-lab-storage",repository=REPO,backup_id=BID,manifest=PIN)
+        if wrong:tar.update(wrong)
+        return {"action":action,"target":tar,"host_id":"lab-a"}
+      if verb=="apply":
+        self.assertEqual(h.digest(x["plan"]),x["confirm"])
+        id=uuid.uuid4().hex;rid=x["request_id"];action=x["plan"]["action"]
+        if not suppress:jobs[rid]={"operation_id":id,"request_id":rid,"state":"SUCCEEDED","terminal":True,"event":self.ev(self.cap if action=="backup" else self.upl,0)}
+        if drop:raise ConnectionResetError("lost only the acknowledgement")
+        return {"operation_id":id,"request_id":rid}
+      self.assertEqual(verb,"show");return jobs.get(x["id"],{"operation_id":None,"state":"UNKNOWN","terminal":False})
+    return f,calls
+ def test_hourly_chain_exact_idempotent_current_hour_and_next(self):
+    f,calls=self.client();p=self.policy(self.p)
+    self.assertEqual([h.tick(self.home,p,f,NOW)["status"] for _ in range(5)],["accepted","captured","accepted","complete","already-verified"])
+    self.assertEqual(len([v for v,_ in calls if v=="apply"]),2)
+    self.assertEqual(h.tick(self.home,p,f,NOW+timedelta(hours=1))["status"],"accepted")
+    self.assertEqual(len({x["request_id"] for v,x in calls if v=="apply"}),3)
+ def test_ambiguous_submissions_never_replay_even_in_new_hour(self):
+    f,calls=self.client(drop=True,suppress=True)
+    with self.assertRaises(ConnectionResetError):h.tick(self.home,self.p,f,NOW)
+    for hr in (0,1,2):self.assertEqual(h.tick(self.home,self.p,f,NOW+timedelta(hours=hr))["status"],"unknown-acceptance-no-replay")
+    self.assertEqual([v for v,_ in calls].count("apply"),1)
+ def test_accepted_despite_dropped_ack_attaches_to_original(self):
+    f,calls=self.client(drop=True)
+    with self.assertRaises(ConnectionResetError):h.tick(self.home,self.p,f,NOW)
+    self.assertEqual(h.tick(self.home,self.p,f,NOW)["status"],"captured")
+    self.assertEqual([v for v,_ in calls],["plan","apply","show"])
+ def test_foreign_target_refused_before_any_submit(self):
+    f,calls=self.client(wrong={"instance":"bad"})
+    with self.assertRaises(Blocked):h.tick(self.home,self.p,f,NOW)
+    self.assertNotIn("apply",[v for v,_ in calls])
+ def test_full_media_no_final_fence_claim_and_legacy_format_unchanged(self):
+    src=mkdir(self.home,"source");vault=mkdir(self.home,"vault")
+    with dr_lab.fixture(src):
+        arg=dict(release="a"*40,image_digest="sha256:"+"b"*64)
+        regular=backup.verify(backup.capture(vault,src/backup.DB,**arg))
+        full=backup.verify(backup.capture(vault,src/backup.DB,kind="full-dr",**arg))
+        self.assertEqual((len(regular["files"]),len(full["files"])),(2,3));self.assertEqual(full["backup_type"],"full-dr")
+        with self.assertRaisesRegex(ValueError,"fence"):backup.capture(vault,src/backup.DB,kind="pre-release",**arg)
+ def test_verified_age_not_recent_transfer_time_and_data_only_rto(self):
+    ev=[self.ev(self.cap,-7290),self.ev(self.upl,-100),self.ev(self.restore,-50),{**self.ev(self.upl,-10),"phase":"started"}]
+    d=o.observe(ev,NOW,scheduled=True)
+    self.assertEqual(d["rpo"]["verified_capture_age_seconds"],7300);self.assertEqual(d["history"]["missed_hours"],1)
+    self.assertEqual(d["history"]["verified_upload_count"],1);self.assertIn("missed-hourly-backup",d["alerts"]);self.assertEqual(d["usage"]["used_bytes"],None)
+    self.assertEqual(d["rto"],{"scope":"private-data-restore","measured_seconds":3.2})
+    self.assertEqual(d["verification"]["stage"],"private-restore-verified");self.assertIsNone(d["verification"]["writer_cannot_delete"])
+    self.assertEqual(d["history"]["snapshot_count"],None);self.assertIs(d["source"]["physical_offsite_verified"],False)
+ def test_sqlite_only_or_referenced_cannot_satisfy_complete_hour(self):
+    d=o.observe([self.ev({**self.upl,"full_media":False},-100)],NOW,scheduled=True)
+    self.assertEqual(d["history"]["verified_upload_count"],1);self.assertIsNone(d["rpo"]["verified_capture_age_seconds"])
+    self.assertIn("no-verified-hourly-backup",d["alerts"])
+ def test_empty_known_journal_distinguished_from_unenrolled_or_absent_cache(self):
+    self.assertIsNone(o.cached(self.home,NOW)["history"]["capture_count"])
+    self.assertEqual(o.observe([],NOW)["history"]["capture_count"],0)
+ def test_safe_retention_keeps_held_and_unverified_while_never_deleting(self):
+    row=lambda i:{"snapshot":f"{i:064x}","captured_at":t(-i*3600),"verified":True,"held":False,"restore_tested":i==51}
+    docs=[row(i) for i in range(55)];docs[45]["held"]=True;docs[46]["verified"]=False
+    d=o.retention_audit(docs,h.DEFAULT,True);self.assertEqual(d["state"],"audited-no-deletion");self.assertFalse(d["eligible_for_deletion"])
+    self.assertGreater(d["would_expire"],0);self.assertEqual(d["would_keep"]+d["would_expire"],55)
+    self.assertEqual(o.retention_audit(docs[:1],h.DEFAULT,True)["state"],"insufficient")
+    self.assertEqual(o.retention_audit(docs,h.DEFAULT,False)["state"],"insufficient")
+    for x in docs:x["restore_tested"]=False
+    self.assertEqual(o.retention_audit(docs,h.DEFAULT,True)["state"],"insufficient")
+ def test_separate_meter_gives_growth_not_provider_duration_or_authority(self):
+    d={"observed_utc":t(-60),"used_bytes":4,"capacity_bytes":50,"free_bytes":43,"snapshot_count":3,"reachable":True,"complete_inventory":False,"snapshots":[]}
+    v=o.observe([],NOW,provider=d,prior_samples=[{"observed_utc":t(-86400),"used_bytes":3}])
+    self.assertEqual([x["used_bytes"] for x in v["usage"]["growth_samples"]],[3,4]);self.assertEqual(v["history"]["snapshot_count"],3)
+    self.assertIsNone(v["rto"]["measured_seconds"])
+    for delta,name in ((-5000,"storage-observation-stale"),(-60,"storage-unreachable")):
+        bad=o.observe([],NOW,provider={**d,"observed_utc":t(delta),"reachable":False})
+        self.assertIn(name,bad["alerts"]);self.assertIsNone(bad["usage"]["used_bytes"])
+ def test_public_read_is_cache_only_fixed_shape_or_safe_unknown(self):
+    root=self.home;w=root/"work";w.mkdir(mode=0o700)
+    data=o.observe([self.ev(self.cap,-7290),self.ev(self.upl,-100)],NOW,scheduled=True)
+    atomic_json(w/o.CACHE,data)
+    eng=object.__new__(DurableService);eng.root=root;eng.permit=lambda uid:None
+    with patch.object(o,"provider_observation",side_effect=AssertionError("viewer must not probe")),patch("gfctl.core.journal.connect",side_effect=AssertionError("viewer must not scan")):
+        with patch("gfctl.adapters.offsite_observations.datetime",wraps=datetime) as tm:
+            tm.now.return_value=NOW
+            result=channel.dispatch(eng,{"protocol":PROTOCOL,"verb":"offsite-observations","payload":{}},5,{5})
+            self.assertEqual(result,data)
+    self.assertEqual(o.cached(root,NOW+timedelta(seconds=1000))["state"],"stale")
+    with self.assertRaises(Blocked):channel.dispatch(eng,{"protocol":PROTOCOL,"verb":"offsite-observations","payload":{"host":"foreign"}},5,{5})
+    atomic_json(w/o.CACHE,{**data,"secret":"no-leak"})
+    self.assertNotIn("no-leak",json.dumps(o.cached(root,NOW)));self.assertEqual(o.cached(root,NOW)["state"],"unknown")
+if __name__=="__main__":unittest.main()

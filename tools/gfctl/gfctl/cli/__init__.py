@@ -18,7 +18,7 @@ from gfctl.rescue import rescue
 GROUPS={
  "lab":"init","server":"status reboot shutdown power-on","app":"status start stop restart","nginx":"status restart",
  "container":"list show restart","db":"status migrations","deploy":"plan rehearse apply status history",
- "ops":"list show attach recheck observe-health","backup":"create list verify restore-plan restore rehearse","offsite":"status upload verify restore-plan restore",
+ "ops":"list show attach recheck observe-health","backup":"create list verify restore-plan restore rehearse","offsite":"status observations upload verify restore-plan restore",
  "rollback":"qualify plan apply","cleanup":"plan apply","maintenance":"status on off","cert":"status","config":"validate",
  "self":"check update rollback","legacy":"inventory compare",
  "storage":"summary scan show cancel history result offsite",
@@ -235,6 +235,9 @@ def execute(a):
             if k=="rollback apply":raise Blocked(reasons[0]+" No mutation or rollback was performed.")
             return recovery,3
         if k=="rollback plan":return {"plan":plan,"digest":digest(plan),"mode":"plan-only","release_evidence":evidence},0
+    if k=="offsite observations":
+        if not a.service:raise Blocked("observations require the installed read-only service")
+        doc=service_call("offsite-observations");return doc,0 if doc.get('state')=='observed' else 7
     if a.service and k in {"backup list","backup verify","offsite status"}:
         if k=="backup verify":
             selection=a.identifier or a.backup_id
