@@ -52,7 +52,7 @@ def make(a):
     need(h(menu)=="582200f62900359d7e7593ba430c3d35ce10129e47842826bd585bab9b7b995a","pinned v1 menu differs")
     write(md/"v1-menu",menu);p=pack(md/"source.pack")
     pinned_nginx.obtain(md/"nginx.oci.tar",a.nginx_oci)
-    for n in ("assemble_stack.py","verify_restore.py","verified_nginx.py","linked_gif.py","guest_cycle.py","lab_tls.py"):write(md/n,(LAB/n).read_bytes())
+    for n in ("assemble_stack.py","verify_restore.py","verified_nginx.py","linked_gif.py","guest_cycle.py","lab_tls.py","synthetic_db.py"):write(md/n,(LAB/n).read_bytes())
     # No private keys, SSH credentials, running environment or untracked project files go into the fixture.
     shape={"r3":R3,"tree":R3_TREE,"source_pack_sha256":p,"packages":pkgs,"nginx_sha256":pinned_nginx.ARCHIVE,
            "media_sha256":"ef1955ae757c8b966c83248350331bd3a30f658ced11f387f8ebf05ab3368629"}

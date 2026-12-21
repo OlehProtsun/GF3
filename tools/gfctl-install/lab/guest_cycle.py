@@ -166,10 +166,14 @@ def independent(w,nonce,inv):
         need(con.execute("pragma integrity_check").fetchall()==[("ok",)] and not con.execute("pragma foreign_key_check").fetchall(),"restore copy invalid")
         count,head=con.execute("select count(*),max(MigrationId) from __EFMigrationsHistory").fetchone()
         need(count==90 and head=="20261219160000_AddEmployeeHeroThemes","restored schema differs")
+    # Read a coherent online SQLite snapshot, not mutable raw SQLite/WAL bytes.
+    import importlib.util
+    sp=importlib.util.spec_from_file_location("fixture_live_db",M/"fixture/synthetic_db.py");reader=importlib.util.module_from_spec(sp);sp.loader.exec_module(reader)
+    live_digest=reader.logical_sha(db/"SQLite.db")
     v1_release=json.loads(Path("/var/lib/gf3-deploy/active/release.json").read_bytes())["sha"]
     need(v1_release==val("git","-C","/opt/gf","rev-parse","HEAD")==R3,"release checkout differs")
     return {"boot_id":boot(),"machine_id":mid(),"vm_uuid":dmi(),"app":app["Id"],"app_image":app["Image"],"nginx":ng["Id"],"nginx_image":ng["Image"],
-            "menu_sha":MENU,"schema":head,"restore_time":ev["captured_at"],"copy_sha":fh(copy/"SQLite.db"),"gif_sha":fh(copy/GIF),"release":R3,"https":True,
+            "menu_sha":MENU,"schema":head,"restore_time":ev["captured_at"],"copy_sha":fh(copy/"SQLite.db"),"live_logical_sqlite_sha256":live_digest,"gif_sha":fh(copy/GIF),"release":R3,"https":True,
             "restore_preboot_health":True,"sole_live_consumer":True,"guard_timer_enabled_active":True}
 def checked_record(name,body):
     need(name in ("disposable-v1.json","v1-observations.json") and isinstance(body,dict) and set(body)=={"payload","signature"},"unknown stage record")

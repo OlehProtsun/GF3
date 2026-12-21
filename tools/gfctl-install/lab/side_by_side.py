@@ -100,7 +100,7 @@ def run(a):
         # No mounts, service starts or installer invocation are needed for the installed operator.
         rows.append({"postboot_selected":measured("operator",args={"expected":inv["packages"]["candidate"]["source"]})})
     need(evidence["menu_sha"]==MENU and evidence["release"]==R3 and evidence["https"] is True and evidence["restore_preboot_health"] is True and evidence["sole_live_consumer"] is True,"real v1 evidence is incomplete")
-    rows.append({"linked_before_any_placement":measured("linked")})
+    rows.append({("linked_before_first_v2_install" if ph=="before" else "linked_before_postboot_tool_changes"):measured("linked")})
     # Wait (no service start) for stock Guard OnActiveSec/OnUnitInactiveSec=5min.
     end=time.monotonic()+440;guard=None
     while time.monotonic()<end:
@@ -127,8 +127,8 @@ def run(a):
         receipt=guest("apply",{"action":action,"expires":got["expires"],"approval":got["approval"]})
         need(receipt["result"]==("TOOL_UNINSTALLED" if wanted is None else "TOOL_PLACED") and receipt["receipt"]==got["approval"] and receipt["slot"]==wanted and
              all(receipt[k] is False for k in ("v1_replaced","app_restarted","services_changed","writer_activated","data_changed")),"invalid apply outcome")
-        after=guest("evidence");need(all(after[k]==ev[k] for k in ("app","nginx","app_image","nginx_image","release","menu_sha","boot_id","machine_id","gif_sha","copy_sha")),"v1 did not survive software placement")
-        return {"action":action,"slot":wanted,"result":receipt["result"],"approval":got["approval"],"v1_unchanged":True}
+        after=guest("evidence");need(all(after[k]==ev[k] for k in ("app","nginx","app_image","nginx_image","release","menu_sha","boot_id","machine_id","gif_sha","copy_sha","live_logical_sqlite_sha256")),"v1 identity, live SQLite contents or media changed during software placement")
+        return {"action":action,"slot":wanted,"result":receipt["result"],"approval":got["approval"],"v1_unchanged":True,"live_sqlite_logical_sha256":after["live_logical_sqlite_sha256"]}
     prior=inv["packages"]["prior"];cur=inv["packages"]["candidate"]
     need(prior["source"]==PRIOR and prior["sha256"]!=cur["sha256"],"distinct exact signed software generations required")
     if ph=="before":
