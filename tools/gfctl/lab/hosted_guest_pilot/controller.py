@@ -111,12 +111,12 @@ def start(d):
         script="sudo -n python3 -IB -c "+__import__('shlex').quote("""import json,subprocess,pathlib,socket
 def get(*a):return subprocess.run(a,capture_output=True,check=False,text=True).stdout.strip()
 p=pathlib.Path
-print(json.dumps(dict(host=socket.gethostname(),console=p('/etc/gf3-qemu-attached').read_text().strip(),dmi=p('/sys/class/dmi/id/product_uuid').read_text().strip().lower(),os=__import__('platform').freedesktop_os_release().get('VERSION_ID'),machine=p('/etc/machine-id').read_text().strip(),net=get('ip','-j','-4','addr','show'),default4=get('ip','-4','route','show','default'),default6=get('ip','-6','route','show','default'),shared=get('findmnt','-rn','-t','9p,virtiofs,vboxsf,cifs,nfs,nfs4','-o','TARGET'),virt=get('systemd-detect-virt','--vm'))))""")
+print(json.dumps(dict(host=socket.gethostname(),console=p('/etc/gf3-qemu-attached').read_text().strip(),dmi=p('/sys/class/dmi/id/product_uuid').read_text().strip().lower(),os=__import__('platform').freedesktop_os_release().get('VERSION_ID'),machine=p('/etc/machine-id').read_text().strip(),net=get('ip','-j','addr','show'),default4=get('ip','-4','route','show','default'),default6=get('ip','-6','route','show','default'),shared=get('findmnt','-rn','-t','9p,virtiofs,vboxsf,cifs,nfs,nfs4','-o','TARGET'),virt=get('systemd-detect-virt','--vm'))))""")
         obs=json.loads(ssh(script).stdout)
         actual={x['ifname']: [(y.get('local'),y.get('prefixlen')) for y in x.get('addr_info',[]) if y.get('family')=='inet'] for x in json.loads(obs['net'])}
         checks={'hostname':obs['host']==name,'console_uuid':obs['console']==uid,'dmi_uuid':obs['dmi']==uid,'Ubuntu26':obs['os']=='26.04','machine_id':bool(re.fullmatch('[a-f0-9]{32}',obs['machine'])),'IPv4_default_absent':not obs['default4'],'IPv6_default_absent':not obs['default6'],'no_shared_fs':not obs['shared'],'pinned_private_nic':len([x for x in json.loads(obs['net']) if x.get('address','').lower()==mac and actual[x['ifname']]==[('192.0.2.15',24)]])==1,'KVM':obs['virt']=='kvm'}
         if not all(checks.values()):
-            print('External enrollment mismatch',checks,'firmware_expected',uid,'firmware_read_back',obs['dmi'],'actual_net',actual,'kernel_hypervisor',obs['virt'],'actual_distro',obs['os'],'hostname',obs['host'],flush=True)
+            print('External enrollment mismatch',checks,'firmware_expected',uid,'firmware_read_back',obs['dmi'],'actual_net',actual,'observed_link_addresses',[(x.get('ifname'),x.get('address')) for x in json.loads(obs['net'])],'kernel_hypervisor',obs['virt'],'actual_distro',obs['os'],'hostname',obs['host'],flush=True)
             raise RuntimeError('guest console/identity/dedicated interface not qualified')
         return obs['machine']
     def proof(boot):

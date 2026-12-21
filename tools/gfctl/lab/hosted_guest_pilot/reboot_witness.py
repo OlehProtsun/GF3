@@ -50,8 +50,15 @@ def cycle(h,key,known,nonce,probe,reboot):
             if misses:first_ok=end;break
         else:misses.append(s)
         time.sleep(1)
-    if first_ok is None:raise RuntimeError("no independent healthy→unreachable→healthy TLS observation")
-    after=guest_probe(args,probe,h["vm_uuid"],False)
+    if first_ok is None:raise RuntimeError("no independent healthy-unreachable-healthy TLS observation")
+    # TLS may be ready before Docker collects its first scheduled health sample. Observe without intervening.
+    deadline=time.monotonic()+120
+    while True:
+        try:
+            after=guest_probe(args,probe,h["vm_uuid"],False);break
+        except RuntimeError:
+            if time.monotonic()>=deadline:raise
+            time.sleep(3)
     assert before["boot"]!=after["boot"] and before["machine_id"]==after["machine_id"]
     assert before["container_ids"]==after["container_ids"] and before["image_ids"]==after["image_ids"] and before["image_refs"]==after["image_refs"]
     assert before["schema_rows"]==after["schema_rows"]==90 and before["media"]==after["media"] and before["media"]["referenced"]>0
