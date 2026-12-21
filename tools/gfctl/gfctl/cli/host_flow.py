@@ -29,7 +29,7 @@ def check_host_options(a, group):
         raise Invalid("bootstrap requires exactly --host; it does not accept a second host")
     if group == "migrate" and a.scenario is not None and a.scenario != "planned-move":
         raise Invalid("migrate always uses planned-move")
-    if not a.apply and (a.confirm is not None or (a.request_id is not None and (group!="migrate" or not a.controller_dir))):
+    if not a.apply and (a.confirm is not None or (a.request_id is not None and not a.controller_dir)):
         raise Invalid("review is not execution; a separate --apply request is required")
     if a.apply and (not a.request_id or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", a.request_id)):
         raise Invalid("--apply requires a stable --request-id (1..64 letters, digits, hyphens or underscores)")
@@ -141,10 +141,13 @@ def reject_constant():
 
 
 def host_cli(a):
-    if a.group=="migrate" and a.request_id is not None and not a.apply:
-        from gfctl.adapters.host_dispatch import status
-        source,dest,_=select(a)
-        result=status(a.controller_dir,a.request_id,source,dest)
+    if a.request_id is not None and not a.apply:
+        source,dest,scenario=select(a)
+        if a.group=="bootstrap":
+            result=controller.bootstrap_status(a.controller_dir,a.request_id,source,scenario)
+        else:
+            from gfctl.adapters.host_dispatch import status
+            result=status(a.controller_dir,a.request_id,source,dest)
         return result,(0 if result["state"]=="VERIFIED_COMPLETED" else 6 if result["state"]=="RECOVERY_REQUIRED" else 7)
     fresh = make(a)
     tty = not a.json and sys.stdin.isatty() and sys.stderr.isatty()

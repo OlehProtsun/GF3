@@ -68,6 +68,32 @@ def objects():
     return m,row,net,rid
 
 class InstallTests(unittest.TestCase):
+    def test_writer_readback_never_renews_a_missing_or_mismatched_permit(self):
+        m,_=fixture();boot="11111111-2222-4333-8444-555555555555";pin="1"*64
+        grant=host.writer_identity(m,boot,pin)
+        with patch.object(host.Path,"read_text",return_value=boot),patch.object(host,"creation") as create,patch.object(host,"doc") as read:
+            read.side_effect=[grant,grant,grant]
+            self.assertTrue(host.enrolled_writer(m)["writer_enrolled_for_current_boot"])
+            for stale in ({"boot_id":"old"},{"approved_plan_sha256":"a"*64},{"volume_id":"other"}):
+                read.side_effect=[grant,grant,{**grant,**stale}]
+                with self.assertRaises(host.Refused):host.enrolled_writer(m)
+            read.side_effect=[grant,grant,FileNotFoundError()]
+            with self.assertRaises(FileNotFoundError):host.enrolled_writer(m)
+            create.assert_not_called()
+
+    def test_sudo_requires_exact_negative_list_for_the_requested_peer(self):
+        from subprocess import CompletedProcess
+        denied=b"User gfctl-runner is not allowed to run sudo on gf3-lab.\n"
+        with patch.object(host.platform,"node",return_value="gf3-lab"),patch.object(host,"execute") as run:
+            for rc,out,err,ok in ((0,denied,b"",True),(1,b"",denied,True),(1,b"",b"",False),
+                                  (0,b"User gfctl-runner may run the following commands",b"",False),
+                                  (0,denied,b"warning",False),(1,denied+b"ALL",b"",False),
+                                  (2,denied,b"",False),(0,denied.replace(b"runner",b"proxy"),b"",False),
+                                  (0,denied.replace(b"gf3-lab",b"other"),b"",False)):
+                run.return_value=CompletedProcess([],rc,out,err)
+                self.assertEqual(host.sudo_denied("gfctl-runner"),ok)
+                run.assert_called_with(["/usr/bin/sudo","-n","-l","-U","gfctl-runner"],check=False)
+
     def test_exact_independent_guest_contract(self):
         m,c=fixture();self.assertIs(host.validate(m,c),m)
     def test_removed_hard_conditions(self):

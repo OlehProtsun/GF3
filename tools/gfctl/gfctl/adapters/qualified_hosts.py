@@ -263,6 +263,41 @@ def ledger(root):
     return c
 
 
+def bootstrap_status(root, rid, host, scenario):
+    """Read one consistent ledger snapshot. Never acquire a claim or renew a writer grant."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}",rid) or (host,scenario) not in {
+            ("lab-a","new"),("lab-b","disk-loss"),("lab-b","planned-move")}:
+        raise Blocked("unknown installation request or host")
+    root=inventory_root(root)
+    path=root/"host-requests.sqlite"
+    result={"request_id":rid,"host":host,"state":"UNKNOWN","writer_status":"not inferred"}
+    if not path.exists() and not path.is_symlink():return result
+    private_path(path)
+    with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=5)) as db:
+        db.execute("BEGIN")
+        row=db.execute("SELECT digest,result FROM operations WHERE id=?",(rid,)).fetchone()
+        owners=db.execute("SELECT host FROM active_hosts WHERE id=?",(rid,)).fetchall()
+        diagnostic=db.execute("SELECT digest,detail FROM attempt_diagnostics WHERE id=?",(rid,)).fetchone()
+    if not row:
+        if owners or diagnostic:raise Recovery("orphan installation evidence")
+        return result
+    sha,raw=row
+    if not re.fullmatch("[a-f0-9]{64}",str(sha)):raise Recovery("invalid approval digest")
+    if raw is None:
+        if owners!=[(host,)]:raise Recovery("installation claim missing or for another host")
+        result.update(state="RECONCILE_OR_STILL_RUNNING",locked_hosts=[host])
+        if diagnostic:
+            detail=install_attempt.validated(json.loads(diagnostic[1]))
+            if diagnostic[0]!=sha or not detail:raise Recovery("invalid diagnostic binding")
+            result.update(state="RECOVERY_REQUIRED",diagnostic=detail)
+        return result
+    if owners or diagnostic:raise Recovery("terminal receipt conflicts with installation evidence")
+    mod=source_controller()
+    proof=load_receipt(mod,root,host,scenario)
+    verified=mod.verified_terminal(json.loads(raw),host,scenario,proof,sha)
+    return {**result,"state":"VERIFIED_COMPLETED","receipt":verified,"locked_hosts":[]}
+
+
 def once(root, rid, sha, hosts, check, execute):
     with closing(ledger(root)) as c:
         with c:
