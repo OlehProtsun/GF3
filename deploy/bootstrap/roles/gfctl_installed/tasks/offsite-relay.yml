@@ -1,0 +1,34 @@
+---
+- name: Select a single explicit private offline network grant
+  ansible.builtin.set_fact:
+    gfctl_network_pins: "{{ gfctl_offline_artifacts | selectattr('name','equalto','offsite-network.json') | map(attribute='sha256') | list }}"
+- name: Refuse ambiguous optional offsite capability
+  ansible.builtin.assert:
+    that:
+      - gfctl_network_pins | length == 1
+      - gfctl_network_pins[0] is match('^[a-f0-9]{64}$')
+- name: Stage root-owned fixed network grant checker without enabling an endpoint
+  ansible.builtin.copy:
+    src: offsite_network.py
+    dest: /usr/libexec/gfctl-lab/offsite_network.py
+    owner: root
+    group: root
+    mode: '0644'
+- name: Check signed read-only media, independent console, endpoint CA, enrolled credentials and kernel restrictions
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, -B, /usr/libexec/gfctl-lab/offsite_network.py, record, "{{ gfctl_network_pins[0] }}"]
+  changed_when: false
+- name: Stage private socket and fixed unprivileged TLS helper only after admission
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [gfctl-lab-offsite.socket, gfctl-lab-offsite@.service]
+- name: Activate just the independently admitted Unix transport, not any writer or broad network rule
+  ansible.builtin.systemd_service:
+    name: gfctl-lab-offsite.socket
+    daemon_reload: true
+    enabled: true
+    state: started

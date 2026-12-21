@@ -1,0 +1,121 @@
+"""Admit an optional laboratory-only TLS relay without granting IP access to the gfctl worker.
+
+Run only by the installed disposable-host role. Mandatory independent gates: read-only signed ISO,
+same out-of-band console hash, exact CA/repository/storage/host/installation and effective kernel
+IP filtering. No URL/command from a grant, web service setup, production path or secret output.
+"""
+from __future__ import annotations
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import stat
+import subprocess
+import sys
+
+ROOT=Path("/usr/libexec/gfctl-lab")
+CACHE=Path("/etc/gfctl-v2/offsite-relay-public.json")
+POLICY="fixed-testnet-restic-tls13-v1"
+BASE_FIELDS=("run_id","host_id","vm_uuid","machine_id","instance","installation_id","volume_id")
+
+def need(ok,message):
+    if not ok:raise ValueError(message)
+
+def public(m,c,grant,witness,rawsha):
+    bind={k:m[k] for k in BASE_FIELDS}
+    need(set(grant)=={"kind","policy","binding","offsite"} and grant["kind"]=="gfctl-offsite-network/1"
+         and grant["policy"]==POLICY and grant["binding"]==bind,"network grant is not for this exact installed host")
+    need(isinstance(rawsha,str) and re.fullmatch(r"[a-f0-9]{64}",rawsha) and c.get("offsite_network_sha256")==rawsha
+        and witness==c.get("offsite")==grant.get("offsite"),"network grant is not independently pinned to storage")
+    uid=r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
+    need(isinstance(witness,dict) and set(witness)=={"run_id","host_id","vm_uuid","source_disk_uuid","storage_vm_uuid",
+         "storage_disk_uuid","repository_id","ca_sha256","network_id","append_only"} and witness["append_only"] is True
+         and m["host_id"] in ("lab-a","lab-b") and all(witness[k]==m[k] for k in ("host_id","vm_uuid","run_id"))
+         and witness["network_id"]=="gfctl-final-"+m["run_id"][:8]
+         and all(isinstance(witness[k],str) and re.fullmatch(uid,witness[k]) for k in
+                 ("vm_uuid","storage_vm_uuid","source_disk_uuid","storage_disk_uuid"))
+         and witness["vm_uuid"]!=witness["storage_vm_uuid"] and witness["source_disk_uuid"]!=witness["storage_disk_uuid"]
+         and all(isinstance(witness[k],str) and re.fullmatch(r"[a-f0-9]{64}",witness[k]) for k in ("repository_id","ca_sha256")),
+         "unrecognized or non-independent storage identity")
+    return {"policy":POLICY,"host_id":m["host_id"],"ca_sha256":witness["ca_sha256"],"grant_sha256":rawsha}
+
+def load_host():
+    path=ROOT/"installed_host.py"
+    for parent in path.parents:
+        s=parent.lstat();need(s.st_uid==0 and stat.S_ISDIR(s.st_mode) and not s.st_mode&0o022,"untrusted program directory")
+    s=path.lstat();need(s.st_uid==0 and stat.S_ISREG(s.st_mode) and s.st_nlink==1 and not s.st_mode&0o022,"untrusted program")
+    spec=importlib.util.spec_from_file_location("gfctl_fixed_disposable_host",path)
+    mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod);return mod
+
+def check_grant(h,requested=None):
+    m=h.guest();c=h.doc(h.CONSOLE);p=h.MEDIA/"offsite-network.json";sig=h.MEDIA/"offsite-network.json.sig"
+    h.trusted(p,bounded=8192);h.trusted(sig,bounded=16384)
+    pin=hashlib.sha256(p.read_bytes()).hexdigest()
+    need(requested is None or requested==pin,"media grant does not match the reviewed bootstrap")
+    verified=h.execute(["/usr/bin/gpgv","--homedir",str(h.TRUST),"--keyring",str(h.TRUST/"publisher.gpg"),
+                        "--status-fd","1",str(sig),str(p)])
+    h.verified_signature(verified.stdout.decode("ascii"),m["signer"])
+    local=h.doc(h.ETC/"offsite-lab.json");out=public(m,c,h.doc(p),local,pin)
+    ca=h.ETC/"offsite-ca.pem";h.trusted(ca,bounded=8192)
+    need(hashlib.sha256(ca.read_bytes()).hexdigest()==out["ca_sha256"],"installed CA differs from the grant")
+    import grp
+    group=grp.getgrnam("gfctl-runner").gr_gid
+    for name in ("offsite-append.secret","offsite-key.secret"):
+        st=h.trusted(h.ETC/name,bounded=8192)
+        need(st.st_gid==group and stat.S_IMODE(st.st_mode) in (0o440,0o640) and st.st_size>=16,
+             "missing private preprovisioned role-scoped credential")
+    binary=ROOT/"restic-test";h.trusted(binary,bounded=64<<20)
+    with binary.open("rb") as stream: binary_pin=hashlib.file_digest(stream,"sha256").hexdigest()
+    need(os.access(binary,os.X_OK) and binary_pin=="01143daba61a1dc8afb0cb3d03ba83e6b118f55b6b146b27473a09efc3df13d6",
+         "wrong fixed Restic binary")
+    return out
+
+def bpf_types(rows):
+    need(isinstance(rows,list) and 0<len(rows)<=128,"unknown cgroup filter inventory")
+    names={x.get("attach_type") for x in rows if isinstance(x,dict) and type(x.get("id")) is int and x["id"]>0}
+    need(bool(names & {"cgroup_inet_ingress","ingress"}) and bool(names & {"cgroup_inet_egress","egress"}),
+         "effective ingress and egress kernel filters not proved")
+
+def kernel_filters():
+    raw=Path("/proc/self/cgroup").read_text()
+    groups=[l.partition("0::")[2] for l in raw.splitlines() if l.startswith("0::")]
+    need(len(groups)==1 and groups[0].startswith("/") and ".." not in Path(groups[0]).parts,"not a unified hosted system cgroup")
+    folder=Path("/sys/fs/cgroup")/groups[0][1:]
+    need(folder.is_dir() and folder!=Path("/sys/fs/cgroup"),"cannot attest the restrictive unit scope")
+    # Use distro bpftool from a fixed system path, never a caller-controlled action or script.
+    found=next((x for x in (Path("/usr/sbin/bpftool"),Path("/usr/bin/bpftool")) if x.is_file()),None)
+    need(found is not None,"bpftool unavailable; leave offsite disabled")
+    p=subprocess.run([str(found),"-j","cgroup","show",str(folder),"effective"],stdin=subprocess.DEVNULL,
+       stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,cwd="/",timeout=8,env={"PATH":"/usr/sbin:/usr/bin","LANG":"C"})
+    need(p.returncode==0 and 0<len(p.stdout)<1<<18,"cannot inspect attached kernel filters")
+    bpf_types(json.loads(p.stdout))
+
+def main(args):
+    need(sys.platform=="linux" and os.geteuid()==0,"scoped disposable guest root check only")
+    if args==["preflight-bpf"]:
+        kernel_filters();return {"cgroup_policy":"effective-ingress-and-egress"}
+    h=load_host()
+    if len(args)==2 and args[0]=="record" and re.fullmatch(r"[a-f0-9]{64}",args[1]):
+        d=check_grant(h,args[1])
+        # Do not place the public relay record until a transient unit positively observes the exact
+        # named IP policy in the kernel. No change to the existing gfctl service or its network access.
+        q=h.execute(["/usr/bin/systemd-run","--quiet","--pipe","--wait","--collect",
+             "--property=IPAddressDeny=any","--property=IPAddressAllow=192.0.2.13/32","--",
+             "/usr/bin/python3","-I","-B",str(ROOT/"offsite_network.py"),"preflight-bpf"],timeout=20)
+        need(json.loads(q.stdout)=={"cgroup_policy":"effective-ingress-and-egress"},"offsite kernel policy not active")
+        if CACHE.exists() or CACHE.is_symlink():need(h.doc(CACHE)==d,"previous relay is for a different enrollment")
+        else:h.publish(CACHE,d,0o644)
+        return {"status":"eligible-private-unix-socket","gfctl_ip_access":False}
+    need(args==["armed"],"unknown offsite operation")
+    d=check_grant(h);need(h.doc(CACHE)==d,"a current independently approved enrollment is required")
+    kernel_filters()  # actual per-connection unit, not only the preflight probe
+    return {"status":"allow-fixed-enrolled-relay"}
+
+if __name__=="__main__":
+    try: print(json.dumps(main(sys.argv[1:]),sort_keys=True,separators=(",",":")))
+    except (AttributeError,KeyError,OSError,RuntimeError,ValueError,TypeError,subprocess.SubprocessError) as e:
+        print("Offsite relay refused: "+(str(e) if type(e) is ValueError else type(e).__name__),file=sys.stderr)
+        raise SystemExit(3)

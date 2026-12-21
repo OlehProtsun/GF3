@@ -51,7 +51,7 @@ def enrolled_identity(root, m, c, profile, witness):
     return witness
 
 
-def route_check(host):
+def route_check(host, *, source_address=True):
     """Admit only a direct TEST-NET-1 route with this guest's assigned IP; no default path."""
     import fcntl
     import struct
@@ -66,6 +66,11 @@ def route_check(host):
     require(not any(int(r[8], 16)&1 and r[0] == "0"*32 and r[1]=="00"
                     for r in (s.split() for s in Path("/proc/net/ipv6_route").read_text().splitlines())),
             "IPv6 default route blocks lab Restic")
+    if not source_address:
+        # The AF_UNIX-only GF service performs all route-table checks. The enrolled TLS
+        # relay must independently verify this NIC's source IP before opening ANY IPv4 socket to storage.
+        require(host in {"lab-a","lab-b"}, "unknown source role")
+        return
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as control:
         addr = fcntl.ioctl(control, 0x8915, struct.pack("256s", subnet[0][0].encode("ascii")))[20:24]
     require(socket.inet_ntoa(addr) == {"lab-a": "192.0.2.11", "lab-b": "192.0.2.12"}[host],
@@ -110,7 +115,9 @@ def enrollment(root):
         m, console, profile = installed_identity.identity(root), trusted_json(CONSOLE), trusted_json(PROFILE)
         witness = enrolled_identity(root, m, console, profile, trusted_json(STORAGE))
         require(profile.get("machine_id") == Path("/etc/machine-id").read_text().strip(), "wrong machine")
-        route_check(m["host_id"])
+        route_check(m["host_id"], source_address=False)
+        from gfctl.adapters.offsite_relay import endpoint
+        endpoint()
         require(digest_file(fixed_file(CA))[1] == witness["ca_sha256"], "lab CA is not independently pinned")
         fixed_file(APPEND, secret=True); fixed_file(PASSWORD, secret=True)
         return witness
@@ -146,7 +153,10 @@ class IndependentRepository(LocalRepository):
             secret = stream.read(1025).rstrip(b"\r\n")
         require(16 <= len(secret) <= 1024 and all(33 <= c <= 126 for c in secret), "invalid private lab credential")
         user = "gfctl-append-"+self.witness["run_id"]
-        cmd = [str(self.binary), "--repo", f"rest:https://{IP}:8443/{user}/", "--cacert", str(CA),
+        from gfctl.adapters.offsite_relay import endpoint
+        # Plain HTTP exists only on a runner-only local Unix socket. The independently enrolled
+        # unprivileged relay checks the pinned CA and IP SAN before sending any bytes off-host.
+        cmd = [str(self.binary), "--repo", f"rest:http+unix://{endpoint()}:/{user}/",
                "--password-file", str(PASSWORD), "--cache-dir", str(self.lab/"cache"), *args]
         env = {"LANG": "C", "TZ": "UTC", "GOMAXPROCS": "2", "HOME": str(self.lab/"fake-home"),
                "TMPDIR": str(self.lab/"temp"), "RESTIC_REST_USERNAME": user, "RESTIC_REST_PASSWORD": secret.decode("ascii")}
