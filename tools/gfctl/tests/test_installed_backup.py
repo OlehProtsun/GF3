@@ -12,6 +12,7 @@ from unittest.mock import patch
 import uuid
 
 from gfctl.adapters.independent_restic import enrolled_identity, IndependentRepository
+from gfctl.adapters import installed_identity
 from gfctl.adapters.installed_backup import installed_backend
 from gfctl.adapters.installed_volume import Volume, binding
 from gfctl.adapters.offsite_lab import OffsiteLab
@@ -47,6 +48,12 @@ class Boundary(unittest.TestCase):
         self.vm = str(uuid.uuid4()); self.now = 700000000000
         self.index = {"root": str(self.root), "host_id": "lab-a", "instance": self.marker["instance"], "run_id": self.run,
                       "vm_uuid": self.vm, "machine_id": self.m, "isolated": True, "operator_console": True, "v1_disabled": True}
+        self.portable_marker = self.marker
+        self.marker = installed_identity.expected_marker(self.index)
+        atomic_json(self.root/".gfctl-lab.json", self.marker)
+        # Emulate only the outer enrolled guest/console in this component test. Actual
+        # installed marker, journal, adapter, SQLite WAL capture and restoration are used.
+        self.enterContext(patch.object(installed_identity, "guest", return_value=self.index))
         self.console = {"host": "lab-a", "kind": "gfctl-disposable-vm", "uuid": self.vm, "run": self.run,
                         "independent_console": True, "block_external_egress": True, "delivery_sinks": "loopback-only", "image_digest":"sha256:"+"b"*64}
         self.receipt = {"format": 2, "host_id":"lab-a", "instance":self.marker["instance"], "run_id": self.run,
@@ -59,6 +66,19 @@ class Boundary(unittest.TestCase):
 
     def bind(self, r):
         return binding(r, self.marker, self.index, self.console, self.root, self.m, self.boot, self.now)
+
+    def test_installed_service_marker_and_portable_marker_are_mutually_exclusive(self):
+        real = installed_backend(self.root, "backup-list")
+        self.assertEqual(real.list_copies()["copies"], [])
+        with self.assertRaises(Blocked):
+            open_lab(self.root)
+        for altered in (self.portable_marker, dict(self.marker, run_id="a"*32),
+                        dict(self.marker, network="none"), dict(self.marker, adapter="fixture"),
+                        dict(self.marker, machine_id="b"*32), dict(self.marker, vm_uuid=str(uuid.uuid4()))):
+            atomic_json(self.root/".gfctl-lab.json", altered)
+            with self.subTest(field=altered), self.assertRaises(Blocked):
+                real.list_copies()
+        self.assertFalse((self.root/"work"/"installed-backups.json").exists())
 
     def test_stable_binding_renewal_but_never_stale_reused_or_wrong_scope(self):
         first = self.bind(self.receipt)
@@ -137,7 +157,7 @@ class Boundary(unittest.TestCase):
              patch("gfctl.adapters.independent_restic.enrollment",side_effect=Blocked("storage not enrolled")), \
              patch("subprocess.run", side_effect=AssertionError("must fail without contact")):
             with self.assertRaisesRegex(Blocked,"not enrolled"): a.available("offsite-upload")
-            with self.assertRaisesRegex(Blocked,"not enrolled"): Engine(self.root,adapter=a).make_plan("offsite-upload")
+            with self.assertRaisesRegex(Blocked,"not enrolled"): Engine(self.root,identity=installed_identity.identity,adapter=a).make_plan("offsite-upload")
         self.assertFalse(a.home.exists());self.assertFalse(a.receipt.exists())
         self.assertEqual(a.status()["stage"],"unknown")
 
@@ -202,7 +222,7 @@ class Boundary(unittest.TestCase):
         with patch("gfctl.adapters.independent_restic.read_ticket",return_value=selection), \
              patch.object(a,"profile",return_value=(self.root/"unused","a"*64)),patch.object(a,"_repo",return_value=repo), \
              patch("gfctl.adapters.installed_backup.resolve_volume",side_effect=AssertionError("source A must be unnecessary")):
-            eng=Engine(self.root,adapter=a); plan=eng.make_plan("offsite-restore")
+            eng=Engine(self.root,identity=installed_identity.identity,adapter=a); plan=eng.make_plan("offsite-restore")
             event=eng.apply(plan,request_id="independent-b",consent_digest=digest(plan))["result"]
         self.assertEqual(event["stage"],"VERIFIED");self.assertFalse(event["restore_tested"]);self.assertFalse(event["application_started"])
         self.assertFalse((self.root/"work"/"installed-backups.json").exists())
@@ -226,7 +246,7 @@ class Boundary(unittest.TestCase):
     def test_missing_source_does_not_create_backups_or_use_fixture(self):
         a = installed_backend(self.root, "backup")
         with patch("gfctl.adapters.installed_backup.resolve_volume", side_effect=Blocked("not enrolled")),              patch("gfctl.core.dr_lab.fixture", side_effect=AssertionError("no synthetic fallback")), self.assertRaises(Blocked):
-            Engine(self.root, adapter=a).make_plan("backup")
+            Engine(self.root, identity=installed_identity.identity, adapter=a).make_plan("backup")
         self.assertEqual(list((self.root/"work").iterdir()), [])
 
     def create_data(self):
@@ -242,7 +262,7 @@ class Boundary(unittest.TestCase):
         return source,conn,marker,content,Volume(source,identity)
 
     def apply(self,action,*,key=None):
-        e=Engine(self.root,adapter=installed_backend(self.root,action,backup_id=key))
+        e=Engine(self.root,identity=installed_identity.identity,adapter=installed_backend(self.root,action,backup_id=key))
         plan=e.make_plan(action)
         return e.apply(plan,request_id=uuid.uuid4().hex,consent_digest=digest(plan))["result"]
 
@@ -263,8 +283,8 @@ class Boundary(unittest.TestCase):
                 raise Blocked("no other installed capability in this test")
             return installed_backend(self.root, action, backup_id=selection)
 
-        service = DurableService(self.root, factory=factory, identity=open_lab,
-                                 boot_id=self.boot, snapshot=Engine(self.root).snapshot,
+        service = DurableService(self.root, factory=factory, identity=installed_identity.identity,
+                                 boot_id=self.boot, snapshot=Engine(self.root,identity=installed_identity.identity).snapshot,
                                  authorize=lambda uid, role: uid == 42 and role in {"view", "restore"})
         self.addCleanup(service.close)
 

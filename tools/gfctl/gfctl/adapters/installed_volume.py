@@ -13,8 +13,9 @@ import sys
 import time
 
 from gfctl.core.backup_fs import no_links, read_json, regular
-from gfctl.core.lab import Blocked, open_lab
+from gfctl.adapters import installed_identity
 from gfctl.adapters.installed_image_receipt import KEYS, evidence
+from gfctl.core.lab import Blocked
 
 ATTESTATION = Path("/run/gfctl-lab/installed-volume.json")
 PROFILE = Path("/etc/gfctl-v2/disposable-lab.json")
@@ -66,7 +67,7 @@ def binding(receipt, marker, profile, console, root, machine, boot, now_ns):
     r = receipt
     require(type(r) is dict and set(r) == FIELDS and type(r["format"]) is int and r["format"] == 2,
             "unknown installed volume attestation")
-    require(marker.get("host_id") in ("lab-a", "lab-b") and matches(HEX32, marker.get("instance"))
+    require(marker == installed_identity.expected_marker(profile) and marker.get("host_id") in ("lab-a", "lab-b") and matches(HEX32, marker.get("instance"))
             and r["host_id"] == marker["host_id"] == profile.get("host_id") == console.get("host")
             and r["instance"] == marker["instance"] == profile.get("instance")
             and profile.get("root") == str(root)
@@ -106,7 +107,7 @@ def resolve_volume(root):
     require(sys.platform == "linux" and os.geteuid() != 0, "disposable unprivileged installed Linux service required")
     root = Path(root)
     require(root.parent == Path("/var/lib/gfctl-lab"), "not an installed lab root")
-    marker = open_lab(root)
+    marker = installed_identity.identity(root)
     try:
         # configure() independently checked the current VM before the installed request was admitted.
         profile = trusted_json(PROFILE)

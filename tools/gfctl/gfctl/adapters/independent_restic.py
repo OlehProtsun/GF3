@@ -19,7 +19,8 @@ from gfctl.adapters.installed_volume import (CONSOLE, PROFILE, HEX32, HEX64, UUI
                                             require, trusted_json)
 from gfctl.adapters.restic_local import LocalRepository
 from gfctl.core.backup_fs import digest_file, mkdir, private, reader, regular
-from gfctl.core.lab import Blocked, open_lab
+from gfctl.adapters import installed_identity
+from gfctl.core.lab import Blocked
 
 STORAGE = Path("/etc/gfctl-v2/offsite-lab.json")
 CA = Path("/etc/gfctl-v2/offsite-ca.pem")
@@ -31,7 +32,7 @@ IP = "192.0.2.13"
 
 
 def enrolled_identity(root, m, c, profile, witness):
-    require(type(witness) is dict and set(witness) == FIELDS and witness == c.get("offsite")
+    require(m == installed_identity.expected_marker(profile) and type(witness) is dict and set(witness) == FIELDS and witness == c.get("offsite")
             and c.get("kind") == "gfctl-disposable-vm" and c.get("block_external_egress") is True
             and c.get("independent_console") is True and c.get("delivery_sinks") == "loopback-only"
             and m.get("host_id") in ("lab-a", "lab-b") and m["host_id"] == c.get("host")
@@ -106,7 +107,7 @@ def enrollment(root):
     require(sys.platform == "linux" and os.geteuid() != 0 and root.parent == Path("/var/lib/gfctl-lab"),
             "independent transport is installed-lab-only")
     try:
-        m, console, profile = open_lab(root), trusted_json(CONSOLE), trusted_json(PROFILE)
+        m, console, profile = installed_identity.identity(root), trusted_json(CONSOLE), trusted_json(PROFILE)
         witness = enrolled_identity(root, m, console, profile, trusted_json(STORAGE))
         require(profile.get("machine_id") == Path("/etc/machine-id").read_text().strip(), "wrong machine")
         route_check(m["host_id"])

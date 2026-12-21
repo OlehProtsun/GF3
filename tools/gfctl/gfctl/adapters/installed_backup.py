@@ -7,7 +7,8 @@ from gfctl.adapters.installed_volume import require, resolve_volume
 from gfctl.adapters.offsite_lab import OffsiteLab
 from gfctl.core import backup
 from gfctl.core.backup_fs import digest_file, mkdir, private
-from gfctl.core.lab import Blocked, atomic_json, open_lab, read_private
+from gfctl.adapters import installed_identity
+from gfctl.core.lab import Blocked, atomic_json, read_private
 
 
 def valid_id(value):
@@ -32,7 +33,7 @@ class InstalledBackup:
         self.restores = self.work / "installed-restores"
 
     def _index(self):
-        marker = open_lab(self.root)
+        marker = installed_identity.identity(self.root)
         if not os.path.lexists(self.path):
             return {"format": 1, "host_id": marker["host_id"], "instance": marker["instance"],
                     "generation": 0, "last_operation": None, "copies": {}, "sources": {}}
@@ -86,7 +87,7 @@ class InstalledBackup:
         require(action == self.action and action in self.supported and isinstance(op, str)
                 and re.fullmatch(r"[a-f0-9]{32}", op), "invalid installed backup operation")
         i = self._index()
-        require(target == self.target(action, open_lab(self.root)), "installed target changed")
+        require(target == self.target(action, installed_identity.identity(self.root)), "installed target changed")
         if action == "backup":
             volume = resolve_volume(self.root)
             require(volume.identity == target["source_identity"], "selected workload changed")
@@ -188,7 +189,7 @@ class InstalledTransfer(OffsiteLab):
 
     def execute(self, action, op, target):
         from gfctl.adapters.restic_local import PendingQueue
-        require(action == "offsite-upload" and target == self.target(action, open_lab(self.root)),
+        require(action == "offsite-upload" and target == self.target(action, installed_identity.identity(self.root)),
                 "independent upload authority changed")
         repo = self._repo(target)
         q = PendingQueue(directory(self.work, "installed-pending-offsite"))
@@ -266,7 +267,7 @@ class IndependentRecovery(InstalledTransfer):
         from gfctl.adapters.restic_local import rpo_seconds
         from gfctl.adapters.independent_restic import read_ticket
         require(isinstance(op,str) and re.fullmatch(r"[a-f0-9]{32}",op) and
-                target==self.target(action,open_lab(self.root)),"independent restore authority changed")
+                target==self.target(action,installed_identity.identity(self.root)),"independent restore authority changed")
         repo=self._repo(target); selection=target["selection"]
         d=repo.check_selected(selection)
         now=datetime.now(timezone.utc)
