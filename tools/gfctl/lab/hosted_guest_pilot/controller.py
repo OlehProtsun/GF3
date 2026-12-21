@@ -6,7 +6,7 @@ H=Path(__file__).resolve().parent
 R=H.parents[3]
 PIN="741e1ab25fcb95f06aecb29d56c28fadb4e78a5f8fede058c52daa9f5e03cff5"
 IMG_SHA="3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0"
-UPSTREAM="https://cloud-images.ubuntu.com/releases/26.04/release-20261212/"
+UPSTREAM="https://cloud-images.ubuntu.com/releases/resolute/release-20261212/"
 def require(x,s):
     if not x: raise RuntimeError(s)
 def digest(p):
