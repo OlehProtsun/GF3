@@ -45,7 +45,9 @@ def root_observer():
 def live(host,boot):
     host.guard_completion(boot,CONF)
     r=subprocess.run(["/usr/sbin/runuser","-u","nobody","--","/usr/bin/python3","-B",str(Path(__file__).resolve()),"viewer"],
-                     env=ENV,cwd="/",stdin=subprocess.DEVNULL,capture_output=True,timeout=12,check=True)
+                     env=ENV,cwd="/",stdin=subprocess.DEVNULL,capture_output=True,timeout=12,check=False)
+    if r.returncode!=0:
+        raise RuntimeError("unprivileged canary harness: "+r.stderr.decode("utf8",errors="replace")[:1024])
     view=json.loads(r.stdout)
     need(view["effective_uid"]>0,"source callback was accidentally privileged")
     return view

@@ -30,14 +30,23 @@ jobs:
           if systemctl cat gf3-guard.service gf3-guard.timer >/dev/null 2>&1 || systemctl cat gf3-guard.service >/dev/null 2>&1 || systemctl cat gf3-guard.timer >/dev/null 2>&1; then
             echo "Unexpected real Guard on hosted target"; exit 1
           fi
-          sudo install -d -m 755 /run/gfctl-r4-postboot-proof /run/gfctl-lab
+          proof=/run/gfctl-r4-postboot-proof
+          sudo install -d -m 755 "$proof/tools/gfctl" /run/gfctl-lab
+          sudo cp -R --no-preserve=mode,ownership tools/gfctl/gfctl "$proof/tools/gfctl/"
+          sudo chmod -R a+rX "$proof/tools/gfctl/gfctl"
+          sudo install -m 644 .github/r4-monitor-lab/postboot_probe.py "$proof/postboot_probe.py"
+          src=deploy/bootstrap/roles/gfctl_installed/files/installed_host.py
+          sudo install -D -m 644 "$src" "$proof/$src"
+          sudo cmp "$src" "$proof/$src"
+          sudo diff -qr tools/gfctl/gfctl "$proof/tools/gfctl/gfctl"
+          sudo -u nobody test -r "$proof/postboot_probe.py"
           sudo install -m 644 .github/r4-monitor-lab/synthetic_guard.py /run/gfctl-r4-postboot-proof/synthetic_guard.py
           sudo install -m 644 .github/r4-monitor-lab/gf3-guard.service /run/systemd/system/gf3-guard.service
           sudo install -m 644 deploy/security/gf3-guard.timer /run/systemd/system/gf3-guard.timer
           sudo cmp deploy/security/gf3-guard.timer /run/systemd/system/gf3-guard.timer
           sudo systemctl daemon-reload
           sudo systemctl start gf3-guard.timer
-          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 GF3_WORKTREE="$PWD" LAB_SHA="$GITHUB_SHA" LAB_RUNNER_ENV="$RUNNER_ENVIRONMENT" /usr/bin/timeout 435 /usr/bin/python3 -B .github/r4-monitor-lab/postboot_probe.py | tee "$RUNNER_TEMP/r4-postboot.json"
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 GF3_WORKTREE="$proof" LAB_SHA="$GITHUB_SHA" LAB_RUNNER_ENV="$RUNNER_ENVIRONMENT" /usr/bin/timeout 435 /usr/bin/python3 -B "$proof/postboot_probe.py" | tee "$RUNNER_TEMP/r4-postboot.json"
           sha256sum "$RUNNER_TEMP/r4-postboot.json"
       - name: Retain sanitized component result only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
