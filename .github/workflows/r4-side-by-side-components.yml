@@ -40,4 +40,7 @@ jobs:
           done
           test -z "$(find "$work/v1-iso-tree" \( -name '*.private' -o -name '*.key' \) -print)"
           test "$(find "$work/v1-iso-tree/trust" -type f | wc -l)" = 3
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin GFCTL_PTY_ISOLATED=only-private-runner-mount unshare --net --mount --pid --fork --mount-proc --propagation private \
+            /bin/sh -ec 'mount -t tmpfs -o size=96M,mode=0755 gfctl-test-opt /opt; mount -t sysfs -o ro,nosuid,nodev,noexec sysfs /sys; exec /usr/bin/python3 -I -S -B "$1" --public-media "$2" --source "$3"' \
+            sh "$PWD/tools/gfctl-install/lab/pty_component.py" "$work/v1-iso-tree" "$GITHUB_SHA"
           echo "Component and public media proof only: no installed VM or reboot claimed."

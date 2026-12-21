@@ -19,7 +19,16 @@ def canon(d):return json.dumps(d,sort_keys=True,separators=(",",":"),ensure_asci
 def cmd(*args,body=None,expect=0,timeout=60,extra=None):
     p=subprocess.run([str(x) for x in args],input=body,stdin=None if body is not None else subprocess.DEVNULL,
       stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=timeout,env={**SAFE,**(extra or {})})
-    need(p.returncode==expect,"lab command "+Path(str(args[0])).name+" failed (rc "+str(p.returncode)+")")
+    if p.returncode!=expect:
+        # Never propagate child output, subprocess arguments, env, or credentials.
+        # Report only fixed shipped source names + line numbers and one fixed tool name.
+        label=Path(str(args[0])).name
+        allowed={"assemble_stack.py","verify_restore.py","verified_nginx.py","linked_gif.py","lab_tls.py"}
+        frames=[]
+        for fn,line in re.findall(rb'File "[^"\n]*/([A-Za-z0-9_]+[.]py)", line ([0-9]{1,5})',p.stderr[-12000:]):
+            name=fn.decode("ascii")
+            if name in allowed:frames.append(name+":"+line.decode("ascii"))
+        raise RuntimeError("lab command "+label+" failed (rc "+str(p.returncode)+")"+(" at "+",".join(frames[-3:]) if frames else ""))
     return p.stdout
 def val(*a,**kw):return cmd(*a,**kw).decode().strip()
 def j(*a,**kw):return json.loads(cmd(*a,**kw))
