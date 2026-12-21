@@ -1,0 +1,12 @@
+[Unit]
+Description=R4 hosted component canary: harmless synthetic Guard log
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /run/gfctl-r4-postboot-proof/synthetic_guard.py
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+TimeoutStartSec=6min
