@@ -12,6 +12,8 @@
 
 **Відкат тільки інструмента:** спочатку `sudo /bin/sh /mnt/gfctl-offline/run-verified plan tool-rollback`; після перегляду `sudo /bin/sh /mnt/gfctl-offline/run-verified apply tool-rollback --expires ЧИСЛО --confirm ДАЙДЖЕСТ`. Відновиться раніше вибраний підписаний slot або (при першому встановленні) v2 буде позначено як вилучений. Байти залишаються для перевірки. V1, служби GF3, дані й БД не перестворюються. Це **не** відкат версії застосунку чи відновлення резервної копії.
 
+**Видалення активної команди v2 після одного чи кількох оновлень:** відкрийте `sudo /bin/sh /mnt/gfctl-offline/run-verified plan uninstall`, перевірте хост і дію, тоді виконайте `sudo /bin/sh /mnt/gfctl-offline/run-verified apply uninstall --expires ЧАС --confirm SHA_ПЛАНУ`. Після успіху `/opt/gfctl-v2-tool/current/gfctl` не існує. Підписані версії та попередні квитанції зберігаються для аудиту й повторного встановлення; v1 і дані GF3 не змінюються. `tool-rollback` призначено для повернення попередньої версії, це не заміна `uninstall`.
+
 ## Що входить у пакет
 
 - Весь встановлюваний wheel gfctl з конкретного Git commit; дев'ять wheel для TUI з `requirements-tui.lock`; перевірені SHA-256; Unix-лаунчер, контролер розміщення й дерево Ansible для окремо схваленого bootstrap. Системний Python 3.11+ запускається з `-I -S -B`. Проєкт, git, pip і мережа на машині користувача не потрібні.

@@ -53,7 +53,7 @@ def current(home):
     state=decode(f.read_bytes())
     need(set(state)=={"format","receipt","slot","previous","machine","source","action","v1_snapshot"}
          and state["format"]==1 and gen=="gen-"+state["receipt"] and re.fullmatch(HEX,state["machine"])
-         and state["action"] in {"place","tool-rollback"} and re.fullmatch(r"[a-f0-9]{40}",state["source"])
+         and state["action"] in {"place","tool-rollback","uninstall"} and re.fullmatch(r"[a-f0-9]{40}",state["source"])
          and all(x is None or re.fullmatch(HEX,x) for x in (state["slot"],state["previous"])),
          "invalid immutable tool generation")
     return gen,state
@@ -119,6 +119,11 @@ def validate_current(home,gen,state,loader):
         m,f=inspect_slot(home,state["slot"],loader)
         need(m["source"]==state["source"],"generation and installed source differ")
         verify_tree(d,{"gfctl":f["gfctl"],"client.py":f["client.py"],"state.json":compact(state)+b"\n"})
+    elif state["action"]=="uninstall":
+        need(state["previous"],"uninstall missing prior signed slot")
+        m,_=inspect_slot(home,state["previous"],loader)
+        need(m["source"]==state["source"],"uninstall receipt and retained source differ")
+        verify_tree(d,{"state.json":compact(state)+b"\n"})
     else:
         # Withdrawal's launcher belongs to the previously active, independently signed tool.
         need(state["previous"],"withdrawal missing prior slot")
@@ -127,7 +132,7 @@ def validate_current(home,gen,state,loader):
 
 
 def plan(home,package,admission,action,expires,now,loader):
-    need(action in {"place","tool-rollback"} and type(expires) is int and now<expires<=now+120
+    need(action in {"place","tool-rollback","uninstall"} and type(expires) is int and now<expires<=now+120
          and expires<=min(admission["vm"]["not_after"],admission["witness"]["expires"]),
          "plan exceeds time bound")
     gen,s=current(home);ident=sha(package);m,files=unpack(package)
@@ -137,6 +142,11 @@ def plan(home,package,admission,action,expires,now,loader):
     before=s and s["slot"]
     if action=="place":
         target=ident
+    elif action=="uninstall":
+        # The rollback target is the preceding generation and can oscillate
+        # between two versions after an upgrade. Uninstall always means no
+        # runnable v2 program; it never deletes a retained signed artifact.
+        target=None
     else:
         need(before is not None,"no active tool to roll back")
         target=s["previous"]
@@ -187,6 +197,7 @@ def apply(home,package,sig,action,expires,receipt,now,admit,loader):
                "source":m["source"],"action":action,"v1_snapshot":p["v1_snapshot"]}
         gen="gen-"+receipt;dest=home/gen
         members={"gfctl":files["gfctl"],"client.py":files["client.py"],"state.json":compact(state)+b"\n"}
+        if action=="uninstall":members={"state.json":members["state.json"]}
         if not os.path.lexists(dest):install_tree(dest,members)
         verify_tree(dest,members)
         need(sha(compact(observe()))==receipt,"baseline changed during staging; old selection kept")
@@ -194,7 +205,7 @@ def apply(home,package,sig,action,expires,receipt,now,admit,loader):
         os.symlink(gen,tmp);os.replace(tmp,home/"current");fsync_dir(home)
         g,s=current(home);need(g==gen and s==state,"unknown atomic switch outcome")
         validate_current(home,g,s,loader)
-        return {"result":"TOOL_PLACED" if target else "TOOL_WITHDRAWN_USE_UNCHANGED_V1",
+        return {"result":"TOOL_PLACED" if target else ("TOOL_UNINSTALLED" if action=="uninstall" else "TOOL_WITHDRAWN_USE_UNCHANGED_V1"),
                 "receipt":receipt,"slot":target,"v1_replaced":False,"app_restarted":False,
                 "services_changed":False,"writer_activated":False,"data_changed":False}
     finally:os.close(fd)

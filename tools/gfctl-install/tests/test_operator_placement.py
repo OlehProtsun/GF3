@@ -148,6 +148,22 @@ class RootSlotTests(unittest.TestCase):
         self.assertEqual(r["slot"],payload.sha(self.pack))
         self.assertEqual(slots.current(self.home)[1]["source"],"a"*40)
 
+    def test_uninstall_after_upgrade_really_removes_current_runnable_command(self):
+        self.action("place"); upgraded=miniature("b"*40);self.action("place",upgraded)
+        self.action("tool-rollback",upgraded)
+        approval,r=self.action("uninstall",upgraded)
+        self.assertEqual(r["result"],"TOOL_UNINSTALLED")
+        self.assertFalse((self.home/"current/gfctl").exists());self.assertFalse((self.home/"current/client.py").exists())
+        gen,s=slots.current(self.home);slots.validate_current(self.home,gen,s,self.load)
+        self.assertIsNone(s["slot"]);self.assertEqual({p.name for p in (self.home/gen).iterdir()},{"state.json"})
+        self.assertTrue((self.home/("slot-"+payload.sha(self.pack))/"tool.pyz").is_file())
+        same=slots.apply(self.home,upgraded,b"unit-sig","uninstall",1100,approval,self.clock,self.admit,self.load)
+        self.assertEqual(same["result"],"ALREADY_APPLIED");self.assertEqual(self.action("uninstall",upgraded)[1]["result"],"NO_CHANGE")
+        self.assertEqual(self.action("place",upgraded)[1]["result"],"TOOL_PLACED");self.assertTrue((self.home/"current/gfctl").is_file())
+
+    def test_uninstall_on_absent_tool_never_creates_anything(self):
+        self.assertEqual(self.action("uninstall")[1]["result"],"NO_CHANGE");self.assertFalse(self.home.exists())
+
     def test_changes_during_staging_are_not_published(self):
         p=slots.plan(self.home,self.pack,admission(),"place",1100,1000,self.load)
         count=0

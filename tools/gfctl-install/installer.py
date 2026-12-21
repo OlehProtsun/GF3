@@ -18,7 +18,7 @@ def emit(doc):
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     p.add_argument("command",nargs="?",choices=("identity","facts","plan","apply"),default="plan")
-    p.add_argument("action",nargs="?",choices=("place","tool-rollback"),default="place")
+    p.add_argument("action",nargs="?",choices=("place","tool-rollback","uninstall"),default="place")
     p.add_argument("--expires",type=int)
     p.add_argument("--confirm")
     a=p.parse_args(argv)
@@ -58,6 +58,7 @@ def main(argv=None):
             emit({"result":"NO_CHANGE" if doc["unchanged"] else "PLAN_ONLY","plan":doc,
                   "approval":sha(compact(doc)),"expires":expires,"only_destination":str(profile.HOME),
                   "v1":"/usr/local/bin/gfctl","new_tool":str(profile.HOME/"current/gfctl"),
+                  "retention":"signed software and audit generations retained; v1 always untouched",
                   "downtime":"no application restart requested; not a measured runtime result",
                   "production":False})
         else:
