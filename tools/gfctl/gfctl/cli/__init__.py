@@ -18,7 +18,7 @@ from gfctl.rescue import rescue
 GROUPS={
  "lab":"init","server":"status reboot shutdown power-on","app":"status start stop restart","nginx":"status restart",
  "container":"list show restart","db":"status migrations","deploy":"plan rehearse apply status history",
- "ops":"list show attach observe-health","backup":"create list verify restore-plan restore rehearse","offsite":"status observations upload verify restore-plan restore",
+ "ops":"list show attach observe-health","backup":"create list page verify restore-plan restore rehearse","offsite":"status observations upload verify restore-plan restore",
  "rollback":"qualify plan apply","cleanup":"plan apply","maintenance":"status on off","cert":"status","config":"validate",
  "self":"check update rollback","legacy":"inventory compare",
 }
@@ -216,6 +216,10 @@ def execute(a):
             if k=="rollback apply":raise Blocked(reasons[0]+" No mutation or rollback was performed.")
             return recovery,3
         if k=="rollback plan":return {"plan":plan,"digest":digest(plan),"mode":"plan-only","release_evidence":evidence},0
+    if k=='backup page':
+        import re
+        if not a.service or not isinstance(a.identifier,str) or not re.fullmatch(r'0|[1-9][0-9]{0,3}',a.identifier) or int(a.identifier)>1024:raise Invalid('backup page requires an installed service and an exact page number 0..1024')
+        return service_call('backup-page',{'number':int(a.identifier)}),0
     if k=="offsite observations":
         if not a.service:raise Blocked("observations require the installed read-only service")
         doc=service_call("offsite-observations");return doc,0 if doc.get('state')=='observed' else 7
