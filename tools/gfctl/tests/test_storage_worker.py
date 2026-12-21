@@ -55,4 +55,28 @@ class Admission(unittest.TestCase):
         self.assertEqual(DurableService.selection({"action":"cleanup","target":out}),c.sel);self.assertEqual(ROLE["cleanup"],"storage-cleanup")
     def test_all_mutating_lanes_share_lock(self):
         self.assertTrue(all(conflicts("cleanup",a) for a in ("move","deploy","backup","restore","rollback","migrate","self-update","offsite-upload","offsite-verify","offsite-restore","guard","reboot","maintenance")));self.assertFalse(conflicts("cleanup","observe-health"))
+class DockerReadback(unittest.TestCase):
+    def test_inactive_never_connects(self):
+        from gfctl.adapters import storage_readback as sr
+        with patch.object(sr,"daemon_active",return_value=False),patch.object(sr,"fixed_get",side_effect=AssertionError) as get:
+            self.assertEqual(sr.inventory(type("Lab",(),{"base":{"host_id":"lab-a","scenario":"new"}})()),{"active":False,"kinds":{}})
+            get.assert_not_called()
+    def test_stopped_container_names_are_private_and_not_selectable(self):
+        from gfctl.adapters.storage_readback import project
+        stopped={"Id":"b"*64,"State":"exited","Names":["/synthetic_tender_shamir"]}
+        rows=project("containers",[stopped,{"Id":"c"*64,"State":"running"}],"f"*32)
+        self.assertEqual(rows["count"],1);o=rows["objects"][0];self.assertFalse(o["selectable"]);self.assertEqual(o["status"],"unknown")
+        self.assertNotIn("tender_shamir",str(rows));self.assertNotIn("b"*64,str(rows)); self.assertIsNone(o["allocated_bytes"])
+    def test_shared_layers_never_summed(self):
+        from gfctl.adapters.storage_readback import project
+        self.assertNotIn("allocated_bytes",project("images",[{"Size":900},{"Size":900}],"f"*32))
+        self.assertEqual(project("build-cache",{"BuildCache":[{"Shared":True,"InUse":False,"Size":900},{"Shared":False,"InUse":False,"Size":20}]},"f"*32)["reported_nonshared_logical_bytes"],20)
+    def test_active_rollback_observation_uses_signed_order_not_tag(self):
+        from gfctl.adapters import storage_readback as sr
+        s1,s2={"release":"1"*40},{"release":"2"*40}
+        rt=Mock();rt.base={"host_id":"lab-a","scenario":"new"};rt.slots=[s1,s2];rt.checksum="4"*64;rt.active.return_value=s2;rt.signed.side_effect=lambda s:s
+        rt.h.image.side_effect=lambda s:{"platform_digest":"sha256:"+s["release"][0]*64,"runtime_image_id":"sha256:"+s["release"][0]*64}
+        with patch.object(sr,"daemon_active",return_value=True):
+            z=sr.protected(rt);self.assertEqual(z["rollback"]["release"],s1["release"]);self.assertEqual(z["status"],"present")
+            rt.active.return_value=s1;z=sr.protected(rt);self.assertIsNone(z["rollback"]);self.assertEqual(z["status"],"no-previous-signed-release")
 if __name__=="__main__":unittest.main()

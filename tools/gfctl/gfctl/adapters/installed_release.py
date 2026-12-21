@@ -21,7 +21,7 @@ def exchange(request):
             or s.st_gid!=grp.getgrnam("gfctl-runner").gr_gid):
         raise Blocked("release socket does not belong to the independently enrolled runner")
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as conn:
-        conn.settimeout(1800 if request["verb"]=="apply" else 15)
+        conn.settimeout(1800 if request["verb"]=="apply" else 1.65 if request["verb"]=="storage-docker-view" else 4 if request["verb"]=="storage-protected-images" else 15)
         conn.connect(SOCKET)
         if peer_uid(conn)!=0:raise Blocked("root-owned release broker required")
         send_frame(conn,request); reply=read_frame(conn)
