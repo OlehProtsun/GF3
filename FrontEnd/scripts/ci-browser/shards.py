@@ -11,6 +11,19 @@ DATA = Path(__file__).parent
 SHARDS = {"webkit-iphone-x": 4, "webkit-laptop": 4, "chromium": 2, "mobile-chrome": 2}
 
 
+def selected_shards(env=None):
+    """The release layout stays literal above; only a specific laboratory dispatch may override it."""
+    env = os.environ if env is None else env
+    mode = env.get("GF3_WALL_LAB", "off")
+    if mode == "off":
+        return SHARDS
+    if not (mode in ("control", "optimized") and env.get("GITHUB_REPOSITORY_ID") == "1086715477"
+            and env.get("GITHUB_REF") == "refs/heads/codex/gf3-r4-ci-wall-lab"
+            and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and env.get("GF3_FULL") == "true"):
+        raise ValueError("Invalid wall-clock laboratory scope")
+    return SHARDS if mode == "control" else {"webkit-iphone-x": 5, "webkit-laptop": 5, "chromium": 3, "mobile-chrome": 3}
+
+
 def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -58,7 +71,7 @@ def plan(directory):
     tests = inventory(read(discovery))
     history = load_history(DATA / "timing-history.json")
     independent = audited_files(FRONTEND)
-    bins, diagnostics = allocate(tests, SHARDS, history, timings, independent)
+    bins, diagnostics = allocate(tests, selected_shards(), history, timings, independent)
     skips = read(DATA / "intentional-skips.json")
     if not skips.keys() <= tests.keys():
         raise ValueError("Intentional skip inventory contains a removed or renamed test")
@@ -108,7 +121,7 @@ def audit_lists(directory):
     full = inventory(read(directory / "discovery.json"))
     if len(all_ids) != len(set(all_ids)) or set(all_ids) != set(full):
         raise ValueError("CLI selections did not partition full discovery")
-    print(f"Verified the exact 12 test lists against {len(full)} current discovered identities")
+    print(f"Verified the exact {len(expected)} test lists against {len(full)} current discovered identities")
 
 
 def passed(test):
@@ -130,7 +143,7 @@ def verify(plan_dir, report_dir):
     if manifest["identity"] != current:
         raise ValueError("Test plan belongs to another commit, run or attempt")
     expected = manifest["shards"]
-    names = {f"{profile}-{n}" for profile, count in SHARDS.items() for n in range(1, count + 1)}
+    names = {f"{profile}-{n}" for profile, count in selected_shards().items() for n in range(1, count + 1)}
     if set(expected) != names:
         raise ValueError("Required shard is absent or replaced")
     discovered = inventory(read(plan_dir / "discovery.json"))

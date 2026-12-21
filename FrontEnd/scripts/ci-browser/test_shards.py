@@ -34,8 +34,19 @@ class ShardEvidenceTests(unittest.TestCase):
         shards.write(self.plan / "plan.json", self.plan_document)
         shards.write(self.shard / "identity.json", self.stamp)
         shards.write(self.shard / "results.json", self.evidence)
-        with patch.object(shards, "identity", return_value=self.identity), patch.object(shards, "SHARDS", {"test": 1}):
+        with patch.object(shards, "identity", return_value=self.identity), patch.object(shards, "selected_shards", return_value={"test": 1}):
             shards.verify(self.plan, self.report)
+
+    def test_wall_lab_counts_do_not_change_release_contract(self):
+        env = dict(GF3_WALL_LAB="optimized", GITHUB_REPOSITORY_ID="1086715477", GF3_FULL="true",
+                   GITHUB_REF="refs/heads/codex/gf3-r4-ci-wall-lab", GITHUB_EVENT_NAME="workflow_dispatch")
+        self.assertEqual(list(shards.selected_shards(env).values()), [5, 5, 3, 3])
+        self.assertEqual(list(shards.selected_shards(dict(env, GF3_WALL_LAB="control")).values()), [4, 4, 2, 2])
+        self.assertEqual(shards.selected_shards({}), shards.SHARDS)
+        for key, value in (("GITHUB_EVENT_NAME", "push"), ("GITHUB_REF", "refs/heads/PROD2"),
+                           ("GITHUB_REPOSITORY_ID", "99"), ("GF3_FULL", "false"), ("GF3_WALL_LAB", "unreviewed")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                shards.selected_shards(dict(env, **{key: value}))
 
     def test_passes_exact_evidence(self):
         self.verify()

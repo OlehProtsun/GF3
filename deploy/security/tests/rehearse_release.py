@@ -983,6 +983,15 @@ def build_rehearsal_image(repo, revision, image):
         subprocess.run(["git", "fetch", "--no-tags", "origin", revision], cwd=repo, check=True)
     builder = os.environ.get("GF3_REHEARSAL_BUILDER")
     build = ["docker", "buildx", "build", "--builder", builder, "--load"] if builder else ["docker", "build"]
+    if evidence := os.environ.get("GF3_R4_BUILD_EVIDENCE"):
+        assert (builder and os.environ.get("GITHUB_REPOSITORY_ID") == "1086715477"
+                and os.environ.get("GITHUB_REF") == "refs/heads/codex/gf3-r4-ci-wall-lab"
+                and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+                and os.environ.get("GF3_WALL_LAB") in ("control", "optimized"))
+        target = Path(evidence) / (revision + ".json")
+        if target.exists():
+            raise ValueError("Refusing to overwrite historical build evidence")
+        build += ["--metadata-file", str(target)]
     with tempfile.TemporaryDirectory(prefix="gf3-rehearsal-source-") as worktree:
         subprocess.run(["git", "worktree", "add", "--detach", worktree, revision], cwd=repo, check=True)
         try:

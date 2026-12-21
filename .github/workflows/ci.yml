@@ -29,6 +29,11 @@ on:
       repeat:
         type: number
         default: 1
+      wall_lab:
+        description: Optional full CI A/B on the dedicated non-release branch only
+        type: choice
+        options: ['off', 'control', 'optimized']
+        default: 'off'
       visuals:
         description: Collect demonstration screenshots in a diagnostic run
         type: boolean
@@ -43,6 +48,7 @@ concurrency:
 
 env:
   GF3_FULL: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/PROD2') || github.base_ref == 'PROD2' || (github.event_name == 'workflow_dispatch' && inputs.profile == '' && (inputs.full || inputs.docker_only)) }}
+  GF3_WALL_LAB: ${{ github.repository_id == '1086715477' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gf3-r4-ci-wall-lab' && inputs.full && !inputs.docker_only && inputs.profile == '' && inputs.wall_lab || 'off' }}
   GF3_BUILD_ID: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
@@ -296,7 +302,7 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
-      max-parallel: 12
+      max-parallel: ${{ github.repository_id == '1086715477' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gf3-r4-ci-wall-lab' && inputs.wall_lab == 'optimized' && 16 || 12 }}
       matrix: ${{ fromJSON(needs.browser-frontend.outputs.matrix) }}
     defaults:
       run:
@@ -482,7 +488,16 @@ jobs:
       - id: buildx
         uses: docker/setup-buildx-action@v3
 
+      - name: Start all historical builds after the same-attempt fixture gate
+        if: env.GF3_WALL_LAB == 'optimized'
+        env:
+          GF3_REHEARSAL_BUILDER: ${{ steps.buildx.outputs.name }}
+        run: python3 -B scripts/agent/wall_lab.py start
+
       - name: Build image
+        id: candidate_build
+        env:
+          BUILDX_METADATA_PROVENANCE: ${{ env.GF3_WALL_LAB != 'off' && 'max' || 'min' }}
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -508,9 +523,35 @@ jobs:
           docker pull mirror.gcr.io/library/python:3.12-alpine
 
       - name: Build pinned historical images
+        if: env.GF3_WALL_LAB == 'off'
         env:
           GF3_REHEARSAL_BUILDER: ${{ steps.buildx.outputs.name }}
         run: python3 -u deploy/security/tests/rehearse_release.py --prepare-images
+
+      - name: Start control group historical builds (no overlap)
+        if: env.GF3_WALL_LAB == 'control'
+        env:
+          GF3_REHEARSAL_BUILDER: ${{ steps.buildx.outputs.name }}
+        run: python3 -B scripts/agent/wall_lab.py start
+
+      - name: Require this job's completed historical builds and record inputs
+        if: env.GF3_WALL_LAB != 'off'
+        env:
+          GF3_R4_CANDIDATE_METADATA: ${{ steps.candidate_build.outputs.metadata }}
+        run: |
+          python3 -B scripts/agent/wall_lab.py join
+          python3 -B scripts/agent/wall_lab.py inventory
+
+      - name: Retain laboratory build inputs
+        if: env.GF3_WALL_LAB != 'off'
+        uses: actions/upload-artifact@v4
+        with:
+          name: r4-ci-build-inputs-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/gf3-wall-lab/inputs.json
+            ${{ runner.temp }}/gf3-wall-lab/done.json
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Stop the CI BuildKit container before rehearsals
         env:
