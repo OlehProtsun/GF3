@@ -74,6 +74,16 @@ def main():
         f.need(any(m['id']==msg and m['title']==tag and uuid.UUID(m['gif']['key'])==gid for m in rows if m.get('gif')),'stock API did not serve exactly the A-specific restored row')
         got=http('GET',f'/api/communications/{msg}/gif/{gid}',token=mode['accessToken'])
         f.need(got is not None and len(got)==attrs['size']==42 and hashlib.sha256(got).hexdigest()==before['communication-gifs/'+gid.hex+'.gif'],'wrong authenticated recovery media bytes')
+        if i.get('planned'):
+            import datetime
+            now=datetime.datetime.now(datetime.timezone.utc)
+            marker='GF3-B-'+i['run']
+            new=json.loads(http('POST','/api/communications',{'title':marker,'body':'Private move witness',
+                'visibleFromUtc':(now-datetime.timedelta(minutes=1)).isoformat(),'deadlineAtUtc':(now+datetime.timedelta(days=1)).isoformat()},mode['accessToken']) or b'null')
+            f.need(new and new['title']==marker and new['id']!=msg,'B commit missing')
+            with closing(sqlite3.connect((clone/'SQLite.db').as_uri()+'?mode=ro',uri=True)) as db:
+                f.need(db.execute('SELECT id FROM communication_message WHERE title=?',(marker,)).fetchall()==[(new['id'],)],'wrong business row')
+            f.deliver()
         idx=http('GET','/');assets=json.loads((R/'producer.json').read_bytes())['independently_verified_contents']
         f.need(idx and hashlib.sha256(idx).hexdigest()==assets['app/wwwroot/index.html']['sha256']
             and json.loads(http('GET','/version.json'))==assets['app/wwwroot/version.json'],'wrong actual frontend')
@@ -83,7 +93,7 @@ def main():
     print(json.dumps({'health':'ok','database_connected':True,'media_hash_matches':True,'stock_non_system_manager_authenticated':True,
           'source_marker_sha256':truth['marker_sha256'],'unchanged_primary':True,'application_stopped':True,'external_network':False,
           'image_immutable_platform':P,'image_runtime_id':load['runtime_id'],'source_revision':APP,'actual_ef_entries':90,'stock_frontend_archive_match':True,
-          'data_served_from':'new clone of independently restored B disk, never A or a shared seed','real_cutover':False},sort_keys=True))
+          'data_served_from':'new clone of independently restored B disk, never A or a shared seed','business_write_read_back':i.get('planned') is True,'real_cutover':False},sort_keys=True))
 if __name__=='__main__':
     try:main()
     except Exception as e:

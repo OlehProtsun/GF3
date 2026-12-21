@@ -1,4 +1,4 @@
-name: R4 isolated stock GF3 recovered application
+name: R4 planned move physical interlocks and isolated destination write
 on:
   push:
     branches: [codex/gf3-r4-lab-1221-a7]
@@ -19,5 +19,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -IBu tools/gfctl/lab/kvm_disk_loss/stock_inputs.py
-      - name: Recover the A-only stock database and authenticated media on a private B volume
+      - name: Fence source and verify old route and exclusive destination after reboot
+        env:
+          GF3_PLANNED_MOVE: "1"
         run: bash tools/gfctl/lab/kvm_disk_loss/prepare.sh

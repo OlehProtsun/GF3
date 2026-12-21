@@ -6,6 +6,7 @@ H=Path(__file__).resolve().parent
 REPO=H.parents[3];T=Path('/home/runner/work/_temp/gfctl-host-kvm-dr')
 STOCK=Path('/home/runner/work/_temp/gfctl-dr-stock-inputs')
 STOCK_BRANCH='refs/heads/codex/gf3-r4-lab-1221-a7'
+PLANNED=os.environ.get('GF3_PLANNED_MOVE')=='1'
 NS='gf3dr0'; HOST='192.0.2.1'; ROLES={'a':('192.0.2.11','tap-a',55111),'b':('192.0.2.12','tap-b',55112),'storage':('192.0.2.13','tap-s',55113)}
 UP='https://cloud-images.ubuntu.com/releases/resolute/release-20261212/'
 IMG='ubuntu-26.04-server-cloudimg-amd64.img';PIN='3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0'
@@ -91,7 +92,7 @@ class VM:
         self.name=('gf3ev-recovery-b-'+runid[:8]) if role=='b' and base.get('workload')=='stock-r3-three-guest' else ('gfctl-dr-'+role+'-'+runid[:8]);self.p=None;self.hk=newkey(self.d/'host');self.own=newkey(self.d/'admin')
         self.root=self.d/'os.qcow2';self.data=self.d/'data.raw';self.pidfile=self.d/'pid';self.q=self.d/'qmp'
         info=base|dict(run=runid,vm_uuid=self.vm,disk_uuid=self.disk,serial=self.serial,role=role)
-        self.seed=info
+        self.seed=info;self.readonly=False
         cfg={'hostname':self.name,'manage_etc_hosts':True,'preserve_hostname':False,'disable_root':True,'ssh_pwauth':False,
              'ssh_keys':{'ed25519_private':(self.d/'host').read_text(),'ed25519_public':self.hk},'ssh_quiet_keygen':True,'ssh':{'emit_keys_to_console':False},
              'no_ssh_fingerprints':True,'package_update':False,'package_upgrade':False,
@@ -111,7 +112,7 @@ class VM:
             '-uuid',self.vm,'-smp','2' if self.role!='storage' else '1','-m','4096' if self.role!='storage' else '896','-display','none','-nodefaults','-no-user-config','-monitor','none',
             '-serial','file:'+str(self.d/'serial'),'-qmp','unix:'+str(self.q)+',server=on,wait=off','-pidfile',str(self.pidfile),
             '-drive',f'file={self.root},if=none,id=osdrive,format=qcow2','-device','virtio-blk-pci,drive=osdrive,serial=os'+self.serial,
-            '-drive',f'file={self.data},if=none,id=datadrive,format=raw','-device','virtio-blk-pci,drive=datadrive,serial='+self.serial,'-device','virtio-scsi-pci,id=scsi0']
+            '-drive',f'file={self.data},if=none,id=datadrive,format=raw,readonly={"on" if self.readonly else "off"}','-device','virtio-blk-pci,drive=datadrive,serial='+self.serial,'-device','virtio-scsi-pci,id=scsi0']
         extra=[]
         if self.seed.get('workload')=='stock-r3-three-guest' and self.role in ('a','b'):
             extra=[('stock',STOCK/('a-only.iso' if self.role=='a' else 'b-only.iso'))]
@@ -157,7 +158,9 @@ class VM:
         require(qmp(self.q,'query-uuid')['UUID'].lower()==self.vm and qmp(self.q,'query-status')['running'] is True,'wrong QEMU machine or not running')
         rows=qmp(self.q,'query-block')
         writable={str(Path(x['inserted']['file']).resolve()) for x in rows if x.get('inserted') and not x['inserted']['ro']}
-        require(writable=={str(self.root),str(self.data)},self.role+' domain exposes unexpected writable blocks')
+        if self.readonly:
+            require(self.role=='a' and any(x.get('inserted',{}).get('file')==str(self.data) and x['inserted']['ro'] for x in rows),'no read-only A disk')
+        require(writable==({str(self.root)} if self.readonly else {str(self.root),str(self.data)}),self.role+' domain exposes unexpected writable blocks')
         return writable
     def guest(self,op):return json.loads(self.ssh('sudo -n python3 -IB /mnt/gfctl-dr-input/guest.py '+op,timeout=185).stdout)
     def shutdown(self):
@@ -199,7 +202,7 @@ def signed_b(b,a,storage,permit,obs,point,fpr,wheel):
            'installation_id':str(uuid.uuid4()),'volume_id':'vol-'+uuid.uuid4().hex,'release':point['release'],'image_digest':point['image'],
            'image_id':('sha256:eba6f5939eb404e0a077c4e5c0040a16b54494b94519f71befe706852206ea8e' if b.seed.get('workload')=='stock-r3-three-guest' else 'sha256:'+hashlib.sha256(b'synthetic-no-OCI-file').hexdigest()),
            'schema_sha256':('409025dbfc4154af603c0966cc9f5f390b5cf0ee4560695dab43deab6a002263' if b.seed.get('workload')=='stock-r3-three-guest' else hashlib.sha256(b'synthetic-no-application-loaded').hexdigest()),
-           **{k:obs[k] for k in ('volume_device','volume_inode','db_device','db_inode')},'backup_manifest_sha256':point['manifest'],'scenario':'disk-loss',
+           **{k:obs[k] for k in ('volume_device','volume_inode','db_device','db_inode')},'backup_manifest_sha256':point['manifest'],'scenario':'planned-move' if PLANNED else 'disk-loss',
            'files':{x:sha(auth/x) for x in (wheel.name,'lab-tls.crt','lab-tls.key')},'signer':fpr,'isolation':'internal-only-no-shares','generation':'v2','volume_type':'preexisting-synthetic'}
     write(auth/'installed-manifest.json',packed(attrs));sign(auth/'installed-manifest.json')
     witness={'run_id':b.runid,'host_id':'lab-b','vm_uuid':b.vm,'source_disk_uuid':a.disk,'storage_vm_uuid':storage.vm,'storage_disk_uuid':storage.disk,
@@ -244,7 +247,7 @@ def main():
     ht=run('htpasswd','-niB',user,bytes_=(hp+'\n').encode()).stdout.decode();public=newkey(T/'restore')
     issued=uuid.uuid4().hex
     stock=os.environ.get('GITHUB_REF')==STOCK_BRANCH
-    a_opts={};b_opts={}
+    a_opts={'planned':PLANNED};b_opts={'planned':PLANNED}
     if stock:
         require(STOCK.is_dir() and not STOCK.is_symlink() and (STOCK/'a-only.iso').is_file() and (STOCK/'b-only.iso').is_file(),'distinct synthetic origin and runtime media required')
         a_opts['workload']=b_opts['workload']='stock-r3-three-guest'
@@ -256,7 +259,19 @@ def main():
     started=time.monotonic()
     try:
         # Prepare C and accept a real GF bundle from A before B is able to obtain a restore plan.
-        s.start();a.start();s.wait();store=s.guest('storage');a.wait();src=a.guest('source');point=s.guest('storage-read')
+        s.start();a.start();s.wait();store=s.guest('storage');before=a.wait()
+        if PLANNED:s.guest('sink-start')
+        if PLANNED:
+            # The hypervisor blocks test delivery before freezing the disk, independent of the guest.
+            sudo('ip','netns','exec',NS,'tc','qdisc','add','dev',a.tap,'clsact')
+            sudo('ip','netns','exec',NS,'tc','filter','add','dev',a.tap,'ingress','protocol','ip','flower','ip_proto','tcp','dst_port','19055','action','drop')
+            a.guest('source');a.shutdown();a.readonly=True;a.start();after=a.wait()
+            require(before['machine']==after['machine'] and before['boot']!=after['boot'],'old route did not reboot')
+            a.hardware();src=a.guest('cold-final')
+            require(src['write_denied'] and src['delivery_denied'],'old writer still available')
+            print('Source reboot on the same hardware with read-only data and externally blocked test delivery',flush=True)
+        else:src=a.guest('source')
+        point=s.guest('storage-read')
         require(src['source_instance']==issued and point['repository']==store['repository'] and all(src[k]==point[k] for k in ('backup','manifest','snapshot')),'independent storage differs')
         print('Separate storage VM independently verified source snapshot and selected manifest',flush=True)
         from datetime import datetime,timezone
@@ -269,11 +284,35 @@ def main():
         console=signed_b(b,a,s,issued,obs,point,fpr,wheels[0])
         b.start(auth=True);obs2=b.wait();require(obs1['boot']!=obs2['boot'] and obs1['machine']==obs2['machine'],'not the same B after reboot')
         setup=json.loads(b.ssh('sudo -n python3 -IB /mnt/gfctl-dr-input/target.py',blob=packed(console),timeout=200).stdout);require(setup['actual_b_worker'] and setup['signed'],'no signed private B worker')
-        op=public_restore(b,point);out=b.guest('target-files')
+        if PLANNED:
+            sys.path.insert(0,str(H.parent.parent))
+            from gfctl.adapters import host_restore_peer as peer
+            from gfctl.contracts import digest
+            class Guest:
+                def call(self,verb,payload=None,**kw):
+                    cmd=' '.join(peer.command(verb,**kw))
+                    return json.loads(b.ssh(cmd,role=True,blob=packed(payload) if payload else None).stdout)
+            final=dict(backup_id=point['backup'],backup_manifest_sha256=point['manifest'],repository_id=point['repository'],
+                    snapshot=point['snapshot'],source_disk_uuid=a.disk,storage_vm_uuid=s.vm,storage_disk_uuid=s.disk,
+                    source_instance=issued,captured_at=point['captured_at'])
+            plan={'current':{'vms':[{'host':'lab-a','uuid':a.vm,'image_digest':point['image']},{'host':'lab-b','uuid':b.vm}]},
+                  'consent':{'review_digest':digest(final)}}
+            op=peer.restore(Guest(),'planned-'+runid,plan,final)['restore_operation_id']
+        else:op=public_restore(b,point)
+        out=b.guest('target-files')
         require(out['operation']==op and out['disk']==b.disk and out['bytes']==sum(x['size'] for x in point['files'])
                 and out['files']=={x['name']:x['sha256'] for x in point['files']},'B restored foreign or unexpected data')
         require(a.ssh('true',check=False,timeout=6).returncode and not a.root.exists() and not a.data.exists(),'lost source returned')
         require(not ({str(a.root),str(a.data)} & (s.hardware()|b.hardware())),'source disk exposed elsewhere')
+        if PLANNED:
+            # Crash the coordinator after recording its intent. Re-read independent disk and route facts.
+            intent=T/'handover-intent'
+            child=run('python3','-IB','-c',"import os,sys,signal;f=open(sys.argv[1],'xb');f.write(sys.stdin.buffer.read());f.flush();os.fsync(f.fileno());os.kill(os.getpid(),signal.SIGKILL)",intent,bytes_=packed(final),check=False)
+            require(child.returncode==-signal.SIGKILL and json.loads(intent.read_bytes())==final,'lost coordinator evidence')
+            link=json.loads(sudo('ip','-n',NS,'-j','link','show',a.tap).stdout)
+            require(len(link)==1 and 'UP' not in link[0]['flags'] and not a.data.exists() and not a.root.exists()
+                and a.ssh('true',check=False,timeout=6).returncode!=0 and s.guest('storage-read')==point,'ambiguous source fence')
+            write(T/'WRITES_MAY_RESUME',packed({'destination':b.vm,'operation':op,'manifest':point['manifest']}))
         app={}
         if stock:
             require(out.get('marker_sha256')==src.get('marker_sha256') and out.get('ef_entries')==90 and point['release']=='3da3c9d10177e75ceeb9508dcecfe7fd06049492','did not restore the genuine A-specific stock state')
@@ -281,6 +320,10 @@ def main():
             require(app.get('health')=='ok' and app.get('media_hash_matches') is True and app.get('external_network') is False
                   and app.get('source_marker_sha256')==out['marker_sha256'] and app.get('unchanged_primary') is True and app['application_stopped'] is True,'stock private GF3 did not verify')
             print('GFCTL_KVM_STOCK_APPLICATION '+json.dumps(app,sort_keys=True),flush=True)
+        if PLANNED:
+            require(app.get('business_write_read_back') and s.guest('sink-result')=={'deliveries':['192.0.2.12']},'exclusive test delivery absent')
+            print('GFCTL_PLANNED_COMPONENT_VERIFIED source cold and fenced, old reboot and route denied, controller intent recovered, B-only GF write and test delivery; external migration authority not exercised',flush=True)
+            return
         rto=time.monotonic()-lost
         require(rto<=14400,'clean node recovery exceeded four hours')
         b.shutdown();b.start(auth=True);obs3=b.wait()

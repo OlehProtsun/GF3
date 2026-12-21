@@ -27,7 +27,7 @@ def guard():
     dev=Path('/dev/disk/by-uuid')/i['disk_uuid'];need(dev.resolve()==Path('/dev/vdb') and dev.is_block_device(),'not the independently enrolled data disk')
     need(run('lsblk','-dnro','SERIAL',dev).stdout.decode().strip()==i['serial'],'hypervisor disk serial differs')
     if not os.path.ismount(DATA):
-        DATA.mkdir(mode=0o755,exist_ok=True);run('mount','-t','ext4','-o','nodev,nosuid',dev,DATA)
+        DATA.mkdir(mode=0o755,exist_ok=True);run('mount','-t','ext4','-o','ro,noload,nodev,nosuid' if role=='a' and run('blockdev','--getro',dev).stdout.strip()==b'1' else 'nodev,nosuid',dev,DATA)
     need(run('findmnt','-nro','UUID','-T',DATA).stdout.decode().strip()==i['disk_uuid'],'private volume changed')
     if not os.path.ismount(CD):
         CD.mkdir(mode=0o755,exist_ok=True);run('mount','-t','iso9660','-o','ro,nosuid,nodev','/dev/disk/by-label/GF3_DR_MEDIA',CD)
@@ -60,7 +60,7 @@ def wheel_load():
     # The sealed wheel itself is zip-imported for the single-use producer only. The B service is installed in its own venv.
     files=list(CD.glob('gfctl-*-py3-none-any.whl'));need(len(files)==1,'no unique pinned GF wheel');sys.path.insert(0,str(files[0]))
 def upload(i,bundle):
-    cfg=DATA/'client';cfg.mkdir(mode=0o700)
+    cfg=Path('/var/lib/gfctl-cold-client') if i.get('planned') else DATA/'client';cfg.mkdir(mode=0o700)
     write(cfg/'ca',i['ca'].encode());write(cfg/'pass',(i['repo_password']+'\n').encode())
     rp=f"rest:https://192.0.2.13:8443/{i['user']}/"
     z=subprocess.run([str(CD/'restic'),'--repo',rp,'--password-file',str(cfg/'pass'),'--cacert',str(cfg/'ca'),
@@ -98,6 +98,45 @@ def storage_followup():
             need(hashlib.sha256(rest_local('dump',row['id'],'/'+x['name'])).hexdigest()==x['sha256'],'remote file differs')
     return dict(ids=[x['id'] for x in rows],backups=[x['backup_id'] for x in docs],files=files)
 
+def sink_start():
+    need(INFO['role']=='storage','storage only')
+    code="""import socket,pathlib
+with socket.socket() as sock:
+    sock.bind(('192.0.2.13',19055));sock.listen()
+    while True:
+        c,addr=sock.accept()
+        with c:
+            c.settimeout(4)
+            if c.recv(64)==b'gfctl-lab':
+                with open('/run/gfctl-test-receipts','a') as out:out.write(addr[0]+chr(10))
+                c.sendall(b'ok')
+"""
+    run('systemd-run','--unit=gfctl-dr-sink','--service-type=exec','--','/usr/bin/python3','-IB','-c',code)
+    return {'started':True}
+
+def deliver():
+    with socket.create_connection(('192.0.2.13',19055),timeout=3) as c:
+        c.sendall(b'gfctl-lab');need(c.recv(8)==b'ok','wrong test receipt')
+
+def cold_final():
+    i=INFO;need(i['role']=='a' and i['planned'],'not old A')
+    need(run('blockdev','--getro','/dev/vdb').stdout.strip()==b'1','source disk is writable')
+    import errno
+    db=DATA/'source/state/SQLite.db'
+    try:fd=os.open(db,os.O_WRONLY|os.O_NOFOLLOW)
+    except OSError as e:need(e.errno==errno.EROFS,'unexpected disk failure')
+    else:os.close(fd);raise RuntimeError('source write possible')
+    try:deliver()
+    except TimeoutError:pass
+    else:raise RuntimeError('source delivery possible')
+    wheel_load();from gfctl.core import backup
+    vault=Path('/var/lib/gfctl-final');vault.mkdir(mode=0o700)
+    bundle=backup.capture(vault,db,release='3da3c9d10177e75ceeb9508dcecfe7fd06049492',
+            image_digest='sha256:4c1b3242a7d09a785451ff86f10f7c2d7f03132a926e11e0309ad3da8e49456d',kind='full-dr')
+    doc=backup.verify(bundle)
+    return dict(write_denied=True,delivery_denied=True,source_instance=i['source_instance'],marker_sha256=(DATA/'prepared-marker').read_text(),
+        backup=doc['backup_id'],manifest=backup.manifest_digest(bundle),snapshot=upload(i,bundle)[0])
+
 def source():
     i=INFO;need(i['role']=='a','source only');wheel_load()
     from gfctl.core import backup,dr_lab
@@ -119,6 +158,11 @@ def source():
             db.execute('pragma journal_mode=WAL');db.execute('pragma wal_autocheckpoint=0')
             need(db.execute('select count(*) from "__EFMigrationsHistory"').fetchone()==(90,) and db.execute('update communication_message set title=?',(tag,)).rowcount==1,'wrong 90-migration source')
             db.commit();need((s/(backup.DB+'-wal')).stat().st_size>0,'unexercised WAL')
+            if i.get('planned'):
+                db.execute('pragma wal_checkpoint(TRUNCATE)')
+                need(db.execute('pragma journal_mode=DELETE').fetchone()==('delete',),'cannot close source WAL')
+                write(DATA/'prepared-marker',extra['marker_sha256'].encode())
+                return {'source_stopped':True}
             bundle=backup.capture(v,s/backup.DB,release=release,image_digest=image,kind='full-dr')
     else:
         with dr_lab.fixture(s):bundle=backup.capture(v,s/backup.DB,release=release,image_digest=image)
@@ -157,7 +201,7 @@ def read_target():
 if __name__=='__main__':
     os.umask(0o077)
     try:
-        g=guard();ops={'postboot-backup':postboot_backup,'storage-followup':storage_followup,'source':source,'storage':storage_init,'storage-read':read_storage,'target-files':read_target,'target-prepare':expose_target_observations,'probe':lambda:g}
+        g=guard();ops={'cold-final':cold_final,'sink-start':sink_start,'sink-result':lambda:{'deliveries':Path('/run/gfctl-test-receipts').read_text().splitlines()},'postboot-backup':postboot_backup,'storage-followup':storage_followup,'source':source,'storage':storage_init,'storage-read':read_storage,'target-files':read_target,'target-prepare':expose_target_observations,'probe':lambda:g}
         need(len(sys.argv)==2 and sys.argv[1] in ops,'unknown guest step')
         print(json.dumps(ops[sys.argv[1]](),sort_keys=True),flush=True)
     except Exception as e:
