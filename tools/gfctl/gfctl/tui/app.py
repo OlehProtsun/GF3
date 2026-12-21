@@ -76,6 +76,7 @@ class Help(ModalScreen):
                          "X  Expand panel. I  Show detail at compact width.\n"
                          "P  Prepare an allowed DEMO plan; never apply by shortcut.\n"
                          "T  Detach/attach. H  Browse history. L  Container logs. M  Monitoring.\n"
+                         "B  Post-reboot checks. G  Guard (installed service only).\n"
                          "F  Inject a DEMO failure for an active simulated job.\n"
                          "Q  Close this observer. Esc  Back/cancel.", markup=False)
             yield Button("Back",id="help_back")
@@ -97,6 +98,7 @@ class GFConsole(App):
         Binding("i","detail","Details"), Binding("p","plan","Prepare"),
         Binding("t","attach","Attach"), Binding("f","fault","Demo failure"),
         Binding("l","logs","Logs"), Binding("h","history","History"), Binding("m","monitor","Monitoring"),
+        Binding("b","postboot","Post-reboot checks"), Binding("g","guard","Guard"),
         Binding("c","source","Source"), Binding("w","window","Time range"),
     ]
 
@@ -109,7 +111,14 @@ class GFConsole(App):
         self.operations_client=self.fixture or self.installed
         self.can_submit=self.demo or self.operations_client
         self._service_busy=False
-        self.page=start if start in PAGES else "dashboard"
+        live_pages={"postboot":"Post-reboot checks","guard":"Guard"} if self.installed else {}
+        self.pages=PAGES|live_pages
+        self.nav={}
+        for name,label in NAV.items():
+            self.nav[name]=label
+            if name=="dashboard" and self.installed:self.nav["postboot"]=live_pages["postboot"]
+            if name=="monitor" and self.installed:self.nav["guard"]=live_pages["guard"]
+        self.page=start if start in self.pages else "dashboard"
         self.ticking=ticking
         self.ascii_mode=(os.getenv("TERM")=="dumb" or os.getenv("GFCTL_ASCII")=="1") if ascii_mode is None else ascii_mode
         self.monochrome = self.no_color
@@ -145,7 +154,7 @@ class GFConsole(App):
     def compose(self) -> ComposeResult:
         yield Static("",id="mast",markup=False)
         with Horizontal(id="layout"):
-            yield OptionList(*(Option(Text(label),id=k) for k,label in NAV.items()),id="nav",markup=False)
+            yield OptionList(*(Option(Text(label),id=k) for k,label in self.nav.items()),id="nav",markup=False)
             with Vertical(id="center"):
                 yield Static("",id="kicker",markup=False)
                 yield Static("",id="heading",markup=False)
@@ -191,14 +200,15 @@ class GFConsole(App):
         if compact!=self._last_compact:
             self._last_compact=compact
             labels={"server":"Server", "deploy":"Deployments","progress":"Deploy progress",
-                    "backups":"Backups","rollback":"Rollback","history":"History"}
+                    "backups":"Backups","rollback":"Rollback","history":"History","postboot":"Post-reboot"}
             nav=self.query_one("#nav",OptionList)
-            for key, title in NAV.items():
+            for key, title in self.nav.items():
                 nav.replace_option_prompt(key,Text(labels.get(key,title) if compact else title,no_wrap=True))
 
     def check_action(self, action, parameters):
+        if action in ("postboot","guard") and not self.installed:return False
         if isinstance(self.focused,Input) and action not in ("back","quit") and action in {
-              "read_now","expand","pause","help","search","plan","attach","fault","logs","history","monitor","source","window","navigation","detail"}:
+              "read_now","expand","pause","help","search","plan","attach","fault","logs","history","monitor","postboot","guard","source","window","navigation","detail"}:
             return False
         if isinstance(self.focused,Input) and action=="quit":
             return False
@@ -211,7 +221,7 @@ class GFConsole(App):
             self.query_one("#feedback").display=bool(value)
 
     def activate(self,page,initial=False):
-        if page not in PAGES:
+        if page not in self.pages:
             return
         table=self.query_one("#data",OptionList)
         if not initial:
@@ -227,7 +237,7 @@ class GFConsole(App):
         self.query_one("#phrase",Input).value=""
         self.query_one("#search",Input).display=False
         nav=self.query_one("#nav",OptionList)
-        navpage=page if page in NAV else self._source_of_plan if page=="confirm" else "deploy" if page=="progress" else "history"
+        navpage=page if page in self.nav else self._source_of_plan if page=="confirm" else "deploy" if page=="progress" else "history"
         nav.highlighted=nav.get_option_index(navpage)
         self.redraw(new_page=True)
         if page=="confirm":
@@ -323,8 +333,8 @@ class GFConsole(App):
         if not new_page and signature==self._visible_state:
             return
         self._visible_state=signature
-        self.query_one("#kicker",Static).update(f"{list(PAGES).index(self.page)+1:02d} / OPERATIONS")
-        self.query_one("#heading",Static).update(PAGES[self.page])
+        self.query_one("#kicker",Static).update(f"{list(self.pages).index(self.page)+1:02d} / OPERATIONS")
+        self.query_one("#heading",Static).update(self.pages[self.page])
         self.query_one("#sub",Static).update(("PAUSED  |  " if paused else "")+v.subtitle)
         self.query_one("#note",Static).update(v.note)
         self.sync_rows(list(v.rows),new_page)
@@ -363,7 +373,10 @@ class GFConsole(App):
         hint={"logs":" / Search  C Source  Space Pause","monitor":" W Range  Space Pause",
               "progress":" T Attach/detach","confirm":" Esc Cancel","settings":" Enter Change",
               "server":" Enter Inspect","containers":" L Logs","deploy":" P Plan","backups":" Enter Inspect"}.get(self.page," I Details")
-        self.query_one("#shortcuts",Static).update(Text("N Menu  |  M Monitor  |"+hint+"  |  ? Help  |  Q Quit",no_wrap=True,overflow="crop"))
+        keys="N Menu  |  M Monitor  |"
+        if self.installed and self.page in {"dashboard","postboot","guard"}:
+            hint=" B Post-reboot  G Guard"
+        self.query_one("#shortcuts",Static).update(Text(keys+hint+"  |  ? Help  |  Q Quit",no_wrap=True,overflow="crop"))
         self.query_one("#job_badge",Static).update(Text(badge,no_wrap=True,overflow="crop"))
 
     def row_prompt(self,row):
@@ -690,6 +703,12 @@ class GFConsole(App):
 
     def action_monitor(self):
         self.activate("monitor")
+
+    def action_postboot(self):
+        if self.installed:self.activate("postboot")
+
+    def action_guard(self):
+        if self.installed:self.activate("guard")
 
     def action_logs(self):
         row=self.selected()

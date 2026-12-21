@@ -5,7 +5,9 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
+
+from .core import guard_telemetry as guard
 
 
 def utc(value: float) -> str:
@@ -31,7 +33,21 @@ class Spec:
     ceiling: float | None = None
     live: bool = False
     pattern: str | None = None
+    validate_value: Callable[[object],bool] | None = None
 
+
+# Caps apply at publication and again at cache read; no inventory may expand a socket frame.
+def texts(pattern):
+    def check(v):
+        return (type(v) is list and len(v)<=16 and
+                all(type(s) is str and re.fullmatch(pattern,s) is not None for s in v) and
+                v==sorted(set(v)))
+    return check
+
+
+UNIT_PATTERN = r"(?=.{1,120}$)(?:[A-Za-z0-9._:@-]|\\x[0-9a-f]{2})+\.[A-Za-z]+"
+KERNEL_PATTERN = r"[0-9][A-Za-z0-9._+~-]{0,95}"
+SYSTEM_NAMES = ("docker","containerd","gf3_unit","nginx_unit","ssh_socket","ssh_service","guard_timer")
 
 SPECS: dict[str, Spec] = {
     "cpu_percent": Spec("proc.stat", "%", 2, ceiling=100, live=True),
@@ -66,10 +82,10 @@ SPECS: dict[str, Spec] = {
     "operation_idle_s": Spec("operation.checkpoint", "s", 60),
     "maintenance": Spec("maintenance.state", "state", 60, ("on", "off")),
     "manifest_drift": Spec("manifest.comparison", "state", 60, ("match", "allowed_local", "different")),
-    "ram_total_bytes": Spec("proc.meminfo", "B", 2),
-    "ram_available_bytes": Spec("proc.meminfo", "B", 2),
-    "swap_total_bytes": Spec("proc.meminfo", "B", 2),
-    "swap_used_bytes": Spec("proc.meminfo", "B", 2),
+    "ram_total_bytes": Spec("proc.meminfo", "B", 2, live=True),
+    "ram_available_bytes": Spec("proc.meminfo", "B", 2, live=True),
+    "swap_total_bytes": Spec("proc.meminfo", "B", 2, live=True),
+    "swap_used_bytes": Spec("proc.meminfo", "B", 2, live=True),
     "disk_available_bytes": Spec("filesystem.statvfs", "B", 5),
     "inode_available_count": Spec("filesystem.statvfs", "inodes", 5),
     "sqlite_bytes": Spec("sqlite.enrolled_file", "B", 30),
@@ -83,13 +99,45 @@ SPECS: dict[str, Spec] = {
     "nginx_state": Spec("systemd.nginx", "state", 15, ("active","inactive","failed","activating","deactivating","reloading")),
     "nginx_memory_bytes": Spec("systemd.nginx_cgroup", "B", 15),
     "nginx_cpu_one_core_percent": Spec("systemd.nginx_cgroup", "% of one CPU", 15),
-    "guard_timer_state": Spec("systemd.timer", "state", 30, ("active","inactive","failed")),
+    "guard_timer_state": Spec("systemd.timer", "state", 12, guard.UNIT_STATE),
+    "guard_service_state": Spec("systemd.guard", "state", 12, guard.UNIT_STATE),
+    "guard_cycle": Spec("systemd.guard_cycle", "state", 12, guard.CYCLES),
+    "guard_last_completed_at": Spec("guard.completed_journal", "UTC", 12, pattern=guard.UTC),
+    "guard_last_trigger_at": Spec("systemd.guard_trigger", "UTC", 12, pattern=guard.UTC),
+    "guard_next_at": Spec("systemd.guard_schedule", "UTC", 12, pattern=guard.UTC),
+    "guard_details": Spec("guard.filtered_current_boot", "summary", 12, validate_value=guard.wire_details),
+    "kernel_active": Spec("kernel.uname", "release", 120, pattern=KERNEL_PATTERN),
+    "kernel_installed_count": Spec("dpkg.installed_images", "images", 120),
+    "kernel_installed": Spec("dpkg.installed_images", "release list", 120, validate_value=texts(KERNEL_PATTERN)),
+    "reboot_required": Spec("ubuntu.reboot_marker", "state", 20, ("required","not_requested")),
+    "systemd_state": Spec("systemd.manager", "state", 12, ("initializing","starting","running","degraded","maintenance","stopping","offline","unknown")),
+    "systemd_failed_count": Spec("systemd.failed_units", "units", 12),
+    "systemd_failed_units": Spec("systemd.failed_units", "unit list", 12, validate_value=texts(UNIT_PATTERN)),
+    "app_restart_policy": Spec("container.enrolled_restart_policy", "policy", 10, guard.RESTART),
+    "https_reachable": Spec("health.verified_local_tls_transport", "state", 12, ("ok","fail")),
+    "gf3_db_health": Spec("health.gf3_database", "state", 12, ("ok","fail")),
+    "auto_backup_age_s": Spec("backup.gf3_retained_metadata", "s", 90),
+    "auto_backup_latest_at": Spec("backup.gf3_retained_metadata", "UTC", 90, pattern=guard.UTC),
+    "auto_backup_count": Spec("backup.gf3_retained_metadata", "copies", 90),
+    "auto_backup_inventory": Spec("backup.gf3_retained_metadata", "state", 90, ("present","empty","partial")),
+    **{f"{n}_state": Spec("systemd.unit", "state", 12, guard.UNIT_STATE) for n in SYSTEM_NAMES if n!="guard_timer"},
+    **{f"{n}_boot": Spec("systemd.unit_file", "state", 12, guard.UNIT_FILE) for n in SYSTEM_NAMES},
     "guard_completed_age_s": Spec("guard.completed_journal", "s", 60),
     "backup_retained_count": Spec("backup.manifest_inventory", "copies", 60),
     "backup_indexed_count": Spec("backup.enrolled_ledger", "entries", 60),
     "external_heartbeat": Spec("peer.fixture", "state", 30, ("on_time", "missing")),
 }
 
+# These installed-only facts require host enrollment and, where applicable, the fixed root observer.
+# The portable fixture's SQLite scheduler must never record or poll them.
+INSTALLED_ONLY=frozenset(k for k in SPECS if k.startswith(
+    ("kernel_","systemd_","docker_","containerd_","gf3_unit_","nginx_unit_","ssh_socket_","ssh_service_","auto_backup_"))
+    or k in {"reboot_required","app_restart_policy","https_reachable","gf3_db_health","guard_timer_state",
+    "guard_timer_boot","guard_service_state","guard_cycle","guard_last_completed_at","guard_last_trigger_at",
+    "guard_next_at","guard_details","guard_completed_age_s","app_state","app_restart_count","app_memory_bytes",
+    "app_cpu_one_core_percent","nginx_state","nginx_memory_bytes","nginx_cpu_one_core_percent","disk_available_bytes",
+    "inode_available_count","sqlite_bytes","sqlite_wal_bytes","ef_applied_count","ef_applied_head",
+    "backup_retained_count","backup_indexed_count"})
 
 def sample(name: str, record: Any, now: float) -> dict:
     """Do not propagate arbitrary producer strings, raw errors or unverifiable values."""
@@ -115,7 +163,9 @@ def sample(name: str, record: Any, now: float) -> dict:
         result.update(quality=record["quality"], error="source_unavailable")
         return result
     v = record.get("value")
-    if spec.pattern is not None:
+    if spec.validate_value is not None:
+        valid = spec.validate_value(v)
+    elif spec.pattern is not None:
         valid = isinstance(v,str) and re.fullmatch(spec.pattern,v) is not None
     elif spec.values:
         valid = isinstance(v, str) and v in spec.values

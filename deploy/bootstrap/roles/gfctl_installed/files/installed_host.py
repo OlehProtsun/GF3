@@ -512,8 +512,9 @@ def observed_row(m, exact=None, *, identity=None):
     net=validate_net(m,single(djson("network","inspect",name(m)+"-sealed")))
     return validate_runtime(m,row,net,exact,identity=identity)
 
-def local_health(secure):
-    conn=None
+def health_evidence(secure):
+    """Separate verified HTTP/TLS transport from GF3's exact JSON and database outcome."""
+    conn=None; transport=False
     try:
         if secure:
             ctx=ssl.create_default_context(cafile=str(ETC/"lab-tls.crt"))
@@ -521,43 +522,126 @@ def local_health(secure):
         else:
             conn=http.client.HTTPConnection("127.0.0.1",18080,timeout=1)
         conn.request("GET","/api/health",headers={"Host":"localhost","Connection":"close"})
-        res=conn.getresponse(); body=res.read(4097)
-        if res.status!=200 or len(body)>4096 or res.getheader("Content-Type","").split(";",1)[0].strip().lower()!="application/json":
-            return False
-        obj=json.loads(body,object_pairs_hook=pairs)
-        return type(obj) is dict and set(obj)=={"status","canConnect"} and obj["status"]=="ok" and obj["canConnect"] is True
+        res=conn.getresponse();transport=True
+        body=res.read(4097)
+        if len(body)<=4096 and res.getheader("Content-Type","").split(";",1)[0].strip().lower()=="application/json":
+            obj=json.loads(body,object_pairs_hook=pairs)
+            if type(obj) is dict and set(obj)=={"status","canConnect"} and type(obj["canConnect"]) is bool:
+                good=(obj["status"],obj["canConnect"])==("ok",True) and res.status==200
+                bad=(obj["status"],obj["canConnect"])==("unavailable",False) and res.status==503
+                if good or bad:return {"reachable":True,"healthy":good,"database":obj["canConnect"]}
     except (OSError,http.client.HTTPException,ValueError):
-        return False
+        pass
     finally:
         if conn:conn.close()
+    return {"reachable":transport,"healthy":False,"database":None}
 
-def guard_completion(boot):
-    """Only real completed Guard stdout qualifies. Exit 0 of a flock/skip is not a scan.
-    Never send raw journal entries (which may contain private information) to the runner."""
-    now=time.time()
-    path=RUN/"guard-monitor.json"
+def local_health(secure):
+    """Existing release/readiness gate remains exact, including the response body and DB."""
+    return health_evidence(secure)["healthy"]
+
+
+GUARD_FEEDS = ("spamhaus-v4","spamhaus-v6","blocklist-strongips")
+GUARD_TOTALS = ("blocked","allowed","auto","manual","events","malformed","auto_bans")
+GUARD_WINDOW = 16
+GUARD_RANGE = 24 * 60 * 60
+
+def guard_number(v):
+    return v if type(v) is int and 0<=v<=10**9 else None
+
+def guard_error(raw, *, feed=False):
+    """Classify known producers without emitting any original text, keys, addresses or paths."""
+    if raw is None:return None
+    if type(raw) is not str:return "unclassified"
+    if feed:
+        if raw=="invalid cache":return "invalid-cache"
+        if raw.startswith("feed refresh failed ("): return "feed-refresh-failed"
+        return "unclassified"
+    for prefix,label in (("Nginx command","nginx-command"),("Nginx did not start new workers","nginx-reload"),
+            ("Docker CLI unavailable","docker-unavailable"),("Deployment guard could not acquire","lock-contended")):
+        if raw.startswith(prefix):return label
+    return "guard-error"
+
+def guard_line(line, boot, now, mono_ns):
+    """Return one bounded summary. Never emit native cursor, invocation/run ID or journal text."""
+    row=json.loads(line,object_pairs_hook=pairs)
+    need(type(row) is dict and row.get("_BOOT_ID")==boot.replace("-",""),"journal boot does not match")
+    timestamp=row.get("__REALTIME_TIMESTAMP");mono=row.get("__MONOTONIC_TIMESTAMP");message=row.get("MESSAGE")
+    need(match(timestamp,r"[0-9]{1,19}") and match(mono,r"[0-9]{1,19}")
+         and type(message) is str and 0<len(message)<=4096,"invalid Guard journal row")
+    t,us=int(timestamp)/1e6,int(mono)
+    need(0<t<=now+1 and 0<us<=mono_ns//1000 and (mono_ns//1000-us)<=GUARD_RANGE*1000000,
+         "Guard journal timestamp out of bounds")
+    event={"at":t,"monotonic_usec":us,"outcome":"failed","error":None,"reloaded":None}
+    if message.startswith("GF3 guard: "):
+        event["error"]=guard_error(message[len("GF3 guard: "):])
+        return event,None,None
+    d=json.loads(message,object_pairs_hook=pairs)
+    need(type(d) is dict,"Guard message is not a summary")
+    if set(d)=={"status"} and d["status"]=="another guard run holds the lock":
+        event.update(outcome="skipped",error="lock-contended")
+        return event,None,None
+    need(d.get("outcome")=="completed" and "last_error" in d and match(d.get("last_run_id"),ID)
+         and type(d.get("reloaded")) is bool,"not a real completed Guard record")
+    event["error"]=guard_error(d["last_error"])
+    if event["error"]:return event,None,d["last_run_id"]
+    event.update(outcome="completed",reloaded=d["reloaded"])
+    totals={k:guard_number(d.get(k)) for k in GUARD_TOTALS}
+    feeds={}
+    if type(d.get("sources")) is dict:
+        for ident in GUARD_FEEDS:
+            s=d["sources"].get(ident)
+            if (type(s) is dict and {"age_seconds","active","stale","last_error"}<=set(s) and
+                type(s["stale"]) is bool and guard_number(s["active"]) is not None and
+                (s["age_seconds"] is None or guard_number(s["age_seconds"]) is not None)):
+                feeds[ident]={"age_seconds":s["age_seconds"],"active":s["active"],"stale":s["stale"],
+                              "error":guard_error(s["last_error"],feed=True)}
+    return event,{"totals":totals,"feeds":feeds},d["last_run_id"]
+
+def guard_completion(boot, binding=None):
+    """Current-boot root-owned journal receipt, including failures and explicit skips.
+    Timer triggers, flock exit 0 and ExecCondition skips without Guard output are not completions.
+    """
+    binding={} if binding is None else {k:binding[k] for k in ("host_id","run_id","instance","machine_id")}
+    now=time.time();mono=time.monotonic_ns();path=RUN/"guard-monitor.json"
     try:
         old=doc(path)
-        if old.get("boot")==boot and 0<=now-old.get("checked_at",-1)<60:
+        if (old.get("format")==2 and old.get("boot")==boot and old.get("binding")==binding
+            and type(old.get("observed_monotonic_ns")) is int and 0<=mono-old["observed_monotonic_ns"]<=10_000_000_000):
             return old
     except (OSError,ValueError,TypeError):
         pass
-    out={"boot":boot,"checked_at":now}
+    out={"format":2,"boot":boot,"binding":binding,"checked_at":now,"observed_monotonic_ns":mono,
+         "journal":"unavailable","history":[],"summary":None}
     try:
-        p=execute(["/usr/bin/journalctl","--system","--boot","--no-pager","--quiet","--since=-1day",
-                   "--lines=1","--output=json","--output-fields=MESSAGE,__REALTIME_TIMESTAMP",
-                   "--grep="+'"outcome": *"completed"',"_SYSTEMD_UNIT=gf3-guard.service",
-                   "_TRANSPORT=stdout","_UID=0"],timeout=2,check=False)
-        if p.returncode==0 and 0<len(p.stdout)<=16384:
-            line=json.loads(p.stdout,object_pairs_hook=pairs); message=json.loads(line["MESSAGE"],object_pairs_hook=pairs)
-            ts=int(line["__REALTIME_TIMESTAMP"])/1e6
-            if (0<ts<=now and message.get("outcome")=="completed" and "last_error" in message and message["last_error"] is None
-                and match(message.get("last_run_id"),ID) and type(message.get("reloaded")) is bool):
-                out.update(completed_at=ts,reloaded=message["reloaded"])
-    except (OSError,KeyError,ValueError,TypeError,subprocess.SubprocessError):
+        argv=["/usr/bin/journalctl","--system","--boot","--no-pager","--since=-1day","--reverse",
+            "--lines=32","--output=json","--output-fields=MESSAGE,__REALTIME_TIMESTAMP,__MONOTONIC_TIMESTAMP,_BOOT_ID",
+            r'--grep=("outcome": *"completed"|^GF3 guard: |^\{"status": "another guard run holds the lock"\}$)',
+            "_SYSTEMD_UNIT=gf3-guard.service","_TRANSPORT=stdout","_UID=0"]
+        p=execute(argv,timeout=2,check=False)
+        if p.returncode==0 and len(p.stdout)<=131072:
+            out["journal"]="available"; seen=set(); event_keys=set(); collected=[]
+            for line in p.stdout.splitlines()[:32]:
+                try:
+                    event,summary,rid=guard_line(line,boot,now,mono)
+                except (ValueError,KeyError,TypeError,RecursionError):
+                    continue
+                key=(event["monotonic_usec"],event["outcome"])
+                if key in event_keys or (rid is not None and rid in seen):continue
+                event_keys.add(key)
+                if rid is not None:seen.add(rid)
+                collected.append((event,summary))
+            collected.sort(key=lambda i:i[0]["monotonic_usec"],reverse=True)
+            out["history"]=[e for e,_ in collected[:GUARD_WINDOW]]
+            completed=next(((e,s) for e,s in collected if e["outcome"]=="completed"),None)
+            if completed is not None:
+                e,s=completed
+                out.update(completed_at=e["at"],reloaded=e["reloaded"],summary={"event":e,**s})
+    except (OSError,ValueError,TypeError,subprocess.SubprocessError):
         pass
     publish(path,out)
     return out
+
 
 
 def container_usage(proc, cid):
@@ -587,7 +671,10 @@ def observations(m):
     st,db=volume(m)
     identity=image(m);row=observed_row(m,c_id(m,identity),identity=identity)
     s=row["State"]; cid=row["Id"]; running=s["Status"]=="running"
-    private_ok=local_health(False); proxy_ok=local_health(True)
+    need(type(s.get("Running")) is bool and (s["Running"] is running) and not s.get("Paused"),
+         "contradictory actual Docker running state")
+    private=health_evidence(False);proxy=health_evidence(True)
+    private_ok,proxy_ok=private["healthy"],proxy["healthy"]
     boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     common={k:m[k] for k in ("host_id","run_id","instance","machine_id")}
     common.update(format=2,boot_id=boot)
@@ -595,14 +682,12 @@ def observations(m):
     if not running:
         need(not private_ok and not proxy_ok,"stopped unit still serves traffic")
     app={"state":"running" if running else "stopped","container_id":cid,**receipt_image(identity),"started_at":s["StartedAt"],
-         "healthy":running and s.get("Health",{}).get("Status")=="healthy" and private_ok}
-    evidence={**common,"observed_monotonic_ns":now(),"app":app,"proxy_healthy":proxy_ok}
+         "healthy":running and s.get("Health",{}).get("Status")=="healthy" and private_ok,
+         "restart_policy":row["HostConfig"]["RestartPolicy"]["Name"]}
+    evidence={**common,"observed_monotonic_ns":now(),"app":app,"proxy_healthy":proxy_ok,
+              "https_reachable":proxy["reachable"],"gf3_database":private["database"]}
     if type(row.get("RestartCount")) is int and row["RestartCount"]>=0:
         app["restart_count"]=row["RestartCount"]
-    try:
-        evidence["guard_completion"]=guard_completion(boot)
-    except (OSError,ValueError,TypeError):
-        pass  # Optional observation is never admission to an operation.
     vp=RUN/"installed-volume.json"
     if running:
         pid=s.get("Pid"); need(type(pid) is int and pid>1,"container host PID missing")
@@ -1012,19 +1097,25 @@ def main(argv):
     if len(argv)==2 and argv[0]=="packages":
         need(match(argv[1],HEX),"invalid package plan digest")
         m=guest();receipt(m);admission(m);return packages(m,argv[1])
-    need(len(argv)==1 and argv[0] in {"qualify","preflight","observe","ready","start","stop","admission","verify-peers","stage-check","stage-ready"},"unknown installed action")
+    need(len(argv)==1 and argv[0] in {"qualify","preflight","observe","observe-periodic","ready","start","stop","admission","verify-peers","stage-check","stage-ready"},"unknown installed action")
     verb=argv[0];m=guest()
     if verb in {"stage-check","stage-ready"}:return staging_state(m,verb=="stage-ready")
     if verb=="qualify":return receipt(m)
     if verb=="admission":return admission(m)
     if verb=="verify-peers":return verify_peers(m)
     if verb=="preflight":return {**preflight(m),"operator_keys":operator_keys(doc(CONSOLE)),"manifest_sha256":hashlib.sha256((MEDIA/MANIFEST).read_bytes()).hexdigest()}
-    if verb in {"observe","ready","start","stop"}:m=active_manifest(m)
+    if verb in {"observe","observe-periodic"}:
+        # Journal still refreshes when Docker failed to start. Do not query or wake its socket.
+        if verb=="observe-periodic":
+            boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            try:guard_completion(boot,m)
+            except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):pass
+        live=execute(["/usr/bin/systemctl","is-active","--quiet","docker.service"],check=False).returncode==0
+        if not live and verb=="observe-periodic":return {"status":"docker-inactive","runtime_observed":False}
+        need(live,"Docker is inactive; observation never activates its socket")
+    m=active_manifest(m)
     if verb in {"start","stop"}:return control(m,verb)
     sealed(m)
-    if verb=="observe":
-        need(execute(["/usr/bin/systemctl","is-active","--quiet","docker.service"],check=False).returncode==0,
-             "Docker is inactive; observation never activates its socket")
     docker_local()
     try:
         o=observations(m)
@@ -1032,7 +1123,7 @@ def main(argv):
         for p in (RUN/"observation.json",RUN/"installed-volume.json"):
             if p.exists(): trusted(p);p.unlink()
         raise
-    if verb=="observe":return o
+    if verb in {"observe","observe-periodic"}:return o
     need(o["app"]["healthy"] and o["proxy_healthy"],"real app and TLS proxy not ready")
     for svc in ("gfctl-lab.socket","gfctl-lab-app.service","gfctl-lab-nginx.service","gfctl-lab-observe.timer","gfctl-lab-monitor.service","polkit.service"):
         execute(["/usr/bin/systemctl","is-active","--quiet",svc])

@@ -10,6 +10,8 @@ import sys
 import time
 
 from gfctl.adapters.installed_app import observation
+from gfctl.adapters.app_backup_metadata import automatic_backup_signals
+from gfctl.adapters.postboot_sources import kernel_signals, reboot_signals, system_signals
 from gfctl.adapters.installed_identity import boot_id, guest, identity
 from gfctl.adapters.installed_volume import resolve_volume
 from gfctl.adapters.monitor_sources import backups, cert_signals, database_signals, host_signals, reading
@@ -19,7 +21,13 @@ from gfctl.monitor_signals import SPECS, epoch, sample, snapshot, utc
 CACHE = Path("/run/gfctl-lab-monitor/cache.json")
 PERIOD = 2
 BIND = ("host_id","instance","machine_id","run_id")
-APP = ("app_state","app_restart_count","private_health","proxy_health","containers_running","app_memory_bytes","app_cpu_one_core_percent","guard_completed_age_s")
+APP = ("app_state","app_restart_count","app_restart_policy","https_reachable","gf3_db_health","private_health",
+       "proxy_health","containers_running","app_memory_bytes","app_cpu_one_core_percent")
+SYSTEM = ("systemd_state","systemd_failed_count","systemd_failed_units","guard_cycle","guard_last_completed_at",
+          "guard_completed_age_s","guard_last_trigger_at","guard_next_at","guard_details","guard_service_state","guard_timer_state",
+          *(k for k in SPECS if SPECS[k].source in {"systemd.unit","systemd.unit_file"}))
+KERNEL = ("kernel_active","kernel_installed_count","kernel_installed")
+AUTO_BACKUPS = ("auto_backup_age_s","auto_backup_latest_at","auto_backup_count","auto_backup_inventory")
 DB = ("sqlite_bytes","sqlite_wal_bytes","db_connectivity","ef_applied_count","ef_applied_head","ef_lock")
 BACKUPS = ("backup_age_s","backup_retained_count","backup_indexed_count")
 HOST = ("cpu_percent","ram_used_percent","ram_available_bytes","ram_total_bytes","swap_used_bytes","swap_total_bytes",
@@ -35,6 +43,12 @@ def app_signals(conf, boot, now, prior):
     data = {"app_state":reading(app["state"],when),
             "private_health":reading("ok" if app["healthy"] else "fail",when),
             "proxy_health":reading("ok" if row["proxy_healthy"] else "fail",when)}
+    for k,value in (("app_restart_policy",app.get("restart_policy")),("https_reachable",row.get("https_reachable")),
+                    ("gf3_db_health",row.get("gf3_database"))):
+        if k=="app_restart_policy" and isinstance(value,str):
+            data[k]=reading(value,when)
+        elif type(value) is bool and k!="app_restart_policy":
+            data[k]=reading("ok" if value else "fail",when)
     # Only the single enrolled GF3 application container; proxy is a systemd process on this profile.
     data["containers_running"] = reading(int(app["state"]=="running"),when)
     if type(app.get("restart_count")) is int and app["restart_count"] >= 0:
@@ -53,24 +67,7 @@ def app_signals(conf, boot, now, prior):
             prior["app"]=(key,t,cpu)
         else:prior.pop("app",None)
     else:prior.pop("app",None)
-    completed = row.get("guard_completion")
-    if isinstance(completed,dict):
-        last=completed.get("completed_at"); checked=completed.get("checked_at")
-        if (type(last) in (float,int) and type(checked) in (float,int)
-            and 0 < last <= checked <= now+1 and 0 <= now-checked < 120):
-            data["guard_completed_age_s"]=reading(round(max(0,now-last),1),checked)
-            # A later failed/contended invocation might not emit JSON. A last-success
-            # timestamp proves neither the latest scan outcome nor a successful reload.
     return data
-
-
-def timer_signals(now):
-    cmd=["/usr/bin/systemctl","--system","show","gf3-guard.timer","-p","LoadState","-p","ActiveState","--no-pager"]
-    p=subprocess.run(cmd,stdin=subprocess.DEVNULL,capture_output=True,timeout=2,
-                     env={"LC_ALL":"C","PATH":"/usr/bin:/bin"},check=True)
-    fields=dict(line.split("=",1) for line in p.stdout.decode("ascii").splitlines() if "=" in line)
-    state=fields.get("ActiveState")
-    return {"guard_timer_state":reading(state,now)} if fields.get("LoadState")=="loaded" and state in SPECS["guard_timer_state"].values else {}
 
 
 def proxy_signals(now, mono, prior):
@@ -118,7 +115,10 @@ class Collector:
                 (APP,6,lambda:app_signals(self.conf,self.boot,now,self.service_prior)),
                 (DB,25,lambda:database_signals(resolve_volume(self.root),now)),
                 (("nginx_state","nginx_cpu_one_core_percent","nginx_memory_bytes"),10,lambda:proxy_signals(now,mono,self.service_prior)),
-                (("guard_timer_state",),30,lambda:timer_signals(now)),
+                (SYSTEM,8,lambda:system_signals(self.conf,self.boot,now,mono)),
+                (KERNEL,75,lambda:kernel_signals(now)),
+                (("reboot_required",),15,lambda:reboot_signals(now)),
+                (AUTO_BACKUPS,60,lambda:automatic_backup_signals(resolve_volume(self.root),now)),
                 (("tls_remaining_days",),300,lambda:cert_signals(now)),
                 (BACKUPS,60,lambda:backups(self.root,self.conf,now)))
         for keys,interval,source in groups:
@@ -132,7 +132,10 @@ class Collector:
                 raw={}
             for name in keys:
                 v=sample(name,raw.get(name),now)
-                if v["value"] is None and (prev:=self.values.get(name,{})).get("value") is not None:
+                # Old Guard schedules/outcome and "reboot not requested" may never masquerade
+                # as the current guard/deadline. Historical counters may still be marked stale.
+                if (name not in ("guard_cycle","guard_next_at","guard_last_trigger_at","reboot_required")
+                    and v["value"] is None and (prev:=self.values.get(name,{})).get("value") is not None):
                     v=dict(prev,quality="stale",error="source_unavailable")
                 self.values[name]=v
         self.seq+=1
