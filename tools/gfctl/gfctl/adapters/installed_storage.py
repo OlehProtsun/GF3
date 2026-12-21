@@ -50,7 +50,9 @@ class Storage:
             self.thread.start();return {**self.summary(),"kind":"StorageScan"}
     def _run(self,m,sid,update,event):
         try:
-            content=scan.scan(self.root,m,self.cat,event,update)
+            from gfctl.adapters.installed_release import exchange
+            inv=(lambda:exchange({"verb":"storage-docker-view"})) if m["host_id"]=="lab-a" else None
+            content=scan.scan(self.root,m,self.cat,event,update,inventory=inv)
             if event.is_set():
                 with self.mutex:self.job.update(state="cancelled",progress=content["progress"])
                 return
@@ -121,6 +123,8 @@ class Storage:
             m=read_private(bl.vault/key/"manifest.json",limit=65536);need(backup.manifest_digest(bl.vault/key)==pin and m.get("backup_id")==key,"retained backup manifest disagrees")
             recent.append((m.get("captured_at",""),key,pin))
         _,key,pin=max(recent)
-        sig=self.snapshot().get("signals",{}).get("protected_images",{})
+        from gfctl.adapters.installed_release import exchange
+        images=exchange({"verb":"storage-protected-images"})
+        need(type(images) is dict and images.get("status") in ("present","no-previous-signed-release") and images.get("active"),"no verified active/rollback availability observation")
         return {"health":True,"container":app["container_id"],"backup":key,"backup_manifest":pin,"backup_observation":"catalog and retained manifest present; this is not a restore rehearsal",
-            "rollback_images":sig.get("value") if sig.get("quality") in ("fresh","good","ok") else None,"rollback_observation":"independent cached protected image signal, not a rollback execution"}
+            "rollback_images":images["status"],"protected_image_readback":images,"rollback_observation":"independent signed ordered release set and immutable local image identity; availability, not a rollback execution"}

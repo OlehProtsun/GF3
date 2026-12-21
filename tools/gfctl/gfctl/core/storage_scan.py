@@ -59,10 +59,14 @@ def reservations(fs,mapping,rows):
         state="insufficient" if any(r["deficit_bytes"] for r in costs_by) else ("unknown" if missing or not costs_by else "sufficient")
         out.append({"operation":action,"state":state,"filesystems":costs_by,"missing":sorted(set(missing)),"cleanup_credit_bytes":0})
     return out
-def scan(root,marker,cat,event,update,*,wall=4,cpu=1.5,budget=1800):
+def scan(root,marker,cat,event,update,*,inventory=None,wall=4,cpu=1.5,budget=1800):
     start=time.monotonic();cput=time.thread_time();objects_seen=0;uniq=set();top=[];rows={k:row(k) for k in CATS};loc=locations(root,marker);fs,mapping=filesystems(loc)
     collected_byfs={}; unknown_global=False
     def over():return event.is_set() or time.monotonic()-start>=wall or time.thread_time()-cput>=cpu or objects_seen>=budget
+    docker={}
+    if inventory and not over():
+        try:docker=inventory()
+        except (ValueError,OSError,RuntimeError,TypeError):pass
     def walk(k,path):
         nonlocal objects_seen,unknown_global
         r=rows[k];partial=False;known=False;saw=0;alloc=logical=0;localtop=[]
@@ -119,13 +123,38 @@ def scan(root,marker,cat,event,update,*,wall=4,cpu=1.5,budget=1800):
     verified=cat.inspect()
     r=rows["gfctl-temp"];r["reclaimable_bytes"]=sum(x["allocated_bytes"] or 0 for x in verified if x["selectable"])
     r["status"]="recommended" if any(x["selectable"] for x in verified) else "review";r["reason"]="Only worker-owned, expired, superseded cache objects with recorded provenance are selectable."
-    rows["open-deleted"]["reason"]="Open unlinked files can retain blocks. Host-wide process descriptors are not inspected; no automatic restart."
+    # Own-worker unlinked descriptors are a safe known lower bound, never a guess about host-wide usage.
+    opened=rows["open-deleted"];seen_open=set();blocks=0;logical=0;fds=0
+    try:
+        if not over():
+            with os.scandir("/proc/self/fd") as entries:
+                for e in entries:
+                    if fds>=64 or over():break
+                    fds+=1
+                    try:s=os.fstat(int(e.name))
+                    except (ValueError,OSError):continue
+                    k=(s.st_dev,s.st_ino)
+                    if stat.S_ISREG(s.st_mode) and not s.st_nlink and k not in seen_open:
+                        seen_open.add(k);blocks+=s.st_blocks*512;logical+=s.st_size
+            opened.update(coverage="partial",allocated_bytes=blocks,logical_bytes=logical,observed_count=len(seen_open))
+    except OSError:pass
+    opened["reason"]="Only worker-owned open descriptors sampled; system-wide total unknown. Open files may retain blocks until their holder closes them; never restart automatically."
     rows["restic"]["reason"]="External repository, never traversed, never removed. Its capacity is separate."
-    for k in ("images","build-cache","containers","volumes"):rows[k]["reason"]="No independently authorized Docker size/reference inventory. No daemon activation, layer summing, prune or volume deletion."
+    docker_top=[]
+    for k in ("images","build-cache","containers","volumes"):
+        val=docker.get("kinds",{}).get(k,{}) if type(docker) is dict else {}
+        rows[k]["reason"]="Docker inactive or bounded authorized inventory unavailable. No activation, layer summing, prune or volume deletion."
+        if val.get("coverage") in ("inventory","partial") and type(val.get("count")) is int:
+            rows[k].update(coverage="partial",observed_count=val["count"],inventory_lower_bound=bool(val.get("lower_bound")),
+              reason="Authenticated active daemon: bounded inventory, not attributable filesystem blocks. Docker references and persistent volumes are never removed.")
+            if k=="build-cache" and type(val.get("reported_nonshared_logical_bytes")) is int:
+                rows[k]["logical_bytes"]=val["reported_nonshared_logical_bytes"]
+            if k=="containers":docker_top=val.get("objects",[])[:4]
+
     rows["other"]["reason"]="Filesystem totals also include inaccessible objects, metadata, reserved blocks and open unlinked files. Do not equate this gap with reclaimable space."
     for f in fs:
         f["accounted_allocated_bytes"]=collected_byfs.get(f["id"],0);f["unaccounted_bytes"]=max(0,f["used_bytes"]-f["accounted_allocated_bytes"])
     tops=sorted([x for x in top if x["category"]!="gfctl-temp"],key=lambda x:-x["allocated_bytes"])
-    return {"categories":list(rows.values()),"objects":sorted(verified,key=lambda x:(not x["selectable"],-(x["allocated_bytes"] or 0)))[:16]+tops[:10],
+    return {"categories":list(rows.values()),"objects":sorted(verified,key=lambda x:(not x["selectable"],-(x["allocated_bytes"] or 0)))[:16]+docker_top+tops[:max(0,10-len(docker_top))],
         "filesystems":fs,"reservations":reservations(fs,mapping,rows.values()),"progress":{"objects":objects_seen,"object_limit":budget,
           "elapsed_ms":round((time.monotonic()-start)*1000),"thread_cpu_ms":round((time.thread_time()-cput)*1000),"wall_limit_ms":int(wall*1000),"cpu_limit_ms":int(cpu*1000),"partial":unknown_global or over()}}
