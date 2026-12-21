@@ -18,7 +18,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/tools/gfctl" /usr/bin/python3 -B -m unittest discover -s tools/gfctl/tests -p test_installed_postboot.py -v
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/r4-postboot-lock"
+          "$RUNNER_TEMP/r4-postboot-lock/bin/python" -I -m pip --isolated install --index-url https://pypi.org/simple --no-deps --only-binary=:all: --require-hashes -r tools/gfctl/requirements-tui.lock
+          PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/tools/gfctl" "$RUNNER_TEMP/r4-postboot-lock/bin/python" -B -m unittest discover -s tools/gfctl/tests -p test_installed_postboot.py -v
       - name: Leave the exact stock five-minute timer to fire without manual start
         shell: bash
         run: |

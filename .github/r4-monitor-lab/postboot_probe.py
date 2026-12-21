@@ -65,9 +65,11 @@ def control():
     start=pending["schedule_mono"][0]/1e6
     end=start+380
     time.sleep(max(0,start+295-time.monotonic()))
-    last=None
+    last=None;progress=['first_scheduled']
     while time.monotonic()<end:
         last=live(m,boot);d=last["report"]
+        need(d["cycle"]!="missed","false missed alert before systemd dispatch deadline")
+        if d["cycle"] not in progress:progress.append(d["cycle"])
         if d["cycle"]=="completed":break
         time.sleep(4)
     else:
@@ -94,6 +96,7 @@ def control():
     need("192.0.2.41" not in json.dumps(negative) and "fixture-private-string" not in json.dumps(negative),"raw log disclosure")
     print(json.dumps({"kind":"HostedPostbootGuardComponent/1","scope":"hosted systemd with synthetic Guard process; no actual reboot or installed GF3",
             "source_sha":os.environ["LAB_SHA"],"first":pending["report"],"naturally_triggered_after_seconds":round(delta,3),
+            "distinct_cycle_states_in_order":progress,
             "completed":d,"failed":negative},sort_keys=True))
 
 
