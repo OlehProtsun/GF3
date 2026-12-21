@@ -139,7 +139,7 @@ class InstallTests(unittest.TestCase):
             f=deepcopy(row);f["NetworkSettings"]["Ports"]=ports
             with self.assertRaises(host.Refused):admit(f,{**net,"Containers":peer})
         f=deepcopy(row);f["State"]={"Status":"created","Running":False}
-        end=f["NetworkSettings"]["Networks"][owned];end.update(IPAddress="",EndpointID="",NetworkID="")
+        end=f["NetworkSettings"]["Networks"][owned];end.update(IPAddress="",EndpointID="",NetworkID="",IPPrefixLen=0,Gateway="")
         self.assertIs(f,admit(f,{**net,"Containers":{}}))
         with self.assertRaises(host.Refused):admit(f,net)
         with self.assertRaises(host.Refused):host.check_compose_endpoint({"networks":{"sealed":{"ipv4_address":host.LAB_APP_IP}},"ports":["8080"]})
@@ -149,6 +149,30 @@ class InstallTests(unittest.TestCase):
             self.assertIn("IPAddressDeny=any",unit)
         nginx=(ROLE/"files/private-nginx.conf").read_text()
         self.assertIn("listen 127.0.0.1:18443 ssl;",nginx);self.assertIn(f"proxy_pass http://{host.LAB_APP_IP}:{host.LAB_APP_PORT};",nginx)
+    def test_native_152_empty_iprange_and_reserved_stopped_ipv4_are_not_live_peers(self):
+        m,row,n,r=objects();owned=host.name(m)+"-sealed"
+        fixed={"Subnet":host.LAB_CIDR,"Gateway":host.LAB_GATEWAY,"IPRange":""}
+        observed={**n,"EnableIPv4":True,"EnableIPv6":False,"Options":{},"Containers":{},
+                  "IPAM":{"Driver":"default","Options":None,"Config":[fixed]}}
+        self.assertIs(host.validate_net(m,observed),observed)
+        for part in ({"IPRange":"172.30.246.0/29"},{"IPRange":None},{"IPRange":0},
+                     {"AuxiliaryAddresses":{"foreign":"172.30.246.7"}},{"Gateway":"172.30.246.4"}):
+            with self.subTest(part=part),self.assertRaises(host.Refused):
+                host.validate_net(m,{**observed,"IPAM":{**observed["IPAM"],"Config":[{**fixed,**part}]}})
+        for change in ({"EnableIPv6":True},{"EnableIPv4":False},{"Options":{"unexpected":"value"}},
+                       {"IPAM":{**observed["IPAM"],"Config":[fixed,fixed]}},{"IPAM":{**observed["IPAM"],"Options":{"unexpected":"value"}}}):
+            with self.subTest(change=change),self.assertRaises(host.Refused):host.validate_net(m,{**observed,**change})
+        f=deepcopy(row);f["State"]={"Status":"created","Running":False};end=f["NetworkSettings"]["Networks"][owned]
+        end.update(EndpointID="",IPAddress=host.LAB_APP_IP,IPPrefixLen=0,Gateway="",GlobalIPv6PrefixLen=0)
+        end["IPAMConfig"]={"IPv4Address":host.LAB_APP_IP,"IPv6Address":""}
+        self.assertIsNone(host.check_endpoint(m,f,observed))
+        for change in ({"IPAddress":"172.30.246.3"},{"IPPrefixLen":28},{"IPPrefixLen":False},{"Gateway":host.LAB_GATEWAY},
+                       {"NetworkID":"d"*64},{"EndpointID":"e"*64},{"GlobalIPv6PrefixLen":64},{"IPv6Gateway":"::1"}):
+            bad=deepcopy(f);bad["NetworkSettings"]["Networks"][owned].update(change)
+            with self.subTest(change=change),self.assertRaises(host.Refused):host.check_endpoint(m,bad,observed)
+        with self.assertRaises(host.Refused):host.check_endpoint(m,f,{**observed,"Containers":{r:{"EndpointID":"f"*64}}})
+        with self.assertRaises(host.Refused):host.check_endpoint(m,{**f,"State":row["State"]},observed)
+
     def test_foreign_volume_docker_socket_extra_bind_or_generation_missing(self):
         m,row,n,r=objects()
         for replace in (lambda x: x.pop(),lambda x:x[0].update(Source="/unknown"),

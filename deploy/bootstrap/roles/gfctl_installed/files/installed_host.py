@@ -486,8 +486,17 @@ def validate_net(m,n):
          and not n.get("Ingress") and not n.get("Attachable") and n.get("Scope")=="local"
          and all((n.get("Labels") or {}).get(k)==v for k,v in labels(m).items()),"unexpected Docker network")
     ipam=n.get("IPAM")
-    need(type(ipam) is dict and ipam.get("Driver")=="default" and ipam.get("Config")==[{"Subnet":LAB_CIDR,"Gateway":LAB_GATEWAY}]
-         and not n.get("EnableIPv6"),"private proxy CIDR differs from the real sealed Docker network")
+    fixed={"Subnet":LAB_CIDR,"Gateway":LAB_GATEWAY}
+    # Engine API 1.52 explicitly serializes the zero optional IPRange as an empty string.
+    # An extra route, aux address, nonempty pool or non-default driver option is never equivalent.
+    config=ipam.get("Config") if type(ipam) is dict else None
+    ordinary=config==[fixed]
+    measured_152=(config==[{**fixed,"IPRange":""}] and n.get("EnableIPv4") is True
+                  and n.get("EnableIPv6") is False and n.get("Options")=={} and "Options" in ipam and ipam["Options"] is None)
+    need(type(ipam) is dict and set(ipam)<={"Driver","Options","Config"} and ipam.get("Driver")=="default"
+         and ipam.get("Options") in (None,{}) and (ordinary or measured_152) and n.get("Options") in (None,{})
+         and n.get("EnableIPv4",True) is True and n.get("EnableIPv6",False) is False,
+         "private proxy CIDR differs from the real sealed Docker network")
     need(match(n.get("Id"),HEX),"invalid network ID")
     return n
 
@@ -520,7 +529,10 @@ def check_endpoint(m,row,net):
              and not peer.get("IPv6Address"),"live private app endpoint disagrees with bridge inspection")
     else:
         need(state["Status"] in {"created","exited"} and state.get("Running") is False
-             and connected in (None,"",net["Id"]) and live in (None,"") and not eid and not points,
+             and connected in (None,"",net["Id"]) and live in (None,"",LAB_APP_IP)
+             and end.get("Gateway") in (None,"") and type(end.get("IPPrefixLen")) is int and end["IPPrefixLen"]==0
+             and end.get("IPv6Gateway") in (None,"") and type(end.get("GlobalIPv6PrefixLen",0)) is int
+             and end.get("GlobalIPv6PrefixLen",0)==0 and eid in (None,"") and not points,
              "stopped container retains a live or foreign endpoint")
 
 def validate_runtime(m,row,net,exact=None,*,identity):
