@@ -157,6 +157,7 @@
     - {src: gfctl-lab-nginx.service, dst: /etc/systemd/system/gfctl-lab-nginx.service}
     - {src: gfctl-lab-observe.service, dst: /etc/systemd/system/gfctl-lab-observe.service}
     - {src: gfctl-lab-observe.timer, dst: /etc/systemd/system/gfctl-lab-observe.timer}
+    - {src: gfctl-lab-monitor.service, dst: /etc/systemd/system/gfctl-lab-monitor.service}
     - {src: "{{ role_path }}/../gfctl/files/gfctl-lab.service", dst: /etc/systemd/system/gfctl-lab.service}
     - {src: "{{ role_path }}/../gfctl/files/gfctl-lab.socket", dst: /etc/systemd/system/gfctl-lab.socket}
     - {src: gfctl-lab-tmpfiles.conf, dst: /etc/tmpfiles.d/gfctl-lab.conf}
@@ -199,7 +200,7 @@
     daemon_reload: true
     enabled: "{{ item != 'gfctl-lab-app.service' }}"
     state: started
-  loop: [gfctl-lab-nginx.service, gfctl-lab-app.service, gfctl-lab.socket, gfctl-lab-observe.timer]
+  loop: [gfctl-lab-nginx.service, gfctl-lab-app.service, gfctl-lab.socket, gfctl-lab-observe.timer, gfctl-lab-monitor.service]
 - name: Positively verify status from the independent local TLS and Docker paths
   ansible.builtin.command:
     argv: [/usr/bin/python3, -I, -B, /usr/libexec/gfctl-lab/installed_host.py, ready]
@@ -208,6 +209,25 @@
   delay: 4
   until: gfctl_ready.rc == 0
   changed_when: false
+- name: Check that the normal viewer CLI consumes real recent CPU, memory, GF and SQLite evidence
+  ansible.builtin.command:
+    argv: [/usr/sbin/runuser, -u, gfctl-viewer, --, /usr/local/bin/gfctl, --json, monitor]
+  register: gfctl_telemetry
+  retries: 22
+  delay: 3
+  until: >-
+    gfctl_telemetry.rc in [0, 7] and
+    (gfctl_telemetry.stdout | from_json).get('host_id') == gfctl_host_id and
+    (gfctl_telemetry.stdout | from_json).get('collector_state') == 'live' and
+    (gfctl_telemetry.stdout | from_json).signals.cpu_percent.quality == 'fresh' and
+    (gfctl_telemetry.stdout | from_json).signals.ram_available_bytes.quality == 'fresh' and
+    (gfctl_telemetry.stdout | from_json).signals.private_health.value == 'ok' and
+    (gfctl_telemetry.stdout | from_json).signals.private_health.quality == 'fresh' and
+    (gfctl_telemetry.stdout | from_json).signals.db_connectivity.value == 'ok' and
+    (gfctl_telemetry.stdout | from_json).signals.db_connectivity.quality == 'fresh' and
+    (gfctl_telemetry.stdout | from_json).signals.ef_applied_count.quality == 'fresh'
+  changed_when: false
+  failed_when: gfctl_telemetry.rc not in [0, 7]
 - name: Exercise every real operator socket as its distinct SSH account identity
   ansible.builtin.command:
     argv: [/usr/sbin/runuser, -u, "{{ item }}", --, /usr/local/bin/gfctl, --json, ops, list]

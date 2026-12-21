@@ -34,7 +34,7 @@ def trusted_file(path,limit=16384):
 def field32(value):
     return isinstance(value,str) and re.fullmatch(r"[a-f0-9]{32}",value)
 
-def guest():
+def _current_registry(*, verify_vm):
     if sys.platform!="linux": raise Blocked("Linux service required")
     import pwd
     if os.geteuid()==0 or pwd.getpwuid(os.geteuid()).pw_name!="gfctl-runner":
@@ -51,9 +51,10 @@ def guest():
         or proof.get("independent_console") is not True or proof.get("block_external_egress") is not True
         or proof.get("delivery_sinks")!="loopback-only"):
         raise Blocked("registry does not match independently provisioned guest")
-    virt=subprocess.run(["/usr/bin/systemd-detect-virt","--vm","--quiet"],stdin=subprocess.DEVNULL,
-         stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env={"LANG":"C"},timeout=3,check=False)
-    if virt.returncode!=0: raise Blocked("verified disposable VM required")
+    if verify_vm:
+        virt=subprocess.run(["/usr/bin/systemd-detect-virt","--vm","--quiet"],stdin=subprocess.DEVNULL,
+             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env={"LANG":"C"},timeout=3,check=False)
+        if virt.returncode!=0: raise Blocked("verified disposable VM required")
     root=STATE_PARENT/("gfctl-lab-"+conf["instance"])
     if str(root)!=conf["root"] or root.parent.resolve()!=STATE_PARENT or root.resolve()!=root:
         raise Blocked("unexpected or redirected journal root")
@@ -63,6 +64,16 @@ def guest():
         or len(set(v))!=len(v) or "view" not in v for u,v in roles.items())):
         raise Blocked("explicit nonroot roles are required")
     return conf
+
+def guest():
+    return _current_registry(verify_vm=True)
+
+def current_view_grant(conf, uid, boot):
+    # The long-lived service fully verified this exact VM at startup. Within the same
+    # boot its virtualization cannot change. Re-read all independently owned grants
+    # every request, so revocation is immediate. This is NEVER a mutation grant.
+    return (boot_id()==boot and _current_registry(verify_vm=False)==conf and
+            "view" in conf["roles"].get(str(uid),[]))
 
 def expected_marker(conf):
     return {"format":1,"environment":"lab","host_id":conf["host_id"],"instance":conf["instance"],

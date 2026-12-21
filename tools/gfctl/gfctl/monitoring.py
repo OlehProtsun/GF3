@@ -44,7 +44,9 @@ def cli_view(command, view, *, now=None, lab_root=None):
     state = "fresh" if qualities == {"fresh"} else "partial" if "fresh" in qualities else (
         "stale" if "stale" in qualities else "unknown")
     return {"schema_version": 2, "kind": "MonitorReport", "timestamp": utc(now), "state": state,
-            "host_id": safe["host_id"], "signals": signals}
+            "host_id": safe["host_id"], "signals": signals,
+            **({k:view[k] for k in ("collector_state","collector_age_s","collector_tick") if k in view}
+               if isinstance(view,dict) and safe["host_id"] else {})}
 
 
 __all__ = ["SPECS", "RULES", "alert_history", "check_peer", "cli_view", "compare_drift", "doctor",

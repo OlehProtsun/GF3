@@ -477,6 +477,58 @@ def local_health(secure):
     finally:
         if conn:conn.close()
 
+def guard_completion(boot):
+    """Only real completed Guard stdout qualifies. Exit 0 of a flock/skip is not a scan.
+    Never send raw journal entries (which may contain private information) to the runner."""
+    now=time.time()
+    path=RUN/"guard-monitor.json"
+    try:
+        old=doc(path)
+        if old.get("boot")==boot and 0<=now-old.get("checked_at",-1)<60:
+            return old
+    except (OSError,ValueError,TypeError):
+        pass
+    out={"boot":boot,"checked_at":now}
+    try:
+        p=execute(["/usr/bin/journalctl","--system","--boot","--no-pager","--quiet","--since=-1day",
+                   "--lines=1","--output=json","--output-fields=MESSAGE,__REALTIME_TIMESTAMP",
+                   "--grep="+'"outcome": *"completed"',"_SYSTEMD_UNIT=gf3-guard.service",
+                   "_TRANSPORT=stdout","_UID=0"],timeout=2,check=False)
+        if p.returncode==0 and 0<len(p.stdout)<=16384:
+            line=json.loads(p.stdout,object_pairs_hook=pairs); message=json.loads(line["MESSAGE"],object_pairs_hook=pairs)
+            ts=int(line["__REALTIME_TIMESTAMP"])/1e6
+            if (0<ts<=now and message.get("outcome")=="completed" and "last_error" in message and message["last_error"] is None
+                and match(message.get("last_run_id"),ID) and type(message.get("reloaded")) is bool):
+                out.update(completed_at=ts,reloaded=message["reloaded"])
+    except (OSError,KeyError,ValueError,TypeError,subprocess.SubprocessError):
+        pass
+    publish(path,out)
+    return out
+
+
+def container_usage(proc, cid):
+    """Only this enrolled container's cgroup-v2 counters; do not aggregate host/user processes."""
+    def read_small(path):
+        with path.open("rb") as f: data=f.read(4097)
+        if len(data)>4096:raise ValueError("oversized cgroup counter")
+        return data.decode("ascii").strip()
+    if not match(cid,HEX):return None
+    try:
+        # systemd and cgroupfs Docker layouts, no arbitrary path from /proc.
+        layouts=("/system.slice/docker-"+cid+".scope","/docker/"+cid)
+        entry=read_small(proc/"cgroup")
+        if entry not in ("0::"+p for p in layouts):return None
+        dir=Path("/sys/fs/cgroup")/entry[4:]
+        cpu=[v for line in read_small(dir/"cpu.stat").splitlines() if len(parts:=line.split())==2
+             for k,v in [parts] if k=="usage_usec" and v.isdecimal()]
+        memory=read_small(dir/"memory.current")
+        if len(cpu)!=1 or not memory.isdecimal():return None
+        usec,ram=int(cpu[0]),int(memory)
+        if max(usec,ram)>2**53:return None
+        return {"cpu_usec":usec,"memory_bytes":ram}
+    except (OSError,ValueError):return None
+
+
 def observations(m):
     st,db=volume(m)
     identity=image(m);row=observed_row(m,c_id(m,identity),identity=identity)
@@ -491,12 +543,20 @@ def observations(m):
     app={"state":"running" if running else "stopped","container_id":cid,**receipt_image(identity),"started_at":s["StartedAt"],
          "healthy":running and s.get("Health",{}).get("Status")=="healthy" and private_ok}
     evidence={**common,"observed_monotonic_ns":now(),"app":app,"proxy_healthy":proxy_ok}
+    if type(row.get("RestartCount")) is int and row["RestartCount"]>=0:
+        app["restart_count"]=row["RestartCount"]
+    try:
+        evidence["guard_completion"]=guard_completion(boot)
+    except (OSError,ValueError,TypeError):
+        pass  # Optional observation is never admission to an operation.
     vp=RUN/"installed-volume.json"
     if running:
         pid=s.get("Pid"); need(type(pid) is int and pid>1,"container host PID missing")
         proc=Path("/proc")/str(pid)
         need((proc/"cmdline").read_bytes().split(b"\0")[:2]==[b"dotnet",b"WebApi.dll"],"PID no longer owns GF3")
         ticks=int((proc/"stat").read_text().rsplit(")",1)[1].split()[19])
+        usage=container_usage(proc,cid)
+        if usage is not None:evidence["container_usage"]=usage
         outside=enrolled_volume(m)
         inside=(proc/"root/run/gfctl/enrolled-volume").stat()
         need((outside.st_dev,outside.st_ino)==(inside.st_dev,inside.st_ino),"container volume enrollment mount mismatch")
@@ -729,7 +789,7 @@ def admission(m):
     fixed=[ETC,Path("/usr/libexec/gfctl-lab"), Path("/opt/gfctl-lab"),Path("/var/lib/gfctl-lab"),
            Path("/usr/local/bin/gfctl"),Path("/etc/polkit-1/rules.d/60-gfctl-lab.rules"),
            Path("/etc/tmpfiles.d/gfctl-lab.conf"),Path("/run/lock/gf3-prod-deploy.lock"),RUN]
-    units=["gfctl-lab.socket","gfctl-lab.service","gfctl-lab-app.service","gfctl-lab-nginx.service","gfctl-lab-observe.service","gfctl-lab-observe.timer"]
+    units=["gfctl-lab.socket","gfctl-lab.service","gfctl-lab-app.service","gfctl-lab-nginx.service","gfctl-lab-observe.service","gfctl-lab-observe.timer","gfctl-lab-monitor.service"]
     fixed += [Path("/etc/systemd/system")/x for x in units]
     names=tuple(operator_keys(doc(CONSOLE)))+("gfctl-runner","gfctl-proxy")
     if here.exists():
@@ -843,7 +903,11 @@ def main(argv):
     if verb=="verify-peers":return verify_peers(m)
     if verb=="preflight":return {**preflight(m),"operator_keys":operator_keys(doc(CONSOLE)),"manifest_sha256":hashlib.sha256((MEDIA/MANIFEST).read_bytes()).hexdigest()}
     if verb in {"start","stop"}:return control(m,verb)
-    sealed(m);docker_local()
+    sealed(m)
+    if verb=="observe":
+        need(execute(["/usr/bin/systemctl","is-active","--quiet","docker.service"],check=False).returncode==0,
+             "Docker is inactive; observation never activates its socket")
+    docker_local()
     try:
         o=observations(m)
     except Exception:
@@ -852,7 +916,7 @@ def main(argv):
         raise
     if verb=="observe":return o
     need(o["app"]["healthy"] and o["proxy_healthy"],"real app and TLS proxy not ready")
-    for svc in ("gfctl-lab.socket","gfctl-lab-app.service","gfctl-lab-nginx.service","gfctl-lab-observe.timer","polkit.service"):
+    for svc in ("gfctl-lab.socket","gfctl-lab-app.service","gfctl-lab-nginx.service","gfctl-lab-observe.timer","gfctl-lab-monitor.service","polkit.service"):
         execute(["/usr/bin/systemctl","is-active","--quiet",svc])
     sock=Path("/run/gfctl-lab.sock").stat()
     import grp

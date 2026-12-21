@@ -6,15 +6,19 @@ import socket
 import sys
 import threading
 from gfctl.adapters.channel import SOCKET,dispatch,peer_uid,read_frame,send_frame
-from gfctl.adapters.installed_identity import boot_id,guest,identity,initialize_state,shared_lock
+from gfctl.adapters.installed_identity import boot_id,current_view_grant,guest,identity,initialize_state,shared_lock
 from gfctl.core.lab import Blocked,Dependency,Recovery
 from gfctl.core.locks import file_lock
 from gfctl.core.service_jobs import DurableService
 
 def make_service():
-    from gfctl.adapters.installed_app import InstalledApp, snapshot
+    from gfctl.adapters.installed_app import InstalledApp
+    from gfctl.adapters.installed_monitor import cached_snapshot
     conf=guest(); root=Path(conf["root"]); identity(root)
+    enrolled_boot=boot_id()
     def authorize(uid,role):
+        if role=="view":
+            return current_view_grant(conf,uid,enrolled_boot)
         current=guest()
         return current==conf and role in current["roles"].get(str(uid),[])
     def factory(action,selection):
@@ -27,8 +31,8 @@ def make_service():
                 raise Dependency("verified installed backup adapter unavailable") from exc
             return installed_backend(root,action,backup_id=selection)
         raise Blocked("no verified fixed adapter")
-    return DurableService(root,factory=factory,identity=identity,boot_id=boot_id(),authorize=authorize,
-        snapshot=lambda:snapshot(root),external_lock=shared_lock),{int(x) for x in conf["roles"]}
+    return DurableService(root,factory=factory,identity=identity,boot_id=enrolled_boot,authorize=authorize,
+        snapshot=lambda:cached_snapshot(conf,enrolled_boot),external_lock=shared_lock),{int(x) for x in conf["roles"]}
 
 def handle(conn,service,allow):
     with conn:

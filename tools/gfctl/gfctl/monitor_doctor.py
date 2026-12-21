@@ -57,7 +57,7 @@ RULES = (
          "The running binary and database may be incompatible.", "Review the verified migration plan."),
     Rule("SQLITE_INTEGRITY", ("db_integrity",), states(fail="critical"), "Last explicit integrity verification",
          "Corruption is possible even if connectivity passes.", "Preserve evidence before a separate integrity rehearsal."),
-    Rule("EF_LOCK", ("ef_lock",), states(active="info", possibly_orphaned="warning"), "Migration lock ownership",
+    Rule("EF_LOCK", ("ef_lock",), states(active="info", present_owner_unknown="warning", possibly_orphaned="warning"), "Migration lock ownership",
          "A lock can belong to a live runner.", "Review operation ownership before any approved recovery.", True),
     Rule("BACKUP_CAPTURE", ("backup_age_s",), threshold(86400, 172800), "Age of last successful backup capture",
          "Recent changes may lack a recovery point.", "Inspect the most recent sealed manifest."),
