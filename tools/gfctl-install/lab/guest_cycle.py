@@ -156,8 +156,14 @@ def independent(w,nonce,inv):
     for n in ("gf3-guard.timer","gf3-guard.service"):
         need(fh(Path("/etc/systemd/system")/n)==fh(Path("/opt/gf/deploy/security")/n),"unexpected Guard unit")
     need(fh(Path("/usr/local/bin/gfctl"))==MENU and b"GF3 Production Control" in cmd("/usr/local/bin/gfctl","help"),"v1 menu not preserved")
+    net=j("docker","network","inspect","gf3_gf3-internal")[0]
+    ns=ng["NetworkSettings"]["Networks"]; aps=app["NetworkSettings"]["Networks"]
+    need(net["Internal"] is True and net["Driver"]=="bridge" and net["IPAM"]["Config"][0]["Subnet"]=="172.29.76.0/24"
+         and set(ns)==set(aps)=={"gf3_gf3-internal"} and ns["gf3_gf3-internal"]["NetworkID"]==aps["gf3_gf3-internal"]["NetworkID"]==net["Id"]
+         and ns["gf3_gf3-internal"]["IPAddress"]=="172.29.76.3" and aps["gf3_gf3-internal"]["IPAddress"]=="172.29.76.2"
+         and not ng["HostConfig"]["PortBindings"] and not any((ng["NetworkSettings"]["Ports"] or {}).values()),"proxy not confined to enrolled private bridge")
     health=j("curl","--noproxy","*","--silent","--fail","--max-time","8","--cacert",w/"tls/lab-ca.pem",
-            "--resolve","gf3-v1-lab.invalid:18443:127.0.0.1","https://gf3-v1-lab.invalid:18443/api/health")
+            "--resolve","gf3-v1-lab.invalid:443:172.29.76.3","https://gf3-v1-lab.invalid/api/health")
     need(health["status"]=="ok" and health["canConnect"] is True,"actual v1 TLS application health failed")
     ev=json.loads((w/"restore-evidence.json").read_bytes())
     copy=w/"recovery-point";need(ev["integrity"] is True and ev["actual_restored_gf3_http_health"] is True and ev["synthetic"] is True and
@@ -174,7 +180,7 @@ def independent(w,nonce,inv):
     need(v1_release==val("git","-C","/opt/gf","rev-parse","HEAD")==R3,"release checkout differs")
     return {"boot_id":boot(),"machine_id":mid(),"vm_uuid":dmi(),"app":app["Id"],"app_image":app["Image"],"nginx":ng["Id"],"nginx_image":ng["Image"],
             "menu_sha":MENU,"schema":head,"restore_time":ev["captured_at"],"copy_sha":fh(copy/"SQLite.db"),"live_logical_sqlite_sha256":live_digest,"gif_sha":fh(copy/GIF),"release":R3,"https":True,
-            "restore_preboot_health":True,"sole_live_consumer":True,"guard_timer_enabled_active":True}
+            "restore_preboot_health":True,"sole_live_consumer":True,"guard_timer_enabled_active":True,"private_tls_peer":"172.29.76.3:443","published_host_ports":0}
 def checked_record(name,body):
     need(name in ("disposable-v1.json","v1-observations.json") and isinstance(body,dict) and set(body)=={"payload","signature"},"unknown stage record")
     d=base64.b64decode(body["payload"],validate=True);sig=base64.b64decode(body["signature"],validate=True)

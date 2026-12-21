@@ -72,21 +72,25 @@ venv={'ASPNETCORE_ENVIRONMENT':'Production','DOTNET_ENVIRONMENT':'Production','A
       'DatabaseStartup__RequireExistingDatabase':'true','DatabaseStartup__BackupBeforeMigrate':'true','GF3_TRUSTED_PROXY_CIDR':'172.29.76.0/24'}
 # Secrets generated inside this VM only; never export/log the compose or environment.
 cfg={'name':'gf3','services':{
- 'gf3-app':{'image':gftag,'pull_policy':'never','restart':'unless-stopped','environment':venv,'volumes':['gf3-data:/data'],'networks':['gf3-internal']},
+ 'gf3-app':{'image':gftag,'pull_policy':'never','restart':'unless-stopped','environment':venv,'volumes':['gf3-data:/data'],'networks':{'gf3-internal':{'ipv4_address':'172.29.76.2'}}},
  'nginx':{'image':nginxpin,'pull_policy':'never','restart':'unless-stopped','depends_on':{'gf3-app':{'condition':'service_healthy'}},
           'entrypoint':['nginx'],'command':['-g','daemon off;'],
           'volumes':[str(conf)+':/etc/nginx/conf.d/default.conf:ro',str(geo)+':/etc/nginx/gf3-security:ro',str(logs)+':/var/log/nginx/gf3-security:rw',str(tls/'tls.crt')+':/etc/nginx/certs/fullchain.pem:ro',str(tls/'tls.key')+':/etc/nginx/certs/privkey.pem:ro'],
-          'ports':['127.0.0.1:18443:443'],'networks':['gf3-internal']}},
+          'networks':{'gf3-internal':{'ipv4_address':'172.29.76.3'}}}},
  'volumes':{'gf3-data':{'external':True,'name':vol}},
  'networks':{'gf3-internal':{'internal':True,'ipam':{'config':[{'subnet':'172.29.76.0/24'}]}}}}
 comp=bundle/'compose.json';comp.write_text(json.dumps(cfg));comp.chmod(0o600)
 run('docker','compose','--project-name','gf3','-f',comp,'up','-d','--no-build','--pull','never',timeout=340)
 boot_health('gf3-gf3-app-1')
-net_id=run('docker','network','inspect','--format','{{.Id}}','gf3_gf3-internal')
+net=j('docker','network','inspect','gf3_gf3-internal')[0];net_id=net['Id']
+assert net['Internal'] is True and net['Driver']=='bridge' and net['IPAM']['Config'][0]['Subnet']=='172.29.76.0/24'
+proxy_info=j('docker','inspect','gf3-nginx-1')[0]
+assert proxy_info['NetworkSettings']['Networks']['gf3_gf3-internal']['IPAddress']=='172.29.76.3'
+assert not proxy_info['HostConfig']['PortBindings'] and not any((proxy_info['NetworkSettings']['Ports'] or {}).values())
 (bundle/'release.json').write_text(json.dumps({'sha':A['source_sha'],'baseline':[net_id,'172.29.76.0/24',vol]}))
 (bundle/'guard-enabled').touch()
 run('systemctl','daemon-reload');run('systemctl','enable','--now','gf3-guard.timer')
-health=j('curl','--noproxy','*','--fail','--silent','--max-time','7','--cacert',tls/'lab-ca.pem','--resolve','gf3-v1-lab.invalid:18443:127.0.0.1','https://gf3-v1-lab.invalid:18443/api/health')
+health=j('curl','--noproxy','*','--fail','--silent','--max-time','7','--cacert',tls/'lab-ca.pem','--resolve','gf3-v1-lab.invalid:443:172.29.76.3','https://gf3-v1-lab.invalid/api/health')
 assert health['status']=='ok' and health['canConnect'] is True
 (w/'restore-input.json').write_text(json.dumps({'volume':vol,'uid':uid,'gf3_runtime':gf,'nginx_runtime':nginxcfg,'gf3_config':K['gf3_config'],'env':venv}));os.chmod(w/'restore-input.json',0o600)
 print('GF3_RESULT genuine_v1_analogue=git_tree_menu_helpers_Guard_timer_actual_GF3_Nginx_TLS_HTTP_ok private_bridge=true lab_only_credentials=true',flush=True)
