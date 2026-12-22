@@ -58,7 +58,8 @@ class HostedOnly(unittest.TestCase):
         literal=next(n.value.value for n in tree.body if isinstance(n,ast.Assign)
                      and isinstance(n.targets[0],ast.Name) and n.targets[0].id=="HELPER_PROBE")
         helpers=ast.parse(literal).body
-        ns={};exec(compile(ast.Module(body=helpers[:4],type_ignores=[]),"https-fixture-test","exec"),ns)
+        ns={};exec(compile(ast.Module(body=helpers[:6],type_ignores=[]),"https-fixture-test","exec"),ns)
+        ns["verified_port_inspect"]=lambda: None
         ok=subprocess.CompletedProcess([],0,b'{"status":"ok","canConnect":true}\n200',b"")
         conn=subprocess.CompletedProcess([],7,b'',b"")
         with patch("subprocess.run",side_effect=[conn,ok]) as run,patch("time.sleep"):
@@ -72,6 +73,25 @@ class HostedOnly(unittest.TestCase):
                     ns["loopback_health"]("/fixture-ca")
                 self.assertEqual(exc.exception.code,result)
                 self.assertEqual(run.call_count,1)
+
+    def test_fixture_bridge_preserves_internal_app_and_loopback_only_ingress(self):
+        tree=ast.parse((R/"guest_tail.py").read_text())
+        literal=next(n.value.value for n in tree.body if isinstance(n,ast.Assign)
+                     and isinstance(n.targets[0],ast.Name) and n.targets[0].id=="HELPER_PROBE")
+        helpers=ast.parse(literal).body
+        ns={};exec(compile(ast.Module(body=helpers[:6],type_ignores=[]),"bridge-fixture-test","exec"),ns)
+        from copy import deepcopy
+        config={"services":{"gf3-app":{"networks":["gf3-internal"]},
+                   "nginx":{"networks":["gf3-internal"],"ports":["127.0.0.1:18443:443"]}},
+                 "networks":{"gf3-internal":{"internal":True}}}
+        val=ns["lab_proxy_bridge"](deepcopy(config))
+        self.assertEqual(val["services"]["gf3-app"],config["services"]["gf3-app"])
+        self.assertEqual(val["services"]["nginx"]["ports"],config["services"]["nginx"]["ports"])
+        self.assertEqual(val["networks"]["lab-loopback-ingress"]["driver_opts"],
+                         {"com.docker.network.bridge.enable_ip_masquerade":"false"})
+        unsafe=deepcopy(config);unsafe["services"]["nginx"]["ports"]=["18443:443"]
+        with self.assertRaises(AssertionError):
+            ns["lab_proxy_bridge"](unsafe)
 
     def test_explicit_non_hosted_refusal_before_any_artifact_or_vm_operation(self):
         with tempfile.TemporaryDirectory() as td:

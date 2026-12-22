@@ -91,7 +91,42 @@ class LabHttpsFailure(RuntimeError):
         super().__init__("isolated HTTPS health did not pass")
         self.code=code
 
+def lab_proxy_bridge(config):
+    # Docker 29 cannot publish from a container on an internal-only network.
+    # This additional bridge is local to the already egress-denied VM, and
+    # only Nginx joins it. The GF3 data plane remains on its original internal bridge.
+    services=config["services"]
+    networks=config["networks"]
+    assert set(services)=={"nginx","gf3-app"} and set(networks)=={"gf3-internal"}
+    assert networks["gf3-internal"]["internal"] is True
+    assert services["gf3-app"]["networks"]==["gf3-internal"] and "ports" not in services["gf3-app"]
+    assert services["nginx"]["networks"]==["gf3-internal"] and services["nginx"]["ports"]==["127.0.0.1:18443:443"]
+    services["nginx"]["networks"].append("lab-loopback-ingress")
+    networks["lab-loopback-ingress"]={"driver":"bridge",
+        "driver_opts":{"com.docker.network.bridge.enable_ip_masquerade":"false"},
+        "ipam":{"config":[{"subnet":"172.29.77.0/29"}]}}
+    return config
+
+def verified_port_inspect():
+    import json
+    docker="/usr/bin/docker"
+    rp=subprocess.run([docker,"inspect","--format","{{json .NetworkSettings.Ports}}","gf3-nginx-1"],
+        capture_output=True,stdin=subprocess.DEVNULL,check=True,timeout=10)
+    port=json.loads(rp.stdout)
+    assert port["443/tcp"]==[{"HostIp":"127.0.0.1","HostPort":"18443"}]
+    assert all(v is None or k=="443/tcp" for k,v in port.items())
+    for name,want in (("gf3-gf3-app-1",{"gf3_gf3-internal"}),
+                      ("gf3-nginx-1",{"gf3_gf3-internal","gf3_lab-loopback-ingress"})):
+        actual=subprocess.run([docker,"inspect","--format","{{json .NetworkSettings.Networks}}",name],
+            capture_output=True,stdin=subprocess.DEVNULL,check=True,timeout=10)
+        assert set(json.loads(actual.stdout))==want
+    for family in ("-4","-6"):
+        routes=subprocess.run(["/usr/sbin/ip",family,"route","show","table","all","default"],
+            capture_output=True,stdin=subprocess.DEVNULL,check=True,timeout=10)
+        assert not routes.stdout
+
 def loopback_health(ca):
+    verified_port_inspect()
     # The original pinned request/certificate/authentication and total 7s budget
     # are unchanged. Only a not-yet-listening socket may be retried.
     deadline=time.monotonic()+7
@@ -127,10 +162,14 @@ try:
         code=original.decode("utf-8")
         old=next(line for line in code.splitlines() if line.startswith("health=j('curl',"))
         assert code.count(old)==1 and "https://gf3-v1-lab.invalid:18443/api/health" in old
-        # Run the complete pinned fixture with exactly one startup-probe substitution.
+        # Run the complete pinned fixture with only exact, LAB-only network/probe substitutions.
         # Same immutable filename keeps diagnostic source lines exact.
+        port_line="comp=bundle/'compose.json';comp.write_text(json.dumps(cfg));comp.chmod(0o600)"
+        assert code.count(port_line)==1
+        code=code.replace(port_line,port_line.replace("json.dumps(cfg)","json.dumps(lab_proxy_bridge(cfg))"))
         exec(compile(code.replace(old,"health=loopback_health(tls/'lab-ca.pem')"),str(path),"exec"),
-             {"__name__":"__main__","__file__":str(path),"loopback_health":loopback_health})
+             {"__name__":"__main__","__file__":str(path),"loopback_health":loopback_health,
+              "lab_proxy_bridge":lab_proxy_bridge})
     else:
         runpy.run_path(str(path),run_name="__main__")
 except LabHttpsFailure as failure:
