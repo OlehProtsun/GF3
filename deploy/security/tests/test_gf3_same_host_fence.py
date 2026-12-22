@@ -144,6 +144,17 @@ class FenceTests(unittest.TestCase):
         (root/"enabled.service").unlink();(root/"enabled.service").symlink_to(root/"missing")
         with self.assertRaises(OSError):collect()
 
+    def test_unchanged_unit_cannot_conceal_changed_fixed_guard_executable(self):
+        self.assertIn(Path("/usr/local/libexec/gf3/gf3_guard.py"),c.SCHED_DIRS)
+        unit=self.h.root/"gf3-guard.service";binary=self.h.root/"gf3_guard.py"
+        unit.write_text("[Service]\nExecStart=/usr/bin/python3 /usr/local/libexec/gf3/gf3_guard.py run\n")
+        binary.write_bytes((HERE.parent/"gf3_guard.py").read_bytes())
+        def current():
+            return c.scheduler_inventory(uid=os.geteuid(),roots=(unit,binary),at_spools=(),jobs=("/usr/bin/true",))
+        initial=current();original_unit=unit.read_bytes()
+        binary.write_bytes(binary.read_bytes()+b"\n# operation source differs\n")
+        self.assertEqual(unit.read_bytes(),original_unit);self.assertNotEqual(initial,current())
+
     def test_original_pinned_menu_help_runs_from_a_sealed_fd_on_real_pty(self):
         check=subprocess.run(("/usr/bin/unshare","--user","--map-root-user","--mount","--net","/bin/true"),
                              stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)

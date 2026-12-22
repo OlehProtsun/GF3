@@ -229,7 +229,7 @@ SCHED_DIRS = tuple(Path(p) for p in (
     "/usr/lib/systemd/system-generators", "/etc/cron.d", "/etc/cron.hourly", "/etc/cron.daily",
     "/etc/cron.weekly", "/etc/cron.monthly", "/etc/cron.yearly", "/etc/anacrontab", "/etc/crontab",
     "/etc/rc.local", "/etc/init.d", "/var/spool/cron/crontabs", "/var/lib/systemd/linger",
-    "/opt/gf/ops/gfcheck.sh", "/opt/gf/ops/gfcleanup.sh", "/opt/gf/ops/gfstorage.sh", "/opt/gf/ops/gfoffsite.sh"))
+    "/usr/local/libexec/gf3/gf3_guard.py", "/opt/gf/ops/gfcheck.sh", "/opt/gf/ops/gfcleanup.sh", "/opt/gf/ops/gfstorage.sh", "/opt/gf/ops/gfoffsite.sh"))
 AT_SPOOLS = tuple(Path(p) for p in ("/var/spool/cron/atjobs", "/var/spool/at", "/var/spool/atjobs"))
 EMPTY_JOBS = ("/usr/bin/systemctl","--system","--plain","--no-pager","--no-legend","list-jobs")
 
