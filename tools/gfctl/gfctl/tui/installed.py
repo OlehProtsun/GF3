@@ -5,12 +5,15 @@ import re
 import time
 from uuid import uuid4
 from gfctl.cli.storage import StorageEvidenceBlocked
-from gfctl.contracts import digest, utc, validate
+from gfctl.contracts import IDENT, digest, utc, validate
 from gfctl.core.lab import Blocked,Dependency,Recovery
+from gfctl.core.op_pages import valid_id
 from .lab import LabAdapter
 from .model import Row, View, rows, safe
 from .postboot import boot_view, dashboard_boot_rows, guard_view
 from .storage import StorageSession, quantity, epoch_display, items as storage_items, object_ids as storage_object_ids
+
+ATTACHMENT_SOURCE_MISMATCH="Selected operation belongs to a different installed source. Inspect it there."
 
 @dataclass(frozen=True)
 class Review:
@@ -28,6 +31,7 @@ class InstalledConsoleAdapter(LabAdapter):
         super().__init__(lambda:call("snapshot"))
         self.call=call
         self.actions={}; self.plan=None; self.attached=None; self.job=None
+        self.detached_operation=None;self.attachment_host=None
         self.records=[];self.entries=[];self.cursor=0;self.subject=None
         self.error="";self.page_id="dashboard";self.last_request=None;self.copy_ids=[]
         self.latest=None;self.remote_ids=[];self._cap_until=0;self._cap_host=None
@@ -36,6 +40,61 @@ class InstalledConsoleAdapter(LabAdapter):
 
     def select(self,name):
         self.page_id=name
+
+    def _clear_attachment_view(self):
+        self.entries=[];self.cursor=0;self.subject=None;self.latest=None
+        self.storage.result=None
+
+    def _attachment_source(self):
+        # The display label is sanitized/truncated; bind to the exact wire identity.
+        host=self.snapshot.get("host_id")
+        return host if isinstance(host,str) and IDENT.fullmatch(host) else None
+
+    def attach_exact(self,key):
+        try:valid_id(key)
+        except Blocked:
+            self.error="Select an exact operation in History."
+            return False
+        source=self._attachment_source()
+        if source is None:
+            self.error="Installed source unavailable. Inspect the same operation after reconnect."
+            return False
+        self.attached=key;self.detached_operation=None;self.attachment_host=source
+        self._clear_attachment_view()
+        self.error=""
+        return True
+
+    def toggle_attachment(self):
+        source=self._attachment_source()
+        if self.attached is not None:
+            if self.attachment_host is None:self.attachment_host=source
+            self.detached_operation,self.attached=self.attached,None
+        elif self.detached_operation is None:
+            self.error="No exact operation selected. Select an operation in History."
+            return False
+        elif source is not None and source!=self.attachment_host:
+            self.error=ATTACHMENT_SOURCE_MISMATCH
+            return False
+        else:self.attached,self.detached_operation=self.detached_operation,None
+        self._clear_attachment_view()
+        if source is not None:self.error=""
+        return True
+
+    def _check_attachment_page(self,page):
+        op=page["operation_id"]
+        events=page["events"]
+        if op is not None:
+            valid_id(op)
+        # A request alias can resolve to the canonical operation only through its
+        # own journal event on first read; later cursor reads must stay bound.
+        old=(self.latest or {}).get("operation_id")
+        if (any(event.get("operation_id")!=op for event in events)
+            or (old is not None and op!=old)
+            or (op is None and events)
+            or (op is not None and op!=self.attached and op!=old
+                and not any(event.get("request_id")==self.attached for event in events))):
+            self._clear_attachment_view()
+            raise Blocked("journal page does not match the exact attachment")
 
     def refresh(self):
         super().refresh()
@@ -64,10 +123,20 @@ class InstalledConsoleAdapter(LabAdapter):
             if self.error.startswith(("Service disconnected","Capabilities or journal unavailable")):self.error=""
             if self.page_id in ("history","progress","success","failure","logs"):
                 self.records=self.call("ops")
+                reading_attachment=self.attached and self.page_id in ("progress","success","failure")
+                if reading_attachment:
+                    source=self._attachment_source()
+                    if source is None or (self.attachment_host is not None and source!=self.attachment_host):
+                        self._clear_attachment_view()
+                        self.error=ATTACHMENT_SOURCE_MISMATCH
+                        return
+                    self.attachment_host=source
+                    if self.error==ATTACHMENT_SOURCE_MISMATCH:self.error=""
                 if self.attached and self.subject!=self.attached:
                     self.cursor=0;self.entries=[];self.subject=self.attached
-                if self.attached and self.page_id in ("progress","success","failure"):
+                if reading_attachment:
                     page=self.call("page",{"id":self.attached,"cursor":self.cursor,"limit":20})
+                    self._check_attachment_page(page)
                     if page.get("gap"):
                         self.error="Journal cursor gap; rereading from the verified beginning."
                         self.entries=[]
@@ -224,14 +293,16 @@ class InstalledConsoleAdapter(LabAdapter):
     def apply(self,phrase):
         self.error=self.reason(phrase)
         if self.error:return None
-        doc=self.plan.document;self.plan=None;self.last_request=uuid4().hex;self.attached=self.last_request
+        doc=self.plan.document;self.plan=None;self.last_request=uuid4().hex
+        if not self.attach_exact(self.last_request):return None
         if doc["action"]=="cleanup":
             self.storage_request=self.last_request
             self.storage.selection.clear()
             self.storage.result=None
         try:
             result=self.call("apply",{"plan":doc,"request_id":self.last_request,"confirm":digest(doc)})
-            self.attached=result["operation_id"];return self.attached
+            if not self.attach_exact(result["operation_id"]):raise Blocked("unverified operation identity")
+            return self.attached
         except (Blocked,Dependency,OSError,RuntimeError,ValueError,KeyError):
             self.error="Submission outcome unknown or blocked. Inspect request "+self.last_request+"; no automatic replay."
             return None
@@ -292,6 +363,10 @@ class InstalledConsoleAdapter(LabAdapter):
             return View("Durable operation heads",tuple(Row(e["operation_id"],e["operation_id"][:10],safe(e["phase"]),
                         safe(e.get("checkpoint"))) for e in reversed(self.records)),self.error or "Enter to attach; leaving does not cancel the job.")
         if name in ("progress","failure","success"):
+            if self.attached is None and self.detached_operation is not None:
+                return View("Installed job / detached",rows(("detached","Exact detached request or operation",
+                            safe(self.detached_operation),"T reattaches to this identity only.")),
+                            self.error or "No result is inferred while detached. No change was resubmitted.")
             entries=tuple(Row("e"+str(e["seq"]),"Event "+str(e["seq"]),safe(e["phase"]),
                               safe(e["checkpoint"])+" / "+safe(e["timestamp"])) for e in self.entries)
             state=(self.latest or {}).get("state")

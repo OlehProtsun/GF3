@@ -509,7 +509,15 @@ class GFConsole(App):
                     if self._service_busy:
                         self.msg("A service request is already in progress. No second submission was sent.")
                         return
-                    self._installed_task(lambda:self.adapter.apply(phrase),lambda j:self.activate("progress") if j else self.msg(self.adapter.error))
+                    prior=self.adapter.last_request
+                    def submitted(job):
+                        request=self.adapter.last_request
+                        if job or (request and request!=prior and self.adapter.attached==request):
+                            # Missing acknowledgment is not failure or permission to replay.
+                            # Show the exact pending request through the existing read-only poll.
+                            self.activate("progress")
+                        if not job:self.msg(self.adapter.error)
+                    self._installed_task(lambda:self.adapter.apply(phrase),submitted)
                     return
                 j=self.adapter.apply(phrase)
                 if j:
@@ -549,8 +557,15 @@ class GFConsole(App):
             self.adapter.selected_job=self.adapter.attached=key
             self.activate({"Succeeded":"success","Failed":"failure"}.get(j.outcome,"progress"))
         else:
-            self.adapter.attached=key
+            if self.installed and self._service_busy:
+                self.msg("Reading the installed service. Choose the exact operation once it finishes.")
+                return
             head=next((entry for entry in self.adapter.records if entry.get("operation_id")==key),{})
+            if self.installed:
+                if not head or not self.adapter.attach_exact(key):
+                    self.msg(self.adapter.error or "Select an exact operation in History.")
+                    return
+            else:self.adapter.attached=key
             self.activate("failure" if head.get("phase") in ("recovery","failed-no-effect") else "progress")
 
     def pref(self):
@@ -629,10 +644,19 @@ class GFConsole(App):
             self.activate("progress")
             return
         if self.operations_client and self.page=="progress":
-            self.adapter.attached=(None if self.adapter.attached else
-                (self.adapter.records[-1]["operation_id"] if self.adapter.records else None))
-            if self.installed:self._installed_task(self.adapter.refresh,lambda _:None)
-            else:self.adapter.refresh()
+            if self.installed:
+                if self._service_busy:
+                    self.msg("Reading the installed service. Reattach once its current request finishes.")
+                    return
+                if not self.adapter.toggle_attachment():
+                    self.msg(self.adapter.error)
+                    return
+                self.msg("")
+                self._installed_task(self.adapter.refresh,lambda _:None)
+            else:
+                self.adapter.attached=(None if self.adapter.attached else
+                    (self.adapter.records[-1]["operation_id"] if self.adapter.records else None))
+                self.adapter.refresh()
             self.redraw()
             return
         if not self.demo or self.page!="progress":
