@@ -94,6 +94,9 @@ def baseline_guest(old,tail):
                 start='        cmd("/usr/bin/python3","-I","-B",fx/n,'
                 need(sample.count(start)==1,"old fixture helper checkpoint boundary changed")
                 sample=sample.replace(start,'        globals()["BASELINE_PHASE"]={"assemble_stack.py":"baseline-stack","verify_restore.py":"baseline-restore"}[n]\n'+start)
+                old_call='        cmd("/usr/bin/python3","-I","-B",fx/n,extra={"GF3_TEST_NONCE":nonce},timeout=790)'
+                need(sample.count(old_call)==1,"old fixture helper invocation changed")
+                sample=sample.replace(old_call,'        run_baseline_helper(n,nonce)')
             keep.append(sample);functions.add(node.name)
     need(constants==ALLOW_CONST and functions==ALLOW_FN,"unreviewed fixture structure")
     prefix="import hashlib,io,json,os,platform,re,sqlite3,stat,subprocess,sys,tarfile,time\nfrom pathlib import Path\n"

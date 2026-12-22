@@ -80,6 +80,49 @@ def native_observation(w,nonce,inv):
     result.update(witness_scope="native-synthetic-v1-observation-only",writer_authority_inferred=False)
     return result
 
+# Only the already hash-checked synthetic helpers can enter this wrapper. Never
+# export exception messages, subprocess arguments/output, traceback text or data.
+HELPER_PROBE=r"""
+import os, runpy, sys
+from pathlib import Path
+name=sys.argv[1]
+files={"assemble_stack.py":"stack","verify_restore.py":"restore",
+       "verified_local_mirror.py":"mirror"}
+assert name in ("assemble_stack.py","verify_restore.py")
+path=Path("/run/gfctl-v1-fixture/fixture")/name
+mirror=Path.cwd()/"verified_local_mirror.py"
+try:
+    sys.argv=[str(path)]
+    runpy.run_path(str(path),run_name="__main__")
+except Exception as failure:
+    frames=[]
+    t=failure.__traceback__
+    while t:
+        p=Path(t.tb_frame.f_code.co_filename)
+        if p in (path,mirror) and 1<=t.tb_lineno<=999:
+            frames.append((files[p.name],t.tb_lineno))
+        t=t.tb_next
+    if frames:
+        kind={AssertionError:"assert",FileNotFoundError:"missing",TimeoutError:"timeout",
+              RuntimeError:"runtime",KeyError:"key",ValueError:"value"}.get(type(failure),"other")
+        tag,line=frames[-1]
+        print("GF3_LAB_HELPER_FAULT="+tag+"-"+str(line)+"-"+kind,flush=True)
+    raise SystemExit(3)
+"""
+
+def run_baseline_helper(name,nonce):
+    global BASELINE_PHASE
+    p=subprocess.run(["/usr/bin/python3","-I","-B","-c",HELPER_PROBE,name],
+        stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=790,
+        env={**SAFE,"GF3_TEST_NONCE":nonce})
+    if p.returncode:
+        last=p.stdout.splitlines()[-1:] if len(p.stdout)<=65536 else []
+        if last:
+            m=re.fullmatch(rb"GF3_LAB_HELPER_FAULT=((?:stack|restore|mirror)-[1-9][0-9]{0,2}-(?:assert|missing|timeout|runtime|key|value|other))",last[0])
+            if m:
+                BASELINE_PHASE="fixture-"+m[1].decode("ascii")
+        need(False,"isolated-baseline-helper-refused")
+
 BASELINE_PHASE="wrapper"
 
 def entry(mode):
