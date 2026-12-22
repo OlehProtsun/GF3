@@ -43,6 +43,21 @@ class Contracts(unittest.TestCase):
             self.assertIsNotNone(re.fullmatch(ssh_allowlist, typed.encode("ascii")))
             self.assertEqual(lane.guest_refusal(ValueError(prefix + typed)), typed)
 
+    def test_portable_export_is_opt_in_and_requires_signed_recipient(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(lane.prepare_portable(Path("unused")))
+        with patch.dict(os.environ, {"GFCTL_D04_PORTABLE":"unsafe"}, clear=True):
+            with self.assertRaises(ValueError):
+                lane.prepare_portable(Path("unused"))
+        fixed = {"run_id":RUN, "boot_id":BOOT, "vm_uuid":VM,"release":lane.APP}
+        fixture = {"body":b"", "grant":b"", "admin":b"", "signature":b"", "mode":"export-chunk",
+                   "report":{}, "backup_id":BACKUP, "manifest_sha256":PIN, "part":"manifest","offset":0}
+        self.addCleanup(guest.phase, "GRANT")
+        with patch.object(guest,"check_grant",return_value=({},fixed)), \
+             patch.object(guest,"inspect_copy",side_effect=AssertionError("not enrolled by signed opt-in")):
+            with self.assertRaises(ValueError):
+                guest.main(fixture)
+
     def small_fixture_paths(self):
         top = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         src, dst = top / "gf3-r3-hosted-input", top / "gf3-r4-kvm" / "cd"

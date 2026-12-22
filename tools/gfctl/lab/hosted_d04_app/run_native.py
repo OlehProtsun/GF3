@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 LAB = "d571ddd27ec9f6216f2840b6970cbb5b92ee861a"
-PRODUCT = "605f64e3a9757c3401e6933c71680f6880ecc343"
+PRODUCT = "94176a04a8a8fa785c90e4ad8591cbc44bf850d3"
 APP = "3da3c9d10177e75ceeb9508dcecfe7fd06049492"
 OCI = "sha256:4c1b3242a7d09a785451ff86f10f7c2d7f03132a926e11e0309ad3da8e49456d"
 BRANCH = "refs/heads/codex/gf3-r4-lab-1221-a7"
@@ -29,7 +29,7 @@ SMALL_SYNTHETIC = {"manager-name": 512, "manager-password": 512, "fixture.json":
 _host_stage = "LAUNCH"
 _GUEST_PHASES = ("GRANT|SEALED|SIGNATURE|MODE|SOURCE_BINDING|READY|FIXTURE_ROOT|"
                  "FIXTURE_NAME|FIXTURE_PASSWORD|FIXTURE_SEED|TLS_PIN|HEALTH|AUTH|SEED|"
-                 "CLAIM|POST|APP_READBACK|COPY_READ")
+                 "CLAIM|POST|APP_READBACK|COPY_READ|EXPORT_CHUNK")
 _GUEST_REFUSAL = re.compile(r"gfctl-lab fixed lab request failed [(]rc=3[)]: (GFCTL_ENROLL_DATA_(?:"
     + _GUEST_PHASES + r")_(?:PERMISSION|SUBPROCESS|IO|VERIFICATION)(?::[1-5][0-9]{2})?)")
 
@@ -207,7 +207,42 @@ def get_job(client, checkpoint, want, rid, clock=time.monotonic, delay=time.slee
     return bid, pin, op, p["digest"], verified["files"]
 
 
-def stage(job, state, observed):
+def prepare_portable(cwd):
+    """No new data path without explicit, privately supplied disposable B custody."""
+    flag = os.environ.get("GFCTL_D04_PORTABLE")
+    if flag is None:
+        return None
+    need(flag == "1", "unknown portable LAB request")
+    sys.path.insert(0, str(cwd / "product/tools/gfctl"))
+    sys.path.insert(0, str(HERE))
+    import portable_handoff as handoff
+    import hosted_delivery as delivery
+    from gfctl.core.backup_fs import private
+    selection = delivery.authorizing_checkout(Path(os.environ["GITHUB_WORKSPACE"])/"lane", cwd/"product")
+    need(selection is not None, "no current one-shot owner publication authorization")
+    data,intent=selection
+    inputs = private(RUNNER_ROOT / "gf3-r4-d04-portable-input", True)
+    need(set(p.name for p in inputs.iterdir()) == {"recipient.json","recipient.pem","restic-test","arm-receipt.json"},
+         "incomplete staged public B enrollment or arm receipt")
+    armed = json.loads(handoff.read_limited(private(inputs/"arm-receipt.json"),4096),object_pairs_hook=handoff.pairs)
+    need(armed == {"format":delivery.READY,"product_sha":PRODUCT,"head_sha":os.environ["GITHUB_SHA"],
+                   "run_id":os.environ["GITHUB_RUN_ID"],"attempt":1,"approval":delivery.APPROVAL,
+                   "intent_sha256":sha(data["intent.json"]),"public_sha256":intent["recipient_pem_sha256"],
+                   "b_custody_receipt_sha256":intent["b_custody_receipt_sha256"],"expires_utc":intent["expires_utc"]},
+         "current receipt differs from the one-shot owner approval")
+    binary = inputs / "restic-test"
+    handoff.binary_pin(binary)
+    public = handoff.read_limited(inputs / "recipient.pem", 16384)
+    pub_binding = handoff.read_limited(inputs/"recipient.json",4096)
+    need(public==data["recipient.pem"] and pub_binding==data["recipient.json"],"different staged B public input")
+    binding = json.loads(pub_binding,object_pairs_hook=handoff.pairs)
+    handoff.recipient(public, binding)
+    dirs = tuple(RUNNER_ROOT / n for n in ("gf3-r4-d04-portable-work","gf3-r4-d04-portable-transport","gf3-r4-d04-portable-escrow"))
+    need(not any(os.path.lexists(p) for p in dirs), "portable LAB run already started")
+    return handoff,binary,public,binding,dirs
+
+
+def stage(job, state, observed, *, portable=None):
     global _host_stage
     _host_stage = "QMP_READBACK"
     # The pinned stock qualification module itself revalidates the QMP,
@@ -228,6 +263,11 @@ def stage(job, state, observed):
     grant = {**expectation, "kind": LANE, "instance": instance, "script_sha256": sha(body),
              "admin_sha256": sha(admin), "enrollment_manifest_sha256": media["manifest_sha256"],
              "tool_sha": PRODUCT}
+    if portable is not None:
+        _,_,_,binding,_ = portable
+        need(binding["vm_uuid"] != vm,"same source and recovery guest")
+        # No export-chunk authority exists on the default source-only run.
+        grant["portable_recipient"] = {"vm_uuid":binding["vm_uuid"],"public_sha256":binding["public_sha256"]}
     _host_stage = "SIGNED_GRANT"
     q.m.put(s / "d04-data-started.json", raw({"run": run, "boot": boot, "may_have_posted": True}))
     private_grant = s / "d04-grant.json"
@@ -283,6 +323,20 @@ def stage(job, state, observed):
     scope.mkdir(mode=0o700)
     q.m.put(scope / "native-data-receipt.json", raw(out))
     print("GFCTL_R4_NATIVE_D04_SOURCE: one actual GF3 marker/GIF, stock installed full backup and independent readback", flush=True)
+    if portable is not None:
+        _host_stage = "PORTABLE_HANDOFF"
+        handoff,binary,public,binding,dirs = portable
+        for directory in dirs:
+            directory.mkdir(mode=0o700)
+        source = {"tool_sha":PRODUCT,"app_sha":APP,"image_digest":OCI,"vm_uuid":vm,"boot_id":boot,
+                  "synthetic_run_id":run,"enrollment_manifest_sha256":media["manifest_sha256"],
+                  "backup_id":bid,"manifest_sha256":pin,
+                  "media":{k:{f:report[k][f] for f in ("member","size","sha256")} for k in ("seed","new")}}
+        def pull(part, offset):
+            return guest("export-chunk", report=report, backup_id=bid, manifest_sha256=pin, part=part, offset=offset)
+        evidence = handoff.build(*dirs,binary,public,binding,source,pull)
+        q.m.put(scope / "portable-handoff-proof.json", raw(evidence))
+        print("GFCTL_R4_NATIVE_D04_PORTABLE: encrypted synthetic handoff only; no external transfer or restoration", flush=True)
 
 
 def main():
@@ -305,8 +359,11 @@ def main():
     source = git(cwd, "show", LAB + ":" + CONTROLLER)
     need(source == parent.read_bytes(), "pinned stock controller is not the raw checkout")
     sys.path.insert(0, str(cwd / "product/tools/gfctl/lab"))
+    portable = prepare_portable(cwd)
+    def data_stage(job, state, observed):
+        return stage(job, state, observed, portable=portable)
     exec(compile(splice(source), str(parent), "exec"),
-         {"__name__": "__main__", "__file__": str(parent), "__d04_enable": enable, "__d04_stage": stage,
+         {"__name__": "__main__", "__file__": str(parent), "__d04_enable": enable, "__d04_stage": data_stage,
           "__d04_copy_fixture": copy_fixture})
 
 
@@ -316,5 +373,5 @@ if __name__ == "__main__":
     except Exception as fault:
         # Never echo credential-bearing argv/guest input or raw authority records.
         print("GFCTL_R4_NATIVE_D04_REFUSED", _host_stage, type(fault).__name__,
-              guest_refusal(fault) if _host_stage in {"SOURCE_SSH", "COPY_SSH"} else None, file=sys.stderr)
+              guest_refusal(fault) if _host_stage in {"SOURCE_SSH", "COPY_SSH", "PORTABLE_HANDOFF"} else None, file=sys.stderr)
         raise SystemExit(3)

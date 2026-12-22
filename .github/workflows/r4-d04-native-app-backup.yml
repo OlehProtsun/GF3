@@ -12,12 +12,13 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
-      GF3_NATIVE_TOOL_SOURCE: 605f64e3a9757c3401e6933c71680f6880ecc343
+      GF3_NATIVE_TOOL_SOURCE: 94176a04a8a8fa785c90e4ad8591cbc44bf850d3
     steps:
       - name: Checkout the dedicated LAB-only lane
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: lane
+          fetch-depth: 2
           persist-credentials: false
       - name: Checkout the exact independent native harness
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -28,14 +29,20 @@ jobs:
       - name: Checkout the exact stock controller and Ansible role
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 605f64e3a9757c3401e6933c71680f6880ecc343
+          ref: 94176a04a8a8fa785c90e4ad8591cbc44bf850d3
           path: harness/product
           persist-credentials: false
       - name: Exercise protocol, backup reattachment and fixed native seams
         run: |
           set -euo pipefail
           python3 -IB -m unittest discover -s lane/tools/gfctl/lab/hosted_d04_app -p 'test_*.py' -v
+      - name: Select proof-only or verify a fresh explicit synthetic transport approval
+        id: portable_gate
+        run: |
+          set -euo pipefail
+          python3 -IB "$GITHUB_WORKSPACE/lane/tools/gfctl/lab/hosted_d04_app/hosted_delivery.py" prepare --lane "$GITHUB_WORKSPACE/lane" --product "$GITHUB_WORKSPACE/harness/product"
       - name: Require actual KVM access and official host-only tools
+        if: steps.portable_gate.outputs.skip_a == 'false'
         working-directory: harness
         run: |
           set -euo pipefail
@@ -51,11 +58,13 @@ jobs:
           test -r /dev/kvm; test -w /dev/kvm
           test -r /usr/share/keyrings/ubuntu-cloudimage-keyring.gpg; test -x /usr/bin/ansible-playbook
       - name: Retrieve the original pinned stock OCI and synthetic inputs
+        if: steps.portable_gate.outputs.skip_a == 'false'
         working-directory: harness
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -IB tools/gfctl/lab/hosted_clean_r3/prepare.py
       - name: Stage fully pinned pure Python wheels
+        if: steps.portable_gate.outputs.skip_a == 'false'
         working-directory: harness
         run: |
           set -euo pipefail; umask 077
@@ -63,12 +72,48 @@ jobs:
           python3 -m pip --isolated --disable-pip-version-check download --no-deps --only-binary=:all: --require-hashes --dest "$d" -r product/tools/gfctl/requirements-tui.lock
           test "$(find "$d" -type f -name '*.whl' | wc -l)" = 9
       - name: Bootstrap stock A, post one genuine GF3 GIF and verify its installed full backup
+        if: steps.portable_gate.outputs.skip_a == 'false'
         working-directory: harness
-        run: python3 -IB -u "$GITHUB_WORKSPACE/lane/tools/gfctl/lab/hosted_d04_app/run_native.py" --mode installed-a
-      - name: Retain only the fixed sanitized final proof
+        env:
+          D04_PORTABLE_ARMED: ${{ steps.portable_gate.outputs.armed }}
+        run: |
+          set -euo pipefail
+          unset GFCTL_D04_PORTABLE
+          case "$D04_PORTABLE_ARMED" in
+            true) export GFCTL_D04_PORTABLE=1 ;;
+            false) ;;
+            *) exit 3 ;;
+          esac
+          python3 -IB -u "$GITHUB_WORKSPACE/lane/tools/gfctl/lab/hosted_d04_app/run_native.py" --mode installed-a
+      - name: Revalidate approved synthetic ciphertext and separate B escrow
+        if: steps.portable_gate.outputs.armed == 'true'
+        id: portable_publish
+        run: |
+          set -euo pipefail
+          python3 -IB "$GITHUB_WORKSPACE/lane/tools/gfctl/lab/hosted_d04_app/hosted_delivery.py" publish-check --lane "$GITHUB_WORKSPACE/lane" --product "$GITHUB_WORKSPACE/harness/product"
+      - name: Retain only the fixed sanitized final proof for an unarmed run
+        if: steps.portable_gate.outputs.skip_a == 'false' && steps.portable_gate.outputs.armed == 'false'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: r4-native-d04-source-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/gf3-r4-d04-data/native-data-receipt.json
           retention-days: 7
+          if-no-files-found: error
+      - name: Retain explicitly approved synthetic repository ciphertext only
+        if: success() && steps.portable_gate.outputs.armed == 'true' && steps.portable_publish.outputs.ready == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-d04-synthetic-ciphertext-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gf3-r4-d04-portable-transport/portable-restic.zip
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - name: Retain explicitly approved separate B-wrapped escrow ciphertext only
+        if: success() && steps.portable_gate.outputs.armed == 'true' && steps.portable_publish.outputs.ready == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-d04-synthetic-b-wrapped-escrow-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gf3-r4-d04-portable-escrow/recovery-key.cms
+          retention-days: 1
+          compression-level: 0
           if-no-files-found: error

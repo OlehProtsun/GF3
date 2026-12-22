@@ -1,4 +1,5 @@
 """Fixed native LAB admin witness; ordinary backup/verify remains stock CLI."""
+import base64
 import hashlib
 import json
 import os
@@ -13,7 +14,7 @@ import uuid
 from contextlib import closing
 
 LANE = "isolated-app-witness@1"
-PRODUCT = "605f64e3a9757c3401e6933c71680f6880ecc343"
+PRODUCT = "94176a04a8a8fa785c90e4ad8591cbc44bf850d3"
 APP = "3da3c9d10177e75ceeb9508dcecfe7fd06049492"
 OCI = "sha256:4c1b3242a7d09a785451ff86f10f7c2d7f03132a926e11e0309ad3da8e49456d"
 
@@ -25,7 +26,7 @@ def need(ok):
 
 PHASES = frozenset(("GRANT", "SEALED", "SIGNATURE", "MODE", "SOURCE_BINDING", "READY", "FIXTURE_ROOT",
                     "FIXTURE_NAME", "FIXTURE_PASSWORD", "FIXTURE_SEED", "TLS_PIN", "HEALTH", "AUTH",
-                    "SEED", "CLAIM", "POST", "APP_READBACK", "COPY_READ"))
+                    "SEED", "CLAIM", "POST", "APP_READBACK", "COPY_READ", "EXPORT_CHUNK"))
 _current_phase = "GRANT"
 
 
@@ -79,9 +80,15 @@ def check_grant(box):
                 "boot_id": boot, "release": APP, "image_digest": OCI, "container_id": cid,
                 "enrollment_manifest_sha256": sha((h["MEDIA"] / h["MANIFEST"]).read_bytes()),
                 "script_sha256": sha(body), "admin_sha256": sha(admin), "tool_sha": PRODUCT}
+    signed = json.loads(data, object_pairs_hook=h["pairs"])
+    if "portable_recipient" in signed:
+        peer = signed["portable_recipient"]
+        need(type(peer) is dict and set(peer) == {"vm_uuid","public_sha256"}
+             and matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",peer["vm_uuid"])
+             and peer["vm_uuid"] != m["vm_uuid"] and matches("[a-f0-9]{64}",peer["public_sha256"]))
+        expected["portable_recipient"] = peer
     need(m["host_id"] == "lab-a" and m["scenario"] == "new" and m["release"] == APP and m["image_digest"] == OCI
-         and c.get("r4_recovery_data_lane") == LANE and not c.get("r4_release_lane")
-         and json.loads(data, object_pairs_hook=h["pairs"]) == expected)
+         and c.get("r4_recovery_data_lane") == LANE and not c.get("r4_release_lane") and signed == expected)
     # Verify a separate destination/boot/code-bound signed opt-in with the
     # already-enrolled one-use publisher. No private key leaves the runner.
     phase("SIGNATURE")
@@ -116,7 +123,7 @@ def prove_rows(db, report):
              and fact["size"] == image["size"] and image["contenttype"] == "image/gif")
 
 
-def inspect_copy(witness, host, grant, report, backup_id, pin):
+def inspect_copy(witness, host, grant, report, backup_id, pin, *, chunk=None):
     need(matches("gf-[0-9a-f]{32}", backup_id) and matches("[0-9a-f]{64}", pin))
     for k in ("vm_uuid", "run_id", "boot_id", "release", "image_digest", "container_id"):
         need(report[k] == grant[k])
@@ -151,10 +158,22 @@ def inspect_copy(witness, host, grant, report, backup_id, pin):
          and not any(os.path.lexists(db.with_name(db.name + suffix)) for suffix in ("-wal", "-shm", "-journal")))
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro&immutable=1", uri=True)) as sql:
         prove_rows(sql, report)
+    blobs = {"manifest":manifest,"sqlite":sqlite_bytes}
     for k in ("seed", "new"):
         fact = report[k]
         _, gif = member(fact["member"], 3 << 20)
         need(len(gif) == fact["size"] and sha(gif) == fact["sha256"])
+        blobs[k] = gif
+    if chunk is not None:
+        part, offset = chunk
+        block = 46 << 10  # stays below stock qualification SSH's fixed 64 KiB response bound, including base64
+        need(set(f["name"] for f in doc["files"]) == {"SQLite.db",report["seed"]["member"],report["new"]["member"]}
+             and len(doc["files"]) == 3 and sum(map(len, blobs.values())) <= (5 << 20) + (128 << 10)
+             and type(part) is str and part in blobs and type(offset) is int
+             and 0 <= offset < len(blobs[part]) and offset % block == 0)
+        data = blobs[part]
+        return {"format":"gfctl-r4-d04-sealed-chunk/1","part":part,"offset":offset,"total":len(data),
+                "bytes":base64.b64encode(data[offset:offset+block]).decode("ascii")}
     return {**witnessed, "verified_manifest": pin, "files": len(doc["files"]), "original_and_new_db_rows": True}
 
 
@@ -168,10 +187,19 @@ def main(box):
         need(set(box) == {"body", "grant", "signature", "admin", "mode"})
         witness["main"](g["run_id"], g["boot_id"], g["vm_uuid"], g["release"], phase=phase)
     else:
-        need(box["mode"] == "read-copy"
-             and set(box) == {"body", "grant", "signature", "admin", "mode", "report", "backup_id", "manifest_sha256"})
-        phase("COPY_READ")
-        print(json.dumps(inspect_copy(witness, h, g, box["report"], box["backup_id"], box["manifest_sha256"]), sort_keys=True))
+        expected = {"body", "grant", "signature", "admin", "mode", "report", "backup_id", "manifest_sha256"}
+        if box["mode"] == "read-copy":
+            need(set(box) == expected)
+            phase("COPY_READ")
+            part = None
+        else:
+            need(box["mode"] == "export-chunk" and "portable_recipient" in g
+                 and set(box) == expected | {"part","offset"}
+                 and box["part"] in ("manifest","sqlite","seed","new") and type(box["offset"]) is int)
+            phase("EXPORT_CHUNK")
+            part = (box["part"],box["offset"])
+        print(json.dumps(inspect_copy(witness, h, g, box["report"], box["backup_id"], box["manifest_sha256"], chunk=part),
+                         sort_keys=True))
 
 
 if __name__ == "__main__":
