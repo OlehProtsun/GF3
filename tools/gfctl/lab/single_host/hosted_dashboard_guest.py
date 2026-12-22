@@ -10,6 +10,7 @@ import os
 import pwd
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import time
@@ -31,6 +32,9 @@ SSH=q.MEDIA/"qualification/keys/dashboard-reader.pub"
 SCRIPT=q.MEDIA/"qualification/hosted_dashboard_guest.py"
 MARKER=Path("/etc/gfctl-disposable.json")
 CLIENT_SHA="8556a69da111a060d6df046c5e4cc552aa2fccf806b9e6e70de24d6d55e04b82"
+LIVE_DOCKER_SOCKET=Path("/run/docker.sock")
+OLD_HEALTH='{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}'
+HEALTH='{{$health := index .State "Health"}}{{if eq $health nil}}none{{else}}{{$health.Status}}{{end}}'
 MASK={"app_state":"running","app_container_health":"healthy","nginx_container_state":"running","https_reachable":"ok","private_health":"ok","gf3_db_health":"ok"}
 FIELDS="kind scope machine boot_id vm_uuid hostname inventory_sha256 bundle_sha256 generation reader_uid reader_key_sha256 issued expires production_authorized mutation_authorized"
 
@@ -102,12 +106,40 @@ def provision(raw,sig,who):
 
 
 def mount_inventory(work,data,name):
-    value=work.run([*work.DOCKER,"--format",work.FMT,"--",work.APP,work.NGINX],limit=2048)
+    # Docker's inspect formatter uses missingkey=error. A container without a healthcheck
+    # omits State.Health; test nil from index, not a dot lookup or a general truthiness check.
+    q.need((work.FMT.count(OLD_HEALTH),work.FMT.count(HEALTH)) in ((1,0),(0,1)),"unreviewed-lab-docker-template")
+    reviewed=work.FMT.replace(OLD_HEALTH,HEALTH,1)
+    value=work.run([*work.DOCKER,"--format",reviewed,"--",work.APP,work.NGINX],limit=2048)
     rows=value.splitlines();q.need(value.endswith("\n") and len(rows)==2,"unknown-lab-container-inventory")
     a=rows[0].split("|");q.need(len(a)==7 and a[6]==f"volume,{name},{data},true;","unexpected-incumbent-lab-volume")
     # The observed mount above is exact. Only adapt that value for the stock fixed parser's production spelling.
     a[6]=f"volume,gf3-data,{data},true;"
-    return work.parse_container("|".join(a),work.APP),work.parse_container(rows[1],work.NGINX)
+    try:return work.parse_container("|".join(a),work.APP),work.parse_container(rows[1],work.NGINX)
+    except (ValueError,TypeError,AttributeError,RuntimeError) as fault:
+        raise ValueError("unverified-lab-app-or-proxy-inventory") from fault
+
+
+def docker_inode():
+    # The standard /var/run alias is normally valid for Docker, but the verified fixture
+    # talks only to the same canonical /run socket verified by the stock v1 observer.
+    run=LIVE_DOCKER_SOCKET.parent.lstat();sock=LIVE_DOCKER_SOCKET.lstat()
+    q.need(stat.S_ISDIR(run.st_mode) and run.st_uid==0 and not run.st_mode&0o022 and
+           stat.S_ISSOCK(sock.st_mode) and sock.st_uid==0 and not sock.st_mode&0o002,
+           "untrusted-canonical-lab-docker-socket")
+    return sock.st_dev,sock.st_ino,sock.st_mode,sock.st_uid,sock.st_gid
+
+
+def read_published_sample(work,w):
+    try:
+        raw=work.trusted_file(work.CACHE,limit=work.MAX_CACHE)
+        d=json.loads(raw,object_pairs_hook=work.pairs)
+    except work.FAIL as fault:raise ValueError("lab-publisher-cache-unreadable") from fault
+    q.need(type(d) is dict,"lab-publisher-cache-not-an-object")
+    q.need(d.get("machine")==w["machine"],"lab-publisher-cache-machine-mismatch")
+    q.need(d.get("boot")==w["boot_id"],"lab-publisher-cache-boot-mismatch")
+    try:return work.checked(raw,now=time.time(),mono_ns=time.monotonic_ns(),machine=w["machine"],boot=w["boot_id"])
+    except work.FAIL as fault:raise ValueError("lab-publisher-cache-type-or-freshness-refused") from fault
 
 
 def tls_health(ca,now,reading):
@@ -138,11 +170,35 @@ def publish(w):
     data=Path("/var/lib/docker/volumes")/name/"_data"
     ca=Path("/root")/("gf3-v1-qual-"+w["hostname"][-8:])/"tls/lab-ca.pem"
     # Only for the existing disposable fixture; all live product module files are unchanged.
-    work.CACHE=CACHE;work.DATA=data;work.inventory=lambda:mount_inventory(work,data,name)
+    try:anchor=docker_inode()
+    except OSError as fault:raise ValueError("canonical-lab-docker-socket-unavailable") from fault
+    seen=[];fail=[];calls=[]
+    reasons={"unreviewed-lab-docker-template","unknown-lab-container-inventory","unexpected-incumbent-lab-volume",
+             "unverified-lab-app-or-proxy-inventory","canonical-lab-docker-socket-changed","lab-app-or-proxy-changed"}
+    def checked_inventory():
+        label="pre" if not calls else "post";calls.append(label)
+        try:
+            q.need(docker_inode()==anchor,"canonical-lab-docker-socket-changed")
+            inv=mount_inventory(work,data,name)
+            q.need(docker_inode()==anchor,"canonical-lab-docker-socket-changed")
+            q.need(not seen or seen[0]==inv,"lab-app-or-proxy-changed")
+            seen.append(inv);return inv
+        except work.FAIL as fault:
+            detail=str(fault) if str(fault) in reasons else "lab-docker-inspection-unavailable"
+            fail.append(label+"-"+detail);raise
+    work.CACHE=CACHE;work.DATA=data;work.inventory=checked_inventory
+    work.DOCKER=("/usr/bin/docker","-H","unix://"+str(LIVE_DOCKER_SOCKET),"container","inspect")
     work.tls_health=lambda now:tls_health(ca,now,work.reading)
     work.publish()
-    s=work.read(now=time.time(),machine=w["machine"],boot=w["boot_id"])
-    q.need(all(s.get(k,{}).get("value")==v for k,v in MASK.items()),"incomplete-live-lab-publisher-sample")
+    # The stock collector intentionally returns an empty receipt when an inventory check fails.
+    # Give the LAB controller a fixed stage without exposing raw Docker stdout/stderr or mount paths.
+    if fail:raise ValueError(fail[0])
+    q.need(calls==["pre","post"],"missing-lab-publisher-inventory-check")
+    s=read_published_sample(work,w)
+    for k,v in MASK.items():
+        label=k.replace("_","-")
+        q.need(k in s,"lab-publisher-missing-"+label)
+        q.need(s[k]["value"]==v,"lab-publisher-not-ready-"+label)
     return {"kind":"LAB_LIVE_DASHBOARD_SAMPLE","sampled_at":s["app_state"]["observed_at"],"production_authorized":False}
 
 

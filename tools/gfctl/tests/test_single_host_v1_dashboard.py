@@ -1,6 +1,8 @@
 """Disposable dashboard contract components; the genuine SSH/TUI path is a separate hosted test."""
 import os
+import json
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -45,11 +47,38 @@ class DashboardAdmission(unittest.TestCase):
     def test_stock_volume_parser_receives_only_exact_existing_synthetic_volume(self):
         name="gf3-analogue-ce12bf39";data=Path("/var/lib/docker/volumes")/name/"_data"
         parse=lambda line,n:(n,line.split("|")[-1])
-        good=lambda mount:SimpleNamespace(DOCKER=["docker"],FMT="fixed",APP="a",NGINX="p",parse_container=parse,
-            run=lambda *_a,**_k:"1|2|3|4|5|6|"+mount+"\n1|2|3|4|5|6|\n")
+        def good(mount):
+            def run(args,*,limit):
+                self.assertEqual(args,["docker","--format",viewer.HEALTH,"--","a","p"]);self.assertEqual(limit,2048)
+                return "1|2|3|4|5|6|"+mount+"\n1|2|3|4|5|6|\n"
+            return SimpleNamespace(DOCKER=["docker"],FMT=viewer.OLD_HEALTH,APP="a",NGINX="p",parse_container=parse,run=run)
         self.assertEqual(viewer.mount_inventory(good(f"volume,{name},{data},true;"),data,name)[0],("a",f"volume,gf3-data,{data},true;"))
         with self.assertRaisesRegex(ValueError,"unexpected-incumbent"):
             viewer.mount_inventory(good(f"volume,other,{data},true;"),data,name)
+        other=good(f"volume,{name},{data},true;");other.FMT+=viewer.HEALTH
+        with self.assertRaisesRegex(ValueError,"unreviewed-lab-docker-template"):
+            viewer.mount_inventory(other,data,name)
+    def test_readback_distinguishes_cache_identity_and_rejected_envelope(self):
+        w={"machine":"a"*64,"boot_id":"01000000-0000-0000-0000-000000000001"}
+        d={"machine":w["machine"],"boot":w["boot_id"]}
+        def reject(*_a,**_k):raise ValueError("bad typed record")
+        work=SimpleNamespace(CACHE=Path("/synthetic"),MAX_CACHE=8192,FAIL=(OSError,ValueError),pairs=dict,
+              trusted_file=lambda *_a,**_k:json.dumps(d).encode("ascii"),checked=reject)
+        with self.assertRaisesRegex(ValueError,"cache-type-or-freshness"):viewer.read_published_sample(work,w)
+        d["machine"]="x"
+        with self.assertRaisesRegex(ValueError,"cache-machine-mismatch"):viewer.read_published_sample(work,w)
+        d["machine"]=w["machine"];d["boot"]="x"
+        with self.assertRaisesRegex(ValueError,"cache-boot-mismatch"):viewer.read_published_sample(work,w)
+        work.trusted_file=reject
+        with self.assertRaisesRegex(ValueError,"cache-unreadable"):viewer.read_published_sample(work,w)
+    def test_canonical_docker_socket_identity_refuses_redirect_or_world_write(self):
+        def fake(mode,ino):return SimpleNamespace(st_mode=mode,st_uid=0,st_gid=995,st_dev=4,st_ino=ino)
+        root=fake(stat.S_IFDIR|0o755,1);sock=fake(stat.S_IFSOCK|0o660,10)
+        with patch.object(Path,"lstat",side_effect=[root,sock]):
+            self.assertEqual(viewer.docker_inode(),(4,10,stat.S_IFSOCK|0o660,0,995))
+        for mode in (stat.S_IFLNK|0o777,stat.S_IFSOCK|0o666,stat.S_IFREG|0o640):
+            with self.subTest(mode=mode),patch.object(Path,"lstat",side_effect=[root,fake(mode,10)]),self.assertRaisesRegex(ValueError,"untrusted-canonical"):
+                viewer.docker_inode()
     def test_wrong_host_fixture_entry_refuses_before_writing(self):
         p=subprocess.run([sys.executable,"-I","-S","-B",str(SRC/"hosted_dashboard_guest.py"),"admin"],
            input=b"{}",capture_output=True,timeout=8)
