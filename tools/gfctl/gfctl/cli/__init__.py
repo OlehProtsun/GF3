@@ -22,6 +22,7 @@ GROUPS={
  "rollback":"qualify plan apply","cleanup":"plan apply","maintenance":"status on off","cert":"status","config":"validate",
  "self":"check update rollback","legacy":"inventory compare",
  "storage":"summary scan show cancel history result offsite",
+ "production":"status",
 }
 SINGLES={"status","dashboard","demo","doctor","drift","rescue","version","help","logs","monitor","history","bootstrap","migrate","postboot","guard"}
 ACTIONS={"ops observe-health":"observe-health","app start":"app-start","app stop":"app-stop","app restart":"app-restart","server reboot":"reboot",
@@ -49,7 +50,7 @@ def error(code,message,j):
 
 
 def parser():
-    p=argparse.ArgumentParser(prog="gfctl",allow_abbrev=False,description="GF isolated laboratory operations. No production host is installed.",
+    p=argparse.ArgumentParser(prog="gfctl",allow_abbrev=False,description="GF isolated lab operations and separately enrolled read-only production observation.",
         epilog="See 'gfctl help --json' for command groups. Mutations first return a plan; --confirm requires its exact digest.")
     p.add_argument("group",nargs="?",default=None)
     p.add_argument("command",nargs="?")
@@ -120,6 +121,12 @@ def execute(a):
     if a.identifier and not (g=="ops" and c in ("attach","show","recheck") or g=="backup" and c in ("page","verify","restore-plan","restore") or (g,c)==("container","show") or g=="storage" and c in {"show","cancel","result"}):
         raise Invalid("unexpected identifier")
     k=(g or "")+(" "+c if c else "")
+    if k=="production status":
+        expected = vars(parser().parse_args(["production", "status"]))
+        if vars(a) != {**expected, "json": a.json}:
+            raise Invalid("production status accepts only --json")
+        from gfctl.adapters.production_observer import observe
+        return observe(), 7  # Even a successful host observation is not complete GF3 health.
     if (a.scan_id is not None or a.object_id) and k!="cleanup plan":
         raise Invalid("Storage selection is only accepted by cleanup plan")
     if k=="cleanup plan" and a.service and a.confirm is not None:
@@ -142,7 +149,7 @@ def execute(a):
         raise Invalid("confirmation is not accepted for this command")
     if g=="help":
         return {"commands":sorted(SINGLES),"groups":GROUPS,"exit_codes":{"0":"ok","2":"arguments","3":"blocked","4":"dependency","5":"failure","6":"recovery","7":"partial"},
-                "mode":"lab only; no production profile"},0
+                "mode":"lab operations; signed local production observation only"},0
     if g=="version" or k=="self check":
         if k=="self check":
             from gfctl.core import journal, locks, slots
@@ -150,7 +157,7 @@ def execute(a):
             from gfctl.contracts import validate
             validate(unknown_snapshot())
         return {"schema_version":SCHEMA,"timestamp":utcnow(),"package_version":__version__,"protocol":PROTOCOL,
-                "readable_schemas":list(READABLE_SCHEMAS),"app_version":None,"core":"stdlib","mode":"lab only"},0
+                "readable_schemas":list(READABLE_SCHEMAS),"app_version":None,"core":"stdlib","mode":"lab only","production_observation":"separate enrollment required"},0
     if k=="legacy inventory" or k=="legacy compare":
         from gfctl.core.inventory import LEGACY,TOOLS,compare_inventory
         if c=="inventory":
@@ -390,6 +397,8 @@ def main(args=None):
             emit({"schema_version":SCHEMA,"timestamp":utcnow(),"error":"invalid arguments","code":2},True)
         return int(exc.code or 0)
     try:
+        if a.group=="production" and sorted(argv)!=sorted(["production","status",*(["--json"] if a.json else [])]):
+            raise Invalid("production status accepts only --json")
         doc,code=execute(a)
         if doc is not None: emit(doc,a.json)
         return code

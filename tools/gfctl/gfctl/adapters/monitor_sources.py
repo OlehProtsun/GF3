@@ -56,11 +56,11 @@ def selected(mount, proc=Path("/proc"), sys=Path("/sys")):
     return chosen
 
 
-def host_signals(mount, now, prior, *, proc=Path("/proc"), sys=Path("/sys"), statvfs=None, mono=None):
+def host_signals(mount, now, prior, *, proc=Path("/proc"), sys=Path("/sys"), statvfs=None, mono=None, include_io=True):
     if statvfs is None:
         statvfs = os.statvfs
     mono = time.monotonic() if mono is None else mono
-    targets = selected(mount, proc, sys)
+    targets = selected(mount, proc, sys) if include_io else {"device": None, "interface": None}
     keys = ("cpu_percent", "ram_used_percent", "host_uptime_s", "ram_pressure_percent",
             "io_read_bps", "io_write_bps", "net_rx_bps", "net_tx_bps", "disk_free_percent", "inode_free_percent")
     raw = raw_capture(proc, mount, targets, now, keys, statvfs=statvfs)
