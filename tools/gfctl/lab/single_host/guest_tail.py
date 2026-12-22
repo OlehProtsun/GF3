@@ -1,0 +1,132 @@
+# Appended only to the independently pinned baseline subset by prepare.py.
+# There is deliberately no command to select/install an operator or to alter writer authority.
+LOCKS=(Path("/var/lib/gf3-deploy/gfctl-prepare.lock"),Path("/run/lock/gf3-prod-deploy.lock"))
+LEGACY_FILES={"menu":Path("/usr/local/bin/gfctl"),
+    **{n:Path("/usr/local/libexec/gf3")/n for n in ("gf3_prepare_release.py","gf3_release.py",
+       "gf3_maintenance.py","gf3_guard.py")},
+    **{n:Path("/etc/systemd/system")/n for n in ("gf3-guard.service","gf3-guard.timer")}}
+FORBIDDEN_BOOTSTRAP=(Path("/opt/gfctl-v2-live-tool"),Path("/etc/gfctl-v2-live-placement"))
+
+def strict_json(raw):
+    def pairs(xs):
+        d=dict(xs);need(len(d)==len(xs),"duplicate fixture JSON field");return d
+    return json.loads(raw,object_pairs_hook=pairs)
+
+def checked_media(inv):
+    need(inv["kind"]=="gfctl-native-v1-baseline-kit/1" and inv["scope"]=="isolated-existing-v1-single-host-lab"
+         and inv["status"]=="MEDIA_CONTENTS_READY_NOT_BOOTED" and inv["test_authority_only"] is True
+         and inv["native_acceptance"] is False and inv["writer_authorized"] is False,"not a baseline-only kit")
+    expect={"assemble_stack.py","verify_restore.py","verified_nginx.py","linked_gif.py",
+            "v1-menu","source.pack","nginx.oci.tar","baseline-only.py","lock_probe.py"}
+    need(type(inv["files"]) is dict and set(inv["files"])==expect,"unknown native media members")
+    for n,v in inv["files"].items():
+        p=M/"fixture"/n;protected_root(p)
+        need(p.is_file() and p.stat().st_nlink==1 and 0<p.stat().st_size<=60<<20 and fh(p)==v,"fixture media member differs")
+    check_helper_inputs(inv)
+
+def stamp(p,read_hash=False):
+    st=p.lstat()
+    need(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and (not read_hash or
+         st.st_uid==0 and not st.st_mode&0o022 and st.st_size<=2<<20),"unexpected pinned file")
+    return {"device":st.st_dev,"inode":st.st_ino,"uid":st.st_uid,"gid":st.st_gid,
+            "mode":stat.S_IMODE(st.st_mode),**({"sha256":fh(p)} if read_hash else {})}
+
+def guard_state():
+    out=subprocess.run(["/usr/bin/journalctl","--system","--boot","--no-pager","--quiet","--lines=1",
+        "--output=json","--output-fields=MESSAGE",'--grep="outcome": *"completed"',
+        "_SYSTEMD_UNIT=gf3-guard.service","_TRANSPORT=stdout","_UID=0"],
+        stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=SAFE,timeout=12)
+    need(len(out.stdout)<=16384 and not out.stderr and out.returncode in (0,1),"cannot read current-boot Guard")
+    if out.stdout:
+        need(out.returncode==0,"inconsistent Guard journal result")
+        return {"completed":guard(),"pending_next_s":None}
+    unit="/org/freedesktop/systemd1/unit/gf3_2dguard_2e"
+    bus=("/usr/bin/busctl","--system","--no-pager","get-property","org.freedesktop.systemd1")
+    last=val(*bus,unit+"service","org.freedesktop.systemd1.Service","ExecMainStartTimestampMonotonic",timeout=12)
+    due=val(*bus,unit+"timer","org.freedesktop.systemd1.Timer","NextElapseUSecMonotonic",timeout=12)
+    need(last=="t 0" and re.fullmatch(r"t [1-9][0-9]{0,18}",due) and
+        val("/usr/bin/systemctl","show","gf3-guard.service","-p","Result","--value")=="success",
+        "Guard no longer awaiting its first start or timer unavailable")
+    gap=int(due[2:])-time.clock_gettime_ns(time.CLOCK_MONOTONIC)//1000
+    need(0<=gap<=400000000,"unknown first Guard deadline")
+    return {"completed":None,"pending_next_s":(gap+999999)//1000000}
+
+def native_observation(w,nonce,inv):
+    # The preserved old probe verifies the actual healthy GF3, Nginx, local TLS and distinct restored copy.
+    ev=independent(w,nonce,inv)
+    volume=Path("/var/lib/docker/volumes")/("gf3-analogue-"+nonce)/"_data"
+    recovery=w/"recovery-point"/"SQLite.db"
+    with sqlite3.connect(recovery.as_uri()+"?mode=ro&immutable=1",uri=True) as db:
+        rows=db.execute("select id,gif_attachment_json from communication_message where gif_attachment_json is not null").fetchall()
+        need(len(rows)==1 and type(rows[0][0]) is int,"restored-copy linked row unavailable")
+        history=[x[0] for x in db.execute("select MigrationId from __EFMigrationsHistory order by MigrationId collate binary")]
+    try:witness=guard_state()
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError):
+        # A first run can be between trigger and journal commit. This is neither success nor pending proof.
+        witness={"completed":None,"pending_next_s":None,"unavailable":True}
+    anchors={k:stamp(p,True) for k,p in LEGACY_FILES.items()}
+    active=Path("/var/lib/gf3-deploy/active")
+    target=active.resolve(strict=True)
+    need(active.is_symlink() and active.lstat().st_uid==0 and target.parent==active.parent and target.name.startswith("release-"),"unexpected active release pointer")
+    anchors["active-manifest"]=stamp(target/"release.json",True)
+    local_restore_hash=h(canon({"kind":"fixture-local-restored-copy/1","copy":ev["copy_sha"],"gif":ev["gif_sha"],
+        "restore_proof":fh(w/"restore-evidence.json")}))
+    result={**ev,"machine_sha256":h(ev["machine_id"].encode()),"database":stamp(volume/"SQLite.db"),
+            "immutable_clone_schema_sha256":h(canon(history)),"immutable_clone_linked_row_sha256":h(canon(rows[0])),
+            "local_fixture_restore_witness_sha256":local_restore_hash,
+            "legacy":anchors,"guard_current_boot":witness,"active_business_row_verified":False}
+    del result["machine_id"]
+    # Do not log full Docker inspect or SQL values. Probe must never declare ownership/approval.
+    result.update(witness_scope="native-synthetic-v1-observation-only",writer_authority_inferred=False)
+    return result
+
+def entry(mode):
+    need(mode in ("setup","observe","locks"),"not a baseline-only action")
+    need(sys.flags.isolated and sys.flags.dont_write_bytecode,"use the isolated fixture entry point")
+    request_raw=sys.stdin.buffer.read(8193)
+    need(0<len(request_raw)<=8192,"bad fixture request size")
+    spec=strict_json(request_raw)
+    need(type(spec) is dict and set(spec)=={"scope","phase","nonce","uuid","machine_id","boot_id","inventory_sha256"}
+         and spec["phase"]==mode and spec["scope"]=="isolated-existing-v1-single-host-lab","wrong fixture request")
+    nonempty_assertions()
+    nonce=spec["nonce"]
+    uid=r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+    need(re.fullmatch(r"[0-9a-f]{8}",nonce) and val("hostname")=="gf3ev-adoption-"+nonce and
+         re.fullmatch(uid,spec["uuid"]) and spec["uuid"]==dmi() and
+         re.fullmatch(r"[0-9a-f]{32}",spec["machine_id"]) and spec["machine_id"]==mid() and
+         re.fullmatch(uid,spec["boot_id"]) and spec["boot_id"]==boot(),"different independent guest identity")
+    need(os.sysconf("SC_NPROCESSORS_ONLN")==2 and 3500000<=int(Path("/proc/meminfo").read_text().splitlines()[0].split()[1])<=4250000,
+         "not the bounded 2 vCPU/4 GB fixture")
+    inventory=M/"inventory.json";protected_root(inventory)
+    need(inventory.is_file() and inventory.stat().st_nlink==1 and 0<inventory.stat().st_size<=16384,"untrusted fixture inventory")
+    raw=inventory.read_bytes();inv=strict_json(raw)
+    need(raw==canon(inv) and h(raw)==spec["inventory_sha256"],"fixture media differs from the private runner proof")
+    checked_media(inv)
+    w=Path("/root/gf3-v1-qual-"+nonce)
+    if mode=="locks":
+        # Probe both already existing stock lock files; never create a missing lock.
+        import importlib.util
+        spec=importlib.util.spec_from_file_location("fixture_lock_probe",M/"fixture/lock_probe.py")
+        mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+        return {"scope":"synthetic-lab-probe-only","boot":boot(),"locks":mod.run(*LOCKS)}
+    if mode=="setup":
+        need(not any(os.path.lexists(p) for p in FORBIDDEN_BOOTSTRAP),"preexisting new placement scope, not a fresh fixture")
+        primary_setup(w,nonce,inv)
+        # Establish the preparer inode on this fresh analogue using the exact stock lock primitive
+        # only. Do not fetch/deploy or fake the Guard lock; systemd creates that one on its own.
+        import runpy
+        engine=LEGACY_FILES["gf3_release.py"]
+        need(stamp(engine,True)["sha256"]=="528cb72d40bf1f5df0b7cfb31461566e4071306b3398e98ff8181616099ddf4e",
+             "unrecognized local stock lock implementation")
+        namespace=runpy.run_path(str(engine))
+        need(namespace["STATE"]==LOCKS[0].parent and namespace["DEPLOY_LOCK"]==LOCKS[1],"changed stock lock scope")
+        with namespace["lock"](LOCKS[0]):pass
+    return native_observation(w,nonce,inv)
+
+if __name__=="__main__":
+    try:
+        need(len(sys.argv)==2,"single baseline action required")
+        print(json.dumps(entry(sys.argv[1]),sort_keys=True))
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError):
+        print('{"result":"BLOCKED","scope":"single-host-native-fixture","detail":"no admitted fixture outcome"}')
+        raise SystemExit(3)
