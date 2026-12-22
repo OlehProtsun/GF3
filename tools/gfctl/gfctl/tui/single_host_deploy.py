@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import secrets
+import sys
 
 from textual.app import App, SuspendNotSupported
 from textual.containers import Horizontal, Vertical
@@ -198,6 +199,16 @@ def run():
     return 0
 
 
+def _show_dialog_result():
+    # The next Textual frame restores its alternate buffer. Keep the receipt on
+    # the real terminal until the operator has had a chance to read/copy it.
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        try:
+            input("\nНатисніть Enter, щоб повернутися до меню: ")
+        except (EOFError, OSError, KeyboardInterrupt):
+            pass  # The operation has already returned. Never replay it here.
+
+
 class ManagedConsole(DeployConsole):
     """Fixed root SSH menu; the observer and the legacy v1 shell never import it."""
     TITLE = "GF3 v2 · Односерверне керування"
@@ -265,6 +276,7 @@ class ManagedConsole(DeployConsole):
                         dialog()
                     except (Blocked, OSError, ValueError, TypeError):
                         pass
+                    _show_dialog_result()
                 self.note = "Сеанс Backup закрито. Результат перевіряйте за квитанцією та в історії копій."
             except SuspendNotSupported:
                 self.note = "Для Backup потрібен інтерактивний термінал."

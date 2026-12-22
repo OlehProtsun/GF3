@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 from gfctl.adapters import single_host_deploy as stock
 from gfctl.cli import main
 from gfctl.core.lab import Blocked
-from gfctl.tui.single_host_deploy import ConfirmRelease, DeployConsole, ManagedConsole
+from gfctl.tui.single_host_deploy import ConfirmRelease, DeployConsole, ManagedConsole, _show_dialog_result
 from textual.widgets import Button, Input, Static
 
 
@@ -34,6 +34,14 @@ def document(**kw):
 
 
 class Gateway(unittest.TestCase):
+    def test_return_to_menu_gives_time_to_read_the_receipt_without_replay(self):
+        for terminal,side_effect,count in ((True,None,1),(True,EOFError,1),(False,None,0)):
+            with self.subTest(terminal=terminal, side_effect=side_effect), \
+                    patch("sys.stdin.isatty",return_value=terminal), patch("sys.stdout.isatty",return_value=terminal), \
+                    patch("builtins.input",side_effect=side_effect,return_value="") as ack:
+                _show_dialog_result()
+                self.assertEqual(ack.call_count,count)
+
     def test_exact_fresh_plan_owner_request_sha_ci_and_digest(self):
         actual = stock.reviewed_plan(document(), REQUEST, NOW)
         self.assertEqual(actual.plan["ci"], {"run":10034,"attempt":2})
