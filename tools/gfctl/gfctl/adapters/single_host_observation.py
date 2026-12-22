@@ -94,7 +94,13 @@ def tls_health(now):
     # Fixed local TCP boundary and fixed HTTPS identity: no DNS, proxy, redirects,
     # URL inputs, credentials, response disclosure or certificate bypass.
     try:
-        cx=ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt")
+        # Avoid create_default_context's optional SSLKEYLOGFILE and other
+        # ambient trust choices. Reads are the explicit host trust store only.
+        cx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        cx.minimum_version=ssl.TLSVersion.TLSv1_2
+        cx.verify_mode=ssl.CERT_REQUIRED
+        cx.check_hostname=True
+        cx.load_verify_locations(cafile="/etc/ssl/certs/ca-certificates.crt")
         with socket.create_connection(("127.0.0.1",443),timeout=2) as raw:
             with cx.wrap_socket(raw,server_hostname=HTTPS_NAME) as secured:
                 req=("GET /api/health HTTP/1.1\r\nHost: "+HTTPS_NAME+

@@ -100,7 +100,7 @@ class WorkloadTests(unittest.TestCase):
         ctx=MagicMock(); ctx.wrap_socket.return_value=secured
         resp=MagicMock();resp.status=200
         resp.read.return_value=b'{"status":"ok","canConnect":true}'
-        with patch.object(s.ssl,"create_default_context",return_value=ctx) as ca, \
+        with patch.object(s.ssl,"SSLContext",return_value=ctx) as ca, \
              patch.object(s.socket,"create_connection",return_value=raw) as connect, \
              patch.object(s.http.client,"HTTPResponse",return_value=resp):
             snap=s.tls_health(NOW)
@@ -108,7 +108,10 @@ class WorkloadTests(unittest.TestCase):
             self.assertEqual(snap["private_health"]["value"],"ok")
             resp.status=302
             self.assertEqual(s.tls_health(NOW),{"https_reachable":reading("fail",NOW)})
-        ca.assert_called_with(cafile="/etc/ssl/certs/ca-certificates.crt")
+        ca.assert_called_with(s.ssl.PROTOCOL_TLS_CLIENT)
+        ctx.load_verify_locations.assert_called_with(cafile="/etc/ssl/certs/ca-certificates.crt")
+        self.assertTrue(ctx.check_hostname)
+        self.assertEqual(ctx.verify_mode,s.ssl.CERT_REQUIRED)
         connect.assert_called_with(("127.0.0.1",443),timeout=2)
         ctx.wrap_socket.assert_called_with(raw,server_hostname="app-gf.com")
         self.assertIn(b"GET /api/health HTTP/1.1",secured.sendall.call_args.args[0])
