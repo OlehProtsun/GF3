@@ -20,6 +20,8 @@ SCOPE = 'gf3-signed-hook-staging-only'
 STAGED = 'HOOK_MATERIAL_STAGED_V1_ONLY'
 ROLES = {'publisher':PUBLISHER_NAMESPACE,'site':'gf3-same-host-managed-hooks-site-v1',
          'approval':'gf3-same-host-managed-hooks-stage-approval-v1'}
+SIGNATURE_ROLES={**ROLES,'publication':'gf3-same-host-managed-hooks-committed-publication-v1',
+                 'postboot':'gf3-same-host-managed-hooks-independent-postboot-v1'}
 LIB = Path('/usr/local/libexec/gf3')
 WORK = Path('/var/lib/gfctl-v2-managed-hooks')
 INBOX = WORK/'inbox'
@@ -111,7 +113,7 @@ def site_facts():
 
 def pin(raw,role):
     who='gf3-hook-'+role
-    p=f'{who} namespaces="{ROLES[role]}" ssh-ed25519 '.encode('ascii')
+    p=f'{who} namespaces="{SIGNATURE_ROLES[role]}" ssh-ed25519 '.encode('ascii')
     need(raw.startswith(p) and re.fullmatch(rb'[A-Za-z0-9+/]{68}\n',raw[len(p):]),'unexpected-managed-signer')
     return who,raw[len(p):-1]
 
@@ -127,7 +129,7 @@ def verify(payload,sig,authority,role):
             need(os.write(fd,raw)==len(raw),'managed-memfd-short-write');os.lseek(fd,0,os.SEEK_SET)
             fcntl.fcntl(fd,fcntl.F_ADD_SEALS,flags)
             need(fcntl.fcntl(fd,fcntl.F_GET_SEALS)&flags==flags,'unsealed-managed-authority')
-        res=subprocess.run(['/usr/bin/ssh-keygen','-Y','verify','-I',who,'-n',ROLES[role],'-f',f'/proc/self/fd/{fds[0]}','-s',f'/proc/self/fd/{fds[1]}'],
+        res=subprocess.run(['/usr/bin/ssh-keygen','-Y','verify','-I',who,'-n',SIGNATURE_ROLES[role],'-f',f'/proc/self/fd/{fds[0]}','-s',f'/proc/self/fd/{fds[1]}'],
               input=payload,env=ENV,cwd='/',pass_fds=tuple(fds),timeout=10,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         need(res.returncode==0,'managed-signature-refused')
     finally:
