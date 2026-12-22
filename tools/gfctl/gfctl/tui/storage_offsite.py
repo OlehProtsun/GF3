@@ -1,5 +1,5 @@
 """Presentation only: unverified provider data remain unknown."""
-from gfctl.contracts import offsite_history, utc
+from gfctl.contracts import offsite_history, offsite_inventory, utc
 from .model import Row, View, safe
 
 SECTIONS=("Local Storage","Offsite Storage","Backup History","Restore Verification")
@@ -70,6 +70,11 @@ def offsite_view(doc,section,host):
     rpo=_block(visible,"rpo")
     rto=_block(visible,"rto")
     retention=_block(visible,"retention")
+    avail=_block(visible,"availability")
+    reconciled=(src.get("observation")==offsite_inventory.RECONCILED and avail.get("state")=="reachable"
+                and state not in ("blocked","unknown"))
+    rpo_age=rpo.get("verified_capture_age_seconds") if reconciled else None
+    alert_codes=visible.get("alerts")
     rows.extend((
         Row("offsite-state","Observation state",state,
             "Cached read-only evidence. Unknown or stale is never rendered as current or zero."),
@@ -78,6 +83,10 @@ def offsite_view(doc,section,host):
         Row("offsite-as-of","Observed at",safe(visible.get("as_of_utc"),42),
             "The age of the observation is distinct from the age of a recoverable capture."),
     ))
+    if reconciled and isinstance(alert_codes,list) and offsite_inventory.MISSING in alert_codes:
+        rows.append(Row("offsite-missing-copy","Backup alert","Verified upload absent",
+                        "A newer complete inventory of the same repository omitted a previously verified snapshot. "
+                        "The cause is unknown; no deletion was performed."))
     if section=="Offsite Storage":
         for key,label in (("used_bytes","Used"),("free_bytes","Available"),("capacity_bytes","Total capacity")):
             rows.append(Row("offsite-"+key,label,quantity(use.get(key)),"Only measured provider or LAB filesystem data."))
@@ -94,7 +103,7 @@ def offsite_view(doc,section,host):
         for key,label in (("capture_count","Local captures"),("verified_upload_count","Verified offsite uploads"),
                           ("snapshot_count","Repository snapshots"),("missed_hours","Missed hourly captures")):
             rows.append(Row("history-"+key,label,_integer(hist.get(key))))
-        for key,label in (("last_capture_utc","Latest local capture"),("last_verified_upload_utc","Latest verified offsite backup")):
+        for key,label in (("last_capture_utc","Latest local capture"),("last_verified_upload_utc","Latest successful upload (history)")):
             rows.append(Row("history-"+key,label,safe(hist.get(key),42)))
         labels={"backup":"Local backup","offsite-upload":"Offsite upload","offsite-verify":"Repository check","offsite-restore":"Private restore"}
         statuses={"created":"Created","repository-verified":"Repository verified","private-data-verified":"Private data verified"}
@@ -116,7 +125,8 @@ def offsite_view(doc,section,host):
                                 safe(tick.get("observed_utc"),42)))
         alerts=visible.get("alerts")
         for i,code in enumerate((alerts if isinstance(alerts,list) else [])[:16]):
-            rows.append(Row("offsite-alert-"+str(i),"Backup alert",safe(code,52),"A missed verified backup is not a successful point."))
+            if code!=offsite_inventory.MISSING:
+                rows.append(Row("offsite-alert-"+str(i),"Backup alert",safe(code,52),"A missed verified backup is not a successful point."))
         rows.append(Row("retention-mode","Retention","Audit only" if retention.get("audit_only") is True else "Unknown",
                         "This screen never forgets or prunes snapshots."))
     else:
@@ -129,7 +139,8 @@ def offsite_view(doc,section,host):
             Row("verify-delete","Writer cannot delete",_truth(verify.get("writer_cannot_delete")),
                 "A direct writable SFTP account is not proof of append-only protection."),
             Row("rpo-target","RPO target",_seconds(rpo.get("target_seconds")),"Target, not actual recovery point age."),
-            Row("rpo-observed","Age of verified capture",_seconds(rpo.get("verified_capture_age_seconds"))),
+            Row("rpo-observed","Age of verified present full copy",_seconds(rpo_age),
+                "Requires a newer complete signed inventory of the same repository. Upload history is not proof of presence."),
             Row("rto-observed","Measured restore duration",_seconds(rto.get("measured_seconds")),
                 "Scope: "+safe(rto.get("scope"),40)+". Private data restore does not include service recovery."),
         ))

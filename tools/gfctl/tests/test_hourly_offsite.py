@@ -117,7 +117,7 @@ class Suite(unittest.TestCase):
  def test_verified_age_not_recent_transfer_time_and_data_only_rto(self):
     ev=[self.ev(self.cap,-7290),self.ev(self.upl,-100),self.ev(self.restore,-50),{**self.ev(self.upl,-10),"phase":"started"}]
     d=o.observe(ev,NOW,scheduled=True)
-    self.assertEqual(d["rpo"]["verified_capture_age_seconds"],7300);self.assertEqual(d["history"]["missed_hours"],1)
+    self.assertIsNone(d["rpo"]["verified_capture_age_seconds"]);self.assertEqual(d["history"]["missed_hours"],1)
     self.assertEqual(d["history"]["verified_upload_count"],1);self.assertIn("missed-hourly-backup",d["alerts"]);self.assertEqual(d["usage"]["used_bytes"],None)
     self.assertEqual(d["rto"],{"scope":"private-data-restore","measured_seconds":3.2})
     self.assertEqual(d["verification"]["stage"],"private-restore-verified");self.assertIsNone(d["verification"]["writer_cannot_delete"])
