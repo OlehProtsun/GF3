@@ -3,9 +3,10 @@ import base64
 import hashlib
 import re
 
-CANDIDATE="71632ff4605445c23cda551acc5f5c0351d82587"
-WHEEL="db29de56c90b7b844b85e7a203a4f017d12bc057bfa62dcf3983453e566f2755"
+CANDIDATE="8d0bb090a0275b424115034d98c6fbdf98572b46"
+WHEEL="f8b6baf131346d78adca8694947274c5bbaaedc495e27f67b583ff3d2039b3da"
 BRANCH="refs/heads/codex/gf3-r4-d05-native-stage-1222"
+INACTIVE_BRANCH="refs/heads/codex/gf3-r4-d05-inactive-readiness-1222"
 BORROWED_BRANCH=b"refs/heads/codex/gf3-r4-lab-1221-a7"
 BORROWED_MEDIA_GUARD=b"refs/heads/codex/gf3-r4-host-kvm-qualification|"+BORROWED_BRANCH
 REPO="OlehProtsun/GF3"
@@ -31,12 +32,15 @@ SOURCE_FILES={
 TAIL=b'python3 -IBu "$H/controller.py"\n'
 ISO=b'genisoimage -quiet -R -J -uid 0 -gid 0 -file-mode 0555 -dir-mode 0555 -V GF3_DR_MEDIA -o "$T/tools.iso" "$T/media"\n'
 ADD=b'cp "$GITHUB_WORKSPACE/tools/gfctl/lab/kvm_staging/native_guest.py" "$GITHUB_WORKSPACE/tools/gfctl/lab/kvm_withheld/held_guest.py" "$T/media/"\n'
+ADD_INACTIVE=b'cp "$GITHUB_WORKSPACE/tools/gfctl/lab/kvm_readiness/readiness.py" "$GITHUB_WORKSPACE/tools/gfctl/lab/kvm_readiness/guest_readiness.py" "$T/media/"\n'
 HEX=r"[a-f0-9]{64}"
 SHORT=r"[a-f0-9]{32}"
 UUID=r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 RID=r"native-stage-[a-f0-9]{32}"
 GUESTS={"storage-key":"storage","storage-review":"storage","cold-gate":"a","reserve":"b",
         "publish-review":"b","publish-grant":"b","stage-data":"b"}
+GUEST_INACTIVE={"inactive-key":"storage","inactive-authorize":"storage","inactive-view":"b","inactive-enroll":"b",
+                "inactive-probe":"b","inactive-history":"b"}
 OPS={"claim":"claim-private-move","stage":"stage-private-move","status":"private-move-status"}
 SSH_CODES={3:"policy-refused",4:"dependency-unavailable",5:"service-unavailable",
            6:"recovery-required",7:"invalid-response",255:"ssh-disconnected"}
@@ -76,8 +80,9 @@ def decoded(s,n):
     return raw
 
 
-def guest(role,verb,run,vm,disk):
-    need(verb in GUESTS and GUESTS[verb]==role and matches(SHORT,run) and matches(UUID,vm) and matches(UUID,disk))
+def guest(role,verb,run,vm,disk,*,inactive=False):
+    verbs=GUEST_INACTIVE if inactive is True else GUESTS
+    need(verb in verbs and verbs[verb]==role and matches(SHORT,run) and matches(UUID,vm) and matches(UUID,disk))
     return " ".join(("sudo","-n","python3","-IB","/mnt/gfctl-dr-input/native_guest.py",verb,run,vm,disk))
 
 
@@ -93,27 +98,37 @@ def stage_event(op):
     return "/usr/local/bin/gfctl-v2 ops show "+op+" --json"
 
 
-def prelude(raw):
+def inactive_flag(args):
+    need(args in ([],["--inactive-readiness"]))
+    return bool(args)
+
+
+def branch(inactive):
+    return INACTIVE_BRANCH if inactive is True else BRANCH
+
+
+def prelude(raw,*,inactive=False):
     need(pin(raw)==SOURCE_FILES["kvm_disk_loss/prepare.sh"] and raw.endswith(TAIL)
          and raw.count(TAIL)==1 and raw.count(ISO)==1)
     need(raw.count(BORROWED_MEDIA_GUARD)==1 and raw.count(BORROWED_BRANCH)==3)
-    branch=BRANCH.encode("ascii")
+    selected=branch(inactive).encode("ascii")
     # Narrow the copied shell's two admissions to this one private branch. Leave
     # the stock fixture bytes and the real GITHUB_REF unchanged.
-    return (raw[:-len(TAIL)].replace(BORROWED_MEDIA_GUARD,branch)
-            .replace(BORROWED_BRANCH,branch).replace(ISO,ADD+ISO))
+    return (raw[:-len(TAIL)].replace(BORROWED_MEDIA_GUARD,selected)
+            .replace(BORROWED_BRANCH,selected).replace(ISO,ADD+(ADD_INACTIVE if inactive is True else b"")+ISO))
 
 
-def collector(raw):
+def collector(raw,*,inactive=False):
     need(pin(raw)==SOURCE_FILES["kvm_disk_loss/stock_inputs.py"] and raw.count(BORROWED_BRANCH)==1)
-    return raw.replace(BORROWED_BRANCH,BRANCH.encode("ascii"))
+    return raw.replace(BORROWED_BRANCH,branch(inactive).encode("ascii"))
 
 
-def admissible(env):
-    return (matches(r"[1-9][0-9]{5,19}",env.get("GITHUB_RUN_ID"))
+def admissible(env,*,inactive=False):
+    return (env.get("GF3_D05_INACTIVE_READINESS","")==("1" if inactive is True else "")
+            and matches(r"[1-9][0-9]{5,19}",env.get("GITHUB_RUN_ID"))
             and matches(r"[a-f0-9]{40}",env.get("GITHUB_SHA"))
             and all(env.get(k)==v for k,v in {
-                "GITHUB_ACTIONS":"true","GITHUB_REPOSITORY":REPO,"GITHUB_REF":BRANCH,
+                "GITHUB_ACTIONS":"true","GITHUB_REPOSITORY":REPO,"GITHUB_REF":branch(inactive),
                 "GITHUB_EVENT_NAME":"push","GITHUB_RUN_ATTEMPT":"1",
                 "RUNNER_ENVIRONMENT":"github-hosted","RUNNER_TEMP":RUNNER,"GF3_PLANNED_MOVE":"1",
                 "CANDIDATE_SHA":CANDIDATE,"CANDIDATE_WHEEL_SHA256":WHEEL}.items()))

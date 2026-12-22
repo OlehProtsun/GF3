@@ -1,0 +1,71 @@
+# REVIEW DRAFT ONLY. Install only on the exact new disposable LAB branch after review.
+name: R4 isolated native D05 inactive readiness
+on:
+  push:
+    branches: [codex/gf3-r4-d05-inactive-readiness-1222]
+    paths:
+      - .github/workflows/r4-d05-native-inactive-readiness.yml
+      - tools/gfctl/lab/kvm_staging/**
+      - tools/gfctl/lab/kvm_readiness/**
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: gfctl-native-d05-inactive-readiness-1222
+  cancel-in-progress: false
+env:
+  CANDIDATE_SHA: 8d0bb090a0275b424115034d98c6fbdf98572b46
+  CANDIDATE_WHEEL_SHA256: f8b6baf131346d78adca8694947274c5bbaaedc495e27f67b583ff3d2039b3da
+  GF3_PLANNED_MOVE: '1'
+  GF3_D05_INACTIVE_READINESS: '1'
+jobs:
+  inactive-only:
+    if: >-
+      github.repository == 'OlehProtsun/GF3' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/gf3-r4-d05-inactive-readiness-1222' &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: candidate
+          persist-credentials: false
+      - name: Verify the exact candidate, isolated runner and fixed receipt contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_TEMP" = /home/runner/work/_temp
+          test -c /dev/kvm && test ! -e /opt/gf && test "$(id -u)" != 0 && test "$(uname -m)" = x86_64
+          . /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:26.04
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git -C candidate status --porcelain --untracked-files=all)"
+          /usr/bin/python3 -IBu tools/gfctl/lab/kvm_staging/test_wire.py
+          /usr/bin/python3 -IBu tools/gfctl/lab/kvm_staging/test_qualification.py
+          /usr/bin/python3 -IBu tools/gfctl/lab/kvm_readiness/test_native_followon.py
+          wheel="$RUNNER_TEMP/gfctl-2.0.0-py3-none-any.whl"
+          test ! -e "$wheel" && test ! -L "$wheel"
+          (cd candidate/tools/gfctl; /usr/bin/python3 -IB -c 'import os,sys; from pathlib import Path; sys.path.insert(0,str(Path.cwd().resolve())); import wheel_backend; wheel_backend.build_wheel(os.environ["RUNNER_TEMP"])')
+          test "$(wc -c < "$wheel")" -eq 1023870
+          printf '%s  %s\n' "$CANDIDATE_WHEEL_SHA256" "$wheel" | sha256sum --check
+          GFCTL_READINESS_TEST_WHEEL="$wheel" /usr/bin/python3 -IBu tools/gfctl/lab/kvm_readiness/test_readiness.py \
+            Readiness.test_actor_status_disagreement_aborts_before_enrollment \
+            Readiness.test_controller_fixed_order_one_positive_and_no_app_commands \
+            Readiness.test_h_ticket_and_staged_status_must_be_exact \
+            Readiness.test_native_purpose_binds_root_baseline_and_actor_status \
+            Readiness.test_time_and_same_key_refused \
+            Readiness.test_unsigned_wrong_purpose_and_key_never_create_latch
+      - name: Verify pinned existing synthetic fixture inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: /usr/bin/python3 -IBu tools/gfctl/lab/kvm_staging/qualification.py inputs --inactive-readiness
+      - name: Prove inactive F on isolated B with bounded public facts only
+        run: /usr/bin/python3 -IBu tools/gfctl/lab/kvm_staging/qualification.py stage --inactive-readiness

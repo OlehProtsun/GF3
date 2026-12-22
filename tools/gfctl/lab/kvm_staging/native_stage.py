@@ -137,9 +137,9 @@ def wait_stage(b,rid,expected_op,*,diagnostic=False):
     raise StageFailure("status-deadline")
 
 
-def main():
+def main(*,inactive=False):
     phase="guard"
-    k.require(w.admissible(os.environ) and os.geteuid()!=0 and not Path("/opt/gf").exists()
+    k.require(w.admissible(os.environ,inactive=inactive) and os.geteuid()!=0 and not Path("/opt/gf").exists()
               and os.environ.get("GITHUB_WORKSPACE")==str(k.REPO) and k.PLANNED,"isolated headed Ubuntu KVM runner only")
     k.require(k.T.is_dir() and not k.T.is_symlink() and k.T.stat().st_uid==os.geteuid() and (k.T/"media").is_dir()
               and not (k.T/"a").exists() and shutil.disk_usage(k.T).free>5000<<20,"wrong or reused preparation")
@@ -163,6 +163,10 @@ def main():
     operator_key=k.newkey(k.T/"restore")
     site=Site()
     seed=dict(native_private_stage=True,stage_wheel_sha256=w.WHEEL,stage_site_public=w.encode(site.pub),withheld=True)
+    if inactive:
+        seed["native_inactive_readiness"]=True
+        sys.path.insert(0,str(LAB/"kvm_readiness"))
+        import controller_readiness as ready
     env=dict(user=user,http_password=hp,repo_password=rp,ca=cert,planned=True,workload="stock-r3-three-guest",**seed)
     a=k.VM("a",run,dict(env,source_instance=inst))
     b=k.VM("b",run,dict(env,gpg_public=sign_pub,restore_ssh_pub=operator_key))
@@ -274,6 +278,7 @@ def main():
         final=extra(c,"final",warm["snapshot"],cold_source["snapshot"]);matches(cold_source,final)
         distinct_points(warm,final,first["marker"],cold_source["marker_sha256"])
         k.require(clock[1]<=utc(final["captured_at"])<=now(),"actual capture timestamp must follow observed fence")
+        fence_baseline=ready.before_fence(a) if inactive else None
         custody=a.forced_off()
         point=final_args(final)
         evidence(2,{"source_disk_fenced":True,"capture_source":"physically-fenced-source","cold_snapshot_verified":True,
@@ -339,6 +344,8 @@ def main():
                   and c.guest("sink-result")=={"deliveries":[]} and b.guest("target-delivery-held")=={"delivery_denied":True},
                   "source fence or destination delivery hold did not persist")
         k.verify_net()
+        if inactive:
+            ready.run(k,w,a,b,c,site,rid,custody,fence_baseline,readback,proof,role,wait_stage)
         print("GFCTL_D05_NATIVE_PRIVATE_STAGE "+json.dumps(dict(status="PASS",candidate=w.CANDIDATE,wheel_sha256=w.WHEEL,
                   signed_physical_stages=pins,receipt_sha256=readback["restore_receipt_sha256"],two_signing_custodians=True,
                   stock_offsite_relay=True,restored_private_files=proof["private_volume_hashes"],physical_host_count=1,
@@ -360,4 +367,4 @@ def main():
 
 if __name__=="__main__":
     os.umask(0o077)
-    main()
+    main(inactive=w.inactive_flag(sys.argv[1:]))

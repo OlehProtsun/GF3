@@ -294,7 +294,18 @@ if __name__=="__main__":
                 and sys.argv[2:]==[f.INFO["run"],g["vm_uuid"],g["disk"]])
         verbs={"storage-key":storage_key,"storage-review":storage_review,"cold-gate":cold_gate,
                "reserve":reserve,"publish-review":publish_review,"publish-grant":publish_grant,"stage-data":stage_data}
-        print(json.dumps(verbs[sys.argv[1]](),sort_keys=True))
+        verb=sys.argv[1]
+        if verb in verbs:
+            reply=verbs[verb]()
+        else:
+            require(f.INFO.get("native_inactive_readiness") is True)
+            sys.path.insert(0,str(CD))
+            import guest_readiness
+            try:reply=guest_readiness.call(verb,g)
+            except guest_readiness.InactivePolicyRefused:
+                print("GFCTL_D05_INACTIVE_POLICY_REFUSED",file=sys.stderr)
+                raise SystemExit(3)
+        print(json.dumps(reply,sort_keys=True))
     except StageReadbackRefused as exc:
         code=exc.args[0]
         if code in (21,22,23,24,25):

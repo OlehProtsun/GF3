@@ -32,7 +32,7 @@ EXPECTED={"status":"PASS","candidate":w.CANDIDATE,"wheel_sha256":w.WHEEL,
 READBACK={"signed_physical_stages","receipt_sha256"}
 SOURCE_ENV={"HOME","PATH","LANG","LC_ALL","TMPDIR","GITHUB_ACTIONS","GITHUB_REPOSITORY","GITHUB_REF","GITHUB_SHA",
             "GITHUB_WORKSPACE","GITHUB_EVENT_NAME","GITHUB_RUN_ID","GITHUB_RUN_ATTEMPT","RUNNER_ENVIRONMENT","RUNNER_TEMP",
-            "RUNNER_OS","RUNNER_ARCH","GF3_PLANNED_MOVE","CANDIDATE_SHA","CANDIDATE_WHEEL_SHA256"}
+            "RUNNER_OS","RUNNER_ARCH","GF3_PLANNED_MOVE","CANDIDATE_SHA","CANDIDATE_WHEEL_SHA256","GF3_D05_INACTIVE_READINESS"}
 
 
 def emit(label,details):
@@ -55,6 +55,7 @@ def validate(raw):
 
 class PublicTranscript:
     """Bound and discard all child output that is not an exact known phase/typed success receipt."""
+    tags=TAGS
     def __init__(self,report_phase=None,report_detail=None):
         self.n=0
         self.detail_n=0
@@ -104,8 +105,8 @@ class PublicTranscript:
             end=i<len(parts)-1
             if not self.discard:
                 if len(self.partial)+len(piece)>MAX_LINE:
-                    start=bytes(self.partial)+piece[:max(len(x) for x in TAGS)]
-                    if start.startswith(TAGS):self.bad=True
+                    start=bytes(self.partial)+piece[:max(len(x) for x in self.tags)]
+                    if start.startswith(self.tags):self.bad=True
                     self.partial.clear();self.discard=True
                 else:self.partial.extend(piece)
             if end:
@@ -113,21 +114,25 @@ class PublicTranscript:
                 self.partial.clear();self.discard=False
 
     def done(self,rc):
-        if self.partial.startswith(TAGS):self.bad=True
+        if self.partial.startswith(self.tags):self.bad=True
         if rc!=0 or self.bad or self.blocked or self.n!=len(PHASES) or self.detail_n!=len(w.DETAILS):
             return None
         return self.result
 
 
-def locked_run():
+def locked_run(*,inactive=False):
     env=os.environ
-    w.need(w.admissible(env) and sys.platform=="linux" and os.geteuid()>0
+    w.need(w.admissible(env,inactive=inactive) and sys.platform=="linux" and os.geteuid()>0
            and not Path("/opt/gf").exists() and Path(env["GITHUB_WORKSPACE"])==REPO
            and stat.S_ISCHR(Path("/dev/kvm").stat().st_mode))
     run=env["GITHUB_RUN_ID"]
     actual=subprocess.check_output(["git","-C",str(REPO),"rev-parse","HEAD"],text=True,stderr=subprocess.DEVNULL).strip()
     w.need(actual==env["GITHUB_SHA"])
-    return run,Path(w.RUNNER)/("gfctl-d05-private-once-"+run+"-1")
+    if inactive:
+        changed=subprocess.check_output(["git","-C",str(REPO),"status","--porcelain","--untracked-files=all","--",
+                    "tools/gfctl/lab/kvm_readiness","tools/gfctl/lab/kvm_staging"],stderr=subprocess.DEVNULL)
+        w.need(not changed)
+    return run,Path(w.RUNNER)/(("gfctl-d05-inactive-once-" if inactive else "gfctl-d05-private-once-")+run+"-1")
 
 
 def once(path):
@@ -149,22 +154,23 @@ def run(cmd,env,transcript=None):
         return p.wait()
 
 
-def main(mode):
+def main(mode,*,inactive=False):
     os.umask(0o077)
-    run_id,latch=locked_run()
+    run_id,latch=locked_run(inactive=inactive)
+    args=["--inactive-readiness"] if inactive else []
     if mode=="input-child":
         # Nested process only, stdout/stderr consumed and discarded by inputs.
         w.need((latch/"inputs-started").is_file() and not (latch/"inputs-verified").exists())
         for name,expected in w.SOURCE_FILES.items():
             f=LAB/name;w.need(not f.is_symlink() and w.pin(f.read_bytes())==expected)
         source=LAB/"kvm_disk_loss"/"stock_inputs.py"
-        code=compile(w.collector(source.read_bytes()),str(source),"exec")
+        code=compile(w.collector(source.read_bytes(),inactive=inactive),str(source),"exec")
         exec(code,{"__name__":"__main__","__file__":str(source)})
         return 0
     if mode=="inputs":
         latch.mkdir(mode=0o700)  # No second collector invocation and no persistent credentials.
         once(latch/"inputs-started")
-        rc=run([sys.executable,"-IBu",str(Path(__file__)),"input-child"],child_env(for_inputs=True))
+        rc=run([sys.executable,"-IBu",str(Path(__file__)),"input-child",*args],child_env(for_inputs=True))
         if rc!=0:
             emit("GFCTL_D05_LAB_BLOCKED",{"phase":"authenticated-fixture-inputs","child_rc":rc})
             return 3
@@ -173,21 +179,28 @@ def main(mode):
         return 0
     w.need(mode=="stage" and (latch/"inputs-verified").is_file())
     once(latch/"stage-started")
-    t=PublicTranscript(lambda phase:emit("GFCTL_D05_LAB_PROGRESS",{"phase":phase,"run_id":run_id}),
-                       lambda step,outcome:emit("GFCTL_D05_LAB_DETAIL",{"step":step,"outcome":outcome,"run_id":run_id}))
-    rc=run([sys.executable,"-IBu",str(H/"prepare_stage.py")],child_env(),t)
+    phase=lambda phase:emit("GFCTL_D05_LAB_PROGRESS",{"phase":phase,"run_id":run_id})
+    detail=lambda step,outcome:emit("GFCTL_D05_LAB_DETAIL",{"step":step,"outcome":outcome,"run_id":run_id})
+    if inactive:
+        sys.path.insert(0,str(LAB/"kvm_readiness"))
+        from qualification_readiness import follow_transcript
+        t=follow_transcript(PublicTranscript)(phase,detail,lambda step:emit("GFCTL_D05_LAB_INACTIVE_PROGRESS",
+                                   {"step":step,"run_id":run_id}))
+    else:
+        t=PublicTranscript(phase,detail)
+    rc=run([sys.executable,"-IBu",str(H/"prepare_stage.py"),*args],child_env(),t)
     result=t.done(rc)
     if result is None:
         emit("GFCTL_D05_LAB_BLOCKED",{"phase":t.phase,"child_rc":rc,"reason":"no single verified private-stage receipt"})
         return 3
-    emit("GFCTL_D05_LAB_RECEIPT",result|{"run_id":run_id,"attempt":1})
+    emit("GFCTL_D05_LAB_INACTIVE_RECEIPT" if inactive else "GFCTL_D05_LAB_RECEIPT",result|{"run_id":run_id,"attempt":1})
     return 0
 
 
 if __name__=="__main__":
     try:
-        w.need(len(sys.argv)==2 and sys.argv[1] in {"inputs","input-child","stage"})
-        rc=main(sys.argv[1])
+        w.need(len(sys.argv)>=2 and sys.argv[1] in {"inputs","input-child","stage"})
+        rc=main(sys.argv[1],inactive=w.inactive_flag(sys.argv[2:]))
     except Exception:
         if len(sys.argv)>1 and sys.argv[1]!="input-child":
             emit("GFCTL_D05_LAB_BLOCKED",{"phase":"fixed-admission-or-local-preflight"})

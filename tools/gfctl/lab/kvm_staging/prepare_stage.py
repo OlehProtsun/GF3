@@ -16,8 +16,8 @@ LAB=H.parent
 REPO=H.parents[3]
 
 
-def main():
-    if not (w.admissible(os.environ) and os.geteuid()>0 and not Path("/opt/gf").exists()
+def main(*,inactive=False):
+    if not (w.admissible(os.environ,inactive=inactive) and os.geteuid()>0 and not Path("/opt/gf").exists()
             and Path(os.environ["GITHUB_WORKSPACE"])==REPO and stat.S_ISCHR(Path("/dev/kvm").stat().st_mode)):
         raise SystemExit("strict disposable hosted KVM lane required")
     # Refuse any changes to the previously reviewed fixture carrier/roles, even if a lab branch moved.
@@ -36,9 +36,9 @@ def main():
     if not (Path(w.RUNNER)/"gfctl-dr-stock-inputs"/"a-seed").is_dir():
         raise SystemExit("run the pinned stock input collector only during the approved native lab run")
     raw=(LAB/"kvm_disk_loss"/"prepare.sh").read_bytes()
-    subprocess.run(["/bin/bash","-s"],cwd=REPO,input=w.prelude(raw),check=True)
-    subprocess.run([sys.executable,"-IBu",str(H/"native_stage.py")],cwd=REPO,check=True)
+    subprocess.run(["/bin/bash","-s"],cwd=REPO,input=w.prelude(raw,inactive=inactive),check=True)
+    subprocess.run([sys.executable,"-IBu",str(H/"native_stage.py"),*(["--inactive-readiness"] if inactive else [])],cwd=REPO,check=True)
 
 
 if __name__=="__main__":
-    main()
+    main(inactive=w.inactive_flag(sys.argv[1:]))
