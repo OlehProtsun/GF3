@@ -18,6 +18,9 @@ FIELDS={"snapshot":(set(),),"capabilities":(set(),),"plan":({"action"},{"action"
 
 FIELDS.update({"storage-summary":(set(),),"storage-start":(set(),),"storage-show":({"id"},),"storage-cancel":({"id"},),
  "storage-plan":({"scan_id","ids"},),"storage-history":(set(),),"storage-result":({"id"},)})
+FIELDS.update({"private-move-claim":({"request_id","plan_sha256"},),
+               "private-move-status":({"request_id"},),
+               "private-move-stage":({"request_id","plan_sha256"},)})
 
 def read_frame(sock):
     data=bytearray()
@@ -86,8 +89,13 @@ def dispatch(engine, frame, uid, allowed_uids):
         if verb=="snapshot": return engine.snapshot()
         if verb=="capabilities": return engine.capabilities(uid)
         if verb=="ops": return engine.read(uid,op_pages.recent)
-        if verb=="plan": return engine.plan(uid,body["action"],body.get("backup_id"))
-        if verb=="apply": return engine.submit(uid,body["plan"],body["request_id"],body["confirm"])
+        if verb=="plan":
+            if body["action"]=="private-move-restore":raise Blocked("dedicated private move claim required")
+            return engine.plan(uid,body["action"],body.get("backup_id"))
+        if verb=="apply":
+            if type(body["plan"]) is dict and body["plan"].get("action")=="private-move-restore":
+                raise Blocked("dedicated private move claim required")
+            return engine.submit(uid,body["plan"],body["request_id"],body["confirm"])
         if verb=="show": return engine.read(uid,op_pages.show,body["id"])
         if verb=="recheck-release":return engine.recheck_release(uid,body["id"])
         if verb=="page": return engine.read(uid,op_pages.page,body["id"],body["cursor"],body["limit"])
@@ -97,6 +105,13 @@ def dispatch(engine, frame, uid, allowed_uids):
                 op=resolve(db,body["id"])
                 rows=db.execute("SELECT body FROM events WHERE op=? ORDER BY seq DESC LIMIT 20",(op,))
                 return list(reversed([bounded(x[0],800) for x in rows]))
+        if verb=="private-move-claim":
+            from gfctl.adapters.cold_selection_claim import claim
+            return claim(engine,uid,body["request_id"],body["plan_sha256"])
+        if verb in {"private-move-stage","private-move-status"}:
+            from gfctl.adapters.private_move_restore import stage, status
+            return (stage(engine,uid,body["request_id"],body["plan_sha256"]) if verb=="private-move-stage" else
+                    status(engine,uid,body["request_id"]))
         if verb=="offsite-observations":
             from gfctl.adapters.offsite_observations import cached
             return cached(engine.root)  # fixed private cache only; no journal, network or provider probes

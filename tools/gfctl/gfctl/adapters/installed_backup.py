@@ -250,12 +250,22 @@ class IndependentRecovery(InstalledTransfer):
         self.profile(); read_ticket(self.root)
         return True
 
-    def observe(self):
+    def selected(self):
         from gfctl.adapters.independent_restic import read_ticket
-        _,pin=self.profile()
-        selected=read_ticket(self.root)
-        require(valid_id(self.backup_id) and self.backup_id==selected["backup_id"],
+        point=read_ticket(self.root)
+        require(valid_id(self.backup_id) and self.backup_id==point["backup_id"],
                 "exact independently selected recovery ID required")
+        return point
+
+    def materializing(self):
+        return self.action=="offsite-restore"
+
+    def output_name(self,op):
+        return "independent-"+op
+
+    def observe(self):
+        _,pin=self.profile()
+        selected=self.selected()
         return {"restic":pin,"selected":selected,"last_operation":
                 read_private(self.receipt)["operation"] if self.receipt.exists() else None}
 
@@ -271,32 +281,31 @@ class IndependentRecovery(InstalledTransfer):
         import shutil
         from datetime import datetime, timezone
         from gfctl.adapters.restic_local import rpo_seconds
-        from gfctl.adapters.independent_restic import read_ticket
         require(isinstance(op,str) and re.fullmatch(r"[a-f0-9]{32}",op) and
                 target==self.target(action,installed_identity.identity(self.root)),"independent restore authority changed")
         repo=self._repo(target); selection=target["selection"]
         d=repo.check_selected(selection)
         now=datetime.now(timezone.utc)
-        e={"backup":self.backup_id,"snapshot":selection["snapshot"],"manifest":selection["manifest"],"stage":"VERIFIED","full_media":d["backup_type"] in ("full-dr","pre-release"),
+        e={"backup":selection["backup_id"],"snapshot":selection["snapshot"],"manifest":selection["manifest"],"stage":"VERIFIED","full_media":d["backup_type"] in ("full-dr","pre-release"),
            "captured_at":d["captured_at"],"available_as_of":now.isoformat(),
            "capture_age_s":rpo_seconds([dict(d,stage="VERIFIED",complete=True,available=True)],now),
            "source":"check --read-data, exact manifest and inventory from separate enrolled lab storage",
            "independent_lab_disk":True,"external_offsite":False,"restore_tested":False,"application_started":False}
-        if action=="offsite-restore":
+        if self.materializing():
             count=sum(f["size"] for f in d["files"])
             available=shutil.disk_usage(self.work).free
             require(available > 2*count+max(64<<20,count//5), "insufficient private restore and verification headroom")
-            require(read_ticket(self.root)==selection,"storage recovery selection was withdrawn or changed")
+            require(self.selected()==selection,"storage recovery selection was withdrawn or changed")
             raw=mkdir(repo.lab/"restores","drill-"+op)
             repo._exec(["restore",selection["snapshot"],"--target",str(raw),"--verify"])
             backup.verify(raw,selection["manifest"])
             parent=directory(self.work,"installed-restores")
-            require(read_ticket(self.root)==selection,"storage recovery selection changed during restore")
-            output=backup.materialize(raw,parent,"independent-"+op,expected_digest=selection["manifest"])
+            require(self.selected()==selection,"storage recovery selection changed during restore")
+            output=backup.materialize(raw,parent,self.output_name(op),expected_digest=selection["manifest"])
             e.update(private_volume=output.name,bytes=count,files=len(d["files"]),
                      source="independent snapshot restored to fresh private volume; source host and local ledger not required",
                      note="Data-only evidence. An actual separate GF3 app smoke is still required for RESTORE_TESTED.")
-        require(read_ticket(self.root)==selection,"storage recovery selection changed before attestation")
+        require(self.selected()==selection,"storage recovery selection changed before attestation")
         atomic_json(self.receipt,{"operation":op,"target":target,"evidence":e})
         return e
 
@@ -306,9 +315,9 @@ class IndependentRecovery(InstalledTransfer):
         if r["operation"]!=op or r["target"]!=target: return False
         e=r["evidence"]
         if e["snapshot"]!=target["selection"]["snapshot"] or e["manifest"]!=target["manifest"]: return False
-        if self.action=="offsite-verify":
+        if not self.materializing():
             return self._repo(target).check_selected(target["selection"])["backup_id"]==target["backup_id"]
-        if e.get("private_volume")!="independent-"+op: return False
+        if e.get("private_volume")!=self.output_name(op): return False
         raw=self.home/"restores"/("drill-"+op)
         d=backup.verify(raw,target["manifest"])
         volume=private(self.work/"installed-restores"/e["private_volume"],True)

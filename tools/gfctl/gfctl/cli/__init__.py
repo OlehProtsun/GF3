@@ -18,7 +18,7 @@ from gfctl.rescue import rescue
 GROUPS={
  "lab":"init","server":"status reboot shutdown power-on","app":"status start stop restart","nginx":"status restart",
  "container":"list show restart","db":"status migrations","deploy":"plan rehearse apply status history",
- "ops":"list show attach recheck observe-health","backup":"create list page verify restore-plan restore rehearse","offsite":"status observations upload verify restore-plan restore",
+ "ops":"list show attach recheck observe-health","backup":"create list page verify restore-plan restore rehearse","offsite":"status observations upload verify restore-plan restore claim-private-move stage-private-move private-move-status",
  "rollback":"qualify plan apply","cleanup":"plan apply","maintenance":"status on off","cert":"status","config":"validate",
  "self":"check update rollback","legacy":"inventory compare",
  "storage":"summary scan show cancel history result offsite",
@@ -138,7 +138,7 @@ def execute(a):
         return host_cli(a)
     if a.service and k in {"deploy plan","rollback plan"} and a.confirm is not None:
         raise Invalid("plan is read-only; use apply with the reviewed plan")
-    if a.confirm is not None and k not in ACTIONS and not (a.service and k=="deploy rehearse"):
+    if a.confirm is not None and k not in ACTIONS and not (a.service and k in {"deploy rehearse","offsite claim-private-move","offsite stage-private-move"}):
         raise Invalid("confirmation is not accepted for this command")
     if g=="help":
         return {"commands":sorted(SINGLES),"groups":GROUPS,"exit_codes":{"0":"ok","2":"arguments","3":"blocked","4":"dependency","5":"failure","6":"recovery","7":"partial"},
@@ -159,6 +159,21 @@ def execute(a):
         return compare_inventory(data["expected"],data["actual"]),0
     if a.host in ("staging","production-example") and g not in ("bootstrap","migrate"):
         raise Blocked("inert profile; no live access or status probes")
+    if k in {"offsite claim-private-move","offsite stage-private-move","offsite private-move-status"}:
+        from gfctl.adapters.cold_selection_claim import HEX,RID,matches
+        if not a.service or a.host not in (None,"lab-b"):
+            raise Blocked("the fixed installed B recovery service is required")
+        if a.backup_id is not None or not matches(RID,a.request_id):
+            raise Invalid("provide the enrolled move request ID; no backup selector is accepted")
+        options={"request_id":a.request_id}
+        if c!="private-move-status":
+            if not matches(HEX,a.confirm):
+                raise Invalid("provide the exact approved move digest with --confirm")
+            options["plan_sha256"]=a.confirm
+        verb={"claim-private-move":"private-move-claim","stage-private-move":"private-move-stage",
+              "private-move-status":"private-move-status"}[c]
+        view=service_call(verb,options)
+        return view,{"RECOVERY_REQUIRED":6,"FAILED_NO_EFFECT":3,"NOT_RECORDED":7}.get(view.get("state"),0)
     root=Path(a.lab) if a.lab else None
     if k=="lab init":
         if root or a.service or not a.parent:
