@@ -167,6 +167,20 @@ try:
         port_line="comp=bundle/'compose.json';comp.write_text(json.dumps(cfg));comp.chmod(0o600)"
         assert code.count(port_line)==1
         code=code.replace(port_line,port_line.replace("json.dumps(cfg)","json.dumps(lab_proxy_bridge(cfg))"))
+        root_subject="'/CN=GF3 disposable lab CA')"
+        leaf_ext="extendedKeyUsage=serverAuth"
+        conf="conf=bundle/'nginx-lab.conf'"
+        assert code.count(root_subject)==code.count(leaf_ext)==code.count(conf)==1
+        # The guest uses OPENSSL_CONF=/dev/null. Supply the actual CA and leaf
+        # constraints explicitly and verify under the same trust before starting proxy.
+        code=code.replace(root_subject,"'/CN=GF3 disposable lab CA','-addext',"
+            "'basicConstraints=critical,CA:TRUE,pathlen:0','-addext',"
+            "'keyUsage=critical,keyCertSign,cRLSign','-addext','subjectKeyIdentifier=hash')")
+        code=code.replace(leaf_ext,leaf_ext+r"\nbasicConstraints=critical,CA:FALSE"
+            r"\nkeyUsage=critical,digitalSignature,keyEncipherment\nsubjectKeyIdentifier=hash"
+            r"\nauthorityKeyIdentifier=keyid,issuer")
+        code=code.replace(conf,"run('/usr/bin/openssl','verify','-x509_strict','-purpose','sslserver',"
+            "'-verify_hostname','gf3-v1-lab.invalid','-CAfile',tls/'lab-ca.pem',tls/'tls.crt');"+conf)
         exec(compile(code.replace(old,"health=loopback_health(tls/'lab-ca.pem')"),str(path),"exec"),
              {"__name__":"__main__","__file__":str(path),"loopback_health":loopback_health,
               "lab_proxy_bridge":lab_proxy_bridge})
