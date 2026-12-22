@@ -31,4 +31,11 @@ export default defineConfig([
       'react-refresh/only-export-components': 'warn',
     },
   },
+  {
+    files: ['e2e/**/*.ts'],
+    languageOptions: {
+      globals: { ...globals.node, ShareData: 'readonly' },
+    },
+    rules: { 'no-undef': 'error' },
+  },
 ])

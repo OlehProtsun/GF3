@@ -176,6 +176,7 @@ jobs:
           cache-dependency-path: FrontEnd/package-lock.json
       - run: npm ci
       - run: npx tsc -b
+      - run: npx eslint e2e
       - run: node scripts/playwright-preview.mjs --build
       - id: plan
         if: env.GF3_FULL == 'true'

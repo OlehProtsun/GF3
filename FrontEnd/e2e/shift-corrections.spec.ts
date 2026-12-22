@@ -356,6 +356,7 @@ isolatedTest("an unenrolled employee joins a public schedule only when " + sourc
     await loginAsManager(page);
     const review = page.getByRole("dialog", { name: "Review request" });
     if (source === "the schedule editor") {
+      const pending = page.getByRole("button", { name: /^Review request .* day 12 / });
       const editorUrl = root.replace("/api/containers/", "/container/") + "/" + graphId + "/edit";
       const other = await browser.newContext({ baseURL: isolatedBackend.url });
       try {
@@ -364,7 +365,6 @@ isolatedTest("an unenrolled employee joins a public schedule only when " + sourc
         // Finish the other manager's sign-in and locale reload before the editor subscribes.
         // Presence reconnects otherwise refetch the whole graph during the save window.
         await page.goto(editorUrl);
-        const pending = page.getByRole("button", { name: /^Review request .* day 12 / });
         await expect(pending).toBeVisible();
         const cell = pending.locator("xpath=ancestor::td[1]");
         const marker = cell.getByRole("button", { name: "Review request", exact: true });
