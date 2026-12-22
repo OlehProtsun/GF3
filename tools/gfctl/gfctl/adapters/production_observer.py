@@ -187,12 +187,17 @@ def observe():
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
         raise Blocked("no current independently signed production observation admission") from exc
     signals = {name: sample(name, evidence.get(name), now) for name in FIELDS}
-    signals.update((name, sample(name, record, now)) for name, record in same_host.items())
-    unverified = ["Guard completion and feeds", "GF3 release identity and actual restore",
+    for name,record in same_host.items():
+        fresh=sample(name,record,now)
+        # Never mask a valid direct reading with a missing or stale optional source.
+        if fresh["quality"]=="fresh" or name not in signals:
+            signals[name]=fresh
+    unverified = ["GF3 release identity and actual restore",
                   "offsite storage and integrity"]
     for names, label in ((("app_state","nginx_container_state"), "GF3 and Nginx containers"),
                          (("https_reachable","gf3_db_health"), "HTTPS and SQLite health"),
-                         (("auto_backup_inventory",), "automatic backup metadata")):
+                         (("auto_backup_inventory",), "automatic backup metadata"),
+                         (("guard_last_completed_at",), "Guard completion and feeds")):
         if not all(signals.get(n,{}).get("quality")=="fresh" for n in names):
             unverified.append(label)
     return {

@@ -78,6 +78,15 @@ def display(panel, result, *, now=None):
                 style="red" if val in BAD else "green" if val in GOOD else "white"
         text.append(label+"  ",style="bold")
         text.append(txt+"\n",style=style)
+    if panel=="Служби та Guard":
+        details=sample("guard_details",result["signals"].get("guard_details"),now)
+        if details["quality"]=="fresh" and (scan:=details["value"]["scan"]) is not None:
+            text.append("Останній перевірений звіт · "+scan["at"]+"\n",style="dim")
+            for key,caption in (("blocked","Блокування"),("auto","Автоматичні"),("events","Події")):
+                number=scan["totals"].get(key)
+                text.append(caption+"  "+(str(number) if number is not None else "Невідомо")+"\n")
+            for name,feed in scan["feeds"].items():
+                text.append(name+"  "+feed["state_at_scan"]+"\n")
     if panel=="Локальні копії":
         text.append("Метадані ≠ перевірена цілісність чи відновлення. BX11 тут не перевіряється.\n",style="dim")
     return text

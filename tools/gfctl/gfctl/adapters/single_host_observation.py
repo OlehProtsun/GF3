@@ -16,6 +16,7 @@ import time
 from types import SimpleNamespace
 
 from gfctl.adapters.app_backup_metadata import automatic_backup_signals
+from gfctl.adapters import single_host_guard
 from gfctl.adapters.installed_identity import boot_id, trusted_file
 from gfctl.adapters.monitor_sources import reading
 from gfctl.adapters.postboot_sources import run
@@ -34,7 +35,8 @@ MAX_CACHE = 8192
 HOST = re.compile(r"[0-9a-f]{64}")
 FLAGS = ("app_container_health", "nginx_container_state", "app_state", "app_restart_policy", "app_restart_count", "containers_running",
          "https_reachable", "private_health", "gf3_db_health", "tls_remaining_days", "auto_backup_age_s",
-         "auto_backup_latest_at", "auto_backup_count", "auto_backup_inventory")
+         "auto_backup_latest_at", "auto_backup_count", "auto_backup_inventory",
+         "guard_details", "guard_last_completed_at")
 ENVELOPE = {"kind","machine","boot","wall","mono_ns","signals"}
 KIND = "gfctl-v2-same-host-observation/1"
 DOCKER = ("/usr/bin/docker","-H","unix:///var/run/docker.sock","container","inspect")
@@ -190,7 +192,7 @@ def publish():
         require(st.st_uid==0 and st.st_gid>0 and stat.S_IMODE(st.st_mode)==0o750)
         mid=machine_binding(trusted_file(MACHINE,64)); boot=boot_id()
         now=time.time(); mono=time.monotonic_ns()
-        data=capture()
+        data={**capture(),**single_host_guard.capture(boot)}
         require(mid==machine_binding(trusted_file(MACHINE,64)) and boot==boot_id())
         require(time.monotonic_ns()-mono<=MAX_AGE*10**9)
         body=json.dumps({"kind":KIND,"machine":mid,"boot":boot,"wall":int(now),"mono_ns":mono,
