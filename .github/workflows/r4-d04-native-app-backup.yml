@@ -1,0 +1,74 @@
+name: R4 native GF3 source marker and verified full backup
+on:
+  push:
+    branches: [codex/gf3-r4-lab-1221-a7]
+    paths: [.github/workflows/r4-d04-native-app-backup.yml, tools/gfctl/lab/hosted_d04_app/**]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  fresh-a-d04-source:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-1221-a7'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      GF3_NATIVE_TOOL_SOURCE: 605f64e3a9757c3401e6933c71680f6880ecc343
+    steps:
+      - name: Checkout the dedicated LAB-only lane
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: lane
+          persist-credentials: false
+      - name: Checkout the exact independent native harness
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: d571ddd27ec9f6216f2840b6970cbb5b92ee861a
+          path: harness
+          persist-credentials: false
+      - name: Checkout the exact stock controller and Ansible role
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 605f64e3a9757c3401e6933c71680f6880ecc343
+          path: harness/product
+          persist-credentials: false
+      - name: Exercise protocol, backup reattachment and fixed native seams
+        run: |
+          set -euo pipefail
+          python3 -IB -m unittest discover -s lane/tools/gfctl/lab/hosted_d04_app -p 'test_*.py' -v
+      - name: Require actual KVM access and official host-only tools
+        working-directory: harness
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REPOSITORY" = OlehProtsun/GF3
+          test "$GITHUB_REF" = refs/heads/codex/gf3-r4-lab-1221-a7
+          test ! -e /opt/gf; test -c /dev/kvm
+          test "$(git rev-parse HEAD)" = d571ddd27ec9f6216f2840b6970cbb5b92ee861a
+          test "$(git -C product rev-parse HEAD)" = "$GF3_NATIVE_TOOL_SOURCE"
+          sudo apt-get -q update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage ubuntu-keyring ansible-core
+          sudo setfacl -m "u:$(id -un):rw" -- /dev/kvm
+          test -r /dev/kvm; test -w /dev/kvm
+          test -r /usr/share/keyrings/ubuntu-cloudimage-keyring.gpg; test -x /usr/bin/ansible-playbook
+      - name: Retrieve the original pinned stock OCI and synthetic inputs
+        working-directory: harness
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB tools/gfctl/lab/hosted_clean_r3/prepare.py
+      - name: Stage fully pinned pure Python wheels
+        working-directory: harness
+        run: |
+          set -euo pipefail; umask 077
+          d="$RUNNER_TEMP/gf3-r4-pinned-wheels"; mkdir -m700 "$d"
+          python3 -m pip --isolated --disable-pip-version-check download --no-deps --only-binary=:all: --require-hashes --dest "$d" -r product/tools/gfctl/requirements-tui.lock
+          test "$(find "$d" -type f -name '*.whl' | wc -l)" = 9
+      - name: Bootstrap stock A, post one genuine GF3 GIF and verify its installed full backup
+        working-directory: harness
+        run: python3 -IB -u "$GITHUB_WORKSPACE/lane/tools/gfctl/lab/hosted_d04_app/run_native.py" --mode installed-a
+      - name: Retain only the fixed sanitized final proof
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-native-d04-source-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gf3-r4-d04-data/native-data-receipt.json
+          retention-days: 7
+          if-no-files-found: error
