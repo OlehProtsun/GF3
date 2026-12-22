@@ -204,7 +204,7 @@ class CIEvidence(unittest.TestCase):
             with self.assertRaises(Blocked):installed_ci.isolated(Mock(),{"host_id":host,"scenario":scenario,"isolation":iso},self.slot,self.c,Path("unused"),{})
 
 class RootFence(unittest.TestCase):
-    def maintenance_exit(self):
+    def maintenance_exit(self,start_writer=True):
         tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
         root=Path(tmp.name);op="a"*32;work=root/op;work.mkdir()
         h=Mock(ETC=root,RUN=root)
@@ -222,9 +222,10 @@ class RootFence(unittest.TestCase):
         manifest={"release":"b"*40,"schema_sha256":schema,"host_id":"lab-a","instance":"instance",
                   "vm_uuid":"vm","installation_id":"installed","volume_id":"vol-lab","db_inode":1,
                   "db_device":2,"volume_inode":3,"volume_device":4}
+        marker={"operation":"f"*32,"boot_id":rt.boot,"set_sha256":rt.checksum,"release":manifest["release"]}
         t={**manifest,**identity,"action":"maintenance-off","from_release":manifest["release"],
            "from_container":"exact-container","boot_id":rt.boot,"set_sha256":rt.checksum,
-           "before_schema":schema,"before_history":history_stamp(ids)}
+           "before_schema":schema,"before_history":history_stamp(ids),"maintenance_sha256":digest(marker)}
         rt.active.return_value=manifest;rt.signed.return_value=manifest
         rt.live.return_value=(t["from_container"],identity,True,True)
         rt.schema.return_value=(schema,ids)
@@ -235,10 +236,11 @@ class RootFence(unittest.TestCase):
         self.enterContext(patch.object(ctrl,"approval",return_value={"approval_digest":approved,"plan":{"timestamp":approved_at}}))
         self.enterContext(patch("gfctl.adapters.release_broker.profile_catalog",return_value={"migrations":[{"id":ids[0]}]}))
         self.enterContext(patch("gfctl.adapters.release_broker.synced_remove",side_effect=lambda _,p:p.unlink()))
-        create(rt.inflight,{"operation":op,"approved":approved,"boot_id":rt.boot,"release":t["from_release"],"target":t["release"]})
-        create(rt.maintenance,{"operation":"f"*32,"boot_id":rt.boot,"set_sha256":rt.checksum,"release":t["release"]})
+        create(rt.maintenance,marker)
         grants=(root/"writer-boundary.json",root/"writer-permit.json")
         for grant in grants:create(grant,{"approved_plan_sha256":"prior"})
+        if not start_writer:return ctrl,op,t
+        create(rt.inflight,{"operation":op,"approved":approved,"boot_id":rt.boot,"release":t["from_release"],"target":t["release"]})
         expected={"approved_plan_sha256":approved,"volume_id":t["volume_id"]}
         h.writer_identity.return_value=expected
         def enroll(*_,approve):
@@ -248,6 +250,36 @@ class RootFence(unittest.TestCase):
         ctrl.start(t,op,approved,manifest,manifest,None,None)
         h.reset_mock()
         return ctrl,op,t
+
+    def test_maintenance_exit_rejects_stale_consent_after_marker_episode_changes(self):
+        ctrl,op,t=self.maintenance_exit(start_writer=False);rt=ctrl.rt;h=rt.h
+        slot={**rt.active.return_value,"ci_run_id":123,"ci_proof_sha256":"1"*64,"catalog_sha256":"2"*64}
+        rt.active.return_value=slot;rt.slots=[slot];rt.base=slot
+        rt.live.return_value=(*rt.live.return_value[:2],False,False)
+        rt.base_state.side_effect=lambda:Runtime.base_state(rt)
+        rt.peek.side_effect=lambda action:Runtime.peek(rt,action)
+        coord=rt.root/"coord";coord.mkdir();root=create_lab(coord)
+        slot["instance"]=open_lab(root)["instance"]
+        def entry(request):return rt.peek(request["action"])
+        service=DurableService(root,factory=lambda action,_:InstalledRelease(action,entry),identity=open_lab,
+                               boot_id=rt.boot,authorize=lambda uid,role:True,snapshot=lambda:None)
+        self.addCleanup(service.close)
+        with patch("gfctl.adapters.installed_ci.verify_slot",return_value="canonical-captured"), \
+             patch("gfctl.adapters.release_runtime.profile",return_value={}), \
+             patch("gfctl.adapters.release_runtime.migrations.plan",return_value={"eligible":True,"risk":"N","pending":[]}), \
+             patch("gfctl.adapters.release_broker.shared_lock",return_value=nullcontext()), \
+             patch("gfctl.adapters.release_broker.role"):
+            state=rt.peek("maintenance-off")
+            plan=service.plan(17,"maintenance-off")
+            self.assertEqual(plan["target"]["maintenance_sha256"],t["maintenance_sha256"])
+            marker={**h.doc(rt.maintenance),"operation":"9"*32}
+            rt.maintenance.write_text(json.dumps(marker),encoding="utf-8")
+            self.assertEqual(rt.peek("maintenance-off"),{**state,"target":{**state["target"],"maintenance_sha256":digest(marker)}})
+            h.reset_mock()
+            with self.assertRaisesRegex(Blocked,"live target differs"):
+                ctrl.apply("maintenance-off",op,plan,digest(plan))
+            self.assertFalse(rt.inflight.exists())
+            h.creation.assert_not_called();h.dock.assert_not_called();rt.app_run.assert_not_called()
 
     def test_maintenance_exit_review_recovers_missing_receipt_without_starting_writer(self):
         for marker_removed in (False,True):

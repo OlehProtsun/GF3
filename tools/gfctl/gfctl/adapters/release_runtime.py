@@ -7,6 +7,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import time
 from gfctl.contracts import digest
@@ -16,6 +17,11 @@ from gfctl.core.lab import Blocked
 
 def require(test,reason):
     if not test:raise Blocked(reason)
+
+def maintenance_marker_matches(marker,boot,checksum,release):
+    return (type(marker) is dict and set(marker)=={"boot_id","set_sha256","release","operation"}
+            and marker["boot_id"]==boot and marker["set_sha256"]==checksum and marker["release"]==release
+            and type(marker["operation"]) is str and re.fullmatch("[0-9a-f]{32}",marker["operation"]) is not None)
 
 def media_hashes(volume):
     """Fingerprint actual bytes; verify_rehearsal expects {relative GIF name: SHA-256}.
@@ -102,20 +108,21 @@ class Runtime:
     def base_state(self):
         h=self.h;s=self.active()
         require(s and not os.path.lexists(self.inflight),"an unresolved release already owns this host")
-        r,id_,running,healthy=self.live(s); maint=os.path.lexists(self.maintenance)
-        if maint:
+        r,id_,running,healthy=self.live(s); marker=None
+        if os.path.lexists(self.maintenance):
             marker=h.doc(self.maintenance)
-            require(marker.get("set_sha256")==self.checksum and marker.get("release")==s["release"]
-                    and marker.get("boot_id")==self.boot,"maintenance belongs to another enrollment or boot")
+            require(maintenance_marker_matches(marker,self.boot,self.checksum,s["release"]),
+                    "maintenance belongs to another enrollment or boot")
         h.enrolled_writer(self.signed(s))
         schema,ids=self.schema()
         from gfctl.adapters.installed_ci import verify_slot
         ci=verify_slot(h,self.base,s);cat=profile(h,self.base,s)
-        return s,r,id_,running,healthy,maint,schema,ids,ci,cat
+        return s,r,id_,running,healthy,marker,schema,ids,ci,cat
 
     def peek(self,action,base_state=None):
         h=self.h
-        s,r,id_,running,healthy,maint,schema,ids,base_lane,basecat=base_state or self.base_state()
+        s,r,id_,running,healthy,marker,schema,ids,base_lane,basecat=base_state or self.base_state()
+        maint=bool(marker)
         require((action=="maintenance-off" and maint and not running) or
                 (action!="maintenance-off" and not maint and running and healthy),"wrong maintenance, writer or health state")
         ix=self.slots.index(s);step=1 if action in ("deploy","release-rehearse") else -1 if action=="rollback" else 0
@@ -137,6 +144,7 @@ class Runtime:
                 "before_schema":schema,"before_history":migrations.history_stamp(ids),"ci_run_id":t["ci_run_id"],"qualification_lane":target_lane,
                 "release_eligible":False,"ci_proof_sha256":t["ci_proof_sha256"],"catalog_sha256":t["catalog_sha256"],
                 "risk":p["risk"],"pending":p["pending"],"set_sha256":self.checksum,"boot_id":self.boot,**v}
+        if action=="maintenance-off":target["maintenance_sha256"]=digest(marker)
         return {"current":{"app":"running" if running else "stopped","release":s["release"],"container_id":r,"platform_digest":id_["platform_digest"],"healthy":healthy,"maintenance":maint},
                 "target":target,"preconditions":{"release_set":self.checksum,"boot_id":self.boot,"external_lock":"legacy shared deploy inode","prior_schema":schema,
                 "rollback":"image only; same database and volume required"}}

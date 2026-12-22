@@ -15,7 +15,7 @@ import time
 from gfctl.adapters.channel import peer_uid,read_frame,send_frame
 from gfctl.adapters.installed_identity import shared_lock
 from gfctl.adapters.installed_release import ACTIONS,SOCKET
-from gfctl.adapters.release_runtime import Runtime,media_hashes,require
+from gfctl.adapters.release_runtime import Runtime,maintenance_marker_matches,media_hashes,require
 from gfctl.contracts import digest,validate,utc
 from gfctl.core import backup,migrations
 from gfctl.core.lab import Blocked,Recovery
@@ -230,10 +230,8 @@ class Controller:
                 and all(plan["preconditions"].get(k)==v for k,v in fresh["preconditions"].items()))
 
     def maintenance_marker_matches(self,marker,t):
-        return (type(marker) is dict and set(marker)=={"boot_id","set_sha256","release","operation"}
-                and marker["boot_id"]==self.rt.boot and marker["set_sha256"]==self.rt.checksum
-                and marker["release"]==t["from_release"] and type(marker["operation"]) is str
-                and re.fullmatch(ID,marker["operation"]) is not None)
+        return (maintenance_marker_matches(marker,self.rt.boot,self.rt.checksum,t["from_release"])
+                and digest(marker)==t.get("maintenance_sha256"))
 
     def writer_evidence(self,action,op,t):
         """Strict read-only positive evidence shared by automatic inspection and explicit locked recovery."""
@@ -296,7 +294,7 @@ class Controller:
         if self.failed_without_live_effect(action,op,t):return "no-effect"
         if not os.path.lexists(rt.inflight):return "unknown"
         maintenance_exit=action=="maintenance-off"
-        if action=="maintenance-on" or (maintenance_exit and not os.path.lexists(work/"start-intent.json")):
+        if action=="maintenance-on" or (maintenance_exit and "maintenance_sha256" not in t):
             if not self.terminal(action,op,t,accept_own_latch=True):return "unknown"
             a=self.approval(op,t)
             wanted={"operation":op,"approved":a["approval_digest"],"boot_id":rt.boot,"release":t["from_release"],"target":t["release"]}
@@ -306,7 +304,7 @@ class Controller:
         if not phase or phase["phase"] not in ("WRITES_MAY_RESUME","COMPLETED") or phase["writes"]!="may_resume":return "unknown"
         if maintenance_exit:
             path=work/"checkpoint-08-writes_may_resume.json"
-            if not os.path.lexists(path):return "unknown"
+            if not os.path.lexists(path) or not os.path.lexists(work/"start-intent.json"):return "unknown"
             boundary=h.doc(path)
             approval_time=utc(self.approval(op,t)["plan"]["timestamp"])
             if (set(boundary)!={"phase","writes","utc"} or boundary["phase"]!="WRITES_MAY_RESUME"
@@ -355,7 +353,8 @@ class Controller:
         if not utc(approval["plan"]["timestamp"])<=timestamp<=datetime.now(timezone.utc):return False
         rec=h.doc(p)
         if rec.get("target")!=t or rec["boot_id"]!=rt.boot or set(rec)!={"target","boot_id","result"}:return False
-        if action in ("deploy","rollback"):
+        if action in ("deploy","rollback") or (action=="maintenance-off" and "maintenance_sha256" in t):
+            if action=="maintenance-off" and os.path.lexists(rt.maintenance):return False
             witness=self.writer_evidence(action,op,t)
             return bool(witness and digest(witness[0])==digest(rec))
         s=rt.active();q=rec["result"];rid,identity,running,ok=rt.live(s)
