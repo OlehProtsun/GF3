@@ -114,6 +114,9 @@ def prepare_media(a,state):
         checked("/usr/bin/openssl","genpkey","-algorithm","ED25519","-out",state/role)
         save(x/"keys"/(role+".pem"),checked("/usr/bin/openssl","pkey","-in",state/role,"-pubout"))
     save(x/"inputs/gfctl-live-r4.pyz.sig",stock_sign(state,"release",raw))
+    if getattr(a,"dashboard",False):
+        import hosted_dashboard
+        hosted_dashboard.media(a.tree,state,checked,save)
     checked("/usr/bin/genisoimage","-quiet","-R","-J","-uid","0","-gid","0","-file-mode","0444","-dir-mode","0555","-V","GF3_R4_V1","-o",a.iso,a.tree)
 
 
@@ -124,6 +127,16 @@ SAFE_BASELINE_PHASES = frozenset({"wrapper", "request", "identity", "media", "ba
     "legacy-lock", "observation", "lock-contention", "baseline-freshness", "baseline-image",
     "baseline-seed", "baseline-git", "baseline-legacy-files", "baseline-stack", "baseline-restore",
     "baseline-incumbent-health"})
+
+SAFE_QUALIFY_PHASES = frozenset({
+    "bad-live-generation-state","live-generation-receipt-differs","unexpected-live-generation-member",
+    "foreign-or-full-live-tool-namespace","untrusted-live-tool-pointer","foreign-live-generation",
+    "foreign-live-tool-machine","wrong-or-expired-live-host-enrollment","nonpassive-lab-observation",
+    "expired-lab-admission","foreign-or-unattested-lab-host","changed-lab-authority-during-operation",
+    "stock-and-lab-roles-not-independent","lab-postcondition-identity-changed","stock-denial-no-longer-proven",
+    "foreign-live-slot-content-or-mode","foreign-live-slot-directory","foreign-live-slot-file",
+    "unavailable-lab-precondition","wrong-test-input-shape","unexpected-qualifier-json",
+})
 
 def guest_result(step, result):
     q.need(step in GUEST_STAGES, "unknown-fixed-native-guest-step")
@@ -139,6 +152,16 @@ def guest_result(step, result):
                          q.match(r"fixture-(?:stack|restore|mirror)-[1-9][0-9]{0,2}-(?:assert|missing|timeout|runtime|key|value|other)-(?:stack|restore|mirror)-[1-9][0-9]{0,2}-(?:bridge-overlap|address-in-use|unhealthy|isolated-route|no-space|permission|missing-image|prohibited-operation|unknown)",doc["phase"]))):
                     stage += "-" + doc["phase"]
             except (TypeError, ValueError):
+                pass
+        if step.startswith("qualify-") and len(result.stdout)<=512:
+            try:
+                doc=json.loads(result.stdout)
+                if (q.shape(doc,"result production_authorized writer_authorized reason")
+                    and doc["result"]=="LAB_QUALIFICATION_BLOCKED"
+                    and doc["production_authorized"] is doc["writer_authorized"] is False
+                    and type(doc["reason"]) is str and doc["reason"] in SAFE_QUALIFY_PHASES):
+                    stage+="-"+doc["reason"]
+            except (TypeError,ValueError):
                 pass
         raise ValueError(stage)
     return result
@@ -213,7 +236,7 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d):
         "expires":now+270,"backup_created":first["restore_time"],"schema":first["schema"],"backup_id":"labcopy-"+nonce+"-"+point[:16],
         "backup_manifest_sha256":point,"restore_verified":True,"https_db_verified":True}
     guest("records",stock_record("observation.json","observation",proof_row))
-    receipt=[]
+    receipt=[];dashboard_error=None
     for action,term in (("place","LIVE_TOOL_PLACED"),("withdraw","LIVE_TOOL_WITHDRAWN")):
         rid=secrets.token_hex(16);expires=int(time.time())+88
         p=native("plan",action,rid,expires);plan=p["plan"];digest_p=p["plan_sha256"]
@@ -224,9 +247,13 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d):
         approval.update(kind="gfctl-live-placement-approval/1",plan_sha256=digest_p,issued=int(time.time()))
         guest("records",stock_record("operation.json","operation",approval))
         r=native("apply",action,rid,expires,digest_p)
-        after=native("status");actual=json.loads(baseline("observe").stdout);active=guest("row")
         q.need(r["result"]==term and r["request_id"]==rid and r["plan_sha256"]==digest_p and r["slot"]==plan["target"] and
-           after["state"]["request_id"]==rid and after["state"]["slot"]==plan["target"] and active==base_row and
+               all(r[k] is False for k in ("v1_changed","application_data_changed","service_started","activation_authorized")) ,
+               "unexpected-applied-passive-result")
+        save(a.out/("lab-"+action+"-apply-only.json"),q.canon({"action":action,"apply_result":term,"source_sha":q.SOURCE,
+             "production_authorized":False,"writer_authorized":False,"independent_status_confirmed":False}))
+        after=native("status");actual=json.loads(baseline("observe").stdout);active=guest("row")
+        q.need(after["state"]["request_id"]==rid and after["state"]["slot"]==plan["target"] and active==base_row and
            all(actual[k]==first[k] for k in ("app","app_image","nginx","nginx_image","database","legacy","gif_sha","release","local_fixture_restore_witness_sha256")) and
            actual["https"] is actual["sole_live_consumer"] is True,"changed-v1-or-unverified-passive-readback")
         lock=json.loads(baseline("locks").stdout)["locks"]
@@ -234,15 +261,30 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d):
         receipt.append({"action":action,"request_id":rid,"plan_sha256":digest_p,"terminal":term,"same_id_readback":True,
             "original_v1_unchanged":True,"active_row_verified":True,"guard_timer_original":True,"stock_disposable_denied":True})
         save(a.out/"completed-passive-steps.json.new",q.canon(receipt));os.replace(a.out/"completed-passive-steps.json.new",a.out/"completed-passive-steps.json")
+        if action=="place" and getattr(a,"dashboard",False):
+            try:
+                import hosted_dashboard
+                view=hosted_dashboard.exercise(a,keys,d,proof(boot),identity,after["generation"],ssh,lab_sign)
+                stable=json.loads(baseline("observe").stdout)
+                q.need(all(stable[k]==first[k] for k in ("app","app_image","nginx","nginx_image","database","legacy","gif_sha","release"))
+                      and stable["https"] is stable["sole_live_consumer"] is True and guest("row")==base_row,
+                      "reader-changed-existing-v1")
+                save(a.out/"lab-dashboard-terminal.json",q.canon({**view,"existing_v1_unchanged":True}))
+            except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError,ImportError,subprocess.SubprocessError) as fault:
+                # Withdraw the passive tool even if this separate viewer exercise refuses.
+                dashboard_error=str(fault) if q.match(r"[a-z0-9-]{1,90}",str(fault)) else "unavailable-read-only-lab-dashboard"
+                save(a.out/"lab-dashboard-blocked.json",q.canon({"kind":"LAB_DASHBOARD_BLOCKED","stage":dashboard_error,"production_authorized":False}))
     save(a.out/"passive-terminal.json",q.canon({"kind":"gfctl-synthetic-passive-existing-v1/1","source":q.SOURCE,
          "passive_operations":receipt,"real_v1_health":True,"guard_normal_completion":True,"stock_prod_placement_denied":True,
          "backup_scope":"local-distinct-volume-only","virtual_reboot":False,"actual_tui":False,"ownership_transferred":False,
          "production_authorized":False,"writer_authorized":False,"worker_activated":False}))
+    if dashboard_error is not None:raise ValueError(dashboard_error)
 
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     for v in ("history","prepared","bundle","out"):ap.add_argument("--"+v,type=Path,required=True)
+    ap.add_argument("--dashboard",action="store_true",help="separately qualify the synthetic read-only SSH dashboard")
     a=ap.parse_args();os.umask(0o077)
     temp=require_hosted();q.need(a.out.parent==temp and
          a.prepared.is_relative_to(temp) and a.bundle.is_relative_to(temp) and a.prepared.resolve()==a.prepared and a.bundle.resolve()==a.bundle,

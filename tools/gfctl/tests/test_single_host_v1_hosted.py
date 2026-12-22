@@ -46,6 +46,12 @@ class HostedOnly(unittest.TestCase):
                     {**valid,"detail":"odd"}):
             with self.assertRaisesRegex(ValueError,r"^guest-baseline-setup-rc-3$"):
                 hosted.guest_result("baseline-setup",result(bad))
+        refused={"result":"LAB_QUALIFICATION_BLOCKED","production_authorized":False,"writer_authorized":False,
+                 "reason":"live-generation-receipt-differs"}
+        with self.assertRaisesRegex(ValueError,r"^guest-qualify-status-rc-3-live-generation-receipt-differs$"):
+            hosted.guest_result("qualify-status",result(refused))
+        with self.assertRaisesRegex(ValueError,r"^guest-qualify-status-rc-3$"):
+            hosted.guest_result("qualify-status",result({**refused,"reason":"unrecognized-potential-private-text"}))
         with self.assertRaisesRegex(ValueError,r"^guest-qualify-apply-rc-3$"):
             hosted.guest_result("qualify-apply",result(valid))
         with self.assertRaisesRegex(ValueError,r"^unknown-fixed-native-guest-step$"):

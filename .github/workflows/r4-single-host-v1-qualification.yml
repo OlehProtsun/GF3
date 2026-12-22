@@ -66,13 +66,13 @@ jobs:
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted && test -c /dev/kvm && test ! -e /opt/gf
           sudo apt-get -q update
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage ubuntu-keyring acl
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage ubuntu-keyring acl python3-pyte
           sudo setfacl -m "u:$(id -un):rw" -- /dev/kvm
       - name: Boot the v1-like workload and exercise separately signed passive placement and withdrawal
         run: |
           set -euo pipefail; umask 077
           w="$RUNNER_TEMP/r4-v1-qualification-prep"
-          /usr/bin/python3 -B tools/gfctl/lab/single_host/hosted.py --history exact-history --prepared "$w/v1-tree" --bundle "$w/gfctl-live-r4.pyz" --out "$RUNNER_TEMP/gf3-r4-v1-passive-receipts"
+          /usr/bin/python3 -B tools/gfctl/lab/single_host/hosted.py --history exact-history --prepared "$w/v1-tree" --bundle "$w/gfctl-live-r4.pyz" --out "$RUNNER_TEMP/gf3-r4-v1-passive-receipts" --dashboard
           test -s "$RUNNER_TEMP/gf3-r4-v1-passive-receipts/passive-terminal.json"
       - name: Retain only the sanitized completed stage receipts
         if: always()
@@ -82,5 +82,9 @@ jobs:
           path: |
             ${{ runner.temp }}/gf3-r4-v1-passive-receipts/completed-passive-steps.json
             ${{ runner.temp }}/gf3-r4-v1-passive-receipts/passive-terminal.json
+            ${{ runner.temp }}/gf3-r4-v1-passive-receipts/lab-place-apply-only.json
+            ${{ runner.temp }}/gf3-r4-v1-passive-receipts/lab-withdraw-apply-only.json
+            ${{ runner.temp }}/gf3-r4-v1-passive-receipts/lab-dashboard-terminal.json
+            ${{ runner.temp }}/gf3-r4-v1-passive-receipts/lab-dashboard-blocked.json
           retention-days: 7
           if-no-files-found: warn
