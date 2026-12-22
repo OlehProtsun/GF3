@@ -9,7 +9,7 @@ permissions:
   contents: read
   actions: read
 env:
-  CANDIDATE_SHA: b18b97600e904c027da8d81860c0b963f5f2a8ae
+  CANDIDATE_SHA: 56ebfa8e89cf6629f45553594a26c04beb709271
   PRIOR_SHA: ca5a38e27824f4906d551e205374fde1194e4538
   LEGACY_MENU_SHA: 386a4177457804024a6015316d3ec0d322f726f9
 jobs:
@@ -54,7 +54,7 @@ jobs:
               --sha256 "$(sha256sum "$p" | cut -d' ' -f1)" --source "$rev" --openssl /usr/bin/openssl
           done
           rm "$work/publisher.private"
-          echo "8b2249a1a3c529fe959a6847f408639a75a556ae6a9fed9b7c37ef1ccdbb5a72  $work/candidate.pyz" | sha256sum --check
+          echo "115ded10718f009bb0a3b5ddeda81784f72c273b317bdb619aa4b7e66f170427  $work/candidate.pyz" | sha256sum --check
       - name: Exercise atomic tool lifecycle and real local and SSH terminals
         run: |
           set -euo pipefail
