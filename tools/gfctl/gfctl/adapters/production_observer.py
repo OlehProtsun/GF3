@@ -193,7 +193,7 @@ def observe():
     for names, label in ((("app_state","nginx_container_state"), "GF3 and Nginx containers"),
                          (("https_reachable","gf3_db_health"), "HTTPS and SQLite health"),
                          (("auto_backup_inventory",), "automatic backup metadata")):
-        if not all(signals.get(n,{}).get("value") is not None for n in names):
+        if not all(signals.get(n,{}).get("quality")=="fresh" for n in names):
             unverified.append(label)
     return {
         "schema_version": 2, "kind": "ProductionObservation", "environment": "production",

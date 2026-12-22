@@ -22,7 +22,7 @@ GROUPS={
  "rollback":"qualify plan apply","cleanup":"plan apply","maintenance":"status on off","cert":"status","config":"validate",
  "self":"check update rollback","legacy":"inventory compare",
  "storage":"summary scan show cancel history result offsite",
- "production":"status",
+ "production":"status dashboard",
 }
 SINGLES={"status","dashboard","demo","doctor","drift","rescue","version","help","logs","monitor","history","bootstrap","migrate","postboot","guard"}
 ACTIONS={"ops observe-health":"observe-health","app start":"app-start","app stop":"app-stop","app restart":"app-restart","server reboot":"reboot",
@@ -127,6 +127,14 @@ def execute(a):
             raise Invalid("production status accepts only --json")
         from gfctl.adapters.production_observer import observe
         return observe(), 7  # Even a successful host observation is not complete GF3 health.
+    if k=="production dashboard":
+        expected=vars(parser().parse_args(["production","dashboard"]))
+        if vars(a)!=expected or not (sys.stdin.isatty() and sys.stdout.isatty()):
+            raise Invalid("production dashboard requires an interactive TTY and accepts no options")
+        if importlib.util.find_spec("textual") is None:
+            raise Dependency("Optional Textual UI not installed. Use gfctl production status --json.")
+        from gfctl.tui.single_host import run
+        return None,run()
     if (a.scan_id is not None or a.object_id) and k!="cleanup plan":
         raise Invalid("Storage selection is only accepted by cleanup plan")
     if k=="cleanup plan" and a.service and a.confirm is not None:
@@ -412,8 +420,10 @@ def main(args=None):
             emit({"schema_version":SCHEMA,"timestamp":utcnow(),"error":"invalid arguments","code":2},True)
         return int(exc.code or 0)
     try:
-        if a.group=="production" and sorted(argv)!=sorted(["production","status",*(["--json"] if a.json else [])]):
-            raise Invalid("production status accepts only --json")
+        if a.group=="production":
+            status=["production","status",*(["--json"] if a.json else [])]
+            if sorted(argv)!=sorted(status) and argv!=["production","dashboard"]:
+                raise Invalid("production accepts exact status [--json] or interactive dashboard")
         doc,code=execute(a)
         if doc is not None: emit(doc,a.json)
         return code

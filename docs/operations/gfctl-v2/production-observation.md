@@ -40,7 +40,7 @@ is not part of an installation or deployment approval.
 ## Use after enrollment
 
 Run **gfctl production status --json** from an independently trusted installation
-as the enrolled account. No other option or command is accepted under production.
+as the enrolled account. The exact interactive command \`gfctl production dashboard\` reads the same signed profile in a TTY, without any operation controls. Other options or commands are refused.
 A valid observation is exit 7 (partial); missing or untrusted enrollment is exit
 3 with no host observation; selectors and operation verbs are exit 2. Standard
 commands selecting production-example still cannot operate a host.
@@ -80,3 +80,10 @@ TLS SNI on 127.0.0.1 with the normal trust store, and reads only local GF3 backu
 bytes or restore. Unsupported hosts, absent, malformed, stale, future, foreign
 machine or rebooted receipts produce unknown signals, not guessed health. None of
 this data is an approval for deploy, rollback, restore, cleanup or handover.
+
+
+The display revalidates the signed admission at each refresh and replaces a
+disconnected or blocked reading with unknown. It never keeps stale health green
+and never runs a synthetic demo in this profile. Use 1/2/3/4 to switch between
+host, GF3, Guard and local backup facts; r refreshes and q exits. Read-only
+interactive entry is independent of the separately approved operation handover.
