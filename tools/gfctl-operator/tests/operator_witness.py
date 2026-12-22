@@ -65,7 +65,7 @@ def mount(args):
     run(["/usr/bin/mount", *args], stdout=sp.DEVNULL)
 
 
-def pty_command(root, argv, script=()):
+def pty_command(root, argv, script=(), *, progress=False):
     pid, fd = pty.fork()
     if pid == 0:
         fcntl.ioctl(0,termios.TIOCSWINSZ,struct.pack("HHHH", 24, 80, 0, 0))
@@ -73,12 +73,12 @@ def pty_command(root, argv, script=()):
         os.chdir("/")
         os.execve(argv[0], argv, {**ENV, "PATH":"/opt/gfctl-v2-operator/bin:/usr/local/bin:/usr/bin:/bin",
                                    "PYTHONPATH":"/run/witness/not-authorized","TEXTUAL_PRESS":"enter"})
-    seen = b""
+    seen, cursor = b"", 0
     try:
         # Match only complete observed application frames before issuing the next key.
         for marker, keys in [*script, (None, b"")]:
             until=time.monotonic()+14
-            while marker is None or marker not in seen:
+            while marker is None or marker not in seen[cursor:]:
                 t=until-time.monotonic()
                 if t <= 0:
                     raise RuntimeError("PTY state timed out: "+repr(marker)+" tail="+repr(seen[-900:]))
@@ -94,6 +94,8 @@ def pty_command(root, argv, script=()):
                             raise RuntimeError("PTY exited before expected frame: "+repr(marker)+" tail="+repr(seen[-900:]))
                         return os.waitstatus_to_exitcode(status),seen
                     seen+=chunk
+            if progress:
+                cursor = seen.index(marker,cursor)+len(marker)
             if keys:
                 os.write(fd,keys)
         raise AssertionError("unexpected PTY state")
@@ -242,11 +244,24 @@ def main(wheels):
     assert code==3
     assert (legacy.stat().st_ino,HASH(legacy.read_bytes()),stat.S_IMODE(legacy.stat().st_mode))==old
     assert not (root/"run/witness/UNEXPECTED-APPLY").exists()
+    # New session and an independently sealed test profile. Run the exact
+    # tracked Control's status verb against test-owned historical rows, not
+    # against the limited fake CI gateway exercised by [11] above.
+    from operator_reconnect_witness import exercise_receipts
+    (live/"current").symlink_to(gen.name)
+    (installed.parent/".first-fixture-only").mkdir(mode=0o700)
+    installed.rename(installed.parent/".first-fixture-only/previous")
+    def fresh_binding():
+        proposal=run([*install,"--propose"],env=ENV,capture_output=True,timeout=15).stdout
+        write(inbox/"admission.json",proposal,0o600)
+        write(signfile,sign(NS,proposal),0o600)
+        installing(0,"PLACED_NO_HANDOVER")
+    reconnect=exercise_receipts(root,ROOT,legacy,SOURCE,MACHINE,write,raw,pty_command,shell,fresh_binding)
     print(json.dumps({"scope":"isolated-mounted-root-PTY; fixture stock/CI; no SSH or actual deployment",
         "result":"PASS","prefix":"gfctl then literal 11 then Escape","verified_runtime_files":len(hashes),
         "wheel_pins":len(pins),"typed_site_signature_verified":True,"idempotent_installer":True,
         "distinct_signature_namespace_enforced":True,"unknown_runtime_refused":True,"withdrawal_refused":True,
-        "v1_kept":True,"argument_refused":True,"review_calls":1,"stock_apply_calls":0,"size":"80x24"}))
+        "v1_kept":True,"argument_refused":True,"review_calls":1,"stock_apply_calls":0,"size":"80x24","deploy_reconnect":reconnect}))
 
 
 if __name__=="__main__":

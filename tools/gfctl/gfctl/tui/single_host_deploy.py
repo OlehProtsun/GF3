@@ -71,6 +71,111 @@ class ConfirmRelease(ModalScreen[str | None]):
             self.action_cancel()
 
 
+def deploy_receipt_text(receipt):
+    if not receipt.terminal:
+        outcome = ("Нетермінальний стан: виконання або невизначений результат. "
+                   "Не запускайте повторно.")
+    else:
+        final = {
+            "release-completed": "завершено за журналом контролера",
+            "no-live-intent": "зміни застосунку не розпочато",
+            "refused-before-live-intent": "відмовлено до змін застосунку",
+        }
+        outcome = "Термінальний стан: " + final[receipt.phase] + "."
+    return ("Тип: квитанція штатного контролера · Дія: Deploy PROD2\n"
+            f"Запит: {receipt.request}\n"
+            f"Цільовий SHA: {receipt.target}\n"
+            f"{outcome} ({receipt.phase})\n"
+            f"Покоління запиту: {receipt.generation} · boot {receipt.boot}\n"
+            "Запис журналу не підтверджує поточний активний реліз.")
+
+
+class DeployReceiptScreen(ModalScreen[None]):
+    """Inspect one named Deploy, separately from the Backup receipt dialog."""
+    BINDINGS = [("escape","close","Закрити")]
+    CSS = """
+    DeployReceiptScreen { align: center middle; }
+    #deploy-receipt-box { width: 78; max-width: 100%; max-height: 100%; height: auto;
+        padding: 1 2; border: solid cyan; background: $surface; }
+    #deploy-receipt-buttons { height: auto; }
+    """
+
+    def __init__(self, hint, admit):
+        super().__init__()
+        self.hint = hint if stock.exact(hint,32) else ""
+        self._admit = admit
+        self.busy = False
+
+    def compose(self):
+        with Vertical(id="deploy-receipt-box"):
+            note = ("Підставлено ID активного запиту зі знімка меню; тип ще не перевірено."
+                    if self.hint else "Введіть збережений номер запиту. Без ID квитанцію не шукаємо.")
+            yield Static("Квитанція Deploy · тільки читання\n"+note, markup=False)
+            yield Input(value=self.hint, placeholder="32 малі шістнадцяткові символи",
+                        id="deploy-receipt-request", max_length=128)
+            yield Static("", id="deploy-receipt-result", markup=False)
+            with Horizontal(id="deploy-receipt-buttons"):
+                yield Button("Перевірити", id="deploy-receipt-read", variant="primary")
+                yield Button("Закрити", id="deploy-receipt-close")
+
+    def on_mount(self):
+        self.query_one("#deploy-receipt-request", Input).focus()
+
+    def action_close(self):
+        self.dismiss(None)
+
+    def on_input_submitted(self, event: Input.Submitted):
+        if event.input.id == "deploy-receipt-request":
+            self._read()
+
+    def on_button_pressed(self, event: Button.Pressed):
+        if event.button.id == "deploy-receipt-read":
+            self._read()
+        elif event.button.id == "deploy-receipt-close":
+            self.action_close()
+
+    def _read(self):
+        if self.busy:
+            return
+        field = self.query_one("#deploy-receipt-request", Input)
+        req = field.value
+        result = self.query_one("#deploy-receipt-result", Static)
+        if not stock.exact(req,32):
+            result.update("Потрібен рівно 32-символьний ID: лише 0–9 та малі a–f.")
+            return
+        self.busy = True
+        field.disabled = True
+        self.query_one("#deploy-receipt-read", Button).disabled = True
+        result.update("Перевіряю лише квитанцію: "+req)
+        self.run_worker(lambda: self._inspect(req), thread=True, exit_on_error=False)
+
+    def _inspect(self, req):
+        receipt = None
+        try:
+            self._admit()
+            verified = stock.inspect_receipt(req)
+            self._admit()  # A withdrawn/operator selection cannot deliver stale evidence.
+            if verified.request == req:
+                receipt = verified
+        except (Blocked,OSError,ValueError,TypeError):
+            pass
+        try:
+            self.app.call_from_thread(self._ready, req, receipt)
+        except RuntimeError:
+            pass  # The root SSH session closed; a status query has no live effect.
+
+    def _ready(self, req, receipt):
+        if self.app.screen is not self:
+            return
+        body = (deploy_receipt_text(receipt) if receipt is not None else
+                "Невідомо: квитанцію Deploy не підтверджено. Не запускайте повторно.\nЗапит: "+req)
+        self.query_one("#deploy-receipt-result", Static).update(body)
+        self.query_one("#deploy-receipt-request", Input).disabled = False
+        self.query_one("#deploy-receipt-read", Button).disabled = False
+        self.query_one("#deploy-receipt-close", Button).focus()
+        self.busy = False
+
+
 class DeployConsole(App):
     TITLE = "GF3 v2 · Штатний деплой"
     CSS = "#deploy-body { padding: 1 2; height: auto; } #deploy-11 { margin: 0 2; }"
@@ -126,7 +231,7 @@ class DeployConsole(App):
 
     def action_review(self):
         self.menu_prefix = False
-        if not self._eligible() or self.busy:
+        if not self._eligible() or self.busy or isinstance(self.screen, ModalScreen):
             return
         self.busy = True
         self.note = "Перевіряю точний реліз і канонічний CI. Зміни не починалися."
@@ -212,7 +317,8 @@ def _show_dialog_result():
 class ManagedConsole(DeployConsole):
     """Fixed root SSH menu; the observer and the legacy v1 shell never import it."""
     TITLE = "GF3 v2 · Односерверне керування"
-    BINDINGS = [("b", "backup", "Backup"), ("i", "backup_status", "Стан копії")]
+    BINDINGS = [("b", "backup", "Backup"), ("i", "backup_status", "Стан копії"),
+                ("r", "deploy_receipt", "Квитанція Deploy")]
 
     def __init__(self, first, admit):
         super().__init__(first)
@@ -229,20 +335,30 @@ class ManagedConsole(DeployConsole):
         yield Button("[11] Deploy PROD2", id="deploy-11", variant="primary")
         yield Button("[B] Backup", id="operator-backup")
         yield Button("[I] Стан / квитанція Backup", id="operator-backup-status")
+        yield Button("[R] Квитанція Deploy", id="operator-deploy-receipt")
         yield Footer()
 
     def _draw(self):
         super()._draw()
         self.query_one("#operator-backup", Button).disabled = self.busy or not self._eligible()
         self.query_one("#operator-backup-status", Button).disabled = self.busy or self.ownership["owner"] != "v2"
+        self.query_one("#operator-deploy-receipt", Button).disabled = self.busy or self.ownership["owner"] != "v2"
 
     def on_button_pressed(self, event: Button.Pressed):
         if event.button.id == "operator-backup":
             self.action_backup()
         elif event.button.id == "operator-backup-status":
             self.action_backup_status()
+        elif event.button.id == "operator-deploy-receipt":
+            self.action_deploy_receipt()
         else:
             super().on_button_pressed(event)
+
+    def action_deploy_receipt(self):
+        self.menu_prefix = False
+        if self.busy or isinstance(self.screen, ModalScreen) or self.ownership["owner"] != "v2":
+            return
+        self.push_screen(DeployReceiptScreen(self.ownership["active"], self._admitted))
 
     def action_backup(self):
         self._backup_dialog(inspect=False)

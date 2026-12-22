@@ -27,7 +27,10 @@ UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 PLAN = {"kind", "request", "action", "owner", "generation", "review", "ledger_sha256",
         "boot", "workload_sha256", "target", "issued", "expires", "ci"}
 RECEIPT = {"action", "target", "generation", "boot", "issued", "approval", "status"}
-RESULT = {"release-completed", "no-live-intent", "refused-before-live-intent", "running", "live-intent"}
+STATUS = {"kind", "owner", "generation", "active", "operation_state"}
+PENDING = {"running", "live-intent"}
+TERMINAL = {"release-completed", "no-live-intent", "refused-before-live-intent"}
+RESULT = TERMINAL | PENDING
 
 
 def need(ok):
@@ -73,7 +76,7 @@ def verify_tools():
 
 
 def verified_status(value):
-    need(type(value) is dict and {"kind","owner","generation","active","operation_state"} <= set(value)
+    need(type(value) is dict and STATUS <= value.keys()
          and value.get("kind") == KIND and value.get("owner") in ("v1","v2")
          and type(value.get("generation")) is int and 0 <= value["generation"] <= 4096
          and (value.get("active") is None or exact(value.get("active"),32))
@@ -131,7 +134,7 @@ def _json_gate(verb, request=None):
 
 def status():
     value = _json_gate("status")
-    need(type(value) is dict and set(value) == {"kind","owner","generation","active","operation_state"})
+    need(type(value) is dict and value.keys() == STATUS)
     return verified_status(value)
 
 
@@ -141,18 +144,56 @@ def plan(request):
     return reviewed_plan(_json_gate("plan",request),request,int(time.time()))
 
 
+@dataclass(frozen=True)
+class DeployReceipt:
+    """One typed historical ledger record, not proof of the current deployment."""
+    request: str
+    target: str
+    generation: int
+    boot: str
+    issued: int
+    approval: str
+    phase: str
+
+    @property
+    def terminal(self):
+        return self.phase in TERMINAL
+
+
+def reviewed_receipt(value, request):
+    need(exact(request,32))
+    value = verified_status(value)
+    need(value.keys() == STATUS | {"request"})
+    row = value["request"]
+    need(type(row) is dict and row.keys() == RECEIPT and row["action"] == "deploy"
+         and exact(row["target"],40)
+         and type(row["generation"]) is int and 1 <= row["generation"] <= value["generation"]
+         and type(row["boot"]) is str and UUID.fullmatch(row["boot"])
+         and row["boot"] != "00000000-0000-0000-0000-000000000000"
+         and type(row["issued"]) is int and 0 < row["issued"] < 2**53
+         and exact(row["approval"],64) and type(row["status"]) is str and row["status"] in RESULT)
+    active = value["active"] == request
+    needs_v2 = row["generation"] == value["generation"]
+    need(active == (row["status"] in PENDING)
+         and (not active or needs_v2) and (not needs_v2 or value["owner"] == "v2"))
+    # Control resolves the exact argv request key and validates the whole
+    # installed ledger. No latest-success inference, status cache or file probe.
+    return DeployReceipt(request, row["target"], row["generation"], row["boot"],
+                         row["issued"], row["approval"], row["status"])
+
+
+def inspect_receipt(request):
+    """Fixed root terminal, one exact status query, no plan/apply and no replay."""
+    need(exact(request,32))
+    return reviewed_receipt(_json_gate("status",request), request)
+
+
 def readback(review):
     doc = review.plan
-    value = verified_status(_json_gate("status",doc["request"]))
-    need(set(value) == {"kind","owner","generation","active","operation_state","request"})
-    receipt = value.get("request")
-    need(type(receipt) is dict and set(receipt) == RECEIPT and receipt["status"] in RESULT
-         and receipt["action"] == "deploy" and receipt["target"] == doc["target"]
-         and type(receipt["generation"]) is int and receipt["generation"] == doc["generation"]
-         and receipt["boot"] == doc["boot"] and receipt["issued"] == doc["issued"]
-         and receipt["approval"] == review.approval
-         and (value["active"] == doc["request"]) == (receipt["status"] in {"running","live-intent"}))
-    return receipt["status"]
+    row = inspect_receipt(doc["request"])
+    need((row.target, row.generation, row.boot, row.issued, row.approval) ==
+         (doc["target"], doc["generation"], doc["boot"], doc["issued"], review.approval))
+    return row.phase
 
 
 def _terminal_prepare(doc, approval):

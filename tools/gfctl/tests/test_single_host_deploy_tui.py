@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 from gfctl.adapters import single_host_deploy as stock
 from gfctl.cli import main
 from gfctl.core.lab import Blocked
-from gfctl.tui.single_host_deploy import ConfirmRelease, DeployConsole, ManagedConsole, _show_dialog_result
+from gfctl.tui.single_host_deploy import ConfirmRelease, DeployConsole, DeployReceiptScreen, ManagedConsole, _show_dialog_result
 from textual.widgets import Button, Input, Static
 
 
@@ -33,7 +33,55 @@ def document(**kw):
     return {"plan":d,"confirmation":hashlib.sha256(stock.canonical(d)).hexdigest()}
 
 
+def ledger_receipt(phase="release-completed", **changes):
+    active = REQUEST if phase in stock.PENDING else None
+    return {**IDLE, "active":active, "operation_state":"running-or-unresolved" if active else "idle",
+            "request":{"action":"deploy","target":SHA,"generation":1,"boot":BOOT,"issued":1,
+                       "approval":"e"*64,"status":phase,**changes}}
+
+
 class Gateway(unittest.TestCase):
+    def test_reconnect_is_only_the_fixed_request_status_command(self):
+        value = ledger_receipt()
+        with patch.object(stock,"verify_tools"), patch.object(stock.subprocess,"Popen") as child, \
+                patch.object(stock.subprocess,"run",return_value=SimpleNamespace(returncode=0,stdout=json.dumps(value).encode())) as proc:
+            for malformed in ("",None,REQUEST.upper(),REQUEST+"0"," "+REQUEST,"latest"):
+                with self.subTest(malformed=malformed), self.assertRaises(Blocked):
+                    stock.inspect_receipt(malformed)
+            proc.assert_not_called()
+            receipt = stock.inspect_receipt(REQUEST)
+            self.assertEqual((receipt.request,receipt.target,receipt.phase,receipt.terminal,receipt.issued),
+                             (REQUEST,SHA,"release-completed",True,1))
+            proc.assert_called_once_with([stock.PYTHON,"-I","-S","-B",str(stock.GATE),"status","--request",REQUEST],
+                                         env=stock.ENV,cwd="/",stdin=stock.subprocess.DEVNULL,
+                                         stdout=stock.subprocess.PIPE,stderr=stock.subprocess.DEVNULL,timeout=10,check=False)
+            child.assert_not_called()
+
+    def test_reconnect_checks_terminal_owner_active_and_historical_receipt_shape(self):
+        for phase in stock.RESULT:
+            self.assertEqual(stock.reviewed_receipt(ledger_receipt(phase),REQUEST).terminal, phase in stock.TERMINAL)
+        # Old, explicitly named receipts remain readable after a generation
+        # change, but cannot confer any current grant or become "Latest".
+        previous={**ledger_receipt(),"owner":"v1","generation":2}
+        self.assertTrue(stock.reviewed_receipt(previous,REQUEST).terminal)
+        for value in (IDLE, {**ledger_receipt(),"result":True}, ledger_receipt(action="backup-local"),
+                      ledger_receipt(target="a"*39),ledger_receipt(boot="0"*36),
+                      ledger_receipt(approval=None),ledger_receipt(generation=True),ledger_receipt(issued=True),
+                      ledger_receipt(phase="applied"),ledger_receipt(phase="unknown"),
+                      {**ledger_receipt("running"),"active":"c"*32},
+                      {**ledger_receipt("running"),"generation":2},
+                      {**ledger_receipt("running"),"owner":"v1"},
+                      {**ledger_receipt(),"active":REQUEST,"operation_state":"running-or-unresolved"}):
+            with self.subTest(value=value), self.assertRaises(Blocked):
+                stock.reviewed_receipt(value,REQUEST)
+
+    def test_missing_or_unadmitted_lookup_creates_no_subprocess(self):
+        with patch("sys.platform","linux"), patch("os.geteuid",return_value=1000,create=True), \
+                patch("os.getuid",return_value=1000,create=True), patch.object(stock.subprocess,"run") as proc:
+            with self.assertRaises(Blocked):
+                stock.inspect_receipt(REQUEST)
+            proc.assert_not_called()
+
     def test_return_to_menu_gives_time_to_read_the_receipt_without_replay(self):
         for terminal,side_effect,count in ((True,None,1),(True,EOFError,1),(False,None,0)):
             with self.subTest(terminal=terminal, side_effect=side_effect), \
@@ -270,6 +318,85 @@ class TextualDeploy(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("i")
                 info.assert_called_once_with()
                 start.assert_not_called()
+
+    async def test_r_uses_explicit_active_id_and_reports_nonterminal_without_replay(self):
+        value = ledger_receipt("live-intent")
+        receipt = stock.reviewed_receipt(value,REQUEST)
+        app = ManagedConsole({k:v for k,v in value.items() if k != "request"},lambda: None)
+        with patch.object(stock,"inspect_receipt",return_value=receipt) as inspect, \
+                patch.object(stock,"plan") as plan, patch.object(stock,"apply") as apply:
+            async with app.run_test(size=(80,24)) as pilot:
+                await pilot.press("r")
+                self.assertIsInstance(app.screen,DeployReceiptScreen)
+                field=app.screen.query_one("#deploy-receipt-request",Input)
+                self.assertEqual(field.value, REQUEST)
+                self.assertTrue(field.has_focus)
+                inspect.assert_not_called()
+                await pilot.press("enter")
+                for _ in range(25):
+                    if not app.screen.busy:
+                        break
+                    await pilot.pause(.02)
+                inspect.assert_called_once_with(REQUEST)
+                result = str(app.screen.query_one("#deploy-receipt-result",Static).content)
+                for marker in (REQUEST,SHA,"Deploy PROD2","Нетермінальний", "live-intent", "Не запускайте повторно"):
+                    self.assertIn(marker,result)
+                self.assertLessEqual(app.screen.query_one("#deploy-receipt-close",Button).region.bottom, 24)
+                await pilot.press("escape")
+                self.assertTrue(app.query_one("#deploy-11",Button).disabled)
+                plan.assert_not_called()
+                apply.assert_not_called()
+
+    async def test_reconnect_terminal_unknown_and_invalid_id_keep_their_own_states(self):
+        terminal = stock.reviewed_receipt(ledger_receipt(),REQUEST)
+        cases=((REQUEST, terminal, "Термінальний стан",1), (REQUEST, Blocked(), "Невідомо",1),
+               (REQUEST+"a", None, "32-символьний ID",0),
+               (REQUEST.upper(), None, "32-символьний ID",0))
+        for req,response,msg,want in cases:
+            with self.subTest(response=response, req=req):
+                app=ManagedConsole(IDLE,lambda: None)
+                with patch.object(stock,"inspect_receipt",side_effect=response if isinstance(response,Exception) else None,
+                                  return_value=response) as inspect, patch.object(stock,"plan") as plan, patch.object(stock,"apply") as apply:
+                    async with app.run_test(size=(120,36)) as pilot:
+                        await pilot.press("r")
+                        self.assertIsInstance(app.screen,DeployReceiptScreen)
+                        field=app.screen.query_one("#deploy-receipt-request",Input)
+                        self.assertEqual(field.value,"")
+                        await pilot.press("1","1")
+                        self.assertEqual(field.value,"11")
+                        field.value=req
+                        await pilot.press("enter")
+                        for _ in range(25):
+                            if not app.screen.busy:
+                                break
+                            await pilot.pause(.02)
+                        output=str(app.screen.query_one("#deploy-receipt-result",Static).content)
+                        self.assertIn(msg,output)
+                        if response is terminal:
+                            self.assertIn("не підтверджує поточний активний реліз",output)
+                        else:
+                            self.assertNotIn(SHA,output)
+                        self.assertEqual(inspect.call_count,want)
+                        plan.assert_not_called()
+                        apply.assert_not_called()
+
+    async def test_lookup_rechecks_signed_entry_before_delivering_historical_receipt(self):
+        app=ManagedConsole(IDLE,Mock(side_effect=[None,ValueError()]))
+        receipt=stock.reviewed_receipt(ledger_receipt(),REQUEST)
+        with patch.object(stock,"inspect_receipt",return_value=receipt), patch.object(stock,"plan") as plan, patch.object(stock,"apply") as apply:
+            async with app.run_test(size=(80,24)) as pilot:
+                await pilot.press("r")
+                app.screen.query_one("#deploy-receipt-request",Input).value=REQUEST
+                await pilot.press("enter")
+                for _ in range(25):
+                    if not app.screen.busy:
+                        break
+                    await pilot.pause(.02)
+                output=str(app.screen.query_one("#deploy-receipt-result",Static).content)
+                self.assertIn("Невідомо",output)
+                self.assertNotIn(SHA,output)
+                plan.assert_not_called()
+                apply.assert_not_called()
 
 
 if __name__=="__main__":
