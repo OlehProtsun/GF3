@@ -1,5 +1,5 @@
 import { mockManagerPresence } from "./fixtures/managerPresence";
-import { expect, test, type APIRequestContext, type APIResponse, type Page, type Route } from "@playwright/test";
+import { expect, test, type APIRequestContext, type APIResponse, type Page, type Request, type Route } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { test as liveTest } from "./fixtures/isolatedBackend";
@@ -260,9 +260,50 @@ contractTest("isolated contract workflow: manager settings, pending pickup, publ
   await page.getByRole("dialog",{name:"Schedule Activity",exact:true}).getByRole("button",{name:"Close",exact:true}).click();
   await page.getByRole("button",{name:"Save",exact:true}).first().click();
   const saveDialog=page.getByRole("dialog",{name:"Save schedule",exact:true});
-  await saveDialog.getByRole("button",{name:"Save",exact:true}).click();
-  await expect(saveDialog).toBeHidden({timeout:30_000});
-  await navigate("/container/1/graphs/1/edit");
+  const profileUrl = new URL("/container/1/graphs/1", page.url());
+  const profileReads = ["/api/availability-groups", "/api/shops", "/api/employees"];
+  const isProfileGet = (request: Request, path: string) =>
+    request.method() === "GET" && request.url() === new URL(path, profileUrl).href &&
+      request.headers().referer === profileUrl.href;
+  const stylesPath = "/api/containers/1/graphs/1/cell-styles";
+  const pendingStyles = new Set<Request>();
+  const finishedStyles: Request[] = [];
+  const onRequest = (request: Request) => {
+    if (isProfileGet(request, stylesPath)) pendingStyles.add(request);
+  };
+  const onFinished = (request: Request) => {
+    if (pendingStyles.delete(request)) finishedStyles.push(request);
+  };
+  const editSchedule = page.getByRole("button", { name: "Edit Schedule", exact: true });
+  page.on("request", onRequest);
+  page.on("requestfinished", onFinished);
+  try {
+    // These lists are keyed to the profile's router location. Subscribe before Save
+    // so a quiet gap before navigation cannot be mistaken for completed profile reads.
+    const [finishedProfileReads] = await Promise.all([
+      Promise.all(profileReads.map(path => page.waitForEvent("requestfinished", {
+        timeout: 30_000,
+        predicate: request => isProfileGet(request, path),
+      }))),
+      saveDialog.getByRole("button",{name:"Save",exact:true}).click(),
+    ]);
+    await expect(saveDialog).toBeHidden({timeout:30_000});
+    await expect(page).toHaveURL(profileUrl.href);
+    await expect(editSchedule).toBeEnabled();
+    // Cell styles share a graph cache key across both screens. Profile readiness
+    // covers the cold read; if the profile did refetch styles, wait for that read too.
+    await expect.poll(() => pendingStyles.size, { timeout: 15_000 }).toBe(0);
+    for (const request of [...finishedProfileReads, ...finishedStyles]) {
+      expect((await request.response())?.status(), `Schedule profile ${new URL(request.url()).pathname} completed`).toBe(200);
+    }
+  } finally {
+    page.off("request", onRequest);
+    page.off("requestfinished", onFinished);
+  }
+  // Reopen the saved schedule as a manager would, without tearing down the profile document.
+  await editSchedule.click();
+  await page.getByRole("dialog", { name: "Edit schedule", exact: true }).getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(page).toHaveURL(new URL(`${profileUrl.pathname}/edit`, profileUrl).href);
   await page.getByRole("button",{name:"Expand Publication",exact:true}).click();
   await page.getByRole("button",{name:"Open details",exact:true}).click();
   const reviews=page.getByRole("region",{name:"Activity details",exact:true});
