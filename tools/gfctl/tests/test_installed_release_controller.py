@@ -233,6 +233,7 @@ class RootFence(unittest.TestCase):
             peer=self.enterContext(patch("gfctl.adapters.release_broker.prove_peer_policy",side_effect=Blocked("peer grant cannot be proved")))
             ctrl=Controller(rt)
             with patch("gfctl.adapters.release_broker.role"),patch("gfctl.adapters.release_broker.shared_lock",return_value=nullcontext()), \
+                 patch("gfctl.adapters.release_broker.shutil.disk_usage",return_value=Mock(free=2**40)), \
                  patch("gfctl.adapters.release_broker.os.statvfs",create=True,return_value=Mock(f_favail=200000)):
                 with self.assertRaisesRegex(Blocked,"peer grant cannot be proved"):
                     ctrl.apply("deploy",op,plan,digest(plan))
