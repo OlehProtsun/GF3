@@ -28,6 +28,8 @@ ALIAS = Path('/usr/local/bin/gfctl')
 VOL = Path('/var/lib/docker/volumes')
 TLS = Path('/root')
 SHELF = Path('/var/backups/gf3')
+LEGACY_SQLITE_VERSION = '3.46.1-9ubuntu0.5'
+LEGACY_SQLITE_DIR = STORE/'v1-bin'
 PREEXISTING = Path('/var/lib/gf3-deploy')
 ARM = STORE/'terminal-arm.json'
 PUB = STORE/'publication.json'
@@ -94,6 +96,7 @@ def dependency_digest():
     q.need(q.sha(reader)==native.PINNED_SCHEMA_READER,'immutable-active-EF-reader-required')
     return q.sha(q.canon({**{n:q.sha(q.read(SELF.parent/n,160<<10)) for n in MODULES},
                         'control.py':perm.CONTROL_SHA, 'schema_reader':q.sha(reader),
+                        'v1-sqlite3':q.sha(q.read(DATA/'sqlite3',2<<20)),
                         'terminal_wrapper':q.sha(WRAPPER),'legacy_fence':q.sha(FENCE),'runtime':q.BUNDLE}))
 
 
@@ -293,6 +296,14 @@ def publish(stock,g,raw,sig,con,basis,where,w):
         q.need(refs()==INSTALLED and trusted_publication(stock)[0]==pub and stock.BOOT.read_text('ascii').strip()==pub['publishing_boot']
                and scheduler(stock)==basis['scheduler_sha256'] and int(time.time())<g['expires'],
                'publication-not-complete-and-timely')
+        # The pinned cloud image ships the matching library, not the CLI.
+        q.need(q.query('/usr/bin/dpkg-query','-W','-f=${Version}','libsqlite3-0:amd64')==LEGACY_SQLITE_VERSION,
+               'lab-v1-sqlite-library-version-mismatch')
+        LEGACY_SQLITE_DIR.mkdir(mode=0o700)
+        exclusive(LEGACY_SQLITE_DIR/'sqlite3',q.read(DATA/'sqlite3',2<<20),0o500)
+        q.need(q.query(str(LEGACY_SQLITE_DIR/'sqlite3'),'--version').startswith('3.46.1 '),
+               'lab-v1-sqlite-cli-version-mismatch')
+        fsync_dir(LEGACY_SQLITE_DIR)
         hold.unlink();fsync_dir(STORE)
     return {'kind':'LAB_EXISTING_V1_OWNER_PUBLISHED/1','owner':'v1','generation':0,'activation_authorized':False,
             'cold_boot_required':True,**perm.DENIAL}
@@ -318,7 +329,13 @@ def v1_terminal(stock,ct,g):
             stock.write_state(ct.menu_journal,record)
             print('LAB_V1_TERMINAL_LEASE_HELD',flush=True)
             if g['action']=='v1-backup':
-                q.need(not any(SHELF.iterdir()),'refuse-v1-retention-in-nonempty-LAB-shelf')
+                stock.trusted_directory(SHELF.parent,0)
+                if os.path.lexists(SHELF):
+                    stock.trusted_directory(SHELF,0)
+                    q.need(not any(SHELF.iterdir()),'refuse-v1-retention-in-nonempty-LAB-shelf')
+                q.need(q.read(LEGACY_SQLITE_DIR/'sqlite3',2<<20)==q.read(DATA/'sqlite3',2<<20),
+                       'lab-v1-sqlite-cli-changed')
+                env['PATH']=str(LEGACY_SQLITE_DIR)+':'+env['PATH']
                 ct.mark_v1_selection(env)
                 args=('/bin/bash','--noprofile','--norc',f'/proc/self/fd/{fd}','backup')
                 rc=subprocess.run(args,cwd='/',env=env,pass_fds=(lease,fd),check=False).returncode
@@ -640,6 +657,9 @@ FIXED_REFUSALS = {
     'owner-basis-boot-ip-code-or-ledger-drift',
     'stale-isolated-owner-approval',
     'no-exact-native-switch-approval',
+    'lab-v1-sqlite-library-version-mismatch',
+    'lab-v1-sqlite-cli-version-mismatch',
+    'lab-v1-sqlite-cli-changed',
     'overlapping-stock-authority-or-existing-other-entry',
     'owner-approval-not-bound-to-current-isolated-qmp-guest',
 }

@@ -84,6 +84,15 @@ jobs:
           sudo apt-get -q update
           sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage ubuntu-keyring acl python3-pyte
           sudo setfacl -m "u:$(id -un):rw" -- /dev/kvm
+          w="$RUNNER_TEMP/r4-v1-qualification-prep"
+          (
+            cd "$w"
+            curl --fail --silent --show-error --proto '=https' --max-time 60 \
+              --output sqlite3_3.46.1-9ubuntu0.5_amd64.deb \
+              https://archive.ubuntu.com/ubuntu/pool/main/s/sqlite3/sqlite3_3.46.1-9ubuntu0.5_amd64.deb
+            printf '%s  %s\n' 0acf2352d42894024134a20f354aa39392ed59467fea11dd47efe527284b964c sqlite3_3.46.1-9ubuntu0.5_amd64.deb | sha256sum --check
+            dpkg-deb -x sqlite3_3.46.1-9ubuntu0.5_amd64.deb sqlite
+          )
       - name: Prove a signed LAB-only cold ownership round trip on the actual existing-v1 guest
         run: |
           set -euo pipefail; umask 077

@@ -35,6 +35,10 @@ def media(a,state,checked,save):
     fixed=checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':deploy/security/gf3_same_host_control.py')
     q.need(q.sha(fixed)==perm.CONTROL_SHA,'owner-test-requires-exact-stock-control')
     save(private/'control.py',fixed)
+    sqlite=base/'r4-v1-qualification-prep/sqlite/usr/bin/sqlite3'
+    q.need(sqlite.is_file() and not sqlite.is_symlink() and 0<sqlite.stat().st_size<=2<<20,
+           'missing-pinned-lab-v1-sqlite-cli')
+    save(private/'sqlite3',sqlite.read_bytes())
     reader=checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':tools/gfctl/gfctl/core/migrations.py')
     q.need(q.sha(reader)==guest.native.PINNED_SCHEMA_READER,'owner-test-requires-exact-schema-reader')
     f=folder/'managed-fixtures';f.mkdir(mode=0o700);save(f/'migrations-reader.py',reader)
@@ -52,6 +56,7 @@ def media(a,state,checked,save):
 def program_digest(folder):
     return q.sha(q.canon({**{n:q.sha((folder/n).read_bytes()) for n in guest.MODULES},
              'control.py':perm.CONTROL_SHA,'schema_reader':guest.native.PINNED_SCHEMA_READER,
+             'v1-sqlite3':q.sha((folder/'owner-inputs/sqlite3').read_bytes()),
              'terminal_wrapper':q.sha(guest.WRAPPER),'legacy_fence':q.sha(guest.FENCE),'runtime':q.BUNDLE}))
 
 
@@ -330,7 +335,10 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
     op('test-stale-lease',stale=old,denial='stale-stock-ticket')
     op('arm-terminal',secrets.token_hex(16),'v2-menu',denial='other-installed-owner-controls-this-host')
     arm('v1-backup')
+    checkpoint('v1-return-backup-armed')
     with Pty(terminal_argv(current,d)) as session:
+        session.wait('LAB_V1_TERMINAL_LEASE_HELD')
+        checkpoint('v1-return-backup-lease-held')
         session.wait('LAB_V1_ORIGINAL_BACKUP_EXIT');session.ok()
     refresh();copy=ask('backup-readback')
     q.need(copy['kind']=='LAB_REAL_V1_BACKUP_AFTER_RETURN/1' and copy['logical_data_matches'] is copy['separate_inode'] is True
@@ -339,6 +347,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
     q.need(returned_state['requests']==final['requests'] and returned_state['menu']['result']=='terminal-exit','v1-backup-closed-without-stock-menu-readback')
     refresh();q.need(ask('v2-backup-readback')=={**copied,'owner':'v1','generation':2},
                      'protected-v2-backup-changed-after-return-to-legacy-v1')
+    checkpoint('v1-return-physical-backup',backup=copy,v2_point_still_verified=True)
     # Finish with real ambiguity, not a forged ledger row. A harmless selection
     # is journaled as command-possible, then the SSH transport is cut.
     ambiguity=arm('v1-menu')
