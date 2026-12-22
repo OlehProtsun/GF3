@@ -141,6 +141,26 @@ class VerifiedLocalImages:
 
 
 @dataclass(frozen=True)
+class ExactCacheLease:
+    """A specific active Storage record under both existing stock lock descriptions."""
+    request: str
+    native_sha: str
+    approval: str
+    ingress: str
+    fds: tuple
+
+    def owns(self, ctrl, binding, state):
+        ctrl._app_locks_held(self.fds)
+        row=state["requests"].get(self.request)
+        return (state["owner"]=="v2" and state["active"]==self.request and type(row) is dict and
+                row["action"]=="storage-clean-one" and row["target"]==self.native_sha and
+                row["approval"]==self.approval and row["status"]=="live-intent" and
+                row["boot"]==binding.boot==ctrl.boot_id() and
+                row["generation"]==binding.generation==state["generation"] and
+                row.get("ingress_sha256")==ctrl.current_v2_ingress()==self.ingress)
+
+
+@dataclass(frozen=True)
 class StockProtection:
     """Compose the real stock and sealing readers, under the broker's locks.
 
@@ -152,13 +172,15 @@ class StockProtection:
     control: object
     backup: object
     signed_local_images: object
+    lease: ExactCacheLease | None = None
 
     def __call__(self,b):
         from gfctl.adapters.existing_backup import ExistingBackup, _stamps
         from gfctl.monitor_signals import epoch
         start=time.monotonic_ns()
         before=self.control.load()
-        need(before["owner"]=="v2" and before["active"] is None and before["generation"]==b.generation
+        need(before["owner"]=="v2" and (before["active"] is None or
+             (type(self.lease) is ExactCacheLease and self.lease.owns(self.control,b,before))) and before["generation"]==b.generation
              and b.boot==self.control.boot_id(),"stock release control is not idle/current")
         self.control.maintenance_idle()
         workload=self.control.workload()
@@ -360,6 +382,19 @@ class CacheCleanup:
             plan,_,_,_=self._review(b,cat,src,scan,key,request,issued,mono)
             same()
             return {"plan":plan,"approval":digest(plan)}
+
+    def recheck(self, plan, approval):
+        """Read-only pre-admission revalidation, without changing the prior operator's timestamp or clocks."""
+        need(type(plan) is dict and digest(plan)==approval and plan.get("kind")==PURPOSE+"-plan",
+             "invalid exact cleanup approval")
+        scan,key,request=(plan.get(k) for k in ("scan","object","request"))
+        self._selection(scan,key,request)
+        with self._locked() as (b,cat,src,hold,same):
+            self._idle(cat,b,src,hold)
+            need(not os.path.lexists(Receipt(cat.receipts,request).p),"cleanup request already claimed")
+            checked,_,_,_=self._review(b,cat,src,scan,key,request,plan.get("issued"),plan.get("monotonic_ns"))
+            need(plan==checked,"current approval or protection differs")
+            same()
 
     def apply(self, plan, approval):
         need(type(plan) is dict and plan.get("kind")==PURPOSE+"-plan" and plan.get("category")==CATEGORY

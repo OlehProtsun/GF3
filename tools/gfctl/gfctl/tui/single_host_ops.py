@@ -76,3 +76,70 @@ def run_backup_status():
     except (Exception, KeyboardInterrupt):
         print("Стан невизначений або операція ще виконується. Не повторюйте Backup автоматично.", file=sys.stderr)
         return 3
+
+
+def run_storage():
+    """SSH menu for the separately enrolled Storage role; no deletion by opening, inspecting or scanning."""
+    from gfctl.tui import _require_plain_terminal
+    from gfctl.adapters import single_host_storage as managed
+    _require_plain_terminal()
+    req=None
+    try:
+        ctrl=backup.open_controller()
+        state=ctrl.load()
+        print("GF3 · Local Storage\n"
+              "Можна видалити лише один прострочений власний кеш аналізу gfctl. БД, GIF, логи, образи й бекапи не є кандидатами.")
+        print("I · квитанція попереднього запиту")
+        if state["owner"]=="v2" and state["active"] is None:
+            print("V · список кешів    A · зберегти новий аналіз    C · переглянути очищення")
+        choice=input("Дія або Enter для виходу: ").strip().upper()
+        if not choice:return 0
+        if choice=="I":
+            req=input("32-символьний номер запиту: ").strip()
+            out=managed.inspect_request(ctrl,req)
+            print("Стан:",out["state"])
+            if out.get("control_pending") and out["state"] in {"complete","refused-no-effect"}:
+                if input("RECONCILE закриває квитанцію без повторного очищення; Enter нічого не змінює: ").strip()=="RECONCILE":
+                    managed.inspect_request(ctrl,req,reconcile=True)
+                    print("Квитанцію звірено й закрито.")
+            return 0
+        if state["owner"]!="v2" or state["active"] is not None:
+            print("Доступний лише перегляд квитанції.")
+            return 3
+        if choice=="A":
+            if input("SCAN збереже один локальний звіт; нічого не буде очищено: ").strip()!="SCAN":return 0
+            info=managed.scan(ctrl)
+            print("Збережено аналіз:",info["scan"])
+            for fs in info["filesystems"]:
+                print(f"{','.join(fs['roles'])}: доступно {fs['available_bytes']} Б із {fs['capacity_bytes']} Б.")
+            return 0
+        if choice not in {"V","C"}:return 0
+        report=managed.view(ctrl); eligible=[]
+        for item in report["items"]:
+            armed=item.get("selectable") is True
+            if armed:eligible.append(item["id"])
+            print(f"{item['id']}  {item['allocated_bytes']} Б  "+("можна розглянути" if armed else "захищено/невідомо"))
+        if choice=="V" or not eligible:
+            if not eligible: print("Немає перевірених кандидатів на очищення.")
+            return 0
+        key=input("Повний ідентифікатор одного кандидата (Enter скасовує): ").strip()
+        if key not in eligible:return 0
+        review=managed.plan(ctrl,report["scan"],key)
+        req=review["control"]["request"]
+        print("Запит:",req)
+        print(f"Об’єкт: {key}\nРозміщено: {review['native']['amount_allocated_bytes']} Б. "
+              "Це оцінка, а не гарантований приріст вільного місця.")
+        if input("Введіть CLEAN, щоб видалити тільки цей кеш; Enter скасовує: ").strip()!="CLEAN":return 0
+        with _finish_on_hangup():
+            result=managed.apply(ctrl,review,"CLEAN "+key)
+        if result["state"]=="complete":
+            print(f"Видалено один кеш. Зміна фактично доступного простору: {result['free_bytes_delta']:+d} Б.")
+            return 0
+        print("За квитанцією кеш не видалявся.")
+        return 3
+    except (Exception, KeyboardInterrupt):
+        msg=("Стан квитанції або результат очищення не підтверджено. Не повторюйте очищення автоматично."
+             if req else "Очищення не запускалося: немає всіх перевірених передумов.")
+        if req and backup.stock.exact(req,32):msg+=" Запит: "+req
+        print(msg,file=sys.stderr)
+        return 3

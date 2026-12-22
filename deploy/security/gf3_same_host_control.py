@@ -38,8 +38,9 @@ SCHEMA = "gf3-same-host-control-v1"
 SWITCH = {"activate-v2": ("v1", "v2"), "return-v1": ("v2", "v1")}
 APPS = {"app-start": "start", "app-stop": "stop", "app-restart": "restart"}
 BACKUP = "backup-local"
-REQUESTS = {*SWITCH, *APPS, BACKUP, "deploy", "legacy-prepare", "legacy-engine"}
-PHASES = {"running", "live-intent", "applied", "release-completed", "lifecycle-completed", "backup-completed", "backup-not-published",
+STORAGE = "storage-clean-one"
+REQUESTS = {*SWITCH, *APPS, BACKUP, STORAGE, "deploy", "legacy-prepare", "legacy-engine"}
+PHASES = {"running", "live-intent", "applied", "release-completed", "lifecycle-completed", "backup-completed", "backup-not-published", "cache-completed", "cache-refused",
           "no-live-intent", "refused-before-live-intent"}
 RUNTIME = {"running", "live-intent"}
 MUTATIONS = {"deploy", "maintenance-deploy", "rollback"}
@@ -538,7 +539,7 @@ class Control:
                     "invalid same-host request type")
             action = row["action"]
             fields = {"action", "target", "generation", "boot", "issued", "approval", "status"}
-            if action in {*APPS, BACKUP}:
+            if action in {*APPS, BACKUP, STORAGE}:
                 fields.add("result_sha256")
             if action == BACKUP:
                 fields.add("backup_site")
@@ -548,7 +549,7 @@ class Control:
                         and site[1] > 0 and site[3] > 0 and site[0] == site[2],
                         "unknown local backup destination identity")
             # Older rows remain inspectable but never authorize a new effect without a bound ingress.
-            if action in {*APPS,"deploy"} and "ingress_sha256" in row:
+            if action in {*APPS, BACKUP, STORAGE, "deploy"} and "ingress_sha256" in row:
                 fields.add("ingress_sha256")
                 require(matches(row["ingress_sha256"],64), "invalid private v2 ingress receipt")
             require(set(row) == fields and row["status"] in PHASES
@@ -556,18 +557,20 @@ class Control:
                     and type(row["boot"]) is str and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", row["boot"]),
                     "invalid same-host request receipt")
             require((action == "deploy" and matches(row["target"], 40)) or
-                    (action in {*APPS, BACKUP} and matches(row["target"], 64)) or
-                    (action not in {*APPS, BACKUP, "deploy"} and row["target"] is None), "invalid same-host operation target")
-            if action in {*APPS, BACKUP}:
-                completed = "backup-completed" if action == BACKUP else "lifecycle-completed"
-                allowed = {*RUNTIME, "refused-before-live-intent", completed}
+                    (action in {*APPS, BACKUP, STORAGE} and matches(row["target"], 64)) or
+                    (action not in {*APPS, BACKUP, STORAGE, "deploy"} and row["target"] is None), "invalid same-host operation target")
+            if action in {*APPS, BACKUP, STORAGE}:
+                finals = ({"backup-completed"} if action == BACKUP else
+                          {"cache-completed", "cache-refused"} if action == STORAGE else {"lifecycle-completed"})
+                allowed = {*RUNTIME, "refused-before-live-intent", *finals}
                 if action == BACKUP:
                     allowed.add("backup-not-published")
                 require(row["status"] in allowed
-                        and (matches(row["result_sha256"], 64) if row["status"] == completed
+                        and (matches(row["result_sha256"], 64) if row["status"] in finals
                              else row["result_sha256"] is None), "invalid typed mutation receipt")
             else:
-                require(row["status"] not in {"backup-completed", "backup-not-published", "lifecycle-completed"},
+                require(row["status"] not in {"backup-completed", "backup-not-published", "lifecycle-completed",
+                                              "cache-completed", "cache-refused"},
                         "typed result does not belong to this operation")
             require((action.startswith("legacy-") and row["issued"] is row["approval"] is None) or
                     (not action.startswith("legacy-") and type(row["issued"]) is int
@@ -581,7 +584,7 @@ class Control:
                 if row["status"] in RUNTIME:
                     ongoing.append(request)
                     require(row["generation"] == data["generation"] and
-                            (action in {*APPS, BACKUP, "deploy"}) == (data["owner"] == "v2"), "active request has wrong owner")
+                            (action in {*APPS, BACKUP, STORAGE, "deploy"}) == (data["owner"] == "v2"), "active request has wrong owner")
         for idx in sorted(changes):
             require(idx == generation and owner == changes[idx][0], "same-host ownership history is discontinuous")
             owner, generation = changes[idx][1], generation + 1
@@ -758,7 +761,7 @@ class Control:
         require(type(issued) is int and 0 < issued <= now < issued + MAX_AGE, "expired or future backup review")
         return {"kind": SCHEMA + "-local-backup-plan", "owner": "v2", "action": BACKUP,
                 "generation": data["generation"], "review": data["review"], "boot": self.boot_id(),
-                "ledger_sha256": digest(data), "request": request, "target": identity,
+                "ledger_sha256": digest(data), "ingress_sha256": self.current_v2_ingress(), "request": request, "target": identity,
                 "issued": issued, "expires": issued + MAX_AGE}
 
     def backup_site(self):
@@ -776,7 +779,9 @@ class Control:
         state = self.load()
         require(digest(state) == plan["ledger_sha256"], "backup ledger changed before capture")
         row = {key: plan[key] for key in ("action", "target", "generation", "boot", "issued")}
-        row.update(approval=approval, status="live-intent", result_sha256=None, backup_site=self.backup_site())
+        require(plan["ingress_sha256"] == self.current_v2_ingress(), "backup ingress changed before admission")
+        row.update(approval=approval, status="live-intent", result_sha256=None, backup_site=self.backup_site(),
+                   ingress_sha256=plan["ingress_sha256"])
         state["active"] = plan["request"]
         state["requests"][plan["request"]] = row
         write_state(self.state, state)
@@ -809,6 +814,47 @@ class Control:
         else:
             require(matches(result_sha, 64), "verified local manifest required")
             row.update(status="backup-completed", result_sha256=result_sha)
+        state["active"] = None
+        write_state(self.state, state)
+        return row
+
+    def storage_plan(self, request, exact_cache_plan, issued, *, fds):
+        self._app_locks_held(fds)
+        data = self.load()
+        self.maintenance_idle()
+        now = int(self.now())
+        require(data["owner"] == "v2" and data["active"] is None and len(data["requests"]) < MAX_RECEIPTS,
+                "v2 Storage authority is not idle")
+        require(matches(request, 32) and matches(exact_cache_plan, 64) and request not in data["requests"]
+                and type(issued) is int and 0 < issued <= now < issued + 120,
+                "invalid, stale or already admitted Storage request")
+        return {"kind": SCHEMA + "-one-cache-plan", "owner": "v2", "action": STORAGE,
+                "generation": data["generation"], "review": data["review"], "boot": self.boot_id(),
+                "ledger_sha256": digest(data), "ingress_sha256": self.current_v2_ingress(), "request": request, "target": exact_cache_plan,
+                "issued": issued, "expires": issued + 120}
+
+    def storage_begin(self, plan, approval, *, fds):
+        current = self.storage_plan(plan["request"], plan["target"], plan["issued"], fds=fds)
+        require(current == plan and digest(plan) == approval, "single cache approval or owner changed")
+        state = self.load()
+        require(digest(state) == plan["ledger_sha256"], "Storage ledger changed before intent")
+        row = {k: plan[k] for k in ("action","target","generation","boot","issued")}
+        require(plan["ingress_sha256"] == self.current_v2_ingress(), "Storage ingress changed before admission")
+        row.update(approval=approval, status="live-intent", result_sha256=None, ingress_sha256=plan["ingress_sha256"])
+        state["active"] = plan["request"]
+        state["requests"][plan["request"]] = row
+        write_state(self.state, state)
+
+    def storage_finish(self, request, inner_sha, *, verified, result_sha, fds):
+        # The fixed inner cache receipt, never absence of an object, is the source of a terminal result.
+        self._app_locks_held(fds)
+        state = self.load()
+        require(state["owner"] == "v2" and state["active"] == request, "no active specific Storage request")
+        row = state["requests"][request]
+        require(row["action"] == STORAGE and row["generation"] == state["generation"] and row["target"] == inner_sha
+                and row["status"] == "live-intent" and matches(result_sha, 64)
+                and verified in {"complete","refused-no-effect"}, "no verified terminal cache receipt for this operation")
+        row.update(status="cache-completed" if verified == "complete" else "cache-refused", result_sha256=result_sha)
         state["active"] = None
         write_state(self.state, state)
         return row

@@ -205,7 +205,9 @@ def apply(ctrl, review, confirmation, *, read=_snapshot_identity):
         def guard():
             checked = ctrl.load()
             need(checked["owner"] == "v2" and checked["active"] == p["request"] and checked["generation"] == p["generation"]
-                 and ctrl.boot_id() == p["boot"] and read(ctrl) == (identity, src))
+                 and ctrl.boot_id() == p["boot"] and checked["requests"][p["request"]].get("ingress_sha256")
+                 == ctrl.current_v2_ingress() == p["ingress_sha256"]
+                 and read(ctrl) == (identity, src))
             ctrl._app_locks_held(fds)
         result = _point(ctrl, review, src, guard)
         ctrl.backup_finish(p["request"], review["approval"], result["manifest_sha256"], fds=fds)

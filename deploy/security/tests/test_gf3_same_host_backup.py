@@ -22,6 +22,7 @@ class Backup(unittest.TestCase):
     switch = base.ControlTest.switch
 
     def init(self, *, activate=True):
+        self.control.ingress=lambda: "b"*64  # Private fixture, no CLI or installed override
         self.src = self.root / "volume" / "SQLite.db"
         self.src.parent.mkdir(mode=0o700)
         self.live = sqlite3.connect(self.src)
@@ -265,3 +266,18 @@ class Backup(unittest.TestCase):
         self.assertEqual(os.waitstatus_to_exitcode(status),0,buf.decode(errors="replace")[-450:])
         self.assertIn("Готову копію повторно відкрито".encode(),buf)
         self.assertEqual(sum(r["status"]=="backup-completed" for r in self.control.load()["requests"].values()),1)
+
+
+    def test_ingress_drift_denies_new_effect_but_not_completed_receipt(self):
+        self.init()
+        r=self.review()
+        self.control.ingress=lambda:"c"*64
+        with self.assertRaises(ValueError):
+            self.perform(r)
+        self.assertNotIn(r["plan"]["request"],self.control.load()["requests"])
+        self.control.ingress=lambda:"b"*64
+        self.perform(r)
+        def revoked():
+            raise ValueError("revoked")
+        self.control.ingress=revoked
+        self.assertEqual(b.inspect_request(self.control,r["plan"]["request"])["status"],"verified")
