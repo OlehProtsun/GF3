@@ -12,12 +12,41 @@ from payload import compact,need,Refused,sha,unpack
 
 
 def emit(doc):
-    print(compact(doc).decode())
+    print(compact(doc).decode(),flush=True)
+
+
+def plan_for(profile,slots,body,action,expires=None):
+    admission=profile.inspect_v1(sha(body))
+    now=int(time.time())
+    if expires is None:
+        expires=min(now+100,admission["witness"]["expires"],admission["vm"]["not_after"])
+    doc=slots.plan(profile.HOME,body,admission,action,expires,now,profile.release)
+    return {"result":"NO_CHANGE" if doc["unchanged"] else "PLAN_ONLY","plan":doc,
+            "approval":sha(compact(doc)),"expires":expires,"only_destination":str(profile.HOME),
+            "v1":"/usr/local/bin/gfctl","new_tool":str(profile.HOME/"current/gfctl"),
+            "retention":"signed software and audit generations retained; v1 always untouched",
+            "downtime":"no application restart requested; not a measured runtime result",
+            "production":False}
+
+
+def observe_install(package,body,profile,slots,small):
+    need(sys.stdin.isatty() and sys.stdout.isatty(),"observation installation needs an interactive terminal")
+    plan=plan_for(profile,slots,body,"place")
+    emit(plan)
+    if plan["result"]=="NO_CHANGE":
+        return
+    print("Review the plan and independent restore evidence, then enter its full approval digest. "
+          "Press Enter to cancel.",file=sys.stderr,flush=True)
+    typed=sys.stdin.readline(66)
+    need(typed==plan["approval"]+"\n","exact interactive plan approval required")
+    sig=small(Path(str(package)+".sig"),4096)
+    emit(slots.apply(profile.HOME,body,sig,"place",plan["expires"],plan["approval"],
+                     time.time,profile.inspect_v1,profile.release))
 
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
-    p.add_argument("command",nargs="?",choices=("identity","facts","plan","apply"),default="plan")
+    p.add_argument("command",nargs="?",choices=("identity","facts","plan","apply","observe-install"),default="plan")
     p.add_argument("action",nargs="?",choices=("place","tool-rollback","uninstall"),default="place")
     p.add_argument("--expires",type=int)
     p.add_argument("--confirm")
@@ -38,7 +67,10 @@ def main(argv=None):
         import slots
         from observer import small
         body=profile.release(package)
-        now=int(time.time())
+        if a.command=="observe-install":
+            need(a.confirm is None and a.expires is None and a.action=="place","unexpected observation install options")
+            observe_install(package,body,profile,slots,small)
+            return 0
         if a.command=="facts":
             need(a.confirm is None and a.expires is None and a.action=="place","unexpected facts options")
             profile.enrollment(sha(body))
@@ -51,16 +83,7 @@ def main(argv=None):
             return 0
         if a.command=="plan":
             need(a.confirm is None,"plan cannot take consent")
-            admission=profile.inspect_v1(sha(body))
-            expires=a.expires if a.expires is not None else min(now+100,admission["witness"]["expires"],
-                                                                admission["vm"]["not_after"])
-            doc=slots.plan(profile.HOME,body,admission,a.action,expires,now,profile.release)
-            emit({"result":"NO_CHANGE" if doc["unchanged"] else "PLAN_ONLY","plan":doc,
-                  "approval":sha(compact(doc)),"expires":expires,"only_destination":str(profile.HOME),
-                  "v1":"/usr/local/bin/gfctl","new_tool":str(profile.HOME/"current/gfctl"),
-                  "retention":"signed software and audit generations retained; v1 always untouched",
-                  "downtime":"no application restart requested; not a measured runtime result",
-                  "production":False})
+            emit(plan_for(profile,slots,body,a.action,a.expires))
         else:
             need(a.confirm is not None and a.expires is not None,"supply the separate exact plan approval and expiry")
             sig=small(Path(str(package)+".sig"),4096)

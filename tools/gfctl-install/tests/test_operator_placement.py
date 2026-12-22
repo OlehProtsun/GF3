@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 import build
 import client
+import installer
 import payload
 import slots
 
@@ -108,6 +109,51 @@ class ManifestTests(unittest.TestCase):
 
     def test_build_rejects_symbolic_git_reference(self):
         with self.assertRaisesRegex(ValueError,"exact commit"):build.raw(Path("."),"HEAD")
+
+
+class InteractivePlacementTests(unittest.TestCase):
+    def setUp(self):
+        self.body=miniature()
+        self.package=Path("gfctl-r4.pyz")
+        self.profile=mock.Mock(HOME=Path("operator"))
+        self.profile.inspect_v1.return_value=admission()
+        self.small=mock.Mock(return_value=b"signature")
+        self.apply=self.enterContext(mock.patch.object(slots,"apply",return_value={"result":"TOOL_PLACED"}))
+        self.current=self.enterContext(mock.patch.object(slots,"current",return_value=(None,None)))
+        self.enterContext(mock.patch.object(installer.time,"time",return_value=1000))
+        self.output=io.StringIO()
+        self.output.isatty=lambda:True
+        self.enterContext(contextlib.redirect_stdout(self.output))
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+
+    def install(self,typed,tty=True):
+        terminal=io.StringIO(typed)
+        terminal.isatty=lambda:tty
+        with mock.patch.object(sys,"stdin",terminal):
+            installer.observe_install(self.package,self.body,self.profile,slots,self.small)
+
+    def test_exact_interactive_approval_dispatches_existing_transaction(self):
+        plan=installer.plan_for(self.profile,slots,self.body,"place")
+        self.install(plan["approval"]+"\n")
+        rows=[json.loads(line) for line in self.output.getvalue().splitlines()]
+        self.assertEqual(rows,[plan,{"result":"TOOL_PLACED"}])
+        self.apply.assert_called_once_with(self.profile.HOME,self.body,b"signature","place",
+                                           plan["expires"],plan["approval"],installer.time.time,
+                                           self.profile.inspect_v1,self.profile.release)
+
+    def test_no_mutation_for_missing_incorrect_or_noninteractive_approval(self):
+        for typed,tty in (("",True),("\n",True),("f"*64+"\n",True),("f"*64+"\n",False)):
+            with self.subTest(typed=typed,tty=tty),self.assertRaises(payload.Refused):
+                self.install(typed,tty)
+        self.apply.assert_not_called()
+        self.small.assert_not_called()
+
+    def test_preflight_refusal_stops_before_prompt_or_mutation(self):
+        self.profile.inspect_v1.side_effect=payload.Refused("restore evidence missing")
+        with self.assertRaisesRegex(payload.Refused,"restore evidence missing"):
+            self.install("f"*64+"\n")
+        self.assertEqual(self.output.getvalue(),"")
+        self.apply.assert_not_called()
 
 
 @unittest.skipUnless(sys.platform=="linux" and os.geteuid()==0 if hasattr(os,"geteuid") else False,
