@@ -1,0 +1,41 @@
+name: R4 installed prelease refusal with two real LAB snapshots
+on:
+  push:
+    branches: [codex/gf3-r4-lab-1221-a7]
+    paths: [.github/workflows/r4-d05-prelease.yml, tools/gfctl/lab/kvm_withheld/**]
+permissions:
+  contents: read
+  actions: read
+env:
+  CANDIDATE_SHA: 56ebfa8e89cf6629f45553594a26c04beb709271
+  CANDIDATE_WHEEL_SHA256: 85959d94c4737c7cf77d001cf4e41880ce4fca518a43530eade9d1bac500f15e
+  GF3_PLANNED_MOVE: '1'
+jobs:
+  no-unapproved-promotion:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-1221-a7'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: candidate
+          persist-credentials: false
+      - name: Check exact controller and the bounded refusal path
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted && test -c /dev/kvm && test ! -e /opt/gf
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          PYTHONPATH="$PWD/candidate/tools/gfctl" python3 -B tools/gfctl/lab/kvm_withheld/test_checks.py
+          cd candidate/tools/gfctl
+          python3 -B -c 'import os,wheel_backend; print(wheel_backend.build_wheel(os.environ["RUNNER_TEMP"]))'
+          echo "$CANDIDATE_WHEEL_SHA256  $RUNNER_TEMP/gfctl-2.0.0-py3-none-any.whl" | sha256sum --check -
+      - name: Fetch only the previously authenticated synthetic fixture inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IBu tools/gfctl/lab/kvm_disk_loss/stock_inputs.py
+      - name: Rehearse on private B then fence A and verify B rejects the unselected cold point
+        run: python3 -IBu tools/gfctl/lab/kvm_withheld/prepare_verified.py
