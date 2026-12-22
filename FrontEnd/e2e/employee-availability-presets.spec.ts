@@ -110,8 +110,25 @@ for (const language of ["en", "pl", "uk"] as const) {
     }
     await page.setViewportSize({ width: 390, height: 844 });
     let dialog = await openDay(page);
+    const reveal = await dialog.evaluateHandle(root => {
+      const edit = root.querySelector("button[data-edit-presets]");
+      const panel = edit?.closest("[data-open]");
+      if (!edit || !panel) throw new Error("Missing custom-time controls");
+      const result = { hitTarget: null as boolean | null };
+      const observer = new MutationObserver(() => {
+        if (panel.getAttribute("data-open") !== "true") return;
+        const { left, top, width, height } = edit.getBoundingClientRect();
+        result.hitTarget = edit.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+        observer.disconnect();
+      });
+      observer.observe(panel, { attributes: true, attributeFilter: ["data-open"] });
+      return result;
+    });
     await dialog.getByRole("radio", { name: starts("Custom time") }).click();
     await dialog.getByRole("button", { name: tr("Edit presets"), exact: true }).click();
+    const { hitTarget } = await reveal.jsonValue();
+    await reveal.dispose();
+    expect(hitTarget, "Edit presets must be hit-testable when Custom time becomes interactive").toBe(true);
     const editName = (value: string) => tr("Edit preset {0}").replace("{0}", value);
     await dialog.getByRole("button", { name: editName("09:00 - 15:00"), exact: true }).click();
     let editor = dialog.getByRole("form", { name: tr("Edit preset") });

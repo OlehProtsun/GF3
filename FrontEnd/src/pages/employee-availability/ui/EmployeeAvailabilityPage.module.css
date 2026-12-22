@@ -295,7 +295,8 @@
 .optionCheck { display: flex; align-items: center; justify-content: center; width: 18px; height: 18px; box-sizing: border-box; border: 1px solid #ccd6e5; border-radius: 50%; color: white; }
 .availabilityOptionSelected .optionCheck { border-color: #2873f6; background: #2873f6; }
 .availabilityOption:focus-visible, .presetChip:focus-visible, .textButton:focus-visible, .iconButton:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
-.customTimePanel { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 180ms ease, opacity 180ms ease, margin-top 180ms ease; }
+/* Reveal without moving the bottom-anchored sheet under a pending tap. */
+.customTimePanel { display: grid; grid-template-rows: 0fr; opacity: 0; transition: opacity 180ms ease; }
 .customTimePanel[data-open="true"] { grid-template-rows: 1fr; opacity: 1; margin-top: 12px; }
 .customTimeInner { min-height: 0; min-width: 0; overflow: hidden; }
 .otherTime { display: grid; gap: 12px; min-width: 0; padding: 14px 12px; border: 1px solid #e9eef6; border-radius: 20px; background: #f8faff; box-shadow: none; }
