@@ -19,13 +19,13 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          ref: 7a3c42aa2fd188984e9095a9f766448d2aea8a0e
+          ref: 94176a04a8a8fa785c90e4ad8591cbc44bf850d3
           path: candidate
       - name: Require exact candidate wheel and ordinary-object evidence contract
         working-directory: candidate/tools/gfctl
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 7a3c42aa2fd188984e9095a9f766448d2aea8a0e
+          test "$(git rev-parse HEAD)" = 94176a04a8a8fa785c90e4ad8591cbc44bf850d3
           python3 -B -c 'import os,wheel_backend; print(wheel_backend.build_wheel(os.environ["RUNNER_TEMP"]))'
           echo "540f62a09a87292202ae33397f644b27c16de88d4ef04293a38ed1b71263b54e  $RUNNER_TEMP/gfctl-2.0.0-py3-none-any.whl" | sha256sum --check -
           PYTHONPATH=.:tests python3 -B -m unittest -q tests.test_offsite_access_evidence tests.test_offsite_availability tests.test_hourly_offsite tests.test_installed_backup tests.test_offsite_relay tests.test_host_operations tests.test_public_host_commands
@@ -46,7 +46,7 @@ jobs:
           assert v['authenticated_create_status'] in (200,201,204)
           assert v['writer_overwrite_status']==v['writer_delete_existing_status']==403 and v['independent_readonly_open_status']==3
           assert all(v[tag] is True for tag in ('read_before_after_equal','wrong_repo_refused','current_writer_proof','legacy_writer_unknown','no_backups_were_targeted'))
-          receipt={'kind':'r4-native-access/1','harness_sha':os.environ['GITHUB_SHA'],'product_sha':'7a3c42aa2fd188984e9095a9f766448d2aea8a0e',
+          receipt={'kind':'r4-native-access/1','harness_sha':os.environ['GITHUB_SHA'],'product_sha':'94176a04a8a8fa785c90e4ad8591cbc44bf850d3',
                    'wheel_sha256':'540f62a09a87292202ae33397f644b27c16de88d4ef04293a38ed1b71263b54e','github_run':os.environ['GITHUB_RUN_ID'],'proof':v}
           raw=json.dumps(receipt,sort_keys=True,separators=(',',':')).encode()
           print('GFCTL_R4_NATIVE_RECEIPT',raw.decode(),hashlib.sha256(raw).hexdigest())

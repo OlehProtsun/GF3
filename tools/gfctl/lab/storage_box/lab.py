@@ -199,10 +199,15 @@ def synthetic_preflight():
     run('ip','link','set','lo','up');need(not run('ip','route','show','default').stdout and not run('ip','-6','route','show','default').stdout,'outside route exists')
     # sysfs mount can reflect the parent mount namespace; rtnetlink and the process netns inode measure the current network stack.
     links=json.loads(run('ip','-j','link','show').stdout);names=[x['ifname'] for x in links]
-    need(names==['lo'] and 'LOOPBACK' in links[0]['flags'] and os.readlink('/proc/self/ns/net')!=os.readlink('/proc/1/ns/net')
+    isolated_ns=os.readlink('/proc/self/ns/net')
+    need(names==['lo'] and 'LOOPBACK' in links[0]['flags'] and re.fullmatch(r'net:\[[0-9]{1,20}\]',isolated_ns)
+         and isolated_ns!=os.readlink('/proc/1/ns/net')
          and run('ip','route','get','192.0.2.1',ok=False).returncode!=0,'non-loopback external link or route in the current network namespace')
     print('GFCTL_BOX_NAMESPACE '+json.dumps({'actual_interface_names':names,'loopback_flag':True,'distinct_netns_inode':True,'default_ipv4_routes':0,'default_ipv6_routes':0,'outside_lookup_rejected':True}),flush=True)
     directory(BASE,0o755);directory(PUB,0o755)
+    # Share only the non-secret namespace handle after root's full proof; no
+    # ACCESS role gains permission to inspect PID 1 or change the namespace.
+    file(BASE/'access-netns',isolated_ns,0o444)
     shutil.copyfile(T/'restic-test',RESTIC);RESTIC.chmod(0o755);shutil.copyfile(T/'rclone-test',BOX);BOX.chmod(0o755)
     need(sha(RESTIC)=='01143daba61a1dc8afb0cb3d03ba83e6b118f55b6b146b27473a09efc3df13d6','Restic executable differs')
     # The exact wheel built from the pinned product, never a lookalike module on this LAB branch.
@@ -410,11 +415,15 @@ if __name__=='__main__':
     except Exception as exc:
         if len(sys.argv)==2 and sys.argv[1] in ACCESS_ROLES:
             # Expose only fixed phase/reason labels. Never paths, arguments, or provider output.
-            reason=('permission' if isinstance(exc,PermissionError) else
+            reason=('network-attestation' if type(exc).__name__=='IsolationFailure' else
+                    'permission' if isinstance(exc,PermissionError) else
                     'missing-fixed-input' if isinstance(exc,FileNotFoundError) else
                     'timeout' if isinstance(exc,(TimeoutError,subprocess.TimeoutExpired)) else
                     'receipt-or-policy' if isinstance(exc,(ValueError,RuntimeError,KeyError)) else 'execution')
-            print('GFCTL_BOX_REFUSED ACCESS',json.dumps({'stage':sys.argv[1],'reason':reason}),file=sys.stderr,flush=True)
+            report={'stage':sys.argv[1],'reason':reason}
+            if reason=='network-attestation' and getattr(exc,'boundary',None) in ('kernel-scope','link-or-route'):
+                report['boundary']=exc.boundary
+            print('GFCTL_BOX_REFUSED ACCESS',json.dumps(report),file=sys.stderr,flush=True)
         else:
             # Bounded first-party errors only; never dump credentials or command arguments.
             text=str(exc) if isinstance(exc,(RuntimeError,ValueError)) and not isinstance(exc,json.JSONDecodeError) else 'fixed stage failed'

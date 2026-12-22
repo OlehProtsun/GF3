@@ -7,13 +7,16 @@ import stat
 from types import SimpleNamespace
 import access_canary
 import hashlib
+import json
 from pathlib import Path
 import secrets
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from access_canary import frame, string
+from unittest.mock import patch
 
 SERVER = next((p for p in (Path("/usr/lib/openssh/sftp-server"),Path("/usr/libexec/openssh/sftp-server"),
               Path(r"C:\Program Files\Git\usr\lib\ssh\sftp-server.exe")) if p.is_file()),None)
@@ -109,5 +112,53 @@ class ReaderKeyCustody(unittest.TestCase):
                        stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=8,check=True)
         authorized.write_bytes(b"restrict "+foreign.with_suffix(".pub").read_bytes())
         self.assertNotEqual(actual,access_canary.enrolled_reader_id(h))
+
+@unittest.skipUnless(sys.platform=="linux","requires Linux network namespaces")
+class NamespaceCustody(unittest.TestCase):
+    def setUp(self):
+        self.own=os.readlink("/proc/self/ns/net")
+        self.base=Path("/var/lib/gfctl-box-synthetic")
+        self.links=[{"ifname":"lo","flags":["UP","LOOPBACK"]}]
+        self.v4=self.v6=b""
+        self.outside=2
+        self.reads=[]
+        real_readlink=os.readlink
+        def readlink(path):
+            self.reads.append(path)
+            return real_readlink(path)
+        # Keep the actual kernel namespace symlink. Stub only the root-owned
+        # handoff and bounded rtnetlink answers; no provider/network is opened.
+        self.enterContext(patch.object(access_canary.os,"readlink",side_effect=readlink))
+        self.pin=self.enterContext(patch.object(access_canary,"namespace_pin",return_value=self.own,create=True))
+        def need(v,label):
+            if not v:raise RuntimeError(label)
+        self.h=SimpleNamespace(BASE=self.base,run=self.run_ip,need=need)
+    def run_ip(self,*args,ok=True,timeout=5):
+        self.assertEqual(timeout,5)
+        if args==("ip","-j","link","show"):return SimpleNamespace(stdout=json.dumps(self.links).encode())
+        if args==("ip","route","show","default"):return SimpleNamespace(stdout=self.v4)
+        if args==("ip","-6","route","show","default"):return SimpleNamespace(stdout=self.v6)
+        self.assertEqual(args,("ip","route","get","192.0.2.1")); self.assertFalse(ok)
+        return SimpleNamespace(returncode=self.outside)
+    def test_child_reads_own_namespace_without_inspecting_pid_one(self):
+        access_canary.fixed_lab(self.h)
+        self.assertEqual(self.reads,["/proc/self/ns/net"])
+        self.pin.assert_called_once_with(self.h)
+    def test_foreign_malformed_or_unavailable_root_seal_is_refused(self):
+        other="net:["+str(int(self.own.removeprefix("net:[").removesuffix("]"))+1)+"]"
+        for value in (other,"net:[invalid]",self.own+"\n"):
+            with self.subTest(value=value),self.assertRaises(access_canary.IsolationFailure):
+                self.pin.return_value=value;access_canary.fixed_lab(self.h)
+        self.pin.side_effect=PermissionError("private-path-should-not-leak")
+        with self.assertRaises(access_canary.IsolationFailure) as result:access_canary.fixed_lab(self.h)
+        self.assertEqual(result.exception.boundary,"kernel-scope")
+        self.assertNotIn("private-path",str(result.exception))
+    def test_seal_never_replaces_observation_of_empty_route_tables(self):
+        for name,value in (("links",self.links+[{"ifname":"eth0","flags":["UP"]}]),
+                           ("links",[{"ifname":"lo","flags":["UP"]}]),
+                           ("v4",b"default via 192.0.2.1"),("v6",b"default via fd00::1"),("outside",0)):
+            with self.subTest(name=name),patch.object(self,name,value),self.assertRaises(access_canary.IsolationFailure) as result:
+                access_canary.fixed_lab(self.h)
+            self.assertEqual(result.exception.boundary,"link-or-route")
 
 if __name__=="__main__":unittest.main()

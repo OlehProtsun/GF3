@@ -14,6 +14,7 @@ import os
 import re
 import ssl
 import struct
+import subprocess
 import uuid
 
 SUBREPO = "permission-test"
@@ -52,12 +53,36 @@ def binding(h):
     payload=a.canary_bytes(s)
     return s,payload,sha(payload),sha(payload+b"reader-create-exclusive\n")
 
+class IsolationFailure(RuntimeError):
+    def __init__(self,boundary):
+        self.boundary=boundary
+        super().__init__("isolated network attestation rejected")
+
+def namespace_pin(h):
+    from gfctl.adapters.installed_identity import trusted_file
+    return trusted_file(h.BASE/"access-netns",64).decode("ascii")
+
 def fixed_lab(h):
-    h.need(h.BASE==Path("/var/lib/gfctl-box-synthetic") and not Path("/opt/gf").exists()
-           and os.readlink("/proc/self/ns/net")!=os.readlink("/proc/1/ns/net")
-           and [x["ifname"] for x in json.loads(h.run("ip","-j","link","show").stdout)]==["lo"]
-           and not h.run("ip","route","show","default").stdout
-           and not h.run("ip","-6","route","show","default").stdout,"not a disposable loopback-only kernel namespace")
+    boundary="kernel-scope"
+    try:
+        # Only bootstrap root can inspect PID 1's network namespace. An isolated
+        # actor's readlink there requires ptrace access it must not be granted.
+        h.need(h.BASE==Path("/var/lib/gfctl-box-synthetic") and not Path("/opt/gf").exists(),
+               "not the fixed disposable workspace")
+        own=os.readlink("/proc/self/ns/net")
+        pin=namespace_pin(h)
+        h.need(re.fullmatch(r"net:\[[0-9]{1,20}\]",pin) and own==pin,
+               "unrelated or unavailable root-sealed network namespace")
+        boundary="link-or-route"
+        links=json.loads(h.run("ip","-j","link","show",timeout=5).stdout)
+        h.need(type(links) is list and len(links)==1 and links[0]["ifname"]=="lo"
+               and "LOOPBACK" in links[0]["flags"]
+               and not h.run("ip","route","show","default",timeout=5).stdout
+               and not h.run("ip","-6","route","show","default",timeout=5).stdout
+               and h.run("ip","route","get","192.0.2.1",ok=False,timeout=5).returncode!=0,
+               "not a disposable loopback-only kernel namespace")
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.TimeoutExpired):
+        raise IsolationFailure(boundary) from None
 
 def request(h, method, obj, data=None):
     """Only one exact, independently enrolled synthetic object in the new empty probe repository."""
