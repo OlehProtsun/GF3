@@ -35,6 +35,7 @@ class DurableService:
         self.mutex=threading.RLock()
         self.closed=False
         self.quarantined=False
+        self._checkpoint_log=(0,None)
 
     def close(self):
         with self.mutex:
@@ -106,6 +107,28 @@ class DurableService:
     def selection(doc):
         t=doc["target"]
         return {"scan_id":t.get("scan_id"),"ids":t.get("ids")} if doc.get("action")=="cleanup" else t.get("backup_id")
+
+    def log_checkpoints(self,uid):
+        """One shared bounded projection; no per-client journal walk or query fields."""
+        from gfctl.core.log_evidence import PERIOD, checkpoint_document
+        self.permit(uid)
+        with self.db_guard:
+            if self.quarantined:raise Recovery("journal quarantined")
+            now=time.monotonic()
+            due,doc=self._checkpoint_log
+            if now<due:
+                if doc is None:raise Dependency("checkpoint source unavailable")
+                return doc
+            doc=None
+            try:
+                snap=self.snapshot()
+                if snap["environment"]!="lab":raise Blocked("checkpoint logs are LAB only")
+                with self.db() as db:
+                    doc=checkpoint_document(op_pages.recent(db),snap["host_id"])
+                return doc
+            finally:
+                # The cooldown starts at the end of one read, including failure.
+                self._checkpoint_log=(time.monotonic()+PERIOD,doc)
 
     def read(self,uid,method,*args):
         self.permit(uid)

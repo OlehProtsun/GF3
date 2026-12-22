@@ -16,6 +16,7 @@ from textual.widgets import Button, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 from .model import DemoAdapter, PAGES, SOURCES, STATES, Row, View, rows
+from .installed_logs import QUERY_LIMIT
 
 NAV={"dashboard":"Dashboard","server":"Server management","containers":"Containers","database":"Database",
      "deploy":"Deployments","backups":"Backups","rollback":"Rollback","logs":"Live logs","monitor":"Monitoring",
@@ -164,7 +165,7 @@ class GFConsole(App):
                 yield Static("",id="sub",markup=False)
                 yield OptionList(id="data",markup=False)
                 yield Static("",id="note",markup=False)
-                yield Input(placeholder="Filter retained log entries",id="search")
+                yield Input(placeholder="Filter retained log entries",id="search",max_length=QUERY_LIMIT if self.installed else 0)
                 yield Input(placeholder="Type the exact confirmation shown above",id="phrase")
                 with Horizontal(id="actionbar"):
                     yield Button("Cancel",id="cancel")
@@ -771,7 +772,9 @@ class GFConsole(App):
 
     def action_logs(self):
         row=self.selected()
-        if self.page=="containers" and row and row.key in ("demo-app","demo-nginx","demo-guard"):
+        if self.page=="containers" and self.installed:
+            self.log_source="nginx" if row and row.key=="proxy_health" else "app"
+        elif self.page=="containers" and row and row.key in ("demo-app","demo-nginx","demo-guard"):
             self.log_source=row.key.split("-",1)[1]
         self.activate("logs")
 

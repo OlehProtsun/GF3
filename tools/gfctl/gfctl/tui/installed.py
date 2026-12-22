@@ -8,7 +8,9 @@ from gfctl.cli.storage import StorageEvidenceBlocked
 from gfctl.contracts import IDENT, digest, utc, validate
 from gfctl.core.lab import Blocked,Dependency,Recovery
 from gfctl.core.op_pages import valid_id
+from gfctl.core.log_evidence import HOSTS, PERIOD as LOG_PERIOD, checked_checkpoints
 from .lab import LabAdapter
+from .installed_logs import view as log_view
 from .model import Row, View, rows, safe
 from .postboot import boot_view, dashboard_boot_rows, guard_view
 from .storage import StorageSession, quantity, epoch_display, items as storage_items, object_ids as storage_object_ids
@@ -37,6 +39,7 @@ class InstalledConsoleAdapter(LabAdapter):
         self.latest=None;self.remote_ids=[];self._cap_until=0;self._cap_host=None
         self.storage=StorageSession()
         self.storage_request=None
+        self._log_host=None;self._log_next=0;self._log_checkpoints=None
 
     def select(self,name):
         self.page_id=name
@@ -99,6 +102,7 @@ class InstalledConsoleAdapter(LabAdapter):
     def refresh(self):
         super().refresh()
         if not self.snapshot:
+            self._log_host=None;self._log_next=0;self._log_checkpoints=None
             self._cap_until=0;self.plan=None;self.actions={};self.records=[];self.entries=[];self.latest=None;self.subject=None;self.cursor=0;self.copy_ids=[];self.remote_ids=[]
             self.storage.reset()
             self.error="Service disconnected or identity unknown. No fixture fallback. Inspect the same request after reconnect."
@@ -109,6 +113,21 @@ class InstalledConsoleAdapter(LabAdapter):
             except (Blocked,Dependency,OSError,RuntimeError,ValueError,TypeError,KeyError):
                 self.storage.reset()
                 self.error="Installed Storage is unavailable. No action was started or repeated."
+            return
+        if self.page_id=="logs":
+            self.actions={};self._cap_until=0;self.plan=None
+            source=self._attachment_source()
+            if source!=self._log_host:
+                self._log_host=source;self._log_next=0;self._log_checkpoints=None
+            now=time.monotonic()
+            if source in HOSTS and now>=self._log_next:
+                self._log_next=now+LOG_PERIOD;self._log_checkpoints=None
+                try:
+                    doc=self.call("log-checkpoints")
+                    checked_checkpoints(doc,source)
+                    self._log_checkpoints=doc
+                except (Blocked,Dependency,Recovery,OSError,RuntimeError,ValueError,TypeError,KeyError,RecursionError):
+                    pass  # An older or unavailable service never falls back to raw ops.
             return
         if "collector_state" in self.snapshot and self.page_id in ("dashboard","monitor","database","containers","diagnostics","settings","postboot","guard"):
             self.actions={};self._cap_until=0;self.plan=None;self.error=""
@@ -121,7 +140,7 @@ class InstalledConsoleAdapter(LabAdapter):
                 self.actions={k:v.get("available") is True for k,v in cap["actions"].items()}
                 self._cap_host,self._cap_until=self.host,time.monotonic()+5
             if self.error.startswith(("Service disconnected","Capabilities or journal unavailable")):self.error=""
-            if self.page_id in ("history","progress","success","failure","logs"):
+            if self.page_id in ("history","progress","success","failure"):
                 self.records=self.call("ops")
                 reading_attachment=self.attached and self.page_id in ("progress","success","failure")
                 if reading_attachment:
@@ -387,8 +406,7 @@ class InstalledConsoleAdapter(LabAdapter):
             return View("Installed job / "+safe(self.attached),summary+entries or (rows(("awaiting","Request",safe(self.attached),"Awaiting the first verified event page; no outcome assumed.")) if self.attached else ()),
                         self.error or "Last 120 observed events shown. CLI supports any verified cursor.")
         if name=="logs":
-            return View("Installed journal checkpoints",tuple(Row(e["operation_id"],e["operation_id"][:10],safe(e["phase"]),
-                        safe(e.get("checkpoint"))) for e in self.records),self.error or "These are job records, not container logs.")
+            return log_view(self.snapshot,self._log_checkpoints,**opts)
         view=super().page(name,**opts)
         subtitle=("Shared measurements / "+self.state if name=="monitor" and "collector_state" in self.snapshot else view.subtitle)
         return View(subtitle,view.rows,"Only installed guest evidence is shown. Missing collectors remain unavailable; no fixture results.")

@@ -14,6 +14,7 @@ MAX=32768
 FIELDS={"snapshot":(set(),),"capabilities":(set(),),"plan":({"action"},{"action","backup_id"}),
         "apply":({"plan","request_id","confirm"},),"ops":(set(),),"attach":({"id"},),
         "show":({"id"},),"recheck-release":({"id"},),"page":({"id","cursor","limit"},),
+        "log-checkpoints":(set(),),
         "backup-list":(set(),),"backup-page":({"number"},),"backup-verify":({"backup_id"},),"offsite-status":(set(),),"offsite-observations":(set(),)}
 
 FIELDS.update({"storage-summary":(set(),),"storage-start":(set(),),"storage-show":({"id"},),"storage-cancel":({"id"},),
@@ -86,6 +87,7 @@ def dispatch(engine, frame, uid, allowed_uids):
         if verb=="snapshot": return engine.snapshot()
         if verb=="capabilities": return engine.capabilities(uid)
         if verb=="ops": return engine.read(uid,op_pages.recent)
+        if verb=="log-checkpoints": return engine.log_checkpoints(uid)
         if verb=="plan": return engine.plan(uid,body["action"],body.get("backup_id"))
         if verb=="apply": return engine.submit(uid,body["plan"],body["request_id"],body["confirm"])
         if verb=="show": return engine.read(uid,op_pages.show,body["id"])

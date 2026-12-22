@@ -2,13 +2,14 @@
 
 Start the optional terminal UI with **gfctl demo**. No host configuration, network, Docker, credentials or application database are needed. The deterministic session starts at 10:00:00 UTC. Closing it discards the synthetic clock and records; it does not stop any service. Runtime UI imports do not include the evidence exporter.
 
-## Three explicit modes
+## Four explicit modes
 
 | Header | Source | Actions |
 |---|---|---|
 | DEMO | In-memory synthetic state; the header includes version, scenario, simulated observation age and current status | Plan a fictional deployment, stop/restart the fixture app or restore a selected full routine copy. F injects a synthetic failure into an existing simulated operation. All state is per session. |
 | LAB READ-ONLY | A supplied, explicit StatusSnapshot v2 for the lab | No executor callbacks or discovery. Unknown is not zero or success. |
 | LAB FIXTURE | Disposable lab Engine with a FixtureAdapter and durable journal | Server management can prepare app-start, app-stop or app-restart. The core validates consent digest, exact target, time and identity under its lock. Every request has a durable ID. History can inspect independently staged release receipts; no deploy, rollback, restore, host-power, arbitrary command or service operation is enabled by the TUI. |
+| LAB SERVICE | Fixed locally enrolled LAB socket with typed, independent host observations | Only server-issued plans for installed, actor-authorized actions. A stopped or incompatible service does not fall back to demo. This is not a production profile. |
 
 Cancel is the initial focus in Confirmation. Enter in a complete input can focus Apply; only explicit activation of the enabled Apply button submits. No refresh, resize or navigation submits or silently retries. Rendering a view does not prepare a plan. The exact artifact, environment/host, plan ID, target, expiry, an existing backup and the still-uncreated release checkpoint are distinct; artifact identities are available in the inspector. A repeating key does not submit more than once. Mismatches and expired plans must be prepared again.
 
@@ -25,7 +26,8 @@ Cancel is the initial focus in Confirmation. Enter in a complete input can focus
 
 - Arrows select; Enter inspects; **N** focuses navigation. On a compact display press N again while navigation has focus to hide it, or N from the table to reopen it. Tab/Shift+Tab moves through controls. **X** expands the main panel, **I** toggles the inspector. On narrow screens Escape/Back returns from details.
 - **R** refreshes, **?** shows shortcuts, **Q** leaves the observer. Text input owns printable keys. **P** prepares an eligible plan, never submits. **T** opens/attaches/detaches the running job; **H** opens History. Confirmation, progress and completed/failed results are contextual views, not permanent menu sections.
-- **L** shows logs for the selected container in demo. Slash searches, C cycles source, Space pauses/follows; dropping retained rows is counted. On Monitoring, W changes the range. A paused or closed observer does not pause a running operation.
+- **L** opens Logs. Slash filters retained presentation rows, C cycles the fixed sources, and Space pauses/follows. On Monitoring, W changes the range. A paused or closed observer does not pause a running operation.
+- Installed Logs displays real sanitized current-boot **Guard** runs from the existing observation cache, and **Job checkpoints** (latest verified durable heads; shared maximum one journal read each 15 seconds). Checkpoints are not container logs. GF3 and Nginx runtime sources are explicitly unavailable until a verified sanitized producer is enrolled. An older worker that does not supply the typed view stays unavailable; there is no raw-journal or DEMO fallback. Search/source selection are local and never send filters or source names to the host.
 - Settings are session-local: refresh interval, clock (UTC or a fixed +01:00), ASCII glyphs, mouse and color. NO_COLOR takes priority; GFCTL_ASCII=1 enables ASCII borders/charts and GFCTL_MOUSE=0 disables mouse. The demo Settings data-state row exercises unavailable and stale states without affecting a real host.
 - The running job and a compact phase stay in a dedicated one-line footer area. Table values wrap in their own columns and remain selectable in the inspector. The inspector explains the highlighted evidence; read the page footer for actions.
 
@@ -38,6 +40,7 @@ Python 3.11+ with the pinned optional wheel lock is recommended. The ordinary CL
 From the repository root set PYTHONPATH to tools/gfctl. Run with the same interpreter used to install the optional dependency:
 
     python -m unittest discover -s tools/gfctl/tests -p "test_tui*.py"
+    python -m unittest discover -s tools/gfctl/tests -p "test_installed_logs.py"
     python -m gfctl.tui.review --workspace . --revision FULL_TESTED_SHA --color-preview --out .gf3-agent/gfctl-tui-review
 
 The release exporter checks that the specified full Git SHA matches the local import and refuses a dirty checkout. With --draft, results are explicitly marked preliminary in revision.json and the HTML index. --color-preview emulates a color terminal for export only; the operator's NO_COLOR settings are not changed.
