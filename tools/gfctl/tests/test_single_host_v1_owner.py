@@ -134,6 +134,24 @@ class LaneTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'foreign-LAB-marker-or-production-authority'):
                 owner.dashboard_marker(stock, {'vm_uuid': VM})
 
+    @unittest.skipUnless(hasattr(os, 'openpty'), 'requires an actual PTY')
+    def test_terminal_close_drains_output_before_reaping_child(self):
+        terminal = driver.Pty.__new__(driver.Pty)
+        terminal.master, slave = os.openpty()
+        try:
+            terminal.proc = subprocess.Popen(
+                [sys.executable, '-c', "import sys; sys.stdout.write('x' * 262144)"],
+                stdin=slave, stdout=slave, stderr=slave,
+            )
+        except BaseException:
+            os.close(terminal.master)
+            raise
+        finally:
+            os.close(slave)
+        with terminal:
+            terminal.ok(timeout=5)
+        self.assertEqual(terminal.proc.returncode, 0)
+
     def test_owner_lane_is_narrow_and_separate_from_previous_positive_data_job(self):
         cfg=(LAB/'hosted-managed.workflow.example').read_text()
         self.assertIn(OWNER_REF,cfg);self.assertNotIn(HOSTED_REF,cfg)

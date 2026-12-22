@@ -1,5 +1,6 @@
 """One independently witnessed LAB owner lifecycle, on one real existing-v1 KVM guest."""
 import base64
+import errno
 import fcntl
 import os
 from pathlib import Path
@@ -113,7 +114,22 @@ class Pty:
             self.raw+=r;q.need(len(self.raw)<2<<20,'unbounded-LAB-owner-terminal')
             self.feed.feed(r)
         raise ValueError('fixed-LAB-owner-terminal-milestone-not-observed')
-    def ok(self):q.need(self.proc.wait(timeout=15)==0,'LAB-owner-terminal-not-closed-cleanly')
+    def ok(self, *, timeout=15):
+        # ssh must be able to drain terminal output while it closes the session.
+        deadline=time.monotonic()+timeout
+        while self.proc.poll() is None:
+            remaining=deadline-time.monotonic()
+            q.need(remaining>0,'lab-owner-terminal-close-timeout')
+            if not select.select([self.master],[],[],min(remaining,.3))[0]:
+                continue
+            try:
+                if os.read(self.master,65536):
+                    continue
+            except OSError as fault:
+                if fault.errno!=errno.EIO:raise
+            try:self.proc.wait(timeout=max(0,deadline-time.monotonic()))
+            except subprocess.TimeoutExpired:raise ValueError('lab-owner-terminal-close-timeout') from None
+        q.need(self.proc.returncode==0,'lab-owner-terminal-not-closed-cleanly')
 
 
 def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,sign,save):
@@ -127,7 +143,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
         q.need(all(v[k] is flag for k,flag in perm.DENIAL.items()),'untrusted-guest-managed-scope')
         if expect is not None:
             q.need(r.returncode==3 and v['kind']=='LAB_OWNER_REFUSED' and v['reason']==expect,
-                   'expected-LAB-owner-refusal-missing-'+expect)
+                   'expected-lab-owner-refusal-missing-'+expect)
         elif r.returncode:
             reason=v.get('reason')
             raise ValueError('lab-owner-'+reason if q.match(r'[A-Za-z0-9-]{1,82}',reason) else 'native-LAB-owner-refused')
@@ -184,6 +200,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
         replay=op('apply',rid,action,r)
         q.need(replay['created'] is False and replay['receipt']==a['receipt'] and check(now_state(),expected,generation)==after,
                'stock-apply-retry-reexecuted-instead-of-readback')
+        checkpoint(action+'-replay-confirmed')
         return after,{'request':rid,'approval_sha256':r['confirmation'],'terminal_replay_readback':True}
     def arm(action,rid=None):
         rid=rid or secrets.token_hex(16)
@@ -276,10 +293,13 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
     preboot2,activation=switch('activate-v2','v2',1)
     op('arm-terminal',secrets.token_hex(16),'v1-menu',denial='other-installed-owner-controls-this-host')
     verify_fences()
+    checkpoint('v2-legacy-ingress-refused')
     arm('v2-menu')
+    checkpoint('v2-terminal-armed')
     with Pty(terminal_argv(current,d)) as session:
         session.wait('LAB_V2_TERMINAL_LEASE_HELD','Власник керування','gfctl v2')
         plan('return-v1',secrets.token_hex(16),denial='stock-lock-held')
+        checkpoint('v2-terminal-live-lock-refused')
         session.send(b'q');session.ok()
     checkpoint('v2-owner',activation=activation,ssh_textual_present=True,competing_v1_refused=True,
                unsupported_actions_disabled=True)
