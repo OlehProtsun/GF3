@@ -12,6 +12,7 @@ PUB=BASE/'bin'; APP=BASE/'source'; BR=BASE/'broker'; REC=BASE/'recovery'; JAIL=B
 RESTIC=PUB/'restic'; BOX=PUB/'rclone'
 SRC='gfbox-source'; BROKER='gfbox-broker'; READER='gfbox-reader'; STORE='gfbox-sftponly'; PATH='/usr/sbin:/usr/bin:/sbin:/bin'
 NAME='gf3-append';PREFIX='/'+NAME+'/complete';ADDR='127.0.0.1'
+ACCESS_ROLES=('access-create','access-deny','access-before','access-after','access-sign')
 def need(v,s):
     if not v:raise RuntimeError(s)
 def run(*a,who=None,home=None,inp=None,env=None,cwd=None,ok=True,timeout=140):
@@ -394,7 +395,7 @@ if __name__=='__main__':
     os.umask(0o077)
     try:
         if sys.argv[1:]==[]:synthetic_preflight()
-        elif len(sys.argv)==2 and sys.argv[1] in ('access-create','access-deny','access-before','access-after','access-sign'):
+        elif len(sys.argv)==2 and sys.argv[1] in ACCESS_ROLES:
             # -I drops script directory; fixed immutable harness modules only.
             sys.path.insert(0,str(PUB));sys.path.insert(0,str(PUB/'pkg'))
             import access_canary
@@ -407,6 +408,15 @@ if __name__=='__main__':
         elif sys.argv[1:]==['reader']:print(json.dumps(reader()))
         else:raise RuntimeError('fixed roles only')
     except Exception as exc:
-        # Bounded first-party errors only; never dump credentials or command arguments.
-        text=str(exc) if isinstance(exc,(RuntimeError,ValueError)) and not isinstance(exc,json.JSONDecodeError) else 'fixed stage failed'
-        print('GFCTL_BOX_REFUSED',type(exc).__name__,text[:280],file=sys.stderr);raise SystemExit(3)
+        if len(sys.argv)==2 and sys.argv[1] in ACCESS_ROLES:
+            # Expose only fixed phase/reason labels. Never paths, arguments, or provider output.
+            reason=('permission' if isinstance(exc,PermissionError) else
+                    'missing-fixed-input' if isinstance(exc,FileNotFoundError) else
+                    'timeout' if isinstance(exc,(TimeoutError,subprocess.TimeoutExpired)) else
+                    'receipt-or-policy' if isinstance(exc,(ValueError,RuntimeError,KeyError)) else 'execution')
+            print('GFCTL_BOX_REFUSED ACCESS',json.dumps({'stage':sys.argv[1],'reason':reason}),file=sys.stderr,flush=True)
+        else:
+            # Bounded first-party errors only; never dump credentials or command arguments.
+            text=str(exc) if isinstance(exc,(RuntimeError,ValueError)) and not isinstance(exc,json.JSONDecodeError) else 'fixed stage failed'
+            print('GFCTL_BOX_REFUSED',type(exc).__name__,text[:280],file=sys.stderr)
+        raise SystemExit(3)

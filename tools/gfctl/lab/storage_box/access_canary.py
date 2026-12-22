@@ -20,10 +20,24 @@ SUBREPO = "permission-test"
 def now(): return datetime.now(timezone.utc).isoformat()
 def sha(raw): return hashlib.sha256(raw).hexdigest()
 
-def reader_id(h):
-    fields=(h.REC/"sftp.key.pub").read_bytes().split()
+def public_reader_id(h,raw):
+    fields=raw.split()
     h.need(len(fields)>=2 and fields[0]==b"ssh-ed25519","wrong isolated reader public key")
     return sha(base64.b64decode(fields[1],validate=True))
+
+def enrolled_reader_id(h):
+    # The independent console pins the public key in the root-owned authorized file.
+    mode,sep,raw=(h.BASE/"authorized-read").read_bytes().partition(b" ")
+    h.need(mode==b"restrict" and sep and raw,"wrong isolated reader enrollment")
+    return public_reader_id(h,raw)
+
+def reader_id(h):
+    # ssh-keygen under umask 077 creates a root-owned 0600 .pub in this harness.
+    # Derive only its public fingerprint from the reader's already-owned SSH key.
+    # Do not broaden public/private permissions, or leak process output.
+    public=h.run("/usr/bin/ssh-keygen","-y","-P","","-f",h.REC/"sftp.key",home=h.REC,inp=b"",timeout=8).stdout
+    return public_reader_id(h,public)
+
 def writer_id(h,scope,ca):
     # A unique issuance in this fresh LAB uses one fixed authenticated basic principal under this TLS issuer.
     return sha(("gfctl-lab-rest-writer/v1:"+scope["run_id"]+":"+h.NAME+":"+sha(ca.read_bytes())).encode("ascii"))
@@ -182,10 +196,14 @@ def qualify(h, ids, complete_repo, writer_password):
     area=h.JAIL/repository(h);h.need(area.is_dir() and not any(p.is_file() for p in (area/"data").rglob("*")),"not a fresh probe repository")
     w=writer_home(h);h.directory(w,0o700,h.SRC)
     h.file(w/"ca.pem",(h.BR/"service.crt").read_bytes(),0o644,h.SRC);h.file(w/"auth",writer_password+"\n",0o600,h.SRC)
-    s={**ids,"repository_id":probe,"reader_id":reader_id(h),"canary_nonce":uuid.uuid4().hex}
+    s={**ids,"repository_id":probe,"reader_id":enrolled_reader_id(h),"canary_nonce":uuid.uuid4().hex}
     s["writer_id"]=writer_id(h,s,h.BR/"service.crt");h.need(offsite_access.scope_valid(s),"unbound public scope")
     h.file(h.BASE/"access-console-scope.json",json.dumps(s),0o444)
-    def actor(action,role,home):return h.actor_program(action,role,home)
+    def actor(action,role,home):
+        print("GFCTL_R4_ACCESS_STAGE",json.dumps({"stage":action,"state":"started"}),flush=True)
+        result=h.actor_program(action,role,home)
+        print("GFCTL_R4_ACCESS_STAGE",json.dumps({"stage":action,"state":"verified"}),flush=True)
+        return result
     created=actor("access-create",h.SRC,w);obj=created["created"]["object_id"]
     p,=(area/"data").rglob(obj)
     h.need(p.is_file() and not p.is_symlink() and p.read_bytes()==offsite_access.canary_bytes(s),"ordinary object not in the exact synthetic repository")

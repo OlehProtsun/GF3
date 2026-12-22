@@ -2,6 +2,10 @@
 These qualify the status interpretation only; they are not the authenticated rclone broker proof.
 """
 import os
+import shutil
+import stat
+from types import SimpleNamespace
+import access_canary
 import hashlib
 from pathlib import Path
 import secrets
@@ -73,5 +77,37 @@ class NativeStatus(unittest.TestCase):
         self.assertEqual(r.status(3,string(name)+struct.pack(">II",0x02|0x08|0x20,0)),3)
         self.assertEqual(r.status(7,string(name)),2)
         self.assertFalse((self.temp/name).exists())
+
+@unittest.skipUnless(os.name=="posix" and shutil.which("ssh-keygen") and os.geteuid()!=0,
+                         "requires nonroot POSIX OpenSSH")
+class ReaderKeyCustody(unittest.TestCase):
+    def test_reader_fingerprints_without_widening_custody(self):
+        base=Path(self.enterContext(tempfile.TemporaryDirectory(prefix="gfctl-disposable-reader-id-")))
+        rec=base/"reader";rec.mkdir(mode=0o700)
+        key=rec/"sftp.key";public=rec/"sftp.key.pub"
+        subprocess.run(["ssh-keygen","-q","-t","ed25519","-N","","-f",str(key)],umask=0o077,
+                       stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=8,check=True)
+        self.assertEqual(stat.S_IMODE(public.stat().st_mode),0o600)
+        # Match the harness: only the private key is handed to the reader; the
+        # root-created 0600 public key remains outside the reader's access.
+        authorized=base/"authorized-read"
+        authorized.write_bytes(b"restrict "+public.read_bytes())
+        public.chmod(0)
+        self.assertFalse(os.access(public,os.R_OK))
+        def run(*argv, home, inp, timeout):
+            self.assertEqual((argv[0],argv[1],argv[-1]),("/usr/bin/ssh-keygen","-y",key))
+            return subprocess.run(list(map(str,argv)),input=inp,cwd=home,timeout=timeout,check=True,
+                                  stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        h=SimpleNamespace(BASE=base,REC=rec,run=run,need=self.assertTrue)
+        actual=access_canary.reader_id(h)
+        self.assertEqual(actual,access_canary.enrolled_reader_id(h))
+        self.assertEqual(stat.S_IMODE(public.stat().st_mode),0)
+        self.assertEqual(stat.S_IMODE(key.stat().st_mode),0o600)
+        # A foreign enrolled principal cannot be matched with the reader's key.
+        foreign=base/"foreign"
+        subprocess.run(["ssh-keygen","-q","-t","ed25519","-N","","-f",str(foreign)],umask=0o077,
+                       stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=8,check=True)
+        authorized.write_bytes(b"restrict "+foreign.with_suffix(".pub").read_bytes())
+        self.assertNotEqual(actual,access_canary.enrolled_reader_id(h))
 
 if __name__=="__main__":unittest.main()
