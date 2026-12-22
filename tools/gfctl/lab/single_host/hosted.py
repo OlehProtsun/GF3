@@ -124,6 +124,10 @@ def prepare_media(a,state):
         hosted_dashboard.media(a.tree,state,checked,save,read_blob(repo,q.SOURCE,"deploy/security/gf3_same_host_control.py",2<<20))
     if getattr(a,"same_vm_reboot",False):
         shutil.copyfile(DIR/"hosted_reboot_guest.py",x/"hosted_reboot_guest.py")
+    if getattr(a,"managed_target_media",False):
+        # Optional immutable input preparation only; cannot activate a writer or alter the passive lane.
+        import managed_target_stage
+        managed_target_stage.stage(a,state,checked,save)
     checked("/usr/bin/genisoimage","-quiet","-R","-J","-uid","0","-gid","0","-file-mode","0444","-dir-mode","0555","-V","GF3_R4_V1","-o",a.iso,a.tree)
 
 
@@ -334,6 +338,7 @@ def main():
     for v in ("history","prepared","bundle","out"):ap.add_argument("--"+v,type=Path,required=True)
     ap.add_argument("--dashboard",action="store_true",help="separately qualify the synthetic read-only SSH dashboard")
     ap.add_argument("--same-vm-reboot",action="store_true",help="qualify one reboot of the admitted LAB VM after passive place")
+    ap.add_argument("--managed-target-media",action="store_true",help="stage five signed, test-only OCI inputs for read-only exact-target previews; never grants an operator")
     a=ap.parse_args();os.umask(0o077)
     temp=require_hosted();q.need(a.out.parent==temp and
          a.prepared.is_relative_to(temp) and a.bundle.is_relative_to(temp) and a.prepared.resolve()==a.prepared and a.bundle.resolve()==a.bundle,
