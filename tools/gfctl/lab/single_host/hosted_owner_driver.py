@@ -200,7 +200,14 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
         while time.monotonic()-start<550:
             try: g=guard_result()
             except ValueError as fault:
-                if str(fault) not in ('lab-owner-native-LAB-owner-gate-unavailable','lab-owner-native-LAB-boot-services-not-enabled'):
+                # journalctl --grep can exit before the natural Guard receipt exists.
+                # A failed observation can only continue the bounded wait.
+                if str(fault) not in (
+                    'lab-owner-native-LAB-owner-gate-unavailable',
+                    'lab-owner-native-LAB-boot-services-not-enabled',
+                    'lab-owner-guest-command-failed',
+                    'lab-owner-guest-command-timeout',
+                ):
                     raise
             else:
                 q.need(g['boot']==current['boot_id'] and g['autostart_verified'] is True,'boot-service-proof-from-wrong-boot')
