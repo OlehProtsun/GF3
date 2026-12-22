@@ -2,13 +2,15 @@
 from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
-import math, json, os, re, sys, hashlib, subprocess
+import heapq, math, json, os, re, sys, hashlib, subprocess
 from gfctl.adapters.hourly_offsite import DEFAULT, tiers, need
 from gfctl.core.lab import Blocked, atomic_json, read_private
+from gfctl.contracts import offsite_history
 from gfctl.adapters.installed_identity import guest, WITNESS, trusted_file
 
 KIND="gfctl.offsite-observations"
-CACHE="offsite-observations-v1.json"
+LEGACY_CACHE="offsite-observations-v1.json"
+CACHE="offsite-observations-v2.json"
 GROWTH="offsite-verified-growth-v1.json"
 STORAGE=Path("/run/gfctl-offsite-independent")
 PUB=Path("/etc/gfctl-lab-trust/storage-observer.gpg")
@@ -25,7 +27,7 @@ def unknown(*alerts):
       "source":{"declaration":"none","observation":"none","physical_offsite_verified":False},
       "usage":{"used_bytes":None,"capacity_bytes":None,"free_bytes":None,"observed_utc":None,"growth_samples":[]},
       "availability":{"state":"unknown","observed_utc":None},
-      "history":{"capture_count":None,"verified_upload_count":None,"last_capture_utc":None,"last_verified_upload_utc":None,"missed_hours":None,"snapshot_count":None},
+      "history":{"capture_count":None,"verified_upload_count":None,"last_capture_utc":None,"last_verified_upload_utc":None,"missed_hours":None,"snapshot_count":None,"entries":[]},
       "verification":{"stage":"unknown","full_media":None,"independent_read_credentials":None,"writer_cannot_delete":None,
                       "last_private_restore_utc":None,"last_repo_check_utc":None},
       "rpo":{"target_seconds":3600,"verified_capture_age_seconds":None},"rto":{"measured_seconds":None,"scope":"not-measured"},
@@ -79,7 +81,13 @@ def observe(events,now,*,scheduled=False,provider=None,prior_samples=(),limits=N
     out["source"]["observation"]="installed-lab-ledger";res=out["verification"];hist=out["history"];alerts=[]
     out["usage"]["growth_samples"]=daily_growth(now,prior_samples)
     caps={};uploads={};verified=[];rest=[];recent_check=[]
-    for event in events:
+    recent=[]
+    def record(action,end,ordinal,media):
+        at=utc(end)
+        item=(at,ordinal,offsite_history.row(action,at,media))
+        if len(recent)<offsite_history.LIMIT:heapq.heappush(recent,item)
+        else:heapq.heappushpop(recent,item)
+    for ordinal,event in enumerate(events):
         if event.get("phase")!="succeeded" or event.get("checkpoint")!="observed-effect":continue
         r=event.get("result") or {};action=r.get("action")
         if action not in ("backup","offsite-upload","offsite-verify","offsite-restore"):continue
@@ -87,19 +95,26 @@ def observe(events,now,*,scheduled=False,provider=None,prior_samples=(),limits=N
         if not re.fullmatch("gf-[0-9a-f]{32}",str(bid)):continue
         if action=="backup" and r.get("stage")=="CREATED" and re.fullmatch("[0-9a-f]{64}",str(r.get("manifest_digest"))):
             cap=r.get("captured_at")
-            if cap:age(now,cap);caps[bid]=(utc(cap),cap,r.get("full_media") is True)
+            if cap:
+                age(now,cap);caps[bid]=(utc(cap),cap,r.get("full_media") is True)
+                if utc(cap)<=utc(end):record(action,end,ordinal,r.get("full_media"))
         if action=="offsite-upload" and r.get("verification")=="VERIFIED" and re.fullmatch("[0-9a-f]{64}",str(r.get("snapshot"))):
             cap=r.get("captured_at")
             if cap:
                 need(utc(cap)<=utc(end),"upload predates capture");uploads[r["snapshot"]]=(utc(end),end,bid,r.get("full_media") is True)
                 if r.get("full_media") is True:verified.append((utc(cap),cap))
+                record(action,end,ordinal,r.get("full_media"))
                 recent_check.append((utc(end),end))
         if action in ("offsite-verify","offsite-restore") and r.get("stage")=="VERIFIED" and re.fullmatch("[0-9a-f]{64}",str(r.get("snapshot"))):
             recent_check.append((utc(end),end))
+            if action=="offsite-verify":record(action,end,ordinal,r.get("full_media"))
             if action=="offsite-restore" and isinstance(r.get("private_volume"),str) and re.fullmatch("independent-[a-f0-9]{32}",r["private_volume"]):
                 sec=r.get("duration_seconds")
-                if type(sec) in (float,int) and math.isfinite(sec) and 0<=sec<=604800:rest.append((utc(end),end,sec,r.get("full_media") is True))
-    hist.update(capture_count=len(caps),verified_upload_count=len(uploads))
+                if type(sec) in (float,int) and math.isfinite(sec) and 0<=sec<=604800:
+                    rest.append((utc(end),end,sec,r.get("full_media") is True))
+                    record(action,end,ordinal,r.get("full_media"))
+    hist.update(capture_count=len(caps),verified_upload_count=len(uploads),
+                entries=[row for _,_,row in sorted(recent,reverse=True)])
     if caps:
         _,hist["last_capture_utc"],res["full_media"]=max(caps.values());res["stage"]="local-verified"
     if uploads:
@@ -208,20 +223,31 @@ def refresh(conf,root,now=None):
     if binding and d["usage"]["observed_utc"] is not None:
         # Only a valid current provider observation advances history; a failed refresh cannot erase it.
         atomic_json(history,{"binding":binding,"samples":d["usage"]["growth_samples"]})
+    # Preserve the exact old cache envelope for a concurrently installed N-1 reader.
+    legacy={**d,"history":{k:v for k,v in d["history"].items() if k!="entries"}}
+    atomic_json(p.with_name(LEGACY_CACHE),legacy)
     atomic_json(p,d);return d
 
 def cached(root,now=None,require_fresh=True):
     """Only serve known schema and permitted short keys. A malformed cache cannot disclose text, paths or private records."""
     now=now or datetime.now(timezone.utc)
     try:
-        d=read_private(root/"work"/CACHE,limit=16384);sample=unknown()
+        p=root/"work"/CACHE
+        if not os.path.lexists(p):p=p.with_name(LEGACY_CACHE)
+        d=read_private(p,limit=16384);sample=unknown()
+        if p.name==LEGACY_CACHE and type(d.get("history")) is dict:
+            need("entries" not in d["history"],"unexpected legacy cache shape")
+            d["history"]["entries"]=[]
         def valid(out,template):
             need(type(out) is dict and set(out)==set(template),"report shape")
             for k,v in template.items():
                 a=out[k]
                 if type(v) is dict:valid(a,v)
                 elif isinstance(v,list):
-                    if k=="alerts":need(type(a) is list and len(a)<=len(ALERTS) and all(x in ALERTS for x in a),"alert type")
+                    if k=="entries":
+                        as_of=utc(d["as_of_utc"]) if d.get("as_of_utc") is not None else None
+                        need(offsite_history.valid(a,as_of),"history entry shape or order")
+                    elif k=="alerts":need(type(a) is list and len(a)<=len(ALERTS) and all(x in ALERTS for x in a),"alert type")
                     else:
                         need(type(a) is list and len(a)<=30,"growth limit")
                         for x in a:need(set(x)=={"observed_utc","used_bytes"} and age(now,x["observed_utc"])>=0 and type(x["used_bytes"]) is int and x["used_bytes"]>=0,"growth shape")

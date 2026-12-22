@@ -145,7 +145,10 @@ class Suite(unittest.TestCase):
                  patch("gfctl.core.journal.connect") as journal,patch.object(o,"atomic_json") as write:
                 journal.return_value.__enter__.return_value.execute.return_value=[(json.dumps(self.ev(self.upl,-100)),)]
                 report=o.refresh(conf,self.home,NOW)
-                write.assert_called_once_with(self.home/"work"/o.CACHE,report)
+                self.assertEqual(len(write.call_args_list),2)
+                legacy_path,legacy=write.call_args_list[0].args
+                self.assertEqual(legacy_path,self.home/"work"/o.LEGACY_CACHE);self.assertNotIn("entries",legacy["history"])
+                write.assert_called_with(self.home/"work"/o.CACHE,report)
             self.assertEqual(report["state"],state)
             self.assertIn(alert,report["alerts"])
             self.assertEqual("hourly-not-enrolled" in report["alerts"],state=="observed")
@@ -158,6 +161,55 @@ class Suite(unittest.TestCase):
     self.assertEqual(o.retention_audit(docs,h.DEFAULT,False)["state"],"insufficient")
     for x in docs:x["restore_tested"]=False
     self.assertEqual(o.retention_audit(docs,h.DEFAULT,True)["state"],"insufficient")
+ def test_backup_history_is_recent_bounded_sanitized_and_displays_only_supported_success(self):
+    from gfctl.tui.storage_offsite import offsite_view
+    cap={**self.cap,"captured_at":t(-250)}
+    upload={**self.upl,"captured_at":t(-250)}
+    check={**self.restore,"action":"offsite-verify","full_media":False}
+    readback={**self.restore,"full_media":True}
+    events=[self.ev({**cap,"private_note":"never-output-me"},-200+i) for i in range(40)]
+    events.extend((self.ev(upload,-5),self.ev(check,-4),self.ev(readback,-3),
+                   {**self.ev(cap,-2),"phase":"failed"},
+                   {**self.ev(cap,-2),"checkpoint":"intent"},
+                   self.ev({**upload,"verification":"UPLOADED"},-1),
+                   self.ev({**readback,"private_volume":"unproven"},-1),
+                   self.ev({**cap,"action":"backup-other"},-1),
+                   self.ev({**cap,"captured_at":t(0)},-1)))
+    # Tests do not depend on natural timestamp order; the journal ordinal breaks timestamp ties.
+    doc=o.observe(list(reversed(events)),NOW)
+    rows=doc["history"]["entries"]
+    self.assertEqual(len(rows),24)
+    self.assertEqual([r["kind"] for r in rows[:4]],["offsite-restore","offsite-verify","offsite-upload","backup"])
+    self.assertEqual([r["state"] for r in rows[:4]],["private-data-verified","repository-verified","repository-verified","created"])
+    self.assertEqual([r["at_utc"] for r in rows[:4]],[t(-3),t(-4),t(-5),t(-161)])
+    self.assertEqual(rows[1]["full_media"],False)
+    self.assertTrue(all(set(r)=={"kind","state","at_utc","full_media"} for r in rows))
+    for label in (BID,PIN,SID,"never-output-me","unproven"):
+        self.assertNotIn(label,json.dumps(rows))
+    ui=offsite_view(doc,"Backup History","lab-a")
+    visible=[r for r in ui.rows if r.key.startswith("offsite-event-")]
+    self.assertEqual(len(visible),24)
+    self.assertEqual(visible[0].caption,"Private restore");self.assertEqual(visible[0].value,t(-3))
+    self.assertIn("full media",visible[0].detail)
+    self.assertEqual(visible[1].caption,"Repository check");self.assertIn("not full media",visible[1].detail)
+    self.assertEqual(visible[2].caption,"Offsite upload")
+    self.assertEqual(visible[3].caption,"Local backup")
+ def test_old_report_cache_and_malformed_history_do_not_publish_unvalidated_entries(self):
+    work=self.home/"work";work.mkdir(mode=0o700)
+    doc=o.observe([self.ev(self.cap,-7290),self.ev(self.upl,-100)],NOW)
+    legacy=copy.deepcopy(doc);del legacy["history"]["entries"]
+    atomic_json(work/o.LEGACY_CACHE,legacy)
+    res=o.cached(self.home,NOW)
+    self.assertEqual(res["history"]["entries"],[]);self.assertEqual(res["history"]["capture_count"],1)
+    for mutate in (lambda r:r.update(state="secret-label"),lambda r:r.update(kind="secret-action"),
+                   lambda r:r.update(kind="backup",state="private-data-verified"),
+                   lambda r:r.update(at_utc=t(100)),lambda r:r.update(full_media=1),
+                   lambda r:r.update(hidden_path="/private/host"),lambda r:r.update(at_utc="secret-date")):
+        bad=copy.deepcopy(doc);mutate(bad["history"]["entries"][0]);atomic_json(work/o.CACHE,bad)
+        self.assertEqual(o.cached(self.home,NOW)["state"],"unknown")
+        self.assertEqual(o.cached(self.home,NOW)["history"]["entries"],[])
+    bad=copy.deepcopy(doc);bad["history"]["entries"]*=13;atomic_json(work/o.CACHE,bad)
+    self.assertEqual(o.cached(self.home,NOW)["state"],"unknown")
  def test_separate_meter_gives_growth_not_provider_duration_or_authority(self):
     d={"observed_utc":t(-60),"used_bytes":4,"capacity_bytes":50,"free_bytes":43,"snapshot_count":3,"reachable":True,"complete_inventory":False,"snapshots":[]}
     v=o.observe([],NOW,provider=d,prior_samples=[{"observed_utc":t(-86400),"used_bytes":3}])

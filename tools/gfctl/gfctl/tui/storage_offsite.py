@@ -1,4 +1,5 @@
 """Presentation only: unverified provider data remain unknown."""
+from gfctl.contracts import offsite_history, utc
 from .model import Row, View, safe
 
 SECTIONS=("Local Storage","Offsite Storage","Backup History","Restore Verification")
@@ -95,10 +96,20 @@ def offsite_view(doc,section,host):
             rows.append(Row("history-"+key,label,_integer(hist.get(key))))
         for key,label in (("last_capture_utc","Latest local capture"),("last_verified_upload_utc","Latest verified offsite backup")):
             rows.append(Row("history-"+key,label,safe(hist.get(key),42)))
-        for i,event in enumerate((hist.get("entries") if isinstance(hist.get("entries"),list) else [])[:50]):
-            if isinstance(event,dict):
-                rows.append(Row("offsite-event-"+str(i),safe(event.get("kind"),26),safe(event.get("at_utc"),42),
-                                safe(event.get("state"),36)))
+        labels={"backup":"Local backup","offsite-upload":"Offsite upload","offsite-verify":"Repository check","offsite-restore":"Private restore"}
+        statuses={"created":"Created","repository-verified":"Repository verified","private-data-verified":"Private data verified"}
+        entries=hist.get("entries",[])
+        try:as_of=utc(visible["as_of_utc"])
+        except (ValueError,TypeError,KeyError,OverflowError):as_of=None
+        if entries and offsite_history.valid(entries,as_of):
+            for i,event in enumerate(entries):
+                media=event["full_media"]
+                extent="full media" if media is True else ("not full media" if media is False else "media coverage unknown")
+                rows.append(Row("offsite-event-"+str(i),labels[event["kind"]],event["at_utc"],
+                                statuses[event["state"]]+"; "+extent+"."))
+        else:
+            rows.append(Row("offsite-event-summary","Recent backup events","No verified rows available",
+                            "Older or unavailable reports can contain totals without individual receipts."))
         for i,tick in enumerate((use.get("growth_samples") if isinstance(use.get("growth_samples"),list) else [])[:50]):
             if isinstance(tick,dict):
                 rows.append(Row("offsite-growth-"+str(i),"Capacity history",quantity(tick.get("used_bytes")),
