@@ -1,8 +1,16 @@
 """Sanitizer tests: no child shell, GitHub call or local environment dependency."""
 import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+H=Path(__file__).resolve().parent
+# -I omits the script directory; admit only siblings from this fixed checkout.
+sys.path.insert(0,str(H))
 import qualification as q
 
 GOOD=q.EXPECTED|{"signed_physical_stages":[x*64 for x in "abc"],"receipt_sha256":"d"*64}
@@ -61,6 +69,25 @@ class Publication(unittest.TestCase):
     def test_duplicate_json_field_cannot_override_publication(self):
         bad=line()[:-2]+b',"writer_lease":true}\n'
         self.assertIsNone(ingest(MARKERS,bad).done(0))
+
+    def test_exact_isolated_entrypoints_refuse_non_hosted_use(self):
+        with TemporaryDirectory() as d:
+            for filename in ("wire.py","qualification.py"):
+                (Path(d)/filename).write_text("raise SystemExit('untrusted sibling loaded')\n",encoding="ascii")
+            env=os.environ|{"GITHUB_ACTIONS":"false","PYTHONPATH":d}
+            for mode in ("inputs","input-child","stage"):
+                with self.subTest(mode=mode):
+                    p=subprocess.run([sys.executable,"-IBu",str(H/"qualification.py"),mode],
+                                     cwd=d,env=env,capture_output=True,timeout=10)
+                    self.assertEqual(p.returncode,3)
+                    self.assertEqual(p.stderr,b"")
+                    expected=b'GFCTL_D05_LAB_BLOCKED {"phase":"fixed-admission-or-local-preflight"}'
+                    self.assertEqual(p.stdout.splitlines(),[] if mode=="input-child" else [expected])
+            p=subprocess.run([sys.executable,"-IBu",str(H/"prepare_stage.py")],
+                             cwd=d,env=env,capture_output=True,timeout=10)
+            self.assertEqual(p.returncode,1)
+            self.assertEqual(p.stdout,b"")
+            self.assertEqual(p.stderr.splitlines(),[b"strict disposable hosted KVM lane required"])
 
     def test_only_the_input_step_can_receive_a_read_token(self):
         with patch.dict(q.os.environ,{"PATH":"/usr/bin","GH_TOKEN":"synth","GITHUB_TOKEN":"synth",

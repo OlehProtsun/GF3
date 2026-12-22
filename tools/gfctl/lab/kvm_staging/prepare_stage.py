@@ -7,8 +7,11 @@ import stat
 import subprocess
 import sys
 
-import wire as w
 H=Path(__file__).resolve().parent
+# -I omits the script directory; admit only siblings from this fixed checkout.
+sys.path.insert(0,str(H))
+import wire as w
+
 LAB=H.parent
 REPO=H.parents[3]
 

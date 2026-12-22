@@ -2,11 +2,16 @@
 import ast
 from pathlib import Path
 import stat
+import sys
 from types import SimpleNamespace
 import unittest
+
+H=Path(__file__).resolve().parent
+# -I omits the script directory; admit only siblings from this fixed checkout.
+sys.path.insert(0,str(H))
 import wire as w
 
-LAB=Path(__file__).resolve().parent.parent
+LAB=H.parent
 
 class FixtureWire(unittest.TestCase):
     def setUp(self):
