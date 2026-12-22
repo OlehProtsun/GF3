@@ -81,6 +81,26 @@ def github(path, **query):
         raise release.ReleaseError("GitHub CI verification unavailable") from None
 
 
+def public_tip():
+    # The TUI discovers one canonical branch through an ordinary public read.
+    # No git fetch, credentials, proxy, redirects, owner-supplied URL or ref.
+    request = Request(f"https://api.github.com/repos/{REPOSITORY}/git/ref/heads/{BRANCH}",
+                      headers={"Accept": "application/vnd.github+json", "User-Agent": "gf3-prod2",
+                               "X-GitHub-Api-Version": "2022-11-28", "Cache-Control": "no-cache"})
+    try:
+        with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=15) as response:
+            raw = response.read(16385)
+        release.require(0 < len(raw) <= 16384, "Canonical PROD2 branch response is not bounded")
+        doc = json.loads(raw)
+        target = doc.get("object") if type(doc) is dict and doc.get("ref") == REF else None
+        release.require(type(target) is dict and target.get("type") == "commit"
+                        and type(target.get("sha")) is str and release.SHA.fullmatch(target["sha"]),
+                        "Canonical PROD2 branch identity is invalid")
+        return target["sha"]
+    except (URLError, OSError, ValueError, UnicodeError):
+        raise release.ReleaseError("Canonical PROD2 branch read is unavailable") from None
+
+
 def github_rows(document, key):
     rows = document.get(key) if isinstance(document, dict) else None
     release.require(isinstance(rows, list) and document.get("total_count") == len(rows)
@@ -345,7 +365,8 @@ def confirm(sha):
         return False
 
 
-def prepare(check_only, expected_target=None):
+def prepare(check_only, expected_target=None, expected_ci=None):
+    stock_options = {"expected_ci": expected_ci} if expected_ci is not None else {}
     with release.lock(DEPLOY_LOCK):
         release.no_active_maintenance()
         current = check_checkout()
@@ -370,11 +391,11 @@ def prepare(check_only, expected_target=None):
             print(f"Pending migrations ({len(target_ids) - len(before_ids)}): {', '.join(target_ids[len(before_ids):])}")
             print(f"PROD2 {target} passed maintenance preflight. Interactive rehearsal and approval are required.")
             return 0
-        return maintenance_rehearse(target, deploy=True)
-    return prepare_ordinary(check_only, current, target)
+        return maintenance_rehearse(target, deploy=True, **stock_options)
+    return prepare_ordinary(check_only, current, target, **stock_options)
 
 
-def prepare_ordinary(check_only, initial_current, initial_target):
+def prepare_ordinary(check_only, initial_current, initial_target, *, expected_ci=None):
     with release.lock(DEPLOY_LOCK):
         current = check_checkout()
         bundle, manifest = active_release()
@@ -392,6 +413,7 @@ def prepare_ordinary(check_only, initial_current, initial_target):
         verify_health(current, baseline, approval[2])
         rollback = rollback_status(manifest)
     ci = verify_ci(target)
+    release.require(expected_ci is None or ci == expected_ci, "Canonical CI run/attempt differs from the reviewed request")
     with candidate(target, environment) as worktree:
         release.require(engine("preflight", worktree, target) == 0, "Release engine preflight failed")
 
@@ -485,7 +507,7 @@ def maintenance_changes(tool, current, target, review, live):
     return paths, before_ids, target_ids, columns
 
 
-def maintenance_rehearse(target, deploy=False):
+def maintenance_rehearse(target, deploy=False, *, expected_ci=None):
     release.require(sys.stdin.isatty() and release.SHA.fullmatch(target),
                     "Maintenance rehearsal requires an interactive terminal and the full target SHA")
     def state():
@@ -499,6 +521,8 @@ def maintenance_rehearse(target, deploy=False):
         if target != tool.WORKFLOW_RELEASE_BASELINE:
             reviewed_baselines += (tool.WORKFLOW_DIRECT_BASELINE,)
         reviewed = state()
+        release.require(expected_ci is None or reviewed[-1] == expected_ci,
+                        "Canonical CI run/attempt differs from the reviewed maintenance request")
         current, _, _, _, environment, review, baseline, *_ = reviewed
         reviewed_transition = current in reviewed_baselines
         try:
@@ -594,10 +618,12 @@ def control_write_intent(held, target):
         control.effect(request, held.fileno(), target)
 
 
-def run_preparer(options):
+def run_preparer(options, *, expected_ci=None):
     if options.maintenance_rehearse is not None:
         release.safe_path(release.RUNTIME / "state/guard.lock", private=True)
         return maintenance_rehearse(options.maintenance_rehearse)
+    if expected_ci is not None:
+        return prepare(options.check_only, options.same_host_deploy, expected_ci)
     return prepare(options.check_only, options.same_host_deploy)
 
 
@@ -605,6 +631,7 @@ def controlled_preparer(options, module, lock_handle):
     global _CONTROL_SESSION
     control = module.Control()
     managed = options.same_host_deploy is not None
+    expected_ci = None
     with release.lock(DEPLOY_LOCK) as held:
         if managed:
             # This admits only an exact request reviewed separately from the native stock TTY prompt.
@@ -616,12 +643,13 @@ def controlled_preparer(options, module, lock_handle):
                 print(json.dumps({"request": options.request, "receipt": receipt, "replayed_readback": True}))
                 return 0 if receipt["status"] in {"release-completed", "no-live-intent"} else 3
             request = options.request
+            expected_ci = tuple(receipt["approved_ci"])
         else:
             request = control.legacy("legacy-prepare", held.fileno(), lock_handle.fileno())
     _CONTROL_SESSION = (control, module, request, lock_handle.fileno())
     result = 1
     try:
-        result = run_preparer(options)
+        result = run_preparer(options, expected_ci=expected_ci)
     finally:
         _CONTROL_SESSION = None
         with release.lock(DEPLOY_LOCK) as held:

@@ -1,0 +1,177 @@
+"""Explicit root [11] Deploy console; never imported by the read-only dashboard."""
+from __future__ import annotations
+
+import secrets
+
+from textual.app import App, SuspendNotSupported
+from textual.containers import Horizontal, Vertical
+from textual.screen import ModalScreen
+from textual.widgets import Button, Footer, Input, Static
+
+from gfctl.adapters import single_host_deploy as stock
+from gfctl.core.lab import Blocked
+
+
+MESSAGES = {
+    "release-completed": "Штатний контролер підтвердив завершення деплою.",
+    "no-live-intent": "Деплой не починався: підтвердження відхилено або реліз уже активний.",
+    "refused-before-live-intent": "Перевірка відмовила до зміни застосунку. Деплой не розпочато.",
+    "running": "Результат ще не підтверджено. Не запускайте повторно.",
+    "live-intent": "Можлива зміна застосунку, результат не підтверджено. Не запускайте повторно.",
+    "unknown": "Не вдалося підтвердити результат. Не запускайте повторно.",
+}
+
+
+class ConfirmRelease(ModalScreen[str | None]):
+    BINDINGS = [("escape","cancel","Скасувати")]
+    CSS = "ConfirmRelease { align: center middle; } #release-box { width: 78; max-width: 100%; height: auto; padding: 1 2; border: solid cyan; background: $surface; } #release-buttons { height: auto; }"
+
+    def __init__(self, review):
+        super().__init__()
+        self.plan = review.plan
+
+    def compose(self):
+        ci = self.plan["ci"]
+        with Vertical(id="release-box"):
+            yield Static("Розгортання PROD2\n\nПовний SHA: " + self.plan["target"]
+                         + f"\nКанонічний push CI: запуск {ci['run']}, спроба {ci['attempt']}"
+                         + "\nВласник керування: gfctl v2"
+                         + "\nЗапит: " + self.plan["request"]
+                         + "\n\nВведіть повний SHA. Потім штатний контролер покаже власне підтвердження.",
+                         markup=False)
+            yield Input(placeholder="Повний SHA релізу", id="release-sha", max_length=40)
+            yield Static("", id="release-error", markup=False)
+            with Horizontal(id="release-buttons"):
+                yield Button("До штатного підтвердження", id="release-continue", variant="warning")
+                yield Button("Скасувати", id="release-cancel")
+
+    def on_mount(self):
+        self.query_one("#release-sha",Input).focus()
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+    def _approve(self):
+        value = self.query_one("#release-sha",Input).value
+        if value == self.plan["target"]:
+            self.dismiss(value)
+        else:
+            self.query_one("#release-error",Static).update("SHA має точно збігатися з показаним.")
+
+    def on_input_submitted(self, event: Input.Submitted):
+        if event.input.id == "release-sha":
+            self._approve()
+
+    def on_button_pressed(self, event: Button.Pressed):
+        if event.button.id == "release-continue":
+            self._approve()
+        elif event.button.id == "release-cancel":
+            self.action_cancel()
+
+
+class DeployConsole(App):
+    TITLE = "GF3 v2 · Штатний деплой"
+    CSS = "#deploy-body { padding: 1 2; height: auto; } #deploy-11 { margin: 0 2; }"
+    BINDINGS = [("d","review","[11] Deploy"),("q","quit","Вийти")]
+
+    def __init__(self, first):
+        super().__init__()
+        self.ownership = first
+        self.busy = False
+        self.pending = None
+        self.note = ""
+
+    def compose(self):
+        yield Static("", id="deploy-body",markup=False)
+        yield Button("[11] Deploy PROD2",id="deploy-11",variant="primary")
+        yield Footer()
+
+    def on_mount(self):
+        self._draw()
+        self.query_one("#deploy-11",Button).focus()
+
+    def _eligible(self):
+        return self.ownership.get("owner") == "v2" and self.ownership.get("active") is None
+
+    def _draw(self):
+        owner = "gfctl " + self.ownership["owner"]
+        active = self.ownership.get("active")
+        text = f"Власник керування: {owner}\n"
+        if active:
+            text += f"Запит потребує перевірки: {active}\n"
+        elif not self._eligible():
+            text += "Спочатку окремо передайте керування v2. Штатний v1 залишається доступним.\n"
+        if self.note:
+            text += "\n" + self.note
+        self.query_one("#deploy-body",Static).update(text)
+        self.query_one("#deploy-11",Button).disabled = self.busy or not self._eligible()
+
+    def on_button_pressed(self,event: Button.Pressed):
+        if event.button.id == "deploy-11":
+            self.action_review()
+
+    def action_review(self):
+        if not self._eligible() or self.busy:
+            return
+        self.busy = True
+        self.note = "Перевіряю точний реліз і канонічний CI. Зміни не починалися."
+        self._draw()
+        self.run_worker(self._review,thread=True,exit_on_error=False)
+
+    def _review(self):
+        value = None
+        try:
+            value = stock.plan(secrets.token_hex(16))
+        except (Blocked,OSError,ValueError,TypeError):
+            pass
+        try:
+            self.call_from_thread(self._review_ready,value)
+        except RuntimeError:
+            pass  # The foreground console closed; a review has no live effect.
+
+    def _review_ready(self,value):
+        self.pending = value
+        if value is None:
+            self.busy = False
+            self.note = "Не підтверджено реліз, CI або право керування. Деплой не розпочато."
+            self._draw()
+            return
+        self.push_screen(ConfirmRelease(value),self._confirmed)
+
+    def _confirmed(self,sha):
+        review,self.pending = self.pending,None
+        if sha is None or review is None:
+            self.busy = False
+            self.note = "Скасовано. Деплой не розпочато."
+            self._draw()
+            return
+        result, refused = "unknown", False
+        try:
+            with self.suspend():
+                # Keep errors inside the suspend context so the Textual driver
+                # resumes even when the exact stock handoff refuses.
+                try:
+                    result = stock.apply(review,sha)
+                except Blocked:
+                    refused = True
+                except (OSError,ValueError,TypeError):
+                    result = "unknown"
+        except SuspendNotSupported:
+            refused = True
+        if refused:
+            self.note = "Допуск або термінал недоступні. Штатний деплой не викликано."
+        else:
+            result = result if result in MESSAGES else "unknown"
+            self.note = MESSAGES[result] + "\nЗапит: " + review.plan["request"]
+            if result in {"running","live-intent","unknown"}:
+                self.ownership = {**self.ownership, "active":review.plan["request"]}
+        self.busy = False
+        self._draw()
+
+
+def run():
+    from gfctl.tui import _require_plain_terminal
+    _require_plain_terminal()
+    first = stock.status()
+    DeployConsole(first).run()
+    return 0

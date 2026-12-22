@@ -1,0 +1,188 @@
+"""Exercise the actual Textual Deploy UI and fixed stock gateway without a network or server."""
+
+from contextlib import contextmanager, redirect_stdout, redirect_stderr
+import hashlib
+import io
+import json
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from gfctl.adapters import single_host_deploy as stock
+from gfctl.cli import main
+from gfctl.core.lab import Blocked
+from gfctl.tui.single_host_deploy import ConfirmRelease, DeployConsole
+from textual.widgets import Button, Input, Static
+
+
+SHA = "a" * 40
+REQUEST = "b" * 32
+BOOT = "11111111-2222-3333-4444-555555555555"
+NOW = int(time.time())
+IDLE = {"kind": stock.KIND, "owner": "v2", "generation": 1, "active": None, "operation_state": "idle"}
+
+
+def document(**kw):
+    d = {"kind": stock.KIND+"-plan", "request": REQUEST, "action": "deploy", "owner": "v2",
+         "generation": 1, "review": "b"*64, "ledger_sha256": "c"*64, "boot": BOOT,
+         "workload_sha256":"d"*64, "target": SHA, "issued": NOW, "expires": NOW+300,
+         "ci":{"run": 10034, "attempt": 2}}
+    d.update(kw)
+    return {"plan":d,"confirmation":hashlib.sha256(stock.canonical(d)).hexdigest()}
+
+
+class Gateway(unittest.TestCase):
+    def test_exact_fresh_plan_owner_request_sha_ci_and_digest(self):
+        actual = stock.reviewed_plan(document(), REQUEST, NOW)
+        self.assertEqual(actual.plan["ci"], {"run":10034,"attempt":2})
+        for row in (document(owner="v1"), document(target="--all"), document(ci={"run":1,"attempt":False}),
+                    document(action="app-stop"), document(issued=NOW-300,expires=NOW),
+                    {**document(),"confirmation":"e"*64}):
+            with self.subTest(row=row), self.assertRaises(Blocked):
+                stock.reviewed_plan(row, REQUEST, NOW)
+        with self.assertRaises(Blocked):
+            stock.reviewed_plan(document(), "c"*32, NOW)
+
+    def test_plan_cannot_dispatch_when_v1_owns_control(self):
+        with patch.object(stock,"status", return_value={**IDLE,"owner":"v1"}), patch.object(stock,"_json_gate") as gate:
+            with self.assertRaises(Blocked):
+                stock.plan(REQUEST)
+            gate.assert_not_called()
+
+    def test_discovery_uses_only_fixed_no_input_root_command_and_rejects_other_routes(self):
+        value = document()
+        with patch.object(stock,"verify_tools"), patch.object(stock.subprocess,"run",
+             return_value=SimpleNamespace(returncode=0,stdout=json.dumps(value).encode())) as proc:
+            self.assertEqual(stock._json_gate("plan",REQUEST),value)
+            args, kw = proc.call_args
+            self.assertEqual(args[0],[stock.PYTHON,"-I","-S","-B",str(stock.GATE),"plan","deploy","--request",REQUEST])
+            self.assertEqual(kw["env"],stock.ENV)
+            self.assertEqual(kw["cwd"],"/")
+            self.assertFalse(kw.get("shell",False))
+            with self.assertRaises(Blocked):
+                stock._json_gate("apply",REQUEST)
+            with self.assertRaises(Blocked):
+                stock._json_gate("status","--all")
+            proc.assert_called_once()
+
+    def test_apply_exact_native_tty_and_verified_receipt_not_exit_code(self):
+        review = stock.reviewed_plan(document(), REQUEST, NOW)
+        receipt={"action":"deploy","target":SHA,"generation":1,"boot":BOOT,"issued":NOW,
+                 "approval":review.approval,"status":"release-completed"}
+        child=Mock()
+        child.wait.side_effect=(KeyboardInterrupt(), 0)
+        with patch.object(stock,"status",return_value=IDLE), patch.object(stock,"verify_tools"), \
+                patch.object(stock.time,"time",return_value=NOW), patch.object(stock.subprocess,"Popen",return_value=child) as p, \
+                patch.object(stock,"_json_gate",return_value={**IDLE,"request":receipt}):
+            with self.assertRaises(Blocked):
+                stock.apply(review,"z"*40)
+            p.assert_not_called()
+            self.assertEqual(stock.apply(review,SHA),"release-completed")
+            p.assert_called_once_with([stock.PYTHON,"-I","-S","-B",str(stock.PREPARER),"--same-host-deploy",SHA,
+                                       "--request",REQUEST,"--issued",str(NOW),"--confirm",review.approval],
+                                      env=stock.ENV,cwd="/")
+            self.assertEqual(child.wait.call_count,2)
+        with patch.object(stock,"status",return_value=IDLE), patch.object(stock,"verify_tools"), \
+                 patch.object(stock.time,"time",return_value=NOW), patch.object(stock,"_terminal_prepare",return_value=0), \
+                 patch.object(stock,"_json_gate",return_value={**IDLE,"request":{**receipt,"approval":"e"*64}}):
+            self.assertEqual(stock.apply(review,SHA),"unknown")
+
+    def test_cli_deploy_has_no_unprivileged_facade_or_options(self):
+        with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()), \
+                patch("sys.stdin.isatty",return_value=True), patch("sys.stdout.isatty",return_value=True), \
+                patch("os.geteuid",return_value=1000), patch("os.getuid",return_value=1000), \
+                patch("gfctl.tui.single_host_deploy.run") as launched:
+            self.assertEqual(main(["production","deploy"]),3)
+            for args in (["--json"],["--service"],["--lab","/fake"],["--confirm","a"*64]):
+                self.assertEqual(main(["production","deploy",*args]),2)
+            launched.assert_not_called()
+
+    def test_exact_root_cli_entry_and_distinct_read_only_dashboard(self):
+        with patch("sys.stdin.isatty",return_value=True), patch("sys.stdout.isatty",return_value=True), \
+                patch("os.geteuid",return_value=0), patch("os.getuid",return_value=0), \
+                patch("gfctl.tui.single_host_deploy.run",return_value=0) as writer, \
+                patch("gfctl.tui.single_host.run",return_value=7) as reader:
+            self.assertEqual(main(["production","dashboard"]),7)
+            writer.assert_not_called()
+            self.assertEqual(main(["production","deploy"]),0)
+            reader.assert_called_once_with()
+            writer.assert_called_once_with()
+
+
+class TextualDeploy(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    @contextmanager
+    def suspended(app):
+        yield
+
+    async def wait_for_review(self, app, pilot):
+        for _ in range(25):
+            if isinstance(app.screen,ConfirmRelease):
+                return
+            await pilot.pause(.02)
+        self.fail("the actual Deploy dialog did not open")
+
+    async def test_v1_console_has_disabled_deploy_and_no_plan(self):
+        app = DeployConsole({**IDLE,"owner":"v1","generation":0})
+        with patch.object(stock,"plan") as discover, patch.object(stock,"apply") as apply:
+            async with app.run_test(size=(100,32)) as pilot:
+                self.assertTrue(app.query_one("#deploy-11",Button).disabled)
+                await pilot.press("d")
+                await pilot.pause()
+                discover.assert_not_called()
+                apply.assert_not_called()
+
+    async def test_tui_exact_shas_visible_cancel_does_not_apply(self):
+        review=stock.reviewed_plan(document(),REQUEST,NOW)
+        app=DeployConsole(IDLE)
+        with patch.object(stock,"plan",return_value=review), patch.object(stock,"apply") as apply:
+            async with app.run_test(size=(100,32)) as pilot:
+                await pilot.click("#deploy-11")
+                await self.wait_for_review(app,pilot)
+                self.assertEqual(app.screen.plan["target"],SHA)
+                self.assertEqual(app.screen.plan["ci"]["attempt"],2)
+                await pilot.press("escape")
+                await pilot.pause()
+                self.assertIn("Скасовано",app.note)
+                apply.assert_not_called()
+
+    async def test_tui_wrong_sha_refuses_and_exact_sha_reaches_native_confirmation_once(self):
+        review=stock.reviewed_plan(document(),REQUEST,NOW)
+        app=DeployConsole(IDLE)
+        with patch.object(DeployConsole,"suspend",new=TextualDeploy.suspended), patch.object(stock,"plan",return_value=review), \
+                patch.object(stock,"apply",return_value="release-completed") as apply:
+            async with app.run_test(size=(100,32)) as pilot:
+                await pilot.click("#deploy-11")
+                await self.wait_for_review(app,pilot)
+                app.screen.query_one("#release-sha",Input).value = "e"*40
+                await pilot.press("enter")
+                self.assertIsInstance(app.screen,ConfirmRelease)
+                apply.assert_not_called()
+                app.screen.query_one("#release-sha",Input).value = SHA
+                await pilot.press("enter")
+                await pilot.pause()
+                apply.assert_called_once_with(review,SHA)
+                self.assertIn("підтвердив завершення",app.note)
+
+    async def test_tui_unknown_effect_keeps_request_visible_and_refuses_new_plan(self):
+        review=stock.reviewed_plan(document(),REQUEST,NOW)
+        app=DeployConsole(IDLE)
+        with patch.object(DeployConsole,"suspend",new=TextualDeploy.suspended), patch.object(stock,"plan",return_value=review) as plan, \
+                patch.object(stock,"apply",return_value="unknown") as apply:
+            async with app.run_test(size=(100,32)) as pilot:
+                await pilot.press("d")
+                await self.wait_for_review(app,pilot)
+                app.screen.query_one("#release-sha",Input).value = SHA
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertIn(REQUEST,app.note)
+                self.assertTrue(app.query_one("#deploy-11",Button).disabled)
+                await pilot.press("d")
+                await pilot.pause()
+                plan.assert_called_once()
+                apply.assert_called_once()
+
+
+if __name__=="__main__":
+    unittest.main()

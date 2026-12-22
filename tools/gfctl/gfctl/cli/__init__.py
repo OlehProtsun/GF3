@@ -22,7 +22,7 @@ GROUPS={
  "rollback":"qualify plan apply","cleanup":"plan apply","maintenance":"status on off","cert":"status","config":"validate",
  "self":"check update rollback","legacy":"inventory compare",
  "storage":"summary scan show cancel history result offsite",
- "production":"status dashboard",
+ "production":"status dashboard deploy",
 }
 SINGLES={"status","dashboard","demo","doctor","drift","rescue","version","help","logs","monitor","history","bootstrap","migrate","postboot","guard"}
 ACTIONS={"ops observe-health":"observe-health","app start":"app-start","app stop":"app-stop","app restart":"app-restart","server reboot":"reboot",
@@ -134,6 +134,16 @@ def execute(a):
         if importlib.util.find_spec("textual") is None:
             raise Dependency("Optional Textual UI not installed. Use gfctl production status --json.")
         from gfctl.tui.single_host import run
+        return None,run()
+    if k=="production deploy":
+        expected=vars(parser().parse_args(["production","deploy"]))
+        if vars(a)!=expected or not (sys.stdin.isatty() and sys.stdout.isatty()):
+            raise Invalid("production deploy requires a dedicated interactive TTY and accepts no options")
+        if sys.platform!="linux" or os.geteuid()!=0 or os.getuid()!=0:
+            raise Blocked("production deploy requires the separate commissioned root operator console")
+        if importlib.util.find_spec("textual") is None:
+            raise Dependency("Optional Textual UI not installed. Use the reviewed stock operator instead.")
+        from gfctl.tui.single_host_deploy import run
         return None,run()
     if (a.scan_id is not None or a.object_id) and k!="cleanup plan":
         raise Invalid("Storage selection is only accepted by cleanup plan")
@@ -422,8 +432,8 @@ def main(args=None):
     try:
         if a.group=="production":
             status=["production","status",*(["--json"] if a.json else [])]
-            if sorted(argv)!=sorted(status) and argv!=["production","dashboard"]:
-                raise Invalid("production accepts exact status [--json] or interactive dashboard")
+            if sorted(argv)!=sorted(status) and argv not in (["production","dashboard"],["production","deploy"]):
+                raise Invalid("production accepts exact status [--json], interactive dashboard or the separate root deploy")
         doc,code=execute(a)
         if doc is not None: emit(doc,a.json)
         return code

@@ -184,12 +184,13 @@ def write_state(path, value):
 class Control:
     # Production callers use the fixed defaults. Tests supply a private fixture via Python, not argv/env.
     def __init__(self, *, uid=0, policy=POLICY, state=STATE, prepare=PREPARE, deploy=DEPLOY,
-                 files=None, labs=LABS, machine=MACHINE, boot=BOOT, now=time.time, workload=None):
+                 files=None, labs=LABS, machine=MACHINE, boot=BOOT, now=time.time, workload=None, candidate=None):
         self.uid, self.policy, self.state = uid, policy, state
         self.prepare, self.deploy = prepare, deploy
         self.files, self.labs = FILES if files is None else files, labs
         self.machine, self.boot, self.now = machine, boot, now
         self.workload = self.stock_workload if workload is None else workload
+        self.candidate = self.stock_candidate if candidate is None else candidate
 
     def reviewed_tools(self):
         require(os.geteuid() == self.uid, "same-host root authority required")
@@ -210,8 +211,8 @@ class Control:
                     "installed stock control path differs from review")
         return digest(expected), raw
 
-    def stock_workload(self):
-        # Only the two pinned stock readers are loaded. No Git fetch, compose, migration or systemctl mutation.
+    def stock_preparer(self):
+        # Only the pinned stock source is executed; callers choose fixed reader functions below.
         _, raw = self.reviewed_tools()
         preparer = ModuleType("_gfctl_stock_workload_reader")
         preparer.__file__ = str(self.files["prepare"])
@@ -219,6 +220,21 @@ class Control:
         release = preparer.release
         release.ENV = {"PATH": preparer.SYSTEM_PATH, "HOME": "/root", "LC_ALL": "C",
                        "DOCKER_HOST": "unix:///var/run/docker.sock", "GIT_TERMINAL_PROMPT": "0"}
+        return preparer
+
+    def stock_candidate(self, target):
+        preparer = self.stock_preparer()
+        try:
+            current_tip = preparer.public_tip()
+            require(target is None or target == current_tip, "canonical PROD2 tip differs from the reviewed request")
+            run, attempt = preparer.verify_ci(current_tip)
+            return current_tip, run, attempt
+        except preparer.release.ReleaseError as exc:
+            raise Refused("no confirmed latest canonical PROD2 push CI for the exact target") from exc
+
+    def stock_workload(self):
+        preparer = self.stock_preparer()
+        release = preparer.release
         try:
             head = preparer.check_checkout()
             bundle, manifest = preparer.active_release()
@@ -324,25 +340,32 @@ class Control:
         self.maintenance_idle()
         require(len(data["requests"]) < MAX_RECEIPTS and request not in data["requests"],
                 "same-host receipt limit or reused request")
-        require((action == "deploy" and matches(target, 40)) or (action in SWITCH and target is None),
-                "the full stock release SHA is required for deploy only")
+        require((action == "deploy" and (target is None or matches(target, 40))) or
+                (action in SWITCH and target is None), "invalid stock release target")
         now = int(self.now())
         issued = now if issued is None else issued
         require(type(issued) is int and 0 <= issued <= now < issued + MAX_AGE, "expired or future same-host plan")
         current = self.workload()
         require(matches(current, 64), "no verified same-host workload")
-        return {"kind": SCHEMA + "-plan", "request": request, "action": action, "owner": expected,
+        plan = {"kind": SCHEMA + "-plan", "request": request, "action": action, "owner": expected,
                 "generation": data["generation"], "review": data["review"], "ledger_sha256": digest(data),
                 "boot": self.boot_id(), "workload_sha256": current,
                 "target": target, "issued": issued, "expires": issued + MAX_AGE}
+        if action == "deploy":
+            sha, run, attempt = self.candidate(target)
+            require(matches(sha, 40) and (target is None or sha == target)
+                    and all(type(i) is int and 0 < i < 2**63 for i in (run, attempt)),
+                    "canonical PROD2 and exact CI attestation unavailable")
+            plan.update(target=sha, ci={"run": run, "attempt": attempt})
+        return plan
 
     def apply(self, action, request, issued, approval, *, target=None, prepare_fd=None, deploy_fd=None):
         # Both durable writer entry points share exactly the locks used by the stock v1 menu and Guard.
         if action in SWITCH:
             with self.both_locks():
                 return self._apply(action, request, issued, approval, target)
-        require(action == "deploy" and prepare_fd is not None and deploy_fd is not None,
-                "deploy admission must come from the locked stock prepare entry point")
+        require(action == "deploy" and matches(target, 40) and prepare_fd is not None and deploy_fd is not None,
+                "deploy admission must come from the locked stock prepare entry point with its exact SHA")
         verify_held(self.prepare, prepare_fd, self.uid)
         verify_held(self.deploy, deploy_fd, self.uid)
         return self._apply(action, request, issued, approval, target)
@@ -368,7 +391,10 @@ class Control:
         else:
             state["active"] = request
         write_state(self.state, state)
-        return True, row
+        # Its identity is committed by the persisted approval digest. The stock
+        # preparer rechecks this same pair again before its interactive approval.
+        return True, ({**row, "approved_ci": [plan["ci"]["run"], plan["ci"]["attempt"]]}
+                      if action == "deploy" else row)
 
     def legacy(self, action, deploy_fd, prepare_fd=None):
         verify_held(self.deploy, deploy_fd, self.uid)

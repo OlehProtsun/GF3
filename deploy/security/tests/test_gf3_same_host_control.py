@@ -48,6 +48,7 @@ class ControlTest(unittest.TestCase):
         self.uid = os.geteuid()
         self.now = NOW
         self.workload = "d" * 64
+        self.ci = (41, 2)
         self.policy = self.root / "policy.json"
         self.ledger = self.root / "state.json"
         self.legacy_prepare = self.root / "gfctl-prepare.lock"
@@ -57,7 +58,8 @@ class ControlTest(unittest.TestCase):
         self.marker = self.root / "disposable-lab.json"
         self.control = c.Control(uid=self.uid, policy=self.policy, state=self.ledger, prepare=self.legacy_prepare,
                                  deploy=self.legacy_deploy, files=self.paths, labs=(self.marker,),
-                                 machine=self.machine, boot=self.boot, now=lambda: self.now, workload=lambda: self.workload)
+                                 machine=self.machine, boot=self.boot, now=lambda: self.now, workload=lambda: self.workload,
+                                 candidate=lambda target: (TARGET, *self.ci))
         review = {"schema": 1, "engine": c.ENGINE,
                   "machine_sha256": hashlib.sha256(("gf3-same-host-release-v1:" + "b" * 32).encode()).hexdigest(),
                   "source": "8" * 40, "sha256": {name: hashlib.sha256(path.read_bytes()).hexdigest()
@@ -152,6 +154,41 @@ class ControlTest(unittest.TestCase):
         with self.assertRaisesRegex(c.Refused, "expired during"):
             self.switch(plan)
         self.assertEqual(self.control.load()["owner"], "v1")
+
+    def test_public_branch_lookup_is_fixed_and_refuses_wrong_or_oversized_evidence(self):
+        prepare = load("prepare_for_tip", "gf3_prepare_release.py")
+        key = {"ref": "refs/heads/PROD2", "object": {"type": "commit", "sha": TARGET}}
+        from unittest.mock import Mock, MagicMock
+        for raw, ok in ((json.dumps(key).encode(), True),
+                        (json.dumps({**key, "ref": "refs/heads/dev"}).encode(), False),
+                        (json.dumps({**key, "object": {"type": "tag", "sha": TARGET}}).encode(), False),
+                        (b" " * 16385, False)):
+            response = MagicMock()
+            response.__enter__.return_value.read.return_value = raw
+            opener = Mock()
+            opener.open.return_value = response
+            with patch.object(prepare, "build_opener", return_value=opener):
+                if ok:
+                    self.assertEqual(prepare.public_tip(), TARGET)
+                else:
+                    with self.assertRaises(prepare.release.ReleaseError):
+                        prepare.public_tip()
+            asked = opener.open.call_args.args[0]
+            self.assertEqual(asked.full_url, "https://api.github.com/repos/OlehProtsun/GF3/git/ref/heads/PROD2")
+            self.assertIsNone(asked.get_header("Authorization"))
+            response.__enter__.return_value.read.assert_called_once_with(16385)
+
+    def test_discovered_exact_canonical_ci_is_bound_and_changes_refuse_before_intent(self):
+        self.enter_v2()
+        plan = self.plan("deploy", 2)  # fixed remote-tip discovery is only used for deploy.
+        self.assertEqual((plan["target"], plan["ci"]), (TARGET, {"run": 41, "attempt": 2}))
+        self.ci = (42, 1)
+        with c.locked(self.legacy_prepare, self.uid) as pfd, c.locked(self.legacy_deploy, self.uid) as dfd:
+            with self.assertRaisesRegex(c.Refused, "exact"):
+                self.begin(plan, pfd, dfd)
+            self.assertIsNone(self.control.load()["active"])
+        with self.assertRaisesRegex(c.Refused, "canonical"):
+            self.plan("deploy", 3, "e" * 40)
 
     def test_bad_owner_expiry_boot_change_and_changed_head_rejected(self):
         plan = self.plan("activate-v2", 1)
@@ -302,7 +339,7 @@ class ControlTest(unittest.TestCase):
                 prepare.release.lock(self.legacy_prepare) as held:
             self.assertEqual(prepare.controlled_preparer(args, module, held), 0)
             self.assertEqual(prepare.controlled_preparer(args, module, held), 0)
-            dispatched.assert_called_once_with(False, TARGET)
+            dispatched.assert_called_once_with(False, TARGET, (41, 2))
         rows = [json.loads(row) for row in output.getvalue().splitlines()]
         self.assertEqual([row["replayed_readback"] for row in rows], [False, True])
         self.assertEqual(self.receipt(plan)["status"], "no-live-intent")

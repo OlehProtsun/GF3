@@ -353,6 +353,27 @@ class ManagedDeploymentTests(unittest.TestCase):
         self.assert_preparation_failed("lacks a successful result")
         self.engine.assert_not_called()
 
+    def test_bound_native_deploy_stops_a_different_green_ci_attempt_before_preflight(self):
+        target = self.push()
+        with self.assertRaisesRegex(release.ReleaseError, "CI run/attempt differs"):
+            prepare.prepare(False, expected_target=target, expected_ci=(34, 1))
+        self.engine.assert_not_called()
+        self.confirm.assert_not_called()
+        self.assertEqual(self.approval.read_bytes(), self.approval_contents)
+
+    def test_bound_native_maintenance_requires_the_same_green_ci_attempt(self):
+        self.push()
+        target = self.push("DataAccessLayer/Migrations/20261114225324_AddComment.Designer.cs")
+        with (patch.object(prepare.sys.stdin, "isatty", return_value=True),
+              patch.object(release, "maintenance_tool", return_value=maintenance),
+              patch.object(prepare, "maintenance_state", return_value=((34, 2),)),
+              patch.object(prepare, "maintenance_changes") as changes):
+            with self.assertRaisesRegex(release.ReleaseError, "CI run/attempt differs"):
+                prepare.prepare(False, expected_target=target, expected_ci=(34, 1))
+        changes.assert_not_called()
+        self.engine.assert_not_called()
+        self.assertEqual(self.approval.read_bytes(), self.approval_contents)
+
     def test_playwright_smoke_requires_success_for_the_exact_prod2_sha(self):
         self.push()
         for patch in ({"name": "Unrelated browser job"}, {"conclusion": "failure"}, {"head_sha": self.current}):
