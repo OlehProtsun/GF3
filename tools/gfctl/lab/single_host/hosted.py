@@ -103,7 +103,7 @@ def prepare_media(a,state):
     save(a.tree/"inventory.json",q.canon(inv));(a.tree/"fixture").mkdir()
     for n,raw in copied.items():save(a.tree/"fixture"/n,raw)
     x=a.tree/"qualification";x.mkdir();(x/"keys").mkdir();(x/"inputs").mkdir()
-    for name in ("qualification.py","hosted_guest.py"):shutil.copyfile(DIR/name,x/name)
+    for name in ("qualification.py","hosted_guest.py","managed_backup_witness.py"):shutil.copyfile(DIR/name,x/name)
     raw=qw.bounded(a.bundle,20<<20);q.need(q.sha(raw)==q.BUNDLE,"wrong-exact-native-placement-bytes")
     save(x/"inputs/gfctl-live-r4.pyz",raw)
     for role in ROLES:
@@ -116,14 +116,19 @@ def prepare_media(a,state):
     save(x/"inputs/gfctl-live-r4.pyz.sig",stock_sign(state,"release",raw))
     if getattr(a,"dashboard",False):
         import hosted_dashboard
-        hosted_dashboard.media(a.tree,state,checked,save)
+        # Read the unchanged stock source from the separate checked-out, exact product
+        # rather than granting the passive fixture a configurable executable or deploy verb.
+        repo=Path.cwd()/"product"
+        q.need(not repo.is_symlink() and repo.resolve()==repo and checked("/usr/bin/git","-C",repo,"rev-parse","HEAD").decode("ascii").strip()==q.SOURCE,
+               "stock-managed-probe-product-source-mismatch")
+        hosted_dashboard.media(a.tree,state,checked,save,read_blob(repo,q.SOURCE,"deploy/security/gf3_same_host_control.py",2<<20))
     if getattr(a,"same_vm_reboot",False):
         shutil.copyfile(DIR/"hosted_reboot_guest.py",x/"hosted_reboot_guest.py")
     checked("/usr/bin/genisoimage","-quiet","-R","-J","-uid","0","-gid","0","-file-mode","0444","-dir-mode","0555","-V","GF3_R4_V1","-o",a.iso,a.tree)
 
 
 GUEST_STAGES = frozenset({"mount", "enable-services", "baseline-setup", "baseline-final-observe",
-    "baseline-locks", "guest-stage", "guest-row", "guest-records", "qualify-facts",
+    "baseline-locks", "guest-stage", "guest-row", "guest-backup-basis", "guest-records", "qualify-facts",
     "qualify-plan", "qualify-apply", "qualify-status"})
 SAFE_BASELINE_PHASES = frozenset({"wrapper", "request", "identity", "media", "baseline-primary",
     "legacy-lock", "observation", "lock-contention", "baseline-freshness", "baseline-image",
@@ -218,6 +223,13 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None):
         return json.loads(guest_result("guest-"+action,ssh("sudo -n /usr/bin/python3 -I -S -B /run/gfctl-v1-fixture/qualification/hosted_guest.py",stdin=req,limit=45,check=False)).stdout)
     staged=guest("stage")["identity"]
     base_row=guest("row");q.need(base_row["db_inode"]==first["database"]["inode"],"active-row-not-active-v1-db")
+    data_basis=guest("backup-basis")
+    q.need(data_basis["kind"]=="LAB_NATIVE_EXISTING_V1_DATA_BASIS/1" and data_basis["db_inode"]==[base_row["db_device"],base_row["db_inode"]]
+           and data_basis["ef_ids_sha256"]==base_row["ef_sha256"] and data_basis["integrity_ok"] is True
+           and data_basis["created_backup"] is data_basis["verified_restore"] is data_basis["production_authorized"] is False,
+           "lab-backup-basis-does-not-match-independent-incumbent")
+    # Keep only counts and hashes; live SQLite rows, media names and host identity are not exported.
+    save(a.out/"lab-existing-v1-data-basis.json",q.canon({k:v for k,v in data_basis.items() if k!="db_inode"}))
     site={"kind":"gfctl-live-placement-enrollment/1","scope":STOCK_SCOPE,"host_id":name,
         "machine_sha256":staged["machine_sha256"],"firmware_sha256":staged["firmware_sha256"],"bundle_sha256":q.BUNDLE,"source_sha":q.SOURCE,
         "v1_profile":V1_PROFILE,"issued":int(time.time()),"expires":int(time.time())+1200}

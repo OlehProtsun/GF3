@@ -91,6 +91,21 @@ def row(nonce):
             "marker_sha256":q.sha(q.canon(got[0])),"ef_sha256":q.sha(q.canon(ef))}
 
 
+def backup_basis(nonce):
+    """Read-only incumbent fingerprint. It neither creates nor tests a managed backup."""
+    import managed_backup_witness as verify
+    q.guest()
+    live=Path("/var/lib/docker/volumes")/("gf3-analogue-"+nonce)/"_data"
+    before=verify.basis(live);content=before["content"]
+    q.need(0<len(content["refs"])<=len(content["media"]) and len(content["ef"])==90,
+           "expected-existing-v1-native-fixture-not-proven")
+    return {"kind":"LAB_NATIVE_EXISTING_V1_DATA_BASIS/1","scope":"isolated-existing-v1-read-only",
+            "logical_sqlite_sha256":content["logical_db_sha256"],"ef_ids_sha256":verify.digest([r[0] for r in content["ef"]]),
+            "media_set_sha256":verify.digest(content["media"]),"ef_count":len(content["ef"]),"media_count":len(content["media"]),
+            "referenced_media_count":len(content["refs"]),"basis_sha256":verify.digest(before),"db_inode":before["db_inode"],
+            "integrity_ok":True,"foreign_key_errors":0,"created_backup":False,"verified_restore":False,"production_authorized":False}
+
+
 def main():
     raw=sys.stdin.buffer.read(65537);q.need(0<len(raw)<=65536,"oversized-guest-stage-request")
     req=q.record(raw);q.need(q.shape(req,"action identity records"),"invalid-guest-stage-request")
@@ -98,6 +113,7 @@ def main():
     if req["action"]=="stage" and req["records"] is None:return staging(req["identity"])
     if req["action"]=="records":return records(req["records"])
     if req["action"]=="row" and req["records"] is None:return row(nonce)
+    if req["action"]=="backup-basis" and req["records"] is None:return backup_basis(nonce)
     raise ValueError("unsupported-disposable-guest-stage")
 
 

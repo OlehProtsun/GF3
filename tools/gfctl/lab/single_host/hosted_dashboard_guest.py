@@ -35,6 +35,13 @@ CLIENT_SHA="8556a69da111a060d6df046c5e4cc552aa2fccf806b9e6e70de24d6d55e04b82"
 LIVE_DOCKER_SOCKET=Path("/run/docker.sock")
 OLD_HEALTH='{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}'
 HEALTH='{{$health := index .State "Health"}}{{if eq $health nil}}none{{else}}{{$health.Status}}{{end}}'
+# Exact byte hash from both reviewed c7a and 3fe; refresh with the final product pin.
+MANAGED_CONTROL_SHA="d89ac6febfd2983f609ad81d587e1f3602aec433952b9f8c4f984ca0fb379917"
+MANAGED_CONTROL=q.MEDIA/"qualification"/"inputs"/"gf3_same_host_control.py"
+MANAGED_DENIED=b"GF3 same-host control: disposable LAB cannot enroll the same-host adapter\n"
+MANAGED_ABSENT=tuple(Path(p) for p in ("/etc/gfctl/same-host-release-review.json",
+    "/var/lib/gf3-deploy/gfctl-same-host-control.json","/var/lib/gf3-deploy/gfctl-operator-enrollment.json",
+    "/opt/gfctl-v2-operator/bin/gfctl"))
 MASK={"app_state":"running","app_container_health":"healthy","nginx_container_state":"running","https_reachable":"ok","private_health":"ok","gf3_db_health":"ok"}
 FIELDS="kind scope machine boot_id vm_uuid hostname inventory_sha256 bundle_sha256 generation reader_uid reader_key_sha256 issued expires production_authorized mutation_authorized"
 
@@ -229,6 +236,10 @@ def reader():
             "production_authorized":False,"mutation_authorized":False,"state":"partial",
             "signals":{k:sample(k,v,now) for k,v in {**evidence,**own}.items() if k in keys}}
     if action=="status":return snapshot()
+    lab_console()(first=snapshot(),read=snapshot).run();return None
+
+
+def lab_console():
     from rich.text import Text
     from textual.widgets import Static
     from gfctl.tui import single_host as tui
@@ -237,13 +248,28 @@ def reader():
         def _draw(self):
             panel=tui.AREAS[self.active][0];r=self.current
             rendered=tui.display(panel,None if r is None else {**r,"kind":"ProductionObservation","environment":"production","scope":tui.SCOPE})
-            text=Text("LAB синтетичний · лише читання\n",style="bold yellow")
+            # Read back the frontend geometry in the actual remote PTY, not a local declaration.
+            text=Text(f"LAB синтетичний · лише читання · TTY {self.size.width}×{self.size.height}\n",style="bold yellow")
             app={} if r is None else r["signals"].get("app_state",{})
             if app.get("quality")=="fresh":text.append("Зразок навантаження: "+app["observed_at"]+"\n")
             text.append_text(rendered)
             self.query_one("#live-body",Static).update(text)
-    Lab(first=snapshot(),read=snapshot).run();return None
+    return Lab
 
+
+def refused_managed_status():
+    # This is intentionally a *negative* test. No production trust, policy, signers,
+    # credentials or actionable arguments are imported and no management grant is issued.
+    w=signed_self()
+    q.need(w["production_authorized"] is w["mutation_authorized"] is False and
+           not any(os.path.lexists(p) for p in MANAGED_ABSENT) and q.sha(q.read(MANAGED_CONTROL,2<<20))==MANAGED_CONTROL_SHA,
+           "expected-uncommissioned-exact-control-in-marked-disposable")
+    r=subprocess.run(["/usr/bin/python3","-I","-S","-B",str(MANAGED_CONTROL),"status"],stdin=subprocess.DEVNULL,
+                     capture_output=True,timeout=8,check=False,env=q.ENV,cwd="/")
+    q.need(r.returncode==3 and r.stdout==b"" and r.stderr==MANAGED_DENIED and
+           not any(os.path.lexists(p) for p in MANAGED_ABSENT),"expected-marked-stock-managed-control-denial")
+    return {"kind":"LAB_STOCK_MANAGED_STATUS_DENIED","source":q.SOURCE,"control_sha256":MANAGED_CONTROL_SHA,
+            "reason":"disposable-identity","ownership_transferred":False,"mutation_authorized":False}
 
 def main():
     q.need(Path(__file__)==SCRIPT and sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode,"wrong-lab-dashboard-launcher")
@@ -254,6 +280,8 @@ def main():
     fixture.host(request["identity"]);q.guest()
     if request["action"]=="enroll":
         return provision(base64.b64decode(request["grant"],validate=True),base64.b64decode(request["signature"],validate=True),identity(request["identity"]["vm_uuid"]))
+    if request["action"]=="manage-refusal" and request["grant"] is request["signature"] is None:
+        return refused_managed_status()
     q.need(request["action"]=="sample" and request["grant"] is request["signature"] is None,"unrecognized-lab-publisher-action")
     return publish(signed_self(load=True))
 

@@ -74,6 +74,7 @@ jobs:
           w="$RUNNER_TEMP/r4-v1-qualification-prep"
           /usr/bin/python3 -B tools/gfctl/lab/single_host/hosted.py --history exact-history --prepared "$w/v1-tree" --bundle "$w/gfctl-live-r4.pyz" --out "$RUNNER_TEMP/gf3-r4-v1-passive-receipts" --dashboard --same-vm-reboot
           test -s "$RUNNER_TEMP/gf3-r4-v1-passive-receipts/passive-terminal.json"
+          test -s "$RUNNER_TEMP/gf3-r4-v1-passive-receipts/lab-existing-v1-data-basis.json"
           test -s "$RUNNER_TEMP/gf3-r4-v1-passive-receipts/lab-passive-reboot-terminal.json"
           test -s "$RUNNER_TEMP/gf3-r4-v1-passive-receipts/lab-dashboard-terminal.json"
       - name: Retain only the sanitized completed stage receipts
@@ -84,6 +85,7 @@ jobs:
           path: |
             ${{ runner.temp }}/gf3-r4-v1-passive-receipts/completed-passive-steps.json
             ${{ runner.temp }}/gf3-r4-v1-passive-receipts/passive-terminal.json
+            ${{ runner.temp }}/gf3-r4-v1-passive-receipts/lab-existing-v1-data-basis.json
             ${{ runner.temp }}/gf3-r4-v1-passive-receipts/lab-passive-reboot-terminal.json
             ${{ runner.temp }}/gf3-r4-v1-passive-receipts/lab-place-apply-only.json
             ${{ runner.temp }}/gf3-r4-v1-passive-receipts/lab-withdraw-apply-only.json

@@ -66,3 +66,28 @@ The native placement lane remains independent. After the reviewed stock LAB plac
 The test uses the exact verified stock Textual component from the sandboxed installed `3af…` slot, with a persistent `LAB` banner and the **actual producer** timestamp displayed. A separate bounded root-side diagnostic call publishes the same boot-bound receipt protocol using real fixed-name inspect of the already-running v1 containers and strict synthetic-CA HTTPS to pinned `127.0.0.1:18443` with SNI `gf3-v1-lab.invalid`. It does not replace the incumbent data mount, modify system certificate trust, give the reader Docker privileges, or start a service. Its only publication is a root-owned tmpfs record in `/run/gfctl-v2-v1-qualification-view`; production registry/cache stay untouched. Each real `2` panel render must visibly show fresh app/HTTPS/DB data and its producer timestamp, and `r` must visibly render a distinct new genuine timestamp while the same SSH session stays foreground. Host/disk/CPU/RAM/systemd remain stock live reads. Guard completion and actual backup integrity/offsite are not inferred by the view adapter. The test visits all four panels and exits using `q`.
 
 Only `lab-dashboard-terminal.json` (or its fixed `lab-dashboard-blocked.json` reason) should be retained separately from the passive receipts. Do not retain terminal streams, raw snapshots, guest identities, users, signing material, certificates or media. Reader failure still proceeds to verified passive withdrawal and does not upgrade the independent placement receipt. No application write, deployment, reboot, installed writer activation, D04 or production enrollment occurs.
+
+### Terminal-size evidence
+
+For the optional dashboard exercise, the controller opens **three separate** native
+SSH PTYs (80×24, 120×36 and the original 142×44). Each must display its own
+Textual-reported terminal size, Host, GF3, Guard and the backup view, plus two
+distinct fresh workload observations. Six increasing timestamps, not terminal
+buffers, are retained. The receipt is explicitly not management or deploy admission.
+The local `test_single_host_v1_viewports.py` stdio-OpenSSH test uses fixture
+observations only; it is not the hosted Ubuntu/GF3 run.
+
+The marked guest additionally invokes only the unmodified stock control's read-only
+`status` from the exact selected Git tree. Its specific disposable-identity refusal
+must precede enrollment. Both an unexpected success and an unrelated refusal fail
+the test. This negative is not an ownership-transfer, rollback or deploy approval.
+
+`lab-existing-v1-data-basis.json` contains only sanitized counts and hashes from
+the active synthetic SQLite and all media on that same KVM. It cannot certify that
+a managed backup was created, restored or sent offsite. The independent
+`managed_backup_witness.witness` can verify a completed point only when supplied
+a separately observed review, actual terminal ledger row, unchanged source window
+and the correct local disk identities. Its optional component suite uses physical
+SQLite/WAL, GF3 fixtures and the real Backup capture engine; workload/commissioning
+in that suite remain fixtures. The existing passive authority can never run it as a
+replacement for an admitted v2 writer.

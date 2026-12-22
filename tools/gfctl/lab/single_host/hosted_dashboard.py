@@ -13,14 +13,16 @@ import time
 from pathlib import Path
 
 import qualification as q
-from hosted_dashboard_guest import KIND, MASK, ROLE, SCOPE, UID
+from hosted_dashboard_guest import KIND, MASK, ROLE, SCOPE, UID, MANAGED_CONTROL_SHA
 
 SRC=Path(__file__).resolve().parent
 REMOTE=str(q.MEDIA/"qualification/hosted_dashboard_guest.py")
 
 
-def media(tree,keys,checked,save):
+def media(tree,keys,checked,save,stock_control):
     out=tree/"qualification"
+    q.need(q.sha(stock_control)==MANAGED_CONTROL_SHA,"exact-stock-managed-control-required")
+    save(out/"inputs/gf3_same_host_control.py",stock_control)
     shutil.copyfile(SRC/"hosted_dashboard_guest.py",out/"hosted_dashboard_guest.py")
     checked("/usr/bin/openssl","genpkey","-algorithm","Ed25519","-out",keys/"dashboard")
     save(out/"keys/dashboard.pem",checked("/usr/bin/openssl","pkey","-in",keys/"dashboard","-pubout"))
@@ -35,41 +37,73 @@ def ssh_base(pf,d,keys,*,tty):
     return ["/usr/bin/ssh","-tt" if tty else "-T","-F","/dev/null","-p",str(pf["port"]),"-i",str(keys/"dashboard-reader"),
         "-oBatchMode=yes","-oStrictHostKeyChecking=yes","-oIdentitiesOnly=yes","-oIdentityAgent=none","-oHostKeyAlgorithms=ssh-ed25519",
         "-oGlobalKnownHostsFile=/dev/null","-oUserKnownHostsFile="+str(d/"known_hosts"),"-oClearAllForwardings=yes",
-        "-oProxyJump=none","-oProxyCommand=none","-oConnectTimeout=5",ROLE+"@127.0.0.1"]
+        "-oControlMaster=no","-oControlPath=none","-oEscapeChar=none","-oProxyJump=none","-oProxyCommand=none","-oConnectTimeout=5",ROLE+"@127.0.0.1"]
 
 
-def foreground(env,base,capture,fresh,first):
+# Retain the original qualification size in addition to the two everyday SSH sizes.
+# The terminal sees independently published observations at each size: resizing a captured
+# screen or reusing one capture across three PTYs is not a native compact-terminal proof.
+GEOMETRIES=((80,24),(120,36),(142,44))
+
+
+def foreground(env,base,capture,fresh,first,geometry):
     # Run only on the already-approved hosted test controller (official pinned runner package).
+    q.need(type(geometry) is tuple and geometry in GEOMETRIES,"unreviewed-ssh-terminal-geometry")
+    cols,rows=geometry
     import pyte
-    screen=pyte.Screen(142,44);stream=pyte.ByteStream(screen)
-    master,slave=pty.openpty();proc=None;count=0
+    screen=pyte.Screen(cols,rows);stream=pyte.ByteStream(screen)
+    master,slave=pty.openpty();proc=None;count=0;milestones=[]
     try:
-        fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack("HHHH",44,142,0,0))
+        fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack("HHHH",rows,cols,0,0))
         proc=subprocess.Popen([*base,"dashboard"],stdin=slave,stdout=slave,stderr=slave,env={**env,"TERM":"xterm-256color"},close_fds=True)
         os.close(slave);slave=None
-        def wait(*pieces):
+        def wait(stage,*pieces):
             nonlocal count
             end=time.monotonic()+14
             while time.monotonic()<end:
-                if all(piece in "\n".join(screen.display) for piece in pieces):return
+                shown="\n".join(screen.display)
+                if all(piece in shown for piece in pieces):
+                    milestones.append(stage)
+                    return
                 q.need(proc.poll() is None,"ssh-textual-exited-before-render")
                 if not select.select([master],[],[],.3)[0]:continue
                 raw=os.read(master,65536);count+=len(raw);q.need(raw and count<2<<20,"bounded-lab-terminal-output-required")
                 stream.feed(raw)
-            raise ValueError("lab-foreground-screen-not-observed")
-        wait("LAB синтетичний","Вільний диск","RAM доступно",first["sampled_at"])
-        for key,pieces in ((b"2",("Docker health","healthy","З’єднання з БД")),(b"3",("systemd","Стан Guard")),
-                           (b"4",("Локальні копії","Метадані"))):
-            os.write(master,key);wait("LAB синтетичний",*pieces)
-        os.write(master,b"2");wait("Docker health","healthy")
+            raise ValueError(f"lab-foreground-{cols}x{rows}-{stage}-not-observed")
+        geometry_marker=f"TTY {cols}×{rows}"
+        wait("host","LAB синтетичний",geometry_marker,"Вільний диск","RAM доступно",first["sampled_at"])
+        for stage,key,pieces in (("app",b"2",("Docker health","healthy","З’єднання з БД")),
+                                 ("guard",b"3",("systemd","Стан Guard")),
+                                 ("backup",b"4",("Локальні копії","Метадані"))):
+            os.write(master,key);wait(stage,geometry_marker,*pieces)
+        os.write(master,b"2");wait("app-again",geometry_marker,"Docker health","healthy")
         time.sleep(1.05);second=capture();fresh("status",second["sampled_at"])
-        os.write(master,b"r");wait("Docker health","healthy",second["sampled_at"])
+        q.need(first["sampled_at"]!=second["sampled_at"],"same-observation-relabelled-as-live")
+        os.write(master,b"r");wait("second-sample",geometry_marker,"Docker health","healthy",second["sampled_at"])
         os.write(master,b"q");q.need(proc.wait(timeout=10)==0,"foreground-ssh-quit-not-clean")
-        return second
+        return {"cols":cols,"rows":rows,"received_bytes":count,"milestones":milestones,"samples":[first["sampled_at"],second["sampled_at"]]}
     finally:
         if slave is not None:os.close(slave)
         os.close(master)
         if proc is not None and proc.poll() is None:proc.kill();proc.wait(timeout=5)
+
+
+def verify_viewports(capture,fresh,session,*,wait_between=time.sleep):
+    reports=[]
+    for geometry in GEOMETRIES:
+        if reports:wait_between(1.05) # observations use whole UTC seconds
+        first=capture();fresh("status",first["sampled_at"])
+        report=session(first,geometry)
+        q.need(type(report) is dict and report.keys()=={"cols","rows","received_bytes","milestones","samples"} and
+               type(report["cols"]) is type(report["rows"]) is int and (report["cols"],report["rows"])==geometry and
+               type(report["received_bytes"]) is int and 0<report["received_bytes"]<2<<20 and
+               report["milestones"]==["host","app","guard","backup","app-again","second-sample"] and
+               type(report["samples"]) is list and len(report["samples"])==2 and report["samples"][0]==first["sampled_at"] and
+               all(type(stamp) is str and q.match(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z",stamp) for stamp in report["samples"]) and
+               report["samples"][0]<report["samples"][1] and
+               (not reports or reports[-1]["samples"][-1]<report["samples"][0]),"incomplete-ssh-viewport-evidence")
+        reports.append(report)
+    return reports
 
 
 def exercise(a,keys,d,pf,iden,generation,ssh,sign):
@@ -92,6 +126,9 @@ def exercise(a,keys,d,pf,iden,generation,ssh,sign):
         q.need(result.returncode==0 and 0<len(result.stdout)<=4096,"lab-view-admin-"+action+"-blocked")
         return json.loads(result.stdout)
     q.need(admin("enroll")["kind"]=="LAB_DASHBOARD_READER_ENROLLED","signed-lab-view-role-not-enrolled")
+    denial=admin("manage-refusal")
+    q.need(denial=={"kind":"LAB_STOCK_MANAGED_STATUS_DENIED","source":q.SOURCE,"control_sha256":MANAGED_CONTROL_SHA,
+                     "reason":"disposable-identity","ownership_transferred":False,"mutation_authorized":False},"unproven-stock-managed-denial")
     text=ssh_base(pf,d,keys,tty=False);tty=ssh_base(pf,d,keys,tty=True)
     def ask(action,success=True):
         q.need(action in ("stock-refusal","status","dashboard","deploy"),"foreign-lab-view-test-verb")
@@ -107,10 +144,9 @@ def exercise(a,keys,d,pf,iden,generation,ssh,sign):
             all(data.get(k,{}).get("quality")=="fresh" for k in ("cpu_percent","ram_available_bytes","disk_available_bytes","docker_state")),"actual-lab-dashboard-observation-incomplete")
     def capture():
         s=admin("sample");q.need(s["kind"]=="LAB_LIVE_DASHBOARD_SAMPLE","unknown-lab-publisher-sample");return s
-    first=capture();good("status",first["sampled_at"])
-    second=foreground(q.ENV,tty,capture,good,first)
-    q.need(first["sampled_at"]!=second["sampled_at"],"same-observation-relabelled-as-live")
-    return {"kind":"LAB_NATIVE_SSH_DASHBOARD/1","scope":SCOPE,"source":q.SOURCE,"bundle_sha256":q.BUNDLE,
+    profiles=verify_viewports(capture,good,lambda first,geometry:foreground(q.ENV,tty,capture,good,first,geometry))
+    return {"kind":"LAB_NATIVE_SSH_DASHBOARD/2","scope":SCOPE,"source":q.SOURCE,"bundle_sha256":q.BUNDLE,
+            "viewports":profiles,"installed_management_qualified":False,"stock_managed_status":denial,
             "ssh_foreground_textual":True,"two_real_live_workload_samples":True,"strict_verified_local_https":True,
             "gf3_nginx_db_cpu_ram_disk_observed":True,"stock_production_view_denied":True,"no_tty_denied":True,"mutation_verb_denied":True,
             "production_authorized":False,"mutation_authorized":False,"worker_activated":False,"offline_backup_restore_qualified":False}
