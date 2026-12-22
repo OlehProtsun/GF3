@@ -1,0 +1,335 @@
+"""One independently witnessed LAB owner lifecycle, on one real existing-v1 KVM guest."""
+import base64
+import fcntl
+import os
+from pathlib import Path
+import pty
+import secrets
+import select
+import struct
+import subprocess
+import termios
+import time
+
+import qualification as q
+import hosted_owner_contract as perm
+import hosted_owner_guest as guest
+import hosted_reboot
+from hosted_scope import require_owner_hosted
+
+
+SCRIPT='sudo -n /usr/bin/python3 -I -S -B '+str(guest.SELF)+' '
+TERM='sudo -n /usr/local/bin/gfctl'
+UNIT='gfctl-owner-lab-pending.service'
+
+
+def media(a,state,checked,save):
+    base=require_owner_hosted();folder=a.tree/'qualification'
+    q.need(a.tree==base/'gf3-r4-v1-qualification-kvm/second-media' and state==a.tree.parent/'test-authority',
+           'not-managed-owner-worker-media')
+    repo=Path.cwd()/'product'
+    q.need(checked('/usr/bin/git','-C',repo,'rev-parse','HEAD').decode('ascii').strip()==q.SOURCE,
+           'owner-product-revision-changed')
+    private=folder/'owner-inputs';private.mkdir(mode=0o700)
+    fixed=checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':deploy/security/gf3_same_host_control.py')
+    q.need(q.sha(fixed)==perm.CONTROL_SHA,'owner-test-requires-exact-stock-control')
+    save(private/'control.py',fixed)
+    reader=checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':tools/gfctl/gfctl/core/migrations.py')
+    q.need(q.sha(reader)==guest.native.PINNED_SCHEMA_READER,'owner-test-requires-exact-schema-reader')
+    f=folder/'managed-fixtures';f.mkdir(mode=0o700);save(f/'migrations-reader.py',reader)
+    for n in ('managed_target_entry.py','managed_target_fixtures.py','hosted_owner_guest.py','hosted_owner_contract.py'):
+        save(folder/n,(Path(__file__).parent/n).read_bytes())
+    key=state/'managed-owner-test'
+    q.need(not os.path.lexists(key),'never-reuse-managed-LAB-private-role')
+    checked('/usr/bin/openssl','genpkey','-algorithm','ED25519','-out',key)
+    public=checked('/usr/bin/openssl','pkey','-in',key,'-pubout')
+    q.need(len({q.pub_id(public),*(q.pub_id((folder/'keys'/n).read_bytes()) for n in ('hypervisor.pem','operator.pem'))})==3,
+           'owner-key-must-differ-from-passive-keys')
+    save(private/'owner.pem',public)
+
+
+def program_digest(folder):
+    return q.sha(q.canon({**{n:q.sha((folder/n).read_bytes()) for n in guest.MODULES},
+             'control.py':perm.CONTROL_SHA,'schema_reader':guest.native.PINNED_SCHEMA_READER,
+             'terminal_wrapper':q.sha(guest.WRAPPER),'legacy_fence':q.sha(guest.FENCE),'runtime':q.BUNDLE}))
+
+
+def validate_context(pf,t,p,b,before,prg):
+    c=perm.console(q.sha(pf['host_key'].encode('ascii')),pf['boot_id'])
+    q.need(pf['accel']=='KVM' and pf['egress_denied'] is True and pf['shared_mounts']==0
+           and pf['guest_address']=='192.0.2.15' and pf['port']==perm.PORT
+           and t['vm_uuid']==pf['vm_uuid'] and t['boot_sha256']==q.local_binding('boot',pf['boot_id'])
+           and t['machine_sha256']==q.local_binding('machine',pf['machine_id'])
+           and p['verb']=='facts' and p['witness_sha256']==q.sha(q.canon(t))
+           and b['console']==c and b['programs_sha256']==prg and b['source']==q.SOURCE
+           and b['stock_production_entry_denied'] is True
+           and all(b[k] is v for k,v in perm.DENIAL.items()) and b['workload']==before,
+           'control-and-actual-LAB-machine-ingress-differ')
+    return c
+
+
+def terminal_argv(pf,d):
+    q.need(pf['guest_address']=='192.0.2.15' and pf['port']==perm.PORT
+           and pf['egress_denied'] is True and pf['shared_mounts']==0,'not-the-bound-owner-SSH-terminal')
+    return ['/usr/bin/ssh','-tt','-F','/dev/null','-p',str(perm.PORT),'-i',str(d/'id_ssh'),
+      '-oBatchMode=yes','-oStrictHostKeyChecking=yes','-oIdentitiesOnly=yes','-oIdentityAgent=none','-oHostKeyAlgorithms=ssh-ed25519',
+      '-oGlobalKnownHostsFile=/dev/null','-oUserKnownHostsFile='+str(d/'known_hosts'),'-oClearAllForwardings=yes',
+      '-oControlMaster=no','-oControlPath=none','-oEscapeChar=none','-oProxyJump=none','-oProxyCommand=none','-oConnectTimeout=5',
+      'gfctl-lab@127.0.0.1',TERM]
+
+
+class Pty:
+    def __init__(self,argv):
+        self.master,slave=pty.openpty()
+        try:
+            fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',36,120,0,0))
+            self.proc=subprocess.Popen(argv,stdin=slave,stdout=slave,stderr=slave,close_fds=True,
+                 env={**q.ENV,'TERM':'xterm-256color','LC_ALL':'C.UTF-8'})
+        except BaseException:
+            os.close(self.master);raise
+        finally:os.close(slave)
+        import pyte
+        self.screen=pyte.Screen(120,36);self.feed=pyte.ByteStream(self.screen)
+        self.raw=bytearray()
+    def __enter__(self):return self
+    def __exit__(self,*args):
+        os.close(self.master)
+        if self.proc.poll() is None:self.cut()
+    def cut(self):
+        self.proc.kill();self.proc.wait(timeout=10)
+    def send(self,b):os.write(self.master,b)
+    def wait(self,*labels,limit=35):
+        end=time.monotonic()+limit
+        while time.monotonic()<end:
+            screen='\n'.join(self.screen.display)
+            raw=self.raw.decode('utf-8','replace')
+            if all(x in screen or x in raw for x in labels):return
+            if not select.select([self.master],[],[],.3)[0]:
+                if self.proc.poll() is not None:break
+                continue
+            try:r=os.read(self.master,65536)
+            except OSError:break
+            if not r:break
+            self.raw+=r;q.need(len(self.raw)<2<<20,'unbounded-LAB-owner-terminal')
+            self.feed.feed(r)
+        raise ValueError('fixed-LAB-owner-terminal-milestone-not-observed')
+    def ok(self):q.need(self.proc.wait(timeout=15)==0,'LAB-owner-terminal-not-closed-cleanly')
+
+
+def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,sign,save):
+    current=pf
+    prg=program_digest(a.tree/'qualification')
+    def ask(verb,wire=None,expect=None):
+        q.need(verb in ('basis','status','guard','backup-readback','v2-backup-readback','operation'),'unexpected-managed-LAB-command')
+        r=ssh(SCRIPT+verb,stdin=wire,limit=50,check=False)
+        q.need(0<len(r.stdout)<32768,'bounded-native-managed-guest-result-required')
+        v=q.record(r.stdout.strip())
+        q.need(all(v[k] is flag for k,flag in perm.DENIAL.items()),'untrusted-guest-managed-scope')
+        if expect is not None:
+            q.need(r.returncode==3 and v['kind']=='LAB_OWNER_REFUSED' and v['reason']==expect,
+                   'expected-LAB-owner-refusal-missing-'+expect)
+        elif r.returncode:
+            reason=v.get('reason')
+            raise ValueError('lab-owner-'+reason if q.match(r'[A-Za-z0-9-]{1,82}',reason) else 'native-LAB-owner-refused')
+        return v
+    def now_state():
+        refresh();return ask('status')
+    t,p=refresh();attest(current);initial=ask('basis');before=initial['workload']
+    validate_context(current,t,p,initial,before,prg)
+    q.need(all(before[k]==first[k] for k in ('app','app_image','nginx','nginx_image','release'))
+           and before['db_inode']==data_basis['db_inode'] and before['data_sha256']==data_basis['basis_sha256']
+           and before['https_db_ok'] is True and initial['scheduler_sha256'] is not None
+           and initial['ledger_sha256'] is initial['publication_sha256'] is None,
+           'independent-incumbent-identity-not-reproduced-by-owner-LAB')
+    def issue(verb,request=None,action=None,review=None,stale=None):
+        t,p=refresh();attest(current);basis=ask('basis')
+        c=validate_context(current,t,p,basis,before,prg);now=int(time.time())
+        expiry=min(now+65,t['expires'],p['expires'])
+        q.need(now+27<=expiry,'insufficient-isolated-owner-grant-window')
+        from hosted import witness_clock_ready
+        witness_clock_ready(ssh,now,expiry)
+        g={'kind':perm.KIND,'scope':perm.SCOPE,'product':q.SOURCE,'test_issuer_only':True,**perm.DENIAL,
+           'issued':now,'expires':expiry,'verb':verb,'action':action,'request':request or secrets.token_hex(16),
+           'approval':None if review is None else review['confirmation'],
+           'reviewed_issued':None if review is None else review['plan']['issued'],
+           'stale_boot':None if stale is None else stale[0],'stale_generation':None if stale is None else stale[1],
+           **{k:t[k] for k in ('machine_sha256','boot_sha256','vm_uuid')},
+           'witness_sha256':q.sha(q.canon(t)),'console_sha256':q.sha(q.canon(c)),'programs_sha256':prg,
+           'basis_sha256':q.sha(q.canon(basis))}
+        raw=q.canon(perm.shape(g))
+        return q.canon({k:base64.b64encode(b).decode('ascii') for k,b in {'grant':raw,
+             'owner_signature':sign(keys,'managed-owner-test',raw),'console_signature':sign(keys,'hypervisor',raw)}.items()})
+    def op(verb,request=None,action=None,review=None,stale=None,*,denial=None):
+        return ask('operation',issue(verb,request,action,review,stale),denial)
+    def check(state,owner,generation):
+        q.need(state['kind']=='LAB_EXISTING_V1_OWNER_STATUS/1' and state['owner']==owner and state['generation']==generation
+               and state['active'] is None and state['boot']==current['boot_id'] and state['workload']==before
+               and state['stock_production_entry_denied'] is True,'LAB-owner-or-runtime-state-not-as-expected')
+        return state
+    def plan(action,request,*,denial=None):
+        return op('plan',request,action,denial=denial)
+    def switch(action,expected,generation):
+        rid=secrets.token_hex(16);r=plan(action,rid);pl=r['plan']
+        q.need(q.sha(q.canon(pl))==r['confirmation'] and pl['request']==rid and pl['action']==action and
+               pl['generation']==generation-1 and pl['boot']==current['boot_id'] and pl['target'] is None and 'ci' not in pl,
+               'same-LAB-owner-plan-not-exact')
+        a=op('apply',rid,action,r)
+        q.need(a['created'] is True and a['receipt']['status']=='applied'
+               and a['receipt']['approval']==r['confirmation'],'missing-durable-native-control-switch')
+        after=check(now_state(),expected,generation)
+        q.need(after['requests'][rid]==a['receipt'],'switch-receipt-not-read-from-stock-control-ledger')
+        replay=op('apply',rid,action,r)
+        q.need(replay['created'] is False and replay['receipt']==a['receipt'] and check(now_state(),expected,generation)==after,
+               'stock-apply-retry-reexecuted-instead-of-readback')
+        return after,{'request':rid,'approval_sha256':r['confirmation'],'terminal_replay_readback':True}
+    def arm(action,rid=None):
+        rid=rid or secrets.token_hex(16)
+        q.need(op('arm-terminal',rid,action)['result']=='LAB_TERMINAL_ARMED','no-fresh-LAB-SSH-terminal-arm')
+        return rid
+    def guard_result():
+        refresh();return ask('guard')
+    def reboot(expected,generation,previous,excluded_run):
+        nonlocal current
+        start=time.monotonic()
+        current,ack=hosted_reboot.shift(ssh,waitssh,proof,current,attest)
+        rebind(current)
+        last=None;runid=None
+        while time.monotonic()-start<550:
+            try: g=guard_result()
+            except ValueError as fault:
+                if str(fault) not in ('lab-owner-native-LAB-owner-gate-unavailable','lab-owner-native-LAB-boot-services-not-enabled'):
+                    raise
+            else:
+                q.need(g['boot']==current['boot_id'] and g['autostart_verified'] is True,'boot-service-proof-from-wrong-boot')
+                if g['successful_run'] is not None:
+                    q.need(q.match(q.H32,g['successful_run']) and g['successful_run']!=excluded_run,'not-a-new-LAB-Guard-run')
+                    runid=g['successful_run'];break
+            time.sleep(5)
+        q.need(runid is not None,'current-boot-natural-Guard-did-not-complete')
+        last=check(now_state(),expected,generation)
+        q.need(last['requests']==previous['requests'] and last['menu']==previous['menu'] and
+               last['prepare_inode']==previous['prepare_inode'] and last['entry_inode']==previous['entry_inode'] and
+               last['boot']!=previous['boot'],'owner-ledger-menu-or-persistent-lock-did-not-survive-cold-reboot')
+        return last, runid, {'boot_sha256':q.local_binding('boot',last['boot']),'boot_elapsed_s':round(time.monotonic()-start,2),
+                            'ack':ack,'real_GF3_HTTPS_DB_ready':True,'natural_guard':True}
+    def verify_fences():
+        for k,arg in (('prepare','--check-only'),('engine',None)):
+            command='sudo -n /usr/bin/python3 -I -S -B '+str(guest.ROOT_FILES[k])+(' '+arg if arg else '')
+            r=ssh(command,limit=10,check=False)
+            q.need(r.returncode==3 and r.stderr==b'LAB_LEGACY_RELEASE_ENTRY_CLOSED\n' and r.stdout==b'',
+                   'legacy-raw-writer-did-not-deny')
+    def checkpoint(stage,**fields):
+        save(a.out/('lab-owner-step-'+stage+'.json'),q.canon({'kind':'LAB_OWNER_STEP/1','stage':stage,
+             'product':q.SOURCE,'vm_uuid':current['vm_uuid'],**perm.DENIAL,**fields}))
+    pub=op('publish')
+    q.need(pub['kind']=='LAB_EXISTING_V1_OWNER_PUBLISHED/1' and pub['owner']=='v1' and pub['activation_authorized'] is False
+           and pub['cold_boot_required'] is True,'no-separately-signed-LAB-publication')
+    verify_fences()
+    no_old=now_state()
+    check(no_old,'v1',0)
+    plan('activate-v2',secrets.token_hex(16),denial='post-install-cold-boot-required')
+    checkpoint('published',stock_gate_unchanged=True,active_owner='v1',same_boot_transfer_refused=True)
+    s,guard,boot1=reboot('v1',0,no_old,first['guard_current_boot']['completed']['id'])
+    checkpoint('cold-boot',**boot1)
+    # A real systemd transaction occupies the queue; the synthetic command never reads/mutates GF3.
+    task='sudo -n /usr/bin/systemd-run --quiet --collect --no-block --property=Type=oneshot --unit='+UNIT+' /usr/bin/sleep 120'
+    q.need(ssh(task,limit=5,check=False).returncode==0,'cannot-stage-inert-LAB-pending-job')
+    try:
+        job=ssh('/usr/bin/systemctl --system --plain --no-pager --no-legend list-jobs',limit=5,check=False)
+        q.need(job.returncode==0 and UNIT.encode('ascii') in job.stdout,'real-pending-systemd-job-not-observed')
+        plan('activate-v2',secrets.token_hex(16),denial='pending-systemd-job')
+        q.need(check(now_state(),'v1',0)==s,'queued-work-mutated-owner')
+    finally:
+        r=ssh('sudo -n /usr/bin/systemctl stop '+UNIT,limit=12,check=False)
+        q.need(r.returncode==0,'could-not-stop-inert-LAB-scheduler-probe')
+    end=time.monotonic()+60
+    while time.monotonic()<end:
+        refresh()
+        if ask('basis')['scheduler_sha256']==initial['scheduler_sha256']:break
+        time.sleep(2)
+    else:raise ValueError('scheduler-inventory-did-not-return-to-approved-LAB-baseline')
+    rid=arm('v1-menu')
+    with Pty(terminal_argv(current,d)) as session:
+        session.wait('LAB_V1_TERMINAL_LEASE_HELD','LAB v1:')
+        plan('activate-v2',secrets.token_hex(16),denial='stock-lock-held')
+        session.cut()
+    end=time.monotonic()+35
+    while time.monotonic()<end:
+        s=check(now_state(),'v1',0)
+        if s['entry_idle'] is True and s['menu'] is not None and s['menu']['request']==rid and s['menu']['result']=='no-command':break
+        time.sleep(1)
+    else:raise ValueError('no-stock-v1-orphan-journal-after-SSH-loss')
+    plan('activate-v2',secrets.token_hex(16),denial='v1-menu-unresolved')
+    q.need(op('reconcile-no-command',rid)['result']=='reconciled-no-command','stock-no-command-reconcile-not-verified')
+    checkpoint('v1-queue-and-ssh-loss',pending_systemd_refused=True,held_terminal_refused=True,
+               orphan_refused=True,no_command_reconciled_without_effect=True)
+    preboot2,activation=switch('activate-v2','v2',1)
+    op('arm-terminal',secrets.token_hex(16),'v1-menu',denial='other-installed-owner-controls-this-host')
+    verify_fences()
+    arm('v2-menu')
+    with Pty(terminal_argv(current,d)) as session:
+        session.wait('LAB_V2_TERMINAL_LEASE_HELD','Власник керування','gfctl v2')
+        plan('return-v1',secrets.token_hex(16),denial='stock-lock-held')
+        session.send(b'q');session.ok()
+    checkpoint('v2-owner',activation=activation,ssh_textual_present=True,competing_v1_refused=True,
+               unsupported_actions_disabled=True)
+    backup_request=arm('v2-backup')
+    with Pty(terminal_argv(current,d)) as session:
+        session.wait('LAB_V2_TERMINAL_LEASE_HELD','Власник керування','gfctl v2')
+        session.send(b'b')
+        session.wait('LAB_V2_BACKUP_REVIEW '+backup_request,'Введіть BACKUP')
+        session.send(b'BACKUP\n')
+        session.wait('LAB_V2_BACKUP_PUBLISHED_AND_REOPENED','LAB_V2_BACKUP_ENTER_TO_CLOSE',limit=49)
+        session.send(b'\n')
+        session.wait('Власник керування','gfctl v2','LAB_V2_BACKUP_FINISHED')
+        session.send(b'q');session.ok()
+    refresh();copied=ask('v2-backup-readback')
+    q.need(copied['kind']=='LAB_INSTALLED_V2_BACKUP_READBACK/1' and copied['owner']=='v2'
+           and copied['generation']==1 and copied['data_reopened'] is copied['ledger_reopened'] is True
+           and copied['receipt']['request']==backup_request and copied['receipt']['ef_count']==90
+           and copied['receipt']['media_count']==before['media_count'] and copied['receipt']['foreign_key_errors']==0,
+           'expected-independent-managed-v2-DB-EF-GIF-backup-not-verified')
+    preboot2=check(now_state(),'v2',1)
+    q.need(preboot2['requests'][backup_request]['result_sha256']==copied['manifest_sha256'],'managed-v2-ledger-backup-mismatch')
+    checkpoint('v2-physical-backup',backup=copied)
+    _,_,boot2=reboot('v2',1,preboot2,guard)
+    refresh();q.need(ask('v2-backup-readback')==copied,'managed-v2-backup-changed-across-reboot')
+    checkpoint('managed-reboot',**boot2,backup_reopened_after_reboot=True)
+    old=(s['boot'],s['generation'])
+    final,returned=switch('return-v1','v1',2)
+    op('test-stale-lease',stale=old,denial='stale-stock-ticket')
+    op('arm-terminal',secrets.token_hex(16),'v2-menu',denial='other-installed-owner-controls-this-host')
+    arm('v1-backup')
+    with Pty(terminal_argv(current,d)) as session:
+        session.wait('LAB_V1_ORIGINAL_BACKUP_EXIT');session.ok()
+    refresh();copy=ask('backup-readback')
+    q.need(copy['kind']=='LAB_REAL_V1_BACKUP_AFTER_RETURN/1' and copy['logical_data_matches'] is copy['separate_inode'] is True
+           and copy['ef_count']==90,'missing-physical-v1-operation-after-return')
+    returned_state=check(now_state(),'v1',2)
+    q.need(returned_state['requests']==final['requests'] and returned_state['menu']['result']=='terminal-exit','v1-backup-closed-without-stock-menu-readback')
+    refresh();q.need(ask('v2-backup-readback')=={**copied,'owner':'v1','generation':2},
+                     'protected-v2-backup-changed-after-return-to-legacy-v1')
+    # Finish with real ambiguity, not a forged ledger row. A harmless selection
+    # is journaled as command-possible, then the SSH transport is cut.
+    ambiguity=arm('v1-menu')
+    with Pty(terminal_argv(current,d)) as session:
+        session.wait('LAB_V1_TERMINAL_LEASE_HELD')
+        session.send(b's\n');session.wait('LAB_V1_SELECTION_JOURNALED');session.cut()
+    close_end=time.monotonic()+35
+    while time.monotonic()<close_end:
+        s=check(now_state(),'v1',2)
+        if s['entry_idle'] is True and s['menu']['request']==ambiguity and s['menu']['result']=='command-possible':break
+        time.sleep(1)
+    else:raise ValueError('no-authentic-orphaned-selection')
+    plan('activate-v2',secrets.token_hex(16),denial='v1-menu-unresolved')
+    op('reconcile-no-command',ambiguity,denial='v1-menu-command-possible')
+    verify_fences()
+    return {'kind':'LAB_NATIVE_EXISTING_V1_OWNER_HANDOVER/1','source':q.SOURCE,'vm_uuid':current['vm_uuid'],**perm.DENIAL,
+            'exact_common_control_sha256':perm.CONTROL_SHA,'separate_LAB_commission_not_stock_installer':True,
+            'exact_stock_default_refused':True,'incumbent_GF3_unchanged':True,
+            'real_systemd_queue_refused':True,'live_stock_entry_lock_blocks_both_transfers':True,'ssh_orphan_refused':True,
+            'same_vm_two_kernel_reboots':[boot1,boot2],'old_lease_denied':True,'ownership':[activation,returned],
+            'actual_v2_owner_ssh_TUI':True,'v2_full_backup':copied,'v2_full_backup_reopened_after_reboot':True,'v2_full_backup_unchanged_after_return_to_v1':True,
+            'legacy_original_backup_after_v1_return':copy,
+            'ambiguous_choice_left_blocked':True,'finished_owner':'v1','finished_generation':2,
+            'lab_deploy_or_rollback_tested':False,'production_readiness':False}

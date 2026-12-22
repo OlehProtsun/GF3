@@ -12,7 +12,7 @@ from unittest.mock import patch
 R=Path(__file__).resolve().parents[1]/"lab/single_host";sys.path.insert(0,str(R))
 import hosted
 import hosted_r3_inputs as inputs
-from hosted_scope import HOSTED_REF
+from hosted_scope import HOSTED_REF, OWNER_REF
 import qualification as q
 
 OLD=os.getenv("GFCTL_V1_TEST_REVIEWED_HISTORICAL_GIT")
@@ -23,7 +23,7 @@ class HostedOnly(unittest.TestCase):
         self.assertEqual(HOSTED_REF,"refs/heads/codex/gf3-v20-lab-existing-v1-data-1222")
         for draft in R.glob('*.workflow.example'):
             text=draft.read_text()
-            self.assertIn(HOSTED_REF,text)
+            self.assertIn(OWNER_REF if draft.name=="hosted-managed.workflow.example" else HOSTED_REF,text)
             self.assertNotIn("refs/heads/codex/gf3-r4-lab-1221-a7",text)
         res=subprocess.run([sys.executable,"-B",str(R/"hosted_r3_inputs.py"),"--history","/nonexistent"],
                            capture_output=True,env={**q.ENV,"GITHUB_REF":"refs/heads/codex/gf3-r4-lab-1221-a7"},timeout=10)
@@ -35,7 +35,7 @@ class HostedOnly(unittest.TestCase):
         import managed_target_entry as entry
         active=R.parents[3]/'.github/workflows/r4-single-host-v1-qualification.yml'
         self.assertEqual(active.read_bytes(),(R/'hosted-native.workflow.example').read_bytes())
-        for draft in (active,R/'hosted-native.workflow.example',R/'hosted-prep.workflow.example'):
+        for draft in (active,R/'hosted-native.workflow.example',R/'hosted-prep.workflow.example',R/'hosted-managed.workflow.example'):
             raw=draft.read_text()
             self.assertEqual(raw.count(f'TOOL_SOURCE: {q.SOURCE}\n'),1)
             self.assertEqual(raw.count(f'ref: {q.SOURCE}\n'),1)

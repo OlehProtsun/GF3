@@ -33,7 +33,7 @@ def projection(raw):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False);p.add_argument("--history",type=Path,required=True);a=p.parse_args()
-    t=require_hosted();os.umask(0o077)
+    t=require_hosted(owner_inputs=True);os.umask(0o077)
     code=projection(read_blob(a.history,ORIGIN,BASE+"prepare.py",65536))
     source=t/"r4-v1-hashed-projection-inputs";source.mkdir(mode=0o700)
     for name,pin in sorted(PINS.items()):

@@ -131,6 +131,9 @@ def prepare_media(a,state):
     if getattr(a,"same_guest_data",False):
         import hosted_data_driver
         hosted_data_driver.media(a,state,checked,save)
+    if getattr(a,"same_guest_owner",False):
+        import hosted_owner_driver
+        hosted_owner_driver.media(a,state,checked,save)
     checked("/usr/bin/genisoimage","-quiet","-R","-J","-uid","0","-gid","0","-file-mode","0444","-dir-mode","0555","-V","GF3_R4_V1","-o",a.iso,a.tree)
 
 
@@ -246,7 +249,7 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None):
     guest("records",stock_record("enrollment.json","site",site))
     seq=0
     fresh_lab={}
-    def native(verb,action=None,request=None,expires=None,plan=None):
+    def write_facts(verb,action=None,request=None,expires=None,plan=None):
         nonlocal seq
         seq+=1;stamp=d/f"witness-input-{seq:02}.json";save(stamp,q.canon(proof(boot)))
         t=qw.prepare(SimpleNamespace(proof=stamp,inventory=inv,runner=slot/"qualification.py",bundle=a.bundle,
@@ -260,6 +263,10 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None):
         fresh_lab.update(topology=t,passive=q.record(approval))
         guest("records",{"topology.json":raw,"topology.json.sig":lab_sign(keys,"hypervisor",raw),
               "approval.json":approval,"approval.json.sig":lab_sign(keys,"operator",approval)})
+        return fresh_lab["topology"],fresh_lab["passive"]
+
+    def native(verb,action=None,request=None,expires=None,plan=None):
+        write_facts(verb,action,request,expires,plan)
         out=json.loads(guest_result("qualify-"+verb,ssh("sudo -n /usr/bin/python3 -I -S -B /run/gfctl-v1-fixture/qualification/qualification.py",limit=100,check=False)).stdout)
         q.need(out["result"]=="LAB_QUALIFICATION_ONLY" and out["stock_production_admission"]=="DENIED_DISPOSABLE_IDENTITY"
                and out["production_authorized"] is out["writer_authorized"] is False,"missing-stock-denial-and-lab-isolation")
@@ -341,6 +348,17 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None):
                 placed=after,baseline=postboot_observe,row=lambda:guest("row"),prelock=prelock,incumbent=first,
                 incumbent_row=base_row,probe_sha=q.sha(qw.bounded(slot/"hosted_reboot_guest.py",65536)))
             save(a.out/"lab-passive-reboot-terminal.json",q.canon(result));reboot_done=True
+        if action=="place" and getattr(a,"same_guest_owner",False):
+            import hosted_owner_driver
+            q.need(dashboard_error is None and callable(waitssh),"owner-LAB-requires-real-SSH-dashboard-and-reboot")
+            def rebind_owner(identity_proof):
+                nonlocal boot,pf,identity
+                pf=identity_proof;boot=pf["boot_id"];identity={**identity,"boot_id":boot}
+            owner=hosted_owner_driver.run(a,keys,d,ssh=ssh,waitssh=waitssh,proof=proof,pf=pf,
+                 attest=lambda p:qw.attest_hypervisor(qmp,p,p["port"]),refresh=lambda:write_facts("facts"),
+                 rebind=rebind_owner,first=first,data_basis=data_basis,sign=lab_sign,save=save)
+            save(a.out/"lab-existing-v1-owner-terminal.json",q.canon(owner))
+            break  # Keeps the installed passive runtime selected; its old withdrawal review no longer applies.
     save(a.out/"passive-terminal.json",q.canon({"kind":"gfctl-synthetic-passive-existing-v1/1","source":q.SOURCE,
          "passive_operations":receipt,"real_v1_health":True,"guard_normal_completion":True,"stock_prod_placement_denied":True,
          "backup_scope":"local-distinct-volume-only","virtual_reboot":reboot_done,"actual_tui":False,"ownership_transferred":False,
@@ -355,8 +373,16 @@ def main():
     ap.add_argument("--same-vm-reboot",action="store_true",help="qualify one reboot of the admitted LAB VM after passive place")
     ap.add_argument("--managed-target-media",action="store_true",help="stage five signed, test-only OCI inputs for read-only exact-target previews; never grants an operator")
     ap.add_argument("--same-guest-data",action="store_true",help="qualify separate QMP-signed copy/cache effects in their own test shelf; does not transfer v1 control")
+    ap.add_argument("--same-guest-owner",action="store_true",help="separate disposable owner-transfer rehearsal; no canonical release authority")
     a=ap.parse_args();os.umask(0o077)
-    temp=require_hosted();q.need(a.out.parent==temp and
+    if a.same_guest_owner:
+        from hosted_scope import require_owner_hosted
+        temp=require_owner_hosted()
+        q.need(a.dashboard and not (a.same_vm_reboot or a.same_guest_data or a.managed_target_media),
+               "managed-owner-requires-only-the-independent-dashboard-and-owner-lane")
+    else:
+        temp=require_hosted()
+    q.need(a.out.parent==temp and
          a.prepared.is_relative_to(temp) and a.bundle.is_relative_to(temp) and a.prepared.resolve()==a.prepared and a.bundle.resolve()==a.bundle,
          "wrong-private-runner-root")
     d=temp/"gf3-r4-v1-qualification-kvm";d.mkdir(mode=0o700);a.out.mkdir(mode=0o700)
@@ -371,6 +397,10 @@ def main():
 if __name__=="__main__":
     try:main()
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError,subprocess.SubprocessError) as fault:
+        reason=str(fault)
+        # New owner stages emit fixed LAB labels, not arbitrary terminal or SSH output.
+        if reason.startswith(("lab-owner-","fixed-LAB-","owner-LAB-")):
+            reason=reason.lower()
         print(q.canon({"result":"HOSTED_V1_QUALIFICATION_BLOCKED","production_authorized":False,
-            "stage":str(fault) if q.match(r"[a-z0-9-]{1,90}",str(fault)) else "unavailable-native-preparation"}).decode("ascii"),flush=True)
+            "stage":reason if q.match(r"[a-z0-9-]{1,90}",reason) else "unavailable-native-preparation"}).decode("ascii"),flush=True)
         raise SystemExit(3)
