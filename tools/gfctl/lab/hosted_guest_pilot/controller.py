@@ -21,7 +21,7 @@ def safe_get(url,out,lim):
             n+=len(b);require(n<=lim,'input too large');f.write(b)
     require(n>0,'empty official download')
 def jobroot():
-    require(os.environ.get("GITHUB_REPOSITORY")=="OlehProtsun/GF3" and os.environ.get("GITHUB_REF")=="refs/heads/codex/gf3-r4-lab-1221-a7" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and os.geteuid()!=0,'isolated owner workflow and nonroot runner required')
+    require(os.environ.get("GITHUB_REPOSITORY")=="OlehProtsun/GF3" and os.environ.get("GITHUB_REF")=="refs/heads/codex/gf3-r4-native-8d0bb09-1222" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and os.geteuid()!=0,'isolated owner workflow and nonroot runner required')
     d=Path(os.environ["RUNNER_TEMP"])/"gf3-r4-kvm"
     require(d.parent==Path("/home/runner/work/_temp") and not Path("/opt/gf").exists(),'unexpected host layout')
     return d

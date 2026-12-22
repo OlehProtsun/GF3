@@ -8,7 +8,7 @@ import kvm_release_media as selection
 def main():
     top=Path("/home/runner/work/_temp")
     a.need(os.geteuid()!=0 and not Path("/opt/gf").exists() and os.environ.get("GITHUB_REPOSITORY")=="OlehProtsun/GF3" and
-           os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and os.environ.get("GITHUB_REF")=="refs/heads/codex/gf3-r4-lab-1221-a7"
+           os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and os.environ.get("GITHUB_REF")=="refs/heads/codex/gf3-r4-native-8d0bb09-1222"
            and Path(os.environ["RUNNER_TEMP"])==top,"only the isolated owner release matrix")
     a.need(a.run("git","-C",ROOT/"product","rev-parse","HEAD").decode().strip()==os.environ["GF3_NATIVE_TOOL_SOURCE"],
            "wrong separately reviewed operational tool")
