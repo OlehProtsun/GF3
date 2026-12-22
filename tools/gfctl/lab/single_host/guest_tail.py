@@ -96,17 +96,34 @@ try:
     runpy.run_path(str(path),run_name="__main__")
 except Exception as failure:
     frames=[]
+    raw_error=b""
     t=failure.__traceback__
     while t:
         p=Path(t.tb_frame.f_code.co_filename)
         if p in (path,mirror) and 1<=t.tb_lineno<=999:
             frames.append((files[p.name],t.tb_lineno))
+            if t.tb_frame.f_code.co_name == "run":
+                proc=t.tb_frame.f_locals.get("r")
+                data=getattr(proc,"stderr",b"")
+                if isinstance(data,bytes):
+                    raw_error=data[:32768].lower()
         t=t.tb_next
     if frames:
         kind={AssertionError:"assert",FileNotFoundError:"missing",TimeoutError:"timeout",
               RuntimeError:"runtime",KeyError:"key",ValueError:"value"}.get(type(failure),"other")
         tag,line=frames[-1]
-        print("GF3_LAB_HELPER_FAULT="+tag+"-"+str(line)+"-"+kind,flush=True)
+        outer_tag,outer_line=frames[-2] if len(frames)>1 else frames[-1]
+        # Fixed allowlist of generic Docker/Compose diagnoses, never echo stderr.
+        reason=next((label for tokens,label in (
+            ((b"pool overlaps",b"overlaps with other"),"bridge-overlap"),
+            ((b"address already in use",b"port is already allocated"),"address-in-use"),
+            ((b"container is unhealthy",b"failed to start: container"),"unhealthy"),
+            ((b"network is unreachable",b"no route to host"),"isolated-route"),
+            ((b"no space left",),"no-space"),((b"permission denied",),"permission"),
+            ((b"no such image",b"not found in content store"),"missing-image"),
+            ((b"operation not permitted",),"prohibited-operation"),
+        ) if any(token in raw_error for token in tokens)),"unknown")
+        print(f"GF3_LAB_HELPER_FAULT={tag}-{line}-{kind}-{outer_tag}-{outer_line}-{reason}",flush=True)
     raise SystemExit(3)
 """
 
@@ -118,7 +135,7 @@ def run_baseline_helper(name,nonce):
     if p.returncode:
         last=p.stdout.splitlines()[-1:] if len(p.stdout)<=65536 else []
         if last:
-            m=re.fullmatch(rb"GF3_LAB_HELPER_FAULT=((?:stack|restore|mirror)-[1-9][0-9]{0,2}-(?:assert|missing|timeout|runtime|key|value|other))",last[0])
+            m=re.fullmatch(rb"GF3_LAB_HELPER_FAULT=((?:stack|restore|mirror)-[1-9][0-9]{0,2}-(?:assert|missing|timeout|runtime|key|value|other)-(?:stack|restore|mirror)-[1-9][0-9]{0,2}-(?:bridge-overlap|address-in-use|unhealthy|isolated-route|no-space|permission|missing-image|prohibited-operation|unknown))",last[0])
             if m:
                 BASELINE_PHASE="fixture-"+m[1].decode("ascii")
         need(False,"isolated-baseline-helper-refused")

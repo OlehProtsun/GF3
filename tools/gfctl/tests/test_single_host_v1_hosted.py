@@ -35,8 +35,8 @@ class HostedOnly(unittest.TestCase):
                "detail":"no admitted fixture outcome","phase":"baseline-git"}
         with self.assertRaisesRegex(ValueError,r"^guest-baseline-setup-rc-3-baseline-git$"):
             hosted.guest_result("baseline-setup",result(valid))
-        detail={**valid,"phase":"fixture-mirror-43-assert"}
-        with self.assertRaisesRegex(ValueError,r"^guest-baseline-setup-rc-3-fixture-mirror-43-assert$"):
+        detail={**valid,"phase":"fixture-mirror-43-assert-stack-23-unknown"}
+        with self.assertRaisesRegex(ValueError,r"^guest-baseline-setup-rc-3-fixture-mirror-43-assert-stack-23-unknown$"):
             hosted.guest_result("baseline-setup",result(detail))
         for bad in ({**valid,"phase":"private-guest-value"},{**valid,"foreign":"private"},
                     {**valid,"detail":"odd"}):

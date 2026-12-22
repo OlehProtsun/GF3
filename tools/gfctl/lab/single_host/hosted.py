@@ -135,7 +135,7 @@ def guest_result(step, result):
                 if (q.shape(doc, "result scope detail phase") and doc["result"] == "BLOCKED"
                     and doc["scope"] == "single-host-native-fixture" and doc["detail"] == "no admitted fixture outcome"
                     and type(doc["phase"]) is str and (doc["phase"] in SAFE_BASELINE_PHASES or
-                         q.match(r"fixture-(?:stack|restore|mirror)-[1-9][0-9]{0,2}-(?:assert|missing|timeout|runtime|key|value|other)",doc["phase"]))):
+                         q.match(r"fixture-(?:stack|restore|mirror)-[1-9][0-9]{0,2}-(?:assert|missing|timeout|runtime|key|value|other)-(?:stack|restore|mirror)-[1-9][0-9]{0,2}-(?:bridge-overlap|address-in-use|unhealthy|isolated-route|no-space|permission|missing-image|prohibited-operation|unknown)",doc["phase"]))):
                     stage += "-" + doc["phase"]
             except (TypeError, ValueError):
                 pass
