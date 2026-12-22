@@ -1,5 +1,6 @@
 """Presentation only: unverified provider data remain unknown."""
-from gfctl.contracts import offsite_history, offsite_inventory, utc
+from datetime import datetime, timezone
+from gfctl.contracts import offsite_access, offsite_history, offsite_inventory, utc
 from .model import Row, View, safe
 
 SECTIONS=("Local Storage","Offsite Storage","Backup History","Restore Verification")
@@ -58,7 +59,7 @@ def _forecast(usage,state):
     return f"~{remaining:.1f} days at observed rate" if remaining<=3650 else "Beyond 10 years at observed rate"
 
 
-def offsite_view(doc,section,host):
+def offsite_view(doc,section,host,*,now=None):
     from .storage import quantity
     visible=doc if isinstance(doc,dict) and doc.get("kind")=="gfctl.offsite-observations" and doc.get("version")==1 else {}
     state=safe(visible.get("state","unknown"),24)
@@ -130,14 +131,20 @@ def offsite_view(doc,section,host):
         rows.append(Row("retention-mode","Retention","Audit only" if retention.get("audit_only") is True else "Unknown",
                         "This screen never forgets or prunes snapshots."))
     else:
+        read,deny=offsite_access.current(visible,now or datetime.now(timezone.utc))
         rows.extend((
             Row("verify-stage","Restore verification",safe(verify.get("stage"),35),"Check and actual restoration are distinct."),
             Row("verify-date","Latest verified restore",safe(verify.get("last_private_restore_utc"),42)),
             Row("verify-repo-check","Latest repository check",safe(verify.get("last_repo_check_utc"),42)),
             Row("verify-media","Media included",_truth(verify.get("full_media"))),
-            Row("verify-read","Independent read credentials",_truth(verify.get("independent_read_credentials"))),
-            Row("verify-delete","Writer cannot delete",_truth(verify.get("writer_cannot_delete")),
-                "A direct writable SFTP account is not proof of append-only protection."),
+            Row("verify-read","Independent read credentials (v2)",_truth(read),
+                "LAB reader used an independent restore key and its write challenge was denied."),
+            Row("verify-delete","v2 writer denied deletion",_truth(deny),
+                "Sampled LAB writer only: denied on an existing canary; independent reads matched before and after. Not repository-wide immutability."),
+            Row("verify-read-proof","Last v2 read proof (historical)",safe(verify.get("read_proof_utc"),42)),
+            Row("verify-delete-proof","Last v2 denial proof (historical)",safe(verify.get("delete_proof_utc"),42)),
+            Row("verify-legacy-delete","Legacy v1 deletion protection","Unknown",
+                "The v2 exercise does not test the legacy backup account or provider administrators."),
             Row("rpo-target","RPO target",_seconds(rpo.get("target_seconds")),"Target, not actual recovery point age."),
             Row("rpo-observed","Age of verified present full copy",_seconds(rpo_age),
                 "Requires a newer complete signed inventory of the same repository. Upload history is not proof of presence."),

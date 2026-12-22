@@ -5,12 +5,13 @@ from pathlib import Path
 import heapq, math, json, os, re, sys, hashlib, subprocess
 from gfctl.adapters.hourly_offsite import DEFAULT, tiers, need
 from gfctl.core.lab import Blocked, atomic_json, read_private
-from gfctl.contracts import offsite_history, offsite_inventory
+from gfctl.contracts import offsite_access, offsite_history, offsite_inventory
 from gfctl.adapters.installed_identity import guest, WITNESS, trusted_file
 
 KIND="gfctl.offsite-observations"
 LEGACY_CACHE="offsite-observations-v1.json"
-CACHE="offsite-observations-v2.json"
+V2_CACHE="offsite-observations-v2.json"
+CACHE="offsite-observations-v3.json"
 GROWTH="offsite-verified-growth-v1.json"
 STORAGE=Path("/run/gfctl-offsite-independent")
 PUB=Path("/etc/gfctl-lab-trust/storage-observer.gpg")
@@ -30,7 +31,8 @@ def unknown(*alerts):
       "availability":{"state":"unknown","observed_utc":None},
       "history":{"capture_count":None,"verified_upload_count":None,"last_capture_utc":None,"last_verified_upload_utc":None,"missed_hours":None,"snapshot_count":None,"entries":[]},
       "verification":{"stage":"unknown","full_media":None,"independent_read_credentials":None,"writer_cannot_delete":None,
-                      "last_private_restore_utc":None,"last_repo_check_utc":None},
+                      "last_private_restore_utc":None,"last_repo_check_utc":None,
+                      "access_proof_scope":None,"read_proof_utc":None,"delete_proof_utc":None,"legacy_writer_cannot_delete":None},
       "rpo":{"target_seconds":3600,"verified_capture_age_seconds":None},"rto":{"measured_seconds":None,"scope":"not-measured"},
       "retention":{"audit_only":True,"eligible_for_deletion":False,"state":"insufficient","would_keep":None,"would_expire":None},"alerts":list(alerts)}
 
@@ -77,7 +79,7 @@ def growth_binding(conf,witness):
     if not all(isinstance(s,str) and 0<len(s)<=128 for s in fields):return None
     return hashlib.sha256(json.dumps(fields,separators=(",",":")).encode("utf-8")).hexdigest()
 
-def observe(events,now,*,scheduled=False,provider=None,prior_samples=(),limits=None,repository_enrollment=None):
+def observe(events,now,*,scheduled=False,provider=None,prior_samples=(),limits=None,repository_enrollment=None,access_scope=None):
     out=unknown();out.update(as_of_utc=stamp(now),state="observed")
     out["source"]["observation"]="installed-lab-ledger";res=out["verification"];hist=out["history"];alerts=[]
     out["usage"]["growth_samples"]=daily_growth(now,prior_samples)
@@ -154,7 +156,9 @@ def observe(events,now,*,scheduled=False,provider=None,prior_samples=(),limits=N
             independent=provider.get("private_drill")
             if independent is not None:
                 # A normal source never possesses a B journal; accept only a separately endorsed verified ledger and exact selected snapshot.
-                need(set(independent)=={"snapshot","completed_utc","duration_seconds","scope","full_media","independent_key_used","source_unavailable"}
+                keys={"snapshot","completed_utc","duration_seconds","scope","full_media","independent_key_used","source_unavailable"}
+                need(type(independent) is dict and set(independent) in (keys,keys|{"reader_id"})
+                     and ("reader_id" not in independent or type(independent["reader_id"]) is str and re.fullmatch(r"[a-f0-9]{64}",independent["reader_id"]))
                      and independent["scope"]=="new-private-data-destination" and independent["independent_key_used"] is True
                      and independent["source_unavailable"] is True and type(independent["full_media"]) is bool
                      and any(x["snapshot"]==independent["snapshot"] and x["verified"] is True and x["restore_tested"] is True for x in rows)
@@ -164,14 +168,13 @@ def observe(events,now,*,scheduled=False,provider=None,prior_samples=(),limits=N
                 if not res["last_private_restore_utc"] or utc(independent["completed_utc"])>=utc(res["last_private_restore_utc"]):
                     res.update(stage="private-restore-verified",full_media=independent["full_media"],last_private_restore_utc=independent["completed_utc"])
                     out["rto"]={"scope":"private-data-restore","measured_seconds":independent["duration_seconds"]}
-            access=provider.get("credential_exercise")
-            if access is not None:
-                need(set(access)=={"scope","completed_utc","reader_new_file_refused","producer_raw_sftp_absent","producer_overwrite_refused","producer_delete_absent_canary_refused"}
-                     and access["scope"]=="isolated-sftp-broker-canary" and utc(access["completed_utc"])<=utc(t)
-                     and all(type(access[k]) is bool for k in access if k not in ("scope","completed_utc")),"unknown authority exercise")
-                if age(now,access["completed_utc"])<=86400 and independent is not None:
-                    res["independent_read_credentials"]=access["reader_new_file_refused"] and independent["independent_key_used"]
-                    res["writer_cannot_delete"]=all(access[k] for k in ("producer_raw_sftp_absent","producer_overwrite_refused","producer_delete_absent_canary_refused"))
+            when=offsite_access.proof_time(provider.get("credential_exercise"),provider,access_scope)
+            if when is not None:
+                res.update(access_proof_scope=offsite_access.LABEL,delete_proof_utc=when,writer_cannot_delete=True)
+                if independent is not None and independent.get("reader_id")==access_scope["reader_id"]:
+                    # Independent key use for a verified private restore AND the scoped reader's access test.
+                    read_at=min(utc(when),utc(independent["completed_utc"])).isoformat()
+                    res.update(read_proof_utc=read_at,independent_read_credentials=True)
     if current is not None:
         out["source"]["observation"]=offsite_inventory.RECONCILED
         point_age=current.age(now)
@@ -181,7 +184,9 @@ def observe(events,now,*,scheduled=False,provider=None,prior_samples=(),limits=N
         if current.missing:alerts.append(offsite_inventory.MISSING)
     if out["retention"]["state"]=="insufficient":alerts.append("retention-insufficient-evidence")
     if set(alerts)&{"missed-hourly-backup","storage-observation-stale","storage-unreachable","no-verified-hourly-backup",offsite_inventory.MISSING}:out["state"]="stale"
-    out["alerts"]=alerts;return out
+    out["alerts"]=alerts
+    res["independent_read_credentials"],res["writer_cannot_delete"]=offsite_access.current(out,now)
+    return out
 
 def provider_observation(conf,c):
     """Fixed root-supplied receipt from a separately enrolled storage observer; never run SSH from a viewer or GF3."""
@@ -217,11 +222,29 @@ def journal_observations(db):
         yield json.loads(row[0]),json.loads(row[1]) if len(row)>1 and row[1] is not None else None
 
 
+def older_report(d,*,entries):
+    """Preserve old readers' known shape, not their previously overstated current claims."""
+    inherited={"stage","full_media","independent_read_credentials","writer_cannot_delete","last_private_restore_utc","last_repo_check_utc"}
+    ver={k:d["verification"][k] for k in inherited}
+    ver.update(independent_read_credentials=None,writer_cannot_delete=None)
+    legacy={**d,"history":dict(d["history"]),"verification":ver}
+    if not entries:legacy["history"].pop("entries",None)
+    # Older readers cannot express the independently reconciled inventory verdict or its alert.
+    if d["source"]["observation"]==offsite_inventory.RECONCILED or offsite_inventory.MISSING in d["alerts"]:
+        legacy.update(state="stale",source={**d["source"],"observation":"installed-lab-ledger"},
+                      rpo={**d["rpo"],"verified_capture_age_seconds":None})
+        legacy["history"]["missed_hours"]=None
+        legacy["alerts"]=[item for item in d["alerts"] if item!=offsite_inventory.MISSING]
+        if ver["stage"]=="repository-verified":
+            ver.update(stage="local-verified" if d["history"].get("last_capture_utc") else "unknown",full_media=None)
+    return legacy
+
+
 def refresh(conf,root,now=None):
     from gfctl.core import journal
     from gfctl.adapters.hourly_offsite import installed_policy,POLICY
     now=now or datetime.now(timezone.utc);p=root/"work"/CACHE
-    previous=[];binding=None;history=p.with_name(GROWTH)
+    previous=[];binding=None;access_scope=None;history=p.with_name(GROWTH)
     expected=os.path.lexists(POLICY)
     try:pol=installed_policy()
     except Exception:pol=None
@@ -240,11 +263,13 @@ def refresh(conf,root,now=None):
                 # No trusted, bounded series for this enrollment. Do not import unbound old cache data.
                 previous=[]
         ext=provider_observation(conf,witness)
+        # Expected subject identities are pinned by the independent console, never elected by the report.
+        access_scope=witness.get("offsite_access_scope")
     except Exception:ext=None;bad=True
     try:
         with journal.connect(root) as db:
             d=observe(journal_observations(db),now,scheduled=pol is not None or expected,provider=ext,
-                      prior_samples=previous,limits=(pol or {}).get("retention"),repository_enrollment=repository_enrollment)
+                      prior_samples=previous,limits=(pol or {}).get("retention"),repository_enrollment=repository_enrollment,access_scope=access_scope)
         if bad:d['state']='blocked';d["alerts"]=[k for k in d["alerts"] if k!="storage-observation-not-enrolled"]+["storage-observation-invalid"]
     except Exception:
         d=unknown("journal-unavailable");d.update(state="blocked",as_of_utc=stamp(now))
@@ -253,9 +278,9 @@ def refresh(conf,root,now=None):
     if binding and d["usage"]["observed_utc"] is not None:
         # Only a valid current provider observation advances history; a failed refresh cannot erase it.
         atomic_json(history,{"binding":binding,"samples":d["usage"]["growth_samples"]})
-    # Preserve the exact old cache envelope for a concurrently installed N-1 reader.
-    legacy={**d,"history":{k:v for k,v in d["history"].items() if k!="entries"}}
-    atomic_json(p.with_name(LEGACY_CACHE),legacy)
+    # Publish compatible conservative reports first. Old readers do not know evidence's individual expiry.
+    atomic_json(p.with_name(LEGACY_CACHE),older_report(d,entries=False))
+    atomic_json(p.with_name(V2_CACHE),older_report(d,entries=True))
     atomic_json(p,d);return d
 
 def cached_recovery_point(d,now,cache_fresh):
@@ -286,11 +311,18 @@ def cached(root,now=None,require_fresh=True):
     now=now or datetime.now(timezone.utc)
     try:
         p=root/"work"/CACHE
+        if not os.path.lexists(p):p=p.with_name(V2_CACHE)
         if not os.path.lexists(p):p=p.with_name(LEGACY_CACHE)
         d=read_private(p,limit=16384);sample=unknown()
         if p.name==LEGACY_CACHE and type(d.get("history")) is dict:
             need("entries" not in d["history"],"unexpected legacy cache shape")
             d["history"]["entries"]=[]
+        if p.name in (V2_CACHE,LEGACY_CACHE):
+            ver=d["verification"]
+            additions={"access_proof_scope","read_proof_utc","delete_proof_utc","legacy_writer_cannot_delete"}
+            need(type(ver) is dict and set(ver)==set(sample["verification"])-additions,"unexpected old rights shape")
+            ver.update({k:None for k in additions})
+            ver.update(independent_read_credentials=None,writer_cannot_delete=None)
         def valid(out,template):
             need(type(out) is dict and set(out)==set(template),"report shape")
             for k,v in template.items():
@@ -304,15 +336,20 @@ def cached(root,now=None,require_fresh=True):
                     else:
                         need(type(a) is list and len(a)<=30,"growth limit")
                         for x in a:need(set(x)=={"observed_utc","used_bytes"} and age(now,x["observed_utc"])>=0 and type(x["used_bytes"]) is int and x["used_bytes"]>=0,"growth shape")
+                elif k=="access_proof_scope":need(a is None or a==offsite_access.LABEL,"access proof scope")
+                elif k=="legacy_writer_cannot_delete":need(a is None,"legacy access not verified by v2")
                 elif k.endswith("_utc") and a is not None:need(isinstance(a,str) and len(a)<=35 and age(now,a)>=0,"timestamp")
                 elif k in {"state","declaration","observation","stage","scope","kind"}:need(a in {KIND,"none","unknown","observed","stale","blocked","operator-reported","installed-lab-ledger",offsite_inventory.RECONCILED,"local-verified","repository-verified","private-restore-verified","not-measured","private-data-restore","insufficient","audited-no-deletion","reachable","unreachable"},"enum")
                 elif k in {"physical_offsite_verified","audit_only","eligible_for_deletion"}:need(a is v,"policy flag")
                 elif k in {"full_media","independent_read_credentials","writer_cannot_delete"}:need(a is None or type(a) is bool,"truth value")
                 elif a is not None:need(type(a) in (int,float) and math.isfinite(a) and 0<=a<=2**63,"numeric value")
         valid(d,sample);need(d["kind"]==KIND and d["version"]==1 and d["rpo"]["target_seconds"]==3600,"version")
-        cache_fresh=not require_fresh or age(now,d["as_of_utc"])<=900
-        cached_recovery_point(d,now,cache_fresh)
-        if not cache_fresh:
+        fresh=offsite_access.within(now,d["as_of_utc"],offsite_access.CACHE_TTL)
+        cached_recovery_point(d,now,fresh)
+        v=d["verification"]
+        # Historical readers must not expose expired current rights, even when require_fresh=False.
+        v["independent_read_credentials"],v["writer_cannot_delete"]=offsite_access.current(d,now)
+        if require_fresh and not fresh:
             # Keep historical observations/time, explicitly marked as stale; don't report an old age as current.
             d["state"]="stale";d["rpo"]["verified_capture_age_seconds"]=None;d["history"]["missed_hours"]=None
             if d["availability"]["observed_utc"] is not None:d["availability"]["state"]="stale"

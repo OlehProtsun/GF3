@@ -145,9 +145,10 @@ class Suite(unittest.TestCase):
                  patch("gfctl.core.journal.connect") as journal,patch.object(o,"atomic_json") as write:
                 journal.return_value.__enter__.return_value.execute.return_value=[(json.dumps(self.ev(self.upl,-100)),)]
                 report=o.refresh(conf,self.home,NOW)
-                self.assertEqual(len(write.call_args_list),2)
+                self.assertEqual(len(write.call_args_list),3)
                 legacy_path,legacy=write.call_args_list[0].args
                 self.assertEqual(legacy_path,self.home/"work"/o.LEGACY_CACHE);self.assertNotIn("entries",legacy["history"])
+                self.assertEqual(write.call_args_list[1].args[0],self.home/"work"/o.V2_CACHE)
                 write.assert_called_with(self.home/"work"/o.CACHE,report)
             self.assertEqual(report["state"],state)
             self.assertIn(alert,report["alerts"])
@@ -197,7 +198,7 @@ class Suite(unittest.TestCase):
  def test_old_report_cache_and_malformed_history_do_not_publish_unvalidated_entries(self):
     work=self.home/"work";work.mkdir(mode=0o700)
     doc=o.observe([self.ev(self.cap,-7290),self.ev(self.upl,-100)],NOW)
-    legacy=copy.deepcopy(doc);del legacy["history"]["entries"]
+    legacy=o.older_report(doc,entries=False)
     atomic_json(work/o.LEGACY_CACHE,legacy)
     res=o.cached(self.home,NOW)
     self.assertEqual(res["history"]["entries"],[]);self.assertEqual(res["history"]["capture_count"],1)
@@ -288,8 +289,8 @@ class Suite(unittest.TestCase):
                       "producer_overwrite_refused":True,"producer_delete_absent_canary_refused":True}}
     d=o.observe([],NOW,provider=report)
     self.assertEqual(d["availability"]["state"],"reachable");self.assertEqual(d["verification"]["last_private_restore_utc"],t(-10))
-    self.assertEqual(d["rto"],{"scope":"private-data-restore","measured_seconds":3.4});self.assertTrue(d["verification"]["independent_read_credentials"])
-    self.assertTrue(d["verification"]["writer_cannot_delete"]);self.assertFalse(d["source"]["physical_offsite_verified"])
+    self.assertEqual(d["rto"],{"scope":"private-data-restore","measured_seconds":3.4});self.assertIsNone(d["verification"]["independent_read_credentials"])
+    self.assertIsNone(d["verification"]["writer_cannot_delete"]);self.assertFalse(d["source"]["physical_offsite_verified"])
     bad=copy.deepcopy(report);bad["private_drill"]["snapshot"]="9"*64
     with self.assertRaises(Blocked):o.observe([],NOW,provider=bad)
     bad=copy.deepcopy(report);bad["private_drill"]["scope"]="production_rto"
