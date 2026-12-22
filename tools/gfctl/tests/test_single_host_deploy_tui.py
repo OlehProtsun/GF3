@@ -398,6 +398,36 @@ class TextualDeploy(unittest.IsolatedAsyncioTestCase):
                 plan.assert_not_called()
                 apply.assert_not_called()
 
+    async def test_storage_enters_only_fixed_dialog_and_preserves_receipt_mode(self):
+        for size in ((80, 24), (120, 36)):
+            for active in (None, REQUEST):
+                with self.subTest(size=size, active=active):
+                    current = {**IDLE, "active": active}
+                    app = ManagedConsole(current, lambda: None)
+                    with patch.object(DeployConsole, "suspend", new=TextualDeploy.suspended), \
+                            patch.object(stock, "status", return_value=current), \
+                            patch("gfctl.tui.single_host_ops.run_storage") as storage, \
+                            patch.object(stock, "apply") as apply:
+                        async with app.run_test(size=size) as pilot:
+                            await pilot.press("s")
+                            storage.assert_called_once_with()
+                            apply.assert_not_called()
+                            self.assertEqual(app.ownership["active"], active)
+                            self.assertIn("Storage", app.note)
+
+    async def test_storage_refuses_withdrawn_menu_or_changed_owner(self):
+        for current, withdrawn in (({**IDLE, "owner": "v1"}, False), (IDLE, True)):
+            def admit():
+                if withdrawn:
+                    raise Blocked("revoked")
+            app = ManagedConsole(IDLE, admit)
+            with patch.object(stock, "status", return_value=current), \
+                    patch("gfctl.tui.single_host_ops.run_storage") as storage:
+                async with app.run_test(size=(80, 24)) as pilot:
+                    await pilot.press("s")
+                    storage.assert_not_called()
+                    self.assertIn("Storage", app.note)
+
 
 if __name__=="__main__":
     unittest.main()

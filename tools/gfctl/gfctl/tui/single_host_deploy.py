@@ -318,7 +318,7 @@ class ManagedConsole(DeployConsole):
     """Fixed root SSH menu; the observer and the legacy v1 shell never import it."""
     TITLE = "GF3 v2 · Односерверне керування"
     BINDINGS = [("b", "backup", "Backup"), ("i", "backup_status", "Стан копії"),
-                ("r", "deploy_receipt", "Квитанція Deploy")]
+                ("r", "deploy_receipt", "Квитанція Deploy"), ("s", "storage", "Storage")]
 
     def __init__(self, first, admit):
         super().__init__(first)
@@ -336,6 +336,7 @@ class ManagedConsole(DeployConsole):
         yield Button("[B] Backup", id="operator-backup")
         yield Button("[I] Стан / квитанція Backup", id="operator-backup-status")
         yield Button("[R] Квитанція Deploy", id="operator-deploy-receipt")
+        yield Button("[S] Storage / очищення", id="operator-storage")
         yield Footer()
 
     def _draw(self):
@@ -343,6 +344,7 @@ class ManagedConsole(DeployConsole):
         self.query_one("#operator-backup", Button).disabled = self.busy or not self._eligible()
         self.query_one("#operator-backup-status", Button).disabled = self.busy or self.ownership["owner"] != "v2"
         self.query_one("#operator-deploy-receipt", Button).disabled = self.busy or self.ownership["owner"] != "v2"
+        self.query_one("#operator-storage", Button).disabled = self.busy or self.ownership["owner"] != "v2"
 
     def on_button_pressed(self, event: Button.Pressed):
         if event.button.id == "operator-backup":
@@ -351,6 +353,8 @@ class ManagedConsole(DeployConsole):
             self.action_backup_status()
         elif event.button.id == "operator-deploy-receipt":
             self.action_deploy_receipt()
+        elif event.button.id == "operator-storage":
+            self.action_storage()
         else:
             super().on_button_pressed(event)
 
@@ -361,12 +365,16 @@ class ManagedConsole(DeployConsole):
         self.push_screen(DeployReceiptScreen(self.ownership["active"], self._admitted))
 
     def action_backup(self):
-        self._backup_dialog(inspect=False)
+        self._operator_dialog("Backup", inspect=False)
 
     def action_backup_status(self):
-        self._backup_dialog(inspect=True)
+        self._operator_dialog("Backup", inspect=True)
 
-    def _backup_dialog(self, *, inspect):
+    def action_storage(self):
+        # An outstanding request leaves only readback in the fixed Storage dialog.
+        self._operator_dialog("Storage", inspect=True)
+
+    def _operator_dialog(self, kind, *, inspect):
         self.menu_prefix = False
         if self.busy or isinstance(self.screen, ModalScreen) or self.ownership["owner"] != "v2" or (not inspect and not self._eligible()):
             return
@@ -379,12 +387,14 @@ class ManagedConsole(DeployConsole):
                 raise Blocked("owner changed")
             # This fixed adapter performs its own confirmation, admission, and
             # readback. A return code is not evidence that a backup exists.
-            if inspect:
+            if kind == "Storage":
+                from gfctl.tui.single_host_ops import run_storage as dialog
+            elif inspect:
                 from gfctl.tui.single_host_ops import run_backup_status as dialog
             else:
                 from gfctl.tui.single_host_ops import run_backup as dialog
         except (Blocked, ImportError, OSError, TypeError, ValueError):
-            self.note = "Backup недоступний: право керування або адаптер не підтверджено."
+            self.note = f"{kind} недоступний: право керування або адаптер не підтверджено."
         else:
             try:
                 with self.suspend():
@@ -393,9 +403,9 @@ class ManagedConsole(DeployConsole):
                     except (Blocked, OSError, ValueError, TypeError):
                         pass
                     _show_dialog_result()
-                self.note = "Сеанс Backup закрито. Результат перевіряйте за квитанцією та в історії копій."
+                self.note = f"Сеанс {kind} закрито. Результат перевіряйте за квитанцією."
             except SuspendNotSupported:
-                self.note = "Для Backup потрібен інтерактивний термінал."
+                self.note = f"Для {kind} потрібен інтерактивний термінал."
         finally:
             # Unknown or changed ownership disables writes for this entire UI.
             try:
