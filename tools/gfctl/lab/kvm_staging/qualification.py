@@ -19,7 +19,8 @@ MAX_LINE=8192
 PHASE_TAG=b"GFCTL_D05_NATIVE_PHASE "
 RESULT_TAG=b"GFCTL_D05_NATIVE_PRIVATE_STAGE "
 BLOCKED_TAG=b"GFCTL_D05_NATIVE_BLOCKED "
-TAGS=(PHASE_TAG,RESULT_TAG,BLOCKED_TAG)
+DETAIL_TAG=b"GFCTL_D05_NATIVE_DETAIL "
+TAGS=(PHASE_TAG,RESULT_TAG,BLOCKED_TAG,DETAIL_TAG)
 PHASES=("warm-H-separated-receiver","physical-source-fence-then-distinct-cold-F","independent-storage-signs-exact-F",
         "real-ssh-receiver-rejects-stage-until-two-separate-purposes","installed-worker-restores-F-without-a-writer",
         "reconnected-readback-no-writer-or-delivery")
@@ -54,14 +55,16 @@ def validate(raw):
 
 class PublicTranscript:
     """Bound and discard all child output that is not an exact known phase/typed success receipt."""
-    def __init__(self,report_phase=None):
+    def __init__(self,report_phase=None,report_detail=None):
         self.n=0
+        self.detail_n=0
         self.partial=bytearray()
         self.discard=False
         self.bad=False
         self.blocked=False
         self.result=None
         self.report_phase=report_phase or (lambda phase:None)
+        self.report_detail=report_detail or (lambda step,outcome:None)
 
     @property
     def phase(self):
@@ -69,9 +72,23 @@ class PublicTranscript:
 
     def line(self,data):
         if data.startswith(PHASE_TAG):
-            if self.n>=len(PHASES) or data[len(PHASE_TAG):]!=PHASES[self.n].encode("ascii") or self.result is not None:
+            if (self.n>=len(PHASES) or data[len(PHASE_TAG):]!=PHASES[self.n].encode("ascii") or self.result is not None
+                    or self.bad or self.blocked or self.n==5 and self.detail_n!=len(w.DETAILS)):
                 self.bad=True;return
             self.n+=1;self.report_phase(self.phase)
+        elif data.startswith(DETAIL_TAG):
+            i=self.detail_n
+            fields=data[len(DETAIL_TAG):].split(b" ")
+            if (self.n!=5 or i>=len(w.DETAILS) or self.bad or self.blocked or len(fields)!=2
+                    or fields[0]!=w.DETAILS[i].encode("ascii")):
+                self.bad=True;return
+            allowed={v.encode("ascii"):v for v in (w.DETAIL_REFUSALS[i]|{w.DETAIL_OK[i]})}
+            code=allowed.get(fields[1])
+            if code is None:
+                self.bad=True;return
+            self.report_detail(w.DETAILS[i],code)
+            if code==w.DETAIL_OK[i]:self.detail_n+=1
+            else:self.blocked=True
         elif data.startswith(BLOCKED_TAG):
             # Do not forward the exception, guest response or any extra suffix.
             self.blocked=True
@@ -97,7 +114,7 @@ class PublicTranscript:
 
     def done(self,rc):
         if self.partial.startswith(TAGS):self.bad=True
-        if rc!=0 or self.bad or self.blocked or self.n!=len(PHASES):
+        if rc!=0 or self.bad or self.blocked or self.n!=len(PHASES) or self.detail_n!=len(w.DETAILS):
             return None
         return self.result
 
@@ -156,7 +173,8 @@ def main(mode):
         return 0
     w.need(mode=="stage" and (latch/"inputs-verified").is_file())
     once(latch/"stage-started")
-    t=PublicTranscript(lambda phase:emit("GFCTL_D05_LAB_PROGRESS",{"phase":phase,"run_id":run_id}))
+    t=PublicTranscript(lambda phase:emit("GFCTL_D05_LAB_PROGRESS",{"phase":phase,"run_id":run_id}),
+                       lambda step,outcome:emit("GFCTL_D05_LAB_DETAIL",{"step":step,"outcome":outcome,"run_id":run_id}))
     rc=run([sys.executable,"-IBu",str(H/"prepare_stage.py")],child_env(),t)
     result=t.done(rc)
     if result is None:

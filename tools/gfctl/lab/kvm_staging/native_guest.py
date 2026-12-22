@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import base64
-from contextlib import closing
 import errno
 import hashlib
 import importlib.util
@@ -11,8 +10,8 @@ import os
 from pathlib import Path
 import pwd
 import re
-import sqlite3
 import stat
+import subprocess
 import sys
 
 CD=Path("/mnt/gfctl-dr-input")
@@ -212,29 +211,79 @@ def publish_grant():
     return {"published":True,"stage_grant_sha256":ca.sha(raw)}
 
 
+# The stock backup verifier intentionally refuses a bundle owned by another UID.
+# The outer root helper proves enrollment/custody; a separate, permanently
+# dropped child checks the bytes as the actual installed owner on the same disk.
+VERIFY_STAGE_BYTES=r"""
+import hashlib,json,sqlite3,sys
+from contextlib import closing
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])  # explicit SHA-checked wheel on read-only LAB input media
+from gfctl.core import backup
+from gfctl.core.backup_fs import digest_file,private
+work=Path(sys.argv[2]);op,manifest=sys.argv[3:]
+try:
+    b=backup.verify(work/"installed-move-private-restic"/"restores"/("drill-"+op),manifest)
+except (OSError,ValueError,TypeError,KeyError):
+    raise SystemExit(21)
+try:
+    vol=private(work/"installed-restores"/("private-move-"+op),True)
+    if vol.stat().st_dev!=work.stat().st_dev or not all(
+            digest_file(private(vol/g["name"]))==(g["size"],g["sha256"]) for g in b["files"]):
+        raise ValueError
+except (OSError,ValueError,TypeError,KeyError):
+    raise SystemExit(22)
+try:
+    with closing(sqlite3.connect((vol/"SQLite.db").as_uri()+"?mode=ro&immutable=1",uri=True)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA query_only=ON")
+        rows=db.execute("SELECT title FROM communication_message").fetchall()
+        ef=db.execute('SELECT COUNT(*) FROM "__EFMigrationsHistory"').fetchone()
+        if len(rows)!=1 or ef!=(90,) or db.execute("PRAGMA integrity_check").fetchall()!=[("ok",)] or db.execute("PRAGMA foreign_key_check").fetchall():
+            raise ValueError
+        marker=hashlib.sha256(rows[0][0].encode()).hexdigest()
+except (OSError,ValueError,TypeError,AttributeError,sqlite3.Error):
+    raise SystemExit(23)
+print(json.dumps({"private_volume_hashes":len(b["files"]),"marker_sha256":marker},sort_keys=True))
+"""
+
+
+class StageReadbackRefused(Exception):
+    """An enumerated LAB refusal; never include command arguments or guest data."""
+
+
 def stage_data():
     cfg,c,H,uid=receiver()
     data=payload(("operation","expected_manifest"))
     op,manifest=data["operation"],data["expected_manifest"]
     require(type(op) is str and re.fullmatch("[a-f0-9]{32}",op) and hex64(manifest))
-    from gfctl.core import backup
     from gfctl.adapters import cold_selection_claim as claim
-    work=Path(cfg["root"])/"work"
-    r=json.loads((work/claim.LEDGER/"stage-receipt.json").read_bytes())
-    e=r["evidence"];sel=r["target"]["selection"]
-    require(r["operation"]==op and sel["manifest"]==manifest and e["application_started"] is False
-            and e["private_volume"]=="private-move-"+op and e["independent_lab_disk"] is True)
-    source=work/"installed-move-private-restic"/"restores"/("drill-"+op)
-    doc=backup.verify(source,manifest)
-    vol=work/"installed-restores"/e["private_volume"]
-    require(vol.stat().st_dev==f.DATA.stat().st_dev and all(f.sha(vol/g["name"])==g["sha256"] for g in doc["files"]))
-    with closing(sqlite3.connect((vol/"SQLite.db").as_uri()+"?mode=ro&immutable=1",uri=True)) as db:
-        rows=db.execute("SELECT title FROM communication_message").fetchall()
-        ef=db.execute('SELECT COUNT(*) FROM "__EFMigrationsHistory"').fetchone()
-        require(len(rows)==1 and ef==(90,) and db.execute("PRAGMA integrity_check").fetchall()==[("ok",)]
-                and not db.execute("PRAGMA foreign_key_check").fetchall())
-    return {"private_volume_hashes":len(doc["files"]),"marker_sha256":hashlib.sha256(rows[0][0].encode()).hexdigest(),
-            "materialized_manifest":manifest,"writer":False,"delivery_runtime":False,"old_H":h.held()}
+    root=Path(cfg["root"]);work=root/"work"
+    runner=pwd.getpwnam("gfctl-runner")
+    try:
+        require(root==Path("/var/lib/gfctl-lab")/("gfctl-lab-"+cfg["instance"])
+                and root.stat().st_uid==runner.pw_uid and runner.pw_uid not in (0,uid)
+                and runner.pw_gid>0 and work.stat().st_dev==f.DATA.stat().st_dev)
+        r=json.loads((work/claim.LEDGER/"stage-receipt.json").read_bytes())
+        e=r["evidence"];sel=r["target"]["selection"]
+        require(r["operation"]==op and sel["manifest"]==manifest and e["application_started"] is False
+                and e["private_volume"]=="private-move-"+op and e["independent_lab_disk"] is True)
+    except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
+        raise StageReadbackRefused(24) from exc
+    wheel,=CD.glob("gfctl-*-py3-none-any.whl")
+    require(f.sha(wheel)==f.INFO["stage_wheel_sha256"])
+    try:
+        reply=subprocess.run(["/usr/bin/python3","-IBu","-c",VERIFY_STAGE_BYTES,str(wheel),str(work),op,manifest],
+                user=runner.pw_uid,group=runner.pw_gid,extra_groups=(),umask=0o077,cwd="/",
+                env={"PATH":"/usr/bin:/bin","LC_ALL":"C"},stdin=subprocess.DEVNULL,capture_output=True,timeout=140)
+        if reply.returncode in (21,22,23):raise StageReadbackRefused(reply.returncode)
+        require(reply.returncode==0 and 0<len(reply.stdout)<=512 and not reply.stderr)
+        observed=json.loads(reply.stdout)
+        require(set(observed)=={"private_volume_hashes","marker_sha256"} and hex64(observed["marker_sha256"])
+                and type(observed["private_volume_hashes"]) is int and 0<observed["private_volume_hashes"]<=100000)
+    except (OSError,ValueError,TypeError,RuntimeError,subprocess.TimeoutExpired) as exc:
+        raise StageReadbackRefused(25) from exc
+    return observed | {"materialized_manifest":manifest,"writer":False,"delivery_runtime":False,"old_H":h.held()}
 
 
 if __name__=="__main__":
@@ -246,6 +295,11 @@ if __name__=="__main__":
         verbs={"storage-key":storage_key,"storage-review":storage_review,"cold-gate":cold_gate,
                "reserve":reserve,"publish-review":publish_review,"publish-grant":publish_grant,"stage-data":stage_data}
         print(json.dumps(verbs[sys.argv[1]](),sort_keys=True))
+    except StageReadbackRefused as exc:
+        code=exc.args[0]
+        if code in (21,22,23,24,25):
+            print("GFCTL_D05_READBACK_REFUSED",code,file=sys.stderr)
+        raise SystemExit(3)
     except Exception as exc:
         # Never surface guest stdin, key/credential material, or file contents in hosted logs.
         print("GFCTL_D05_NATIVE_GUEST_REFUSAL",type(exc).__name__,file=sys.stderr)

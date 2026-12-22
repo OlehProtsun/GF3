@@ -14,7 +14,17 @@ sys.path.insert(0,str(H))
 import qualification as q
 
 GOOD=q.EXPECTED|{"signed_physical_stages":[x*64 for x in "abc"],"receipt_sha256":"d"*64}
-MARKERS=b"".join(q.PHASE_TAG+p.encode()+b"\n" for p in q.PHASES)
+def phase_lines(phases):
+    return b"".join(q.PHASE_TAG+p.encode()+b"\n" for p in phases)
+
+
+def detail(step,outcome):
+    return q.DETAIL_TAG+step.encode()+b" "+outcome.encode()+b"\n"
+
+
+BEFORE_DETAIL=phase_lines(q.PHASES[:5])
+FULL_DETAIL=b"".join(detail(s,v) for s,v in zip(q.w.DETAILS,q.w.DETAIL_OK))
+MARKERS=BEFORE_DETAIL+FULL_DETAIL+phase_lines(q.PHASES[5:])
 
 
 def line(document=GOOD):
@@ -69,6 +79,20 @@ class Publication(unittest.TestCase):
     def test_duplicate_json_field_cannot_override_publication(self):
         bad=line()[:-2]+b',"writer_lease":true}\n'
         self.assertIsNone(ingest(MARKERS,bad).done(0))
+
+    def test_only_exact_inner_observation_codes_are_visible(self):
+        published=[]
+        t=q.PublicTranscript(report_detail=lambda *args:published.append(args))
+        t.feed(BEFORE_DETAIL+detail("stage-submit","accepted")+detail("stage-status","worker-policy-refused"))
+        self.assertEqual(published,[("stage-submit","accepted"),("stage-status","worker-policy-refused")])
+        t.feed(detail("private-readback","verified")+line())
+        self.assertIsNone(t.done(0))
+        for bad in (detail("stage-status","staged"),detail("stage-submit","accepted SECRET"),
+                    detail("stage-submit","accepted")+detail("stage-submit","accepted"),
+                    detail("stage-submit","/private/fake-secret"),b""):
+            with self.subTest(bad=bad):
+                t=ingest(BEFORE_DETAIL,bad,phase_lines(q.PHASES[5:]),line())
+                self.assertIsNone(t.done(0))
 
     def test_exact_isolated_entrypoints_refuse_non_hosted_use(self):
         with TemporaryDirectory() as d:

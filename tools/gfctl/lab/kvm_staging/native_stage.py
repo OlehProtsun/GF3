@@ -1,6 +1,7 @@
 """Hosted Ubuntu KVM controller-to-B fixture for one signed private F stage. No cutover."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 from datetime import datetime, timedelta, timezone
@@ -8,6 +9,7 @@ from pathlib import Path
 import secrets
 import shutil
 import stat
+import subprocess
 import sys
 import time
 import uuid
@@ -34,14 +36,40 @@ def json_reply(result,label):
     return value
 
 
+class StageFailure(RuntimeError):
+    """One typed failure after the signed gates, not permission to retry."""
+
+
+@contextmanager
+def stage_detail(step):
+    i=w.DETAILS.index(step)
+    try:
+        yield
+    except Exception as exc:
+        reason=(exc.args[0] if isinstance(exc,StageFailure) and len(exc.args)==1 and type(exc.args[0]) is str
+                else "ssh-timeout" if isinstance(exc,(TimeoutError,subprocess.TimeoutExpired)) else "unexpected")
+        print("GFCTL_D05_NATIVE_DETAIL",step,reason if reason in w.DETAIL_REFUSALS[i] else "unexpected",flush=True)
+        raise
+    else:
+        print("GFCTL_D05_NATIVE_DETAIL",step,w.DETAIL_OK[i],flush=True)
+
+
 def guest(vm,verb,body=None):
     cmd=w.guest(vm.role,verb,vm.runid,vm.vm,vm.disk)
     blob=k.packed(body) if body is not None else None
     k.require(blob is None or len(blob)<=65536,"oversized typed guest stimulus")
-    return json_reply(vm.ssh(cmd,blob=blob,check=False,timeout=185),verb)
+    result=vm.ssh(cmd,blob=blob,check=False,timeout=185)
+    if verb=="stage-data" and result.returncode:
+        if result.returncode==3:
+            fixed=w.GUEST_CODES | {24:"receipt-readback-refused",25:"verifier-unavailable"}
+            reason=next((v for code,v in fixed.items() if result.stderr==f"GFCTL_D05_READBACK_REFUSED {code}\n".encode()),
+                        "guest-readback-refused")
+        else:reason=w.SSH_CODES.get(result.returncode,"guest-readback-refused")
+        raise StageFailure(reason)
+    return json_reply(result,verb)
 
 
-def role(vm,verb,rid,pin=None,*,denied=False):
+def role(vm,verb,rid,pin=None,*,denied=False,diagnostic=False):
     k.require(vm.role=="b","operator may only address the pinned receiver")
     result=vm.ssh(w.operator(verb,rid,pin),role=True,check=False,timeout=22)
     if denied:
@@ -50,6 +78,8 @@ def role(vm,verb,rid,pin=None,*,denied=False):
         k.require(out.get("code")==3 and out.get("error")=="Request blocked by lab policy; inspect identity, state and role."
                   and not out.get("restore_operation_id"),"connection or dependency failure is not policy proof")
         return out
+    if diagnostic and result.returncode:
+        raise StageFailure(w.SSH_CODES.get(result.returncode,"invalid-response"))
     return json_reply(result,"installed "+verb)
 
 
@@ -70,10 +100,29 @@ class Site:
         return signature
 
 
-def wait_stage(b,rid,expected_op):
+def journal_failure(b,op,state):
+    # One actor-bound, read-only view, only after an observed terminal failure.
+    # Never echo event fields or infer more than the exact allowlisted outcome.
+    fallback="failed-no-effect" if state=="FAILED_NO_EFFECT" else "recovery-required"
+    try:
+        result=b.ssh(w.stage_event(op),role=True,check=False,timeout=22)
+        head=json_reply(result,"existing private-stage journal")
+        if head.get("operation_id")!=op or head.get("terminal") is not True:return fallback
+        if state=="RECOVERY_REQUIRED" and head.get("state") in {"SUCCEEDED","RECONCILED"}:
+            return "independent-receipt-refused"
+        event=head.get("event") or {};detail=event.get("result") or {}
+        if (head.get("state")==state and event.get("phase")==("recovery" if state=="RECOVERY_REQUIRED" else "failed-no-effect")
+                and detail.get("action")=="private-move-restore"):
+            return w.JOURNAL_CODES.get(detail.get("reason"),fallback)
+    except Exception:
+        pass
+    return fallback
+
+
+def wait_stage(b,rid,expected_op,*,diagnostic=False):
     end=time.monotonic()+360
     while time.monotonic()<end:
-        status=role(b,"status",rid)
+        status=role(b,"status",rid,diagnostic=diagnostic)
         k.require(status.get("restore_operation_id")==expected_op and status.get("writer_authorized") is False,
                   "changed request id, run or writer scope")
         if status["state"]=="PRIVATE_STAGED":
@@ -81,9 +130,11 @@ def wait_stage(b,rid,expected_op):
                       and all(w.matches(w.HEX,status.get(key)) for key in ("restore_event_sha256","restore_receipt_sha256")),
                       "accepted acknowledgment is not sealed private readback")
             return status
+        if diagnostic and status.get("state") in {"FAILED_NO_EFFECT","RECOVERY_REQUIRED"}:
+            raise StageFailure(journal_failure(b,expected_op,status["state"]))
         k.require(status["state"] in {"ACCEPTED","RUNNING"},"private stage interrupted; never replay")
         time.sleep(1)
-    raise RuntimeError("private stage not verified before bounded wait; never replay")
+    raise StageFailure("status-deadline")
 
 
 def main():
@@ -264,15 +315,18 @@ def main():
         gate=guest(b,"publish-grant",{"grant":w.encode(grant_raw),"sig":w.encode(site.sign(grant_raw))})
         k.require(gate=={"published":True,"stage_grant_sha256":w.pin(grant_raw)},"unexpected grant")
         mark("installed-worker-restores-F-without-a-writer")
-        ack=role(b,"stage",rid,approval)
-        op=ack.get("restore_operation_id")
-        k.require(ack.get("state")=="ACCEPTED" and w.matches(w.SHORT,op) and ack.get("writer_authorized") is False,
-                  "unknown/no durable initial acknowledgment")
-        restored=wait_stage(b,rid,op)
-        proof=guest(b,"stage-data",{"operation":op,"expected_manifest":final["manifest"]})
-        k.require(proof["old_H"]==before and proof["marker_sha256"]==cold_source["marker_sha256"]
-                  and proof["private_volume_hashes"]==len(final["files"]) and proof["writer"] is proof["delivery_runtime"] is False,
-                  "did not precisely stage final data or touched H/primary")
+        with stage_detail("stage-submit"):
+            ack=role(b,"stage",rid,approval,diagnostic=True)
+            op=ack.get("restore_operation_id")
+            if not (ack.get("state")=="ACCEPTED" and w.matches(w.SHORT,op) and ack.get("writer_authorized") is False):
+                raise StageFailure("invalid-response")
+        with stage_detail("stage-status"):
+            restored=wait_stage(b,rid,op,diagnostic=True)
+        with stage_detail("private-readback"):
+            proof=guest(b,"stage-data",{"operation":op,"expected_manifest":final["manifest"]})
+            k.require(proof["old_H"]==before and proof["marker_sha256"]==cold_source["marker_sha256"]
+                      and proof["private_volume_hashes"]==len(final["files"]) and proof["writer"] is proof["delivery_runtime"] is False,
+                      "did not precisely stage final data or touched H/primary")
         # Reconnect after an actual guest worker restart; inspect, never submit a second stage.
         mark("reconnected-readback-no-writer-or-delivery")
         refresh=b.ssh("sudo -n systemctl restart gfctl-lab.service",check=False,timeout=24)

@@ -35,6 +35,12 @@ class FixtureWire(unittest.TestCase):
         for name,value in w.SOURCE_FILES.items():
             self.assertEqual(w.pin((LAB/name).read_bytes()),value,name)
 
+    def test_journal_probe_is_exact_read_only_operation_on_B(self):
+        op="2"*32
+        self.assertEqual(w.stage_event(op),"/usr/local/bin/gfctl-v2 ops show "+op+" --json")
+        for bad in (op+";x","../x",op+" --other",op.upper()+" "):
+            with self.assertRaises(ValueError):w.stage_event(bad)
+
     def test_only_one_known_iso_hook_and_no_default_driver(self):
         original=(LAB/"kvm_disk_loss/prepare.sh").read_bytes()
         modified=w.prelude(original)

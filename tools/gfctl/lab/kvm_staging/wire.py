@@ -38,6 +38,19 @@ RID=r"native-stage-[a-f0-9]{32}"
 GUESTS={"storage-key":"storage","storage-review":"storage","cold-gate":"a","reserve":"b",
         "publish-review":"b","publish-grant":"b","stage-data":"b"}
 OPS={"claim":"claim-private-move","stage":"stage-private-move","status":"private-move-status"}
+SSH_CODES={3:"policy-refused",4:"dependency-unavailable",5:"service-unavailable",
+           6:"recovery-required",7:"invalid-response",255:"ssh-disconnected"}
+GUEST_CODES={21:"bundle-readback-refused",22:"private-files-readback-refused",23:"sqlite-readback-refused"}
+JOURNAL_CODES={"Blocked":"worker-policy-refused","Dependency":"worker-dependency-unavailable",
+               "Recovery":"worker-recovery-required","BackupError":"worker-backup-verification-refused",
+               "TimeoutExpired":"worker-deadline","PermissionError":"worker-permission-refused"}
+DETAILS=("stage-submit","stage-status","private-readback")
+DETAIL_OK=("accepted","staged","verified")
+COMMON_REFUSALS=frozenset({"unexpected","ssh-timeout",*SSH_CODES.values()})
+DETAIL_REFUSALS=(COMMON_REFUSALS,COMMON_REFUSALS|{"status-deadline","failed-no-effect",
+                 "independent-receipt-refused",*JOURNAL_CODES.values()},
+                 COMMON_REFUSALS|{"guest-readback-refused","receipt-readback-refused","verifier-unavailable",
+                                 *GUEST_CODES.values()})
 
 
 def need(ok):
@@ -73,6 +86,11 @@ def operator(verb,rid,approval=None):
     args=["/usr/local/bin/gfctl-v2","offsite",OPS[verb],"--request-id",rid,"--json"]
     if approval is not None:args.extend(("--confirm",approval))
     return " ".join(args)
+
+
+def stage_event(op):
+    need(matches(SHORT,op))
+    return "/usr/local/bin/gfctl-v2 ops show "+op+" --json"
 
 
 def prelude(raw):
