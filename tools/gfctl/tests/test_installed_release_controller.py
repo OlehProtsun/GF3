@@ -202,6 +202,31 @@ class CIEvidence(unittest.TestCase):
             with self.assertRaises(Blocked):installed_ci.isolated(Mock(),{"host_id":host,"scenario":scenario,"isolation":iso},self.slot,self.c,Path("unused"),{})
 
 class RootFence(unittest.TestCase):
+    def test_denied_peers_preserve_writer_grants_and_block_start(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);op="a"*32;work=root/op;work.mkdir()
+            boundary=root/"writer-boundary.json";permit=root/"writer-permit.json"
+            for receipt in (boundary,permit):receipt.write_bytes(b'{"boot_id":"prior"}')
+            h=Mock(ETC=root,RUN=root)
+            h.doc.side_effect=lambda p:json.loads(p.read_bytes())
+            h.observed_row.return_value={"State":{"Running":False}}
+            h.verify_peers.side_effect=ValueError("unexpected account privilege")
+            h.dock.side_effect=AssertionError("unexpected Docker call")
+            rt=Mock(h=h,root=root);ctrl=Controller(rt)
+            old={"release":"a"*40};new={"release":"b"*40}
+            manifest={"release":new["release"],"volume_id":"vol-lab"}
+            rt.signed.return_value=manifest
+            with patch("gfctl.adapters.release_broker.synced_remove",side_effect=lambda _,p:p.unlink()):
+                with self.assertRaisesRegex(ValueError,"unexpected account privilege"):
+                    ctrl.start({"action":"deploy"},op,"c"*64,old,new,{},{})
+            rt.signed.assert_called_once_with(new)
+            h.verify_peers.assert_called_once_with(manifest)
+            self.assertEqual(boundary.read_bytes(),b'{"boot_id":"prior"}')
+            self.assertEqual(permit.read_bytes(),b'{"boot_id":"prior"}')
+            self.assertFalse(list(work.iterdir()))
+            h.creation.assert_not_called();h.publish.assert_not_called()
+            h.enrolled_writer.assert_not_called();h.dock.assert_not_called()
+
     def test_root_checkpoints_never_overwrite_an_intent(self):
         with tempfile.TemporaryDirectory() as td:
             r=Path(td);op="a"*32;(r/op).mkdir()

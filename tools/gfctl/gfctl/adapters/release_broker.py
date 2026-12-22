@@ -64,6 +64,7 @@ class Controller:
 
     def start(self,target,op,approved,old,new,final,qualification):
         rt=self.rt;h=self.h;m=rt.signed(new);work=self.job(op)
+        h.verify_peers(m)
         # Revoke the old boot grant before changing manifests. Keep copies in protected operation evidence.
         identity=h.image(m);rid=h.c_id(m,identity)
         require(not h.observed_row(m,rid,identity=identity)["State"]["Running"],"writer already started unexpectedly")
