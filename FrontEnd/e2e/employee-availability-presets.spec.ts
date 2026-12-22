@@ -3,6 +3,35 @@ import { readFileSync } from "node:fs";
 const pl = JSON.parse(readFileSync(new URL("../src/shared/i18n/pl.json", import.meta.url), "utf8"));
 const uk = JSON.parse(readFileSync(new URL("../src/shared/i18n/uk.json", import.meta.url), "utf8"));
 
+type OpeningTraceWindow = Window & { readAvailabilityOpening?: () => boolean };
+
+async function watchAvailabilityOpening(page: Page) {
+  await page.evaluate(() => {
+    let staleCustom = false;
+    const record = (entries: MutationRecord[]) => {
+      staleCustom ||= entries.some(entry => {
+        if (entry.type === "attributes") {
+          return entry.oldValue === "true" && entry.target instanceof HTMLElement
+            && entry.target.closest('[role="dialog"]') !== null;
+        }
+        return Array.from(entry.addedNodes).some(node => node instanceof HTMLElement
+          && node.getAttribute("role") === "dialog" && node.querySelector('[data-open="true"]') !== null);
+      });
+    };
+    const observer = new MutationObserver(record);
+    observer.observe(document.body, {
+      subtree: true, childList: true, attributes: true, attributeOldValue: true, attributeFilter: ["data-open"],
+    });
+    const trace = window as OpeningTraceWindow;
+    trace.readAvailabilityOpening = () => {
+      record(observer.takeRecords());
+      observer.disconnect();
+      delete trace.readAvailabilityOpening;
+      return staleCustom;
+    };
+  });
+}
+
 for (const language of ["en", "pl", "uk"] as const) {
   test(`employee bottom sheet and database presets across devices: ${language}`, async ({ page, browser }) => {
     test.setTimeout(180_000);
@@ -52,10 +81,13 @@ for (const language of ["en", "pl", "uk"] as const) {
     await install(page);
     for (const width of [320, 375, 390, 430]) {
       await page.setViewportSize({ width, height: 640 });
+      await watchAvailabilityOpening(page);
       const dialog = await openDay(page);
       await expect(dialog.getByRole("radio")).toHaveCount(3);
       await expect(dialog.getByRole("radio", { name: starts("Not available") })).toBeChecked();
       await expect(dialog.getByRole("region", { name: tr("Other time") })).toHaveCount(0);
+      const staleCustom = await page.evaluate(() => (window as OpeningTraceWindow).readAvailabilityOpening?.());
+      expect(staleCustom, "Reopening an unavailable day must not mount the previous Custom time panel").toBe(false);
       await dialog.getByRole("radio", { name: starts("Custom time") }).click();
       await expect(dialog.getByRole("region", { name: tr("Other time") })).toBeVisible();
       await dialog.getByRole("button", { name: "09:00 – 21:00", exact: true }).click();

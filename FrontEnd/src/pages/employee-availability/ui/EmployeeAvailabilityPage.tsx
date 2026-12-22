@@ -166,16 +166,22 @@ function AvailabilitySelectionSheet({ open, editingDays, dateLabel, day, storage
   const presetsQuery = useEmployeeAvailabilityTimePresetsQuery(employeeId, open);
   const presetsMutation = useSaveEmployeeAvailabilityTimePresetsMutation(employeeId);
 
-  useEffect(() => {
-    if (!open) return;
-    const range = day?.intervalStr ? parseFlexibleTimeRange(day.intervalStr) : null;
-    setChoice(!day ? null : !day.available ? "none" : day.intervalStr ? "custom" : "any");
-    setFromTime(range?.from ?? "09:00");
-    setToTime(range?.to ?? "15:00");
-    setCustomValue(day?.intervalStr ?? "09:00 - 15:00");
-    setTextMode(Boolean(day?.intervalStr && !range));
-    setManagingPresets(false); setEditingPresetIndex(null); setPresetError(null);
-  }, [day, open]);
+  // Prepare the selected day's draft before committing the portal. A passive reset
+  // would first mount the previous open panel, then animate its collapse under a tap.
+  const [preparedDay, setPreparedDay] = useState<DayDraft | null | undefined>(null);
+  const openingDay = open ? day : null;
+  if (preparedDay !== openingDay) {
+    setPreparedDay(openingDay);
+    if (openingDay !== null) {
+      const range = openingDay?.intervalStr ? parseFlexibleTimeRange(openingDay.intervalStr) : null;
+      setChoice(!openingDay ? null : !openingDay.available ? "none" : openingDay.intervalStr ? "custom" : "any");
+      setFromTime(range?.from ?? "09:00");
+      setToTime(range?.to ?? "15:00");
+      setCustomValue(openingDay?.intervalStr ?? "09:00 - 15:00");
+      setTextMode(Boolean(openingDay?.intervalStr && !range));
+      setManagingPresets(false); setEditingPresetIndex(null); setPresetError(null);
+    }
+  }
 
   useEffect(() => {
     if (!open || !presetsQuery.data || presetsQuery.error) return;
