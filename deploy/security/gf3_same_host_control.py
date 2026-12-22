@@ -59,6 +59,29 @@ MENU_ARGV = frozenset({(), ("menu",), ("status",), ("doctor",), ("logs",), ("log
                        ("backup",), ("offsite",), ("offsite-backup",), ("cert",), ("check",), ("deploy",),
                        ("rollback",), ("help",), ("--help",), ("-h",)})
 
+V1_SESSION_ENV="GF3_V1_OPERATOR_REQUEST"
+V1_PROMPT=b'        read -r -p "  Select operation: " choice\n'
+V1_BEFORE_WRITE_DIRS=(Path("/var/backups/gf3"),Path("/var/lib/gfctl"))
+# The sealed *original* is sourced unchanged. Only its known top-level choice intake is intercepted.
+# The synchronously fsynced hook must return success before Bash dispatches any operator command.
+# A stock/shell regression outside the two pinned originals must not gain this recovery classification.
+V1_INTERACTIVE_DRIVER=r"""
+read() {
+  if [[ "$#" -eq 4 && "$1" == "-r" && "$2" == "-p" && "$3" == "  Select operation: " && "$4" == "choice" ]]; then
+    builtin read "$@" || return $?
+    case "${choice,,}" in
+      r|refresh|0|q|quit|exit) ;;
+      *) /usr/bin/python3 -I -S -B /usr/local/libexec/gf3/gf3_same_host_control.py v1-selection || exit 3 ;;
+    esac
+    return 0
+  fi
+  builtin read "$@"
+}
+readonly -f read
+__gfctl_script="$1"; shift
+source "$__gfctl_script" "$@"
+"""
+
 
 class Refused(ValueError):
     pass
@@ -393,15 +416,62 @@ class Control:
         # The independent cold commissioning protocol never infers safety from an empty flock.
         return qualified_ingress(self)
 
-    def menu_idle(self):
+    def menu_record(self):
         if not os.path.lexists(self.menu_journal):
-            return
-        d=decode(sealed_read(self.menu_journal,self.uid,1024,private=True))
-        require(type(d) is dict and set(d)=={"kind","request","generation","boot","result"}
-                and d["kind"]=="gf3-v1-operator-session/1" and matches(d["request"],32)
-                and type(d["generation"]) is int and d["generation"]>=0 and type(d["boot"]) is str
-                and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",d["boot"])
-                and d["result"]=="terminal-exit", "an interrupted v1 menu has an uncertain outcome; inspect without replay")
+            return None
+        d=decode(sealed_read(self.menu_journal,self.uid,2048,private=True))
+        base={"kind","request","generation","boot","result"}
+        require(type(d) is dict and matches(d.get("request"),32) and type(d.get("generation")) is int
+                and d["generation"]>=0 and type(d.get("boot")) is str
+                and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",d["boot"]),
+                "invalid protected v1 session receipt")
+        if d.get("kind")=="gf3-v1-operator-session/1":
+            require(set(d)==base and d["result"] in {"open","terminal-exit"},"invalid initial v1 session receipt")
+        else:
+            require(d.get("kind")=="gf3-v1-operator-session/2" and set(d)==base|{"review","ingress","before"}
+                    and all(matches(d[k],64) for k in ("review","ingress","before"))
+                    and d["result"] in {"no-command","command-possible","terminal-exit","reconciled-no-command"},
+                    "invalid command-bound v1 session receipt")
+        return d
+
+    def menu_idle(self):
+        d=self.menu_record()
+        require(d is None or d["result"] in {"terminal-exit","reconciled-no-command"},
+                "an interrupted v1 menu has an uncertain outcome; inspect without replay")
+
+    def mark_v1_selection(self, environ):
+        fd=environ.get(ENTRY_ENV);ticket=environ.get(TICKET_ENV);rid=environ.get(V1_SESSION_ENV)
+        require(type(fd) is str and re.fullmatch(r"[3-9]|[1-9][0-9]{1,5}",fd) and matches(rid,32),
+                "v1 selection lacks a retained session")
+        self.verify_v1_fd(int(fd),ticket)
+        d=self.menu_record()
+        require(d is not None and d["kind"]=="gf3-v1-operator-session/2" and d["request"]==rid
+                and d["result"] in {"no-command","command-possible"} and d["boot"]==self.boot_id()
+                and ticket==d["boot"]+":"+str(d["generation"]), "v1 selection belongs to a different session")
+        state=self.load()
+        self.maintenance_idle()
+        require(state["active"] is None and state["review"]==d["review"] and self.ingress()==d["ingress"],
+                "v1 operation no longer has current host/queue admission")
+        if d["result"]=="no-command":
+            write_state(self.menu_journal,{**d,"result":"command-possible"})
+
+    def reconcile_no_command(self,request):
+        require(matches(request,32),"exact v1 session request required")
+        with self.both_locks(switching=True):
+            state=self.load();d=self.menu_record()
+            require(d is not None and d["kind"]=="gf3-v1-operator-session/2" and d["request"]==request,
+                    "no positively recorded v1 no-command session")
+            if d["result"]=="reconciled-no-command":
+                return {"request":request,"result":"reconciled-no-command","replayed_readback":True}
+            require(d["result"]=="no-command" and state["owner"]=="v1" and state["active"] is None
+                    and d["generation"]==state["generation"] and d["review"]==state["review"],
+                    "legacy operation may have run; independent inspection required; no reconciliation")
+            self.maintenance_idle()
+            require(d["ingress"]==self.ingress() and d["before"]==self.workload() and d==self.menu_record(),
+                    "reviewed operator admission or GF3 state changed; do not reconcile")
+            for path in V1_BEFORE_WRITE_DIRS:trusted_directory(path,self.uid)
+            write_state(self.menu_journal,{**d,"result":"reconciled-no-command"})
+        return {"request":request,"result":"reconciled-no-command","replayed_readback":False}
 
     def current_v2_ingress(self):
         # Only admission/effect calls use this; read-only status and terminal receipt recovery do not.
@@ -459,11 +529,24 @@ class Control:
                        "LC_ALL":"C", "TERM":term, ENTRY_ENV:str(lease), TICKET_ENV:ticket}
                 receipt={"kind":"gf3-v1-operator-session/1","generation":int(ticket.split(":")[1]),
                          "boot":self.boot_id(),"request":secrets.token_hex(16),"result":"open"}
+                launch=("/bin/bash","--noprofile","--norc",f"/proc/self/fd/{script}",*arguments)
+                if tuple(arguments) in {(),("menu",)}:
+                    require(raw.count(V1_PROMPT)==1 and os.getuid()==self.uid,"unrecognized reviewed v1 prompt intake")
+                    # These are the only mkdir -p at stock startup. If not already protected, do not claim no-effect.
+                    for protected in V1_BEFORE_WRITE_DIRS:trusted_directory(protected,self.uid)
+                    before=self.workload();review=self.load()["review"];ingress=self.ingress()
+                    require(matches(before,64) and matches(ingress,64),"no stable baseline for monitored v1 intake")
+                    receipt.update(kind="gf3-v1-operator-session/2",result="no-command",before=before,
+                                   review=review,ingress=ingress)
+                    env[V1_SESSION_ENV]=receipt["request"]
+                    launch=("/bin/bash","--noprofile","--norc","-c",V1_INTERACTIVE_DRIVER,"gfctl",
+                            f"/proc/self/fd/{script}",*arguments)
                 write_state(self.menu_journal,receipt)
-                result = subprocess.run(("/bin/bash","--noprofile","--norc",f"/proc/self/fd/{script}", *arguments),
-                                      cwd="/", env=env, pass_fds=(lease,script), check=False).returncode
+                result = subprocess.run(launch,cwd="/",env=env,pass_fds=(lease,script),check=False).returncode
                 if result==0:
-                    write_state(self.menu_journal,{**receipt,"result":"terminal-exit"})
+                    current=self.menu_record()
+                    require(current is not None and current["request"]==receipt["request"],"v1 session journal changed")
+                    write_state(self.menu_journal,{**current,"result":"terminal-exit"})
                 return result
             finally:
                 os.close(script)
@@ -957,6 +1040,9 @@ def cli():
     subs = p.add_subparsers(dest="verb", required=True)
     legacy = subs.add_parser("run-v1-menu", allow_abbrev=False)
     legacy.add_argument("arguments", nargs=argparse.REMAINDER)
+    subs.add_parser("v1-selection",allow_abbrev=False)
+    subs.add_parser("v1-session-status",allow_abbrev=False)
+    rr=subs.add_parser("reconcile-v1-idle",allow_abbrev=False);rr.add_argument("--request",required=True)
     status = subs.add_parser("status")
     status.add_argument("--request")
     for verb in ("plan", "apply"):
@@ -973,7 +1059,16 @@ def cli():
     try:
         if args.verb == "run-v1-menu":
             return control.legacy_menu(args.arguments)
-        if args.verb == "status":
+        if args.verb=="v1-selection":
+            control.mark_v1_selection(os.environ)
+            return 0
+        if args.verb=="v1-session-status":
+            control.load()
+            d=control.menu_record()
+            result={"state":"no-entry","request":None} if d is None else {"state":d["result"],"request":d["request"]}
+        elif args.verb=="reconcile-v1-idle":
+            result=control.reconcile_no_command(args.request)
+        elif args.verb == "status":
             state = control.load()
             if args.request is not None:
                 require(matches(args.request, 32) and args.request in state["requests"], "unknown same-host request")

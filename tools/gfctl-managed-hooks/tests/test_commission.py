@@ -6,6 +6,12 @@ Only the *fixture* host facts/rescue supervisor/scheduler and application readba
 """
 from pathlib import Path
 import gzip
+import fcntl
+import pty
+import select
+import signal
+import termios
+import time
 import json
 import os
 import subprocess
@@ -122,6 +128,74 @@ class CommissionTest(unittest.TestCase):
         self.assertEqual(ctl.original_menu.read_bytes(),self.original)
         self.assertEqual(self.alias.read_bytes(),c.MENU_WRAPPER)
         self.assertIn(True,self.native_scheduler_calls);self.assertIn(False,self.native_scheduler_calls)
+        self.verify_unchanged()
+
+    def test_actual_returned_v1_menu_lost_before_first_selection_can_reconcile_without_replay(self):
+        confirm=self.issue();publish.apply(RID,confirm,clock=lambda:self.t);c=self.c;ctl=c.Control()
+        self.boot.write_text(BOOT2+"\n")
+        for action,rid in (("activate-v2","6"*32),("return-v1","7"*32)):
+            with ctl.both_locks(switching=True):p=ctl.plan(ctl.load(),action,rid)
+            ctl.apply(action,rid,p["issued"],c.digest(p))
+        self.assertEqual((ctl.load()["owner"],ctl.load()["generation"]),("v1",2))
+        baseline=tuple(self.fx.p/x for x in ("protected-backup-dir","protected-v1-state"))
+        for path in baseline:path.mkdir(mode=0o700)
+        c.V1_BEFORE_WRITE_DIRS=baseline
+        master,slave=pty.openpty();pid=os.fork()
+        if pid==0:
+            try:
+                os.setsid();fcntl.ioctl(slave,termios.TIOCSCTTY,0)
+                for n in (0,1,2):os.dup2(slave,n)
+                os.close(master);os.close(slave)
+                os.unshare(os.CLONE_NEWNS|os.CLONE_NEWNET)
+                subprocess.run(("/usr/bin/mount","--make-rprivate","/"),check=True)
+                subprocess.run(("/usr/bin/mount","-t","tmpfs","-o","nosuid,nodev,mode=755","tmpfs","/var"),check=True)
+                assert any(" /var " in l and " - tmpfs " in l for l in Path("/proc/self/mountinfo").read_text().splitlines())
+                Path("/var/backups/gf3").mkdir(parents=True);Path("/var/lib/gfctl").mkdir(parents=True)
+                os.environ["TERM"]="xterm"
+                # Actual exact pinned Bash/Linux help, then the original interactive menu in the returned v1 generation.
+                assert ctl.legacy_menu(["help"])==0
+                os._exit(ctl.legacy_menu([]))
+            except BaseException:
+                import traceback
+                traceback.print_exc();os._exit(9)
+        os.close(slave);out=b""
+        try:
+            until=time.monotonic()+15
+            while b"Select operation:" not in out and time.monotonic()<until:
+                if select.select([master],[],[],.2)[0]:
+                    try:out+=os.read(master,65536)
+                    except OSError:break
+            self.assertIn(b"gfctl offsite-backup",out,out[-900:])
+            self.assertIn(b"Select operation:",out,out[-900:])
+            row=ctl.menu_record();self.assertEqual(row["result"],"no-command")
+            with self.assertRaisesRegex(c.Refused,"busy"):ctl.reconcile_no_command(row["request"])
+        finally:
+            try:os.killpg(pid,signal.SIGHUP)
+            except ProcessLookupError:pass
+            os.close(master);os.waitpid(pid,0)
+        for _ in range(100):
+            try:r=ctl.reconcile_no_command(row["request"]);break
+            except c.Refused as exc:
+                self.assertIn("busy",str(exc));time.sleep(.02)
+        else:self.fail("real legacy session did not release its inherited file description")
+        self.assertFalse(r["replayed_readback"]);self.assertEqual(r["result"],"reconciled-no-command")
+        self.assertTrue(ctl.reconcile_no_command(row["request"])["replayed_readback"])
+        self.assertEqual((ctl.load()["owner"],ctl.load()["generation"]),("v1",2))
+        self.verify_unchanged()
+
+    def test_command_may_have_run_receipt_cannot_be_reconciled_even_with_healthy_workload_and_free_locks(self):
+        confirm=self.issue();publish.apply(RID,confirm,clock=lambda:self.t);c=self.c;ctl=c.Control()
+        self.boot.write_text(BOOT2+"\n");rid="5"*32
+        with ctl.legacy_session({},terminal=True) as (fd,ticket):
+            state=ctl.load();d={"kind":"gf3-v1-operator-session/2","generation":0,"boot":BOOT2,"request":rid,
+                "result":"no-command","before":ctl.workload(),"review":state["review"],"ingress":ctl.ingress()}
+            c.write_state(ctl.menu_journal,d)
+            ctl.mark_v1_selection({c.ENTRY_ENV:str(fd),c.TICKET_ENV:ticket,c.V1_SESSION_ENV:rid})
+        self.assertEqual(ctl.menu_record()["result"],"command-possible")
+        with self.assertRaisesRegex(c.Refused,"may have run"):ctl.reconcile_no_command(rid)
+        self.boot.write_text(BOOT3+"\n")
+        with self.assertRaisesRegex(c.Refused,"may have run"):ctl.reconcile_no_command(rid)
+        with self.assertRaisesRegex(c.Refused,"uncertain"):ctl.menu_idle()
         self.verify_unchanged()
 
     def test_interrupted_publication_in_rescue_refuses_both_and_recovers_requiring_new_boot(self):
