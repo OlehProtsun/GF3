@@ -33,7 +33,9 @@ MAX_RESPONSE = 3 << 20
 
 
 class Refused(ValueError):
-    pass
+    def __init__(self, reason, *, http_status=None):
+        super().__init__(reason)
+        self.http_status = http_status
 
 
 def need(ok, reason):
@@ -105,7 +107,9 @@ def https(ca_pem):
             conn.request(method, route, body=body, headers=headers)
             response = conn.getresponse()
             raw = response.read(MAX_RESPONSE + 1)
-            need(response.status == 200 and 0 < len(raw) <= MAX_RESPONSE, "private app request did not confirm")
+            if response.status != 200:
+                raise Refused("private app request did not confirm", http_status=response.status)
+            need(0 < len(raw) <= MAX_RESPONSE, "private app response size not admitted")
             kind = response.getheader("Content-Type", "").partition(";")[0].strip().lower()
             return kind, raw
         finally:
@@ -148,12 +152,15 @@ def gif_read(call, token, info):
     return raw
 
 
-def api_witness(call, claim, credentials, run, seed_sha, *, utc=lambda: datetime.now(timezone.utc)):
+def api_witness(call, claim, credentials, run, seed_sha, *, utc=lambda: datetime.now(timezone.utc), phase=lambda _: None):
     """Claim the single mutation before POST. Caller supplies only guarded local transport."""
     title, media, upload, normalized = multipart(run, utc())
     need(matches(HEX64, seed_sha), "fixture seed hash required")
+    phase("HEALTH")
     need(json_api(call, "GET", "/api/health") == {"status": "ok", "canConnect": True}, "GF3/SQLite not healthy")
+    phase("AUTH")
     token = auth_token(call, credentials)
+    phase("SEED")
     before = json_api(call, "GET", LIST, token=token)
     need(type(before) is list and all(type(r) is dict and r.get("title") != title for r in before),
          "duplicate or invalid pre-existing marker")
@@ -163,10 +170,13 @@ def api_witness(call, claim, credentials, run, seed_sha, *, utc=lambda: datetime
     need(sha(gif_read(call, token, seed)) == seed_sha, "original seed does not match fixture")
     # Exclusive durable claim precedes the only business POST. Never replay if
     # the network receipt is lost. No PUT/DELETE and no retry on ambiguity.
+    phase("CLAIM")
     claim({"run_id": run, "title_sha256": sha(title.encode("ascii"))})
+    phase("POST")
     created = gif_record(json_api(call, "POST", LIST + "/with-gif", token=token, body=upload, media=media))
     need(created[0] != seed[0] and created[1:3] == (title, BODY) and created[3] != seed[3],
          "new coordinate not independently assigned")
+    phase("APP_READBACK")
     after = json_api(call, "GET", LIST, token=token)
     need(type(after) is list and all(type(r) is dict for r in after), "invalid independent GF3 readback")
     selected = [gif_record(r) for r in after if r.get("title") == title or r.get("id") in (seed[0], created[0])]
@@ -211,7 +221,8 @@ def verify_manifest(doc, receipt):
     return {"backup_id": doc["backup_id"], "witness_media_verified": 2, "fresh_full_dr": True}
 
 
-def main(run, boot, vm, release):
+def main(run, boot, vm, release, *, phase=lambda _: None):
+    phase("SOURCE_BINDING")
     need(sys.platform == "linux" and os.geteuid() == 0 and not os.path.lexists("/opt/gf")
          and matches(HEX32, run) and matches(UUID, boot) and matches(UUID, vm)
          and matches(HEX40, release), "native disposable source only")
@@ -231,9 +242,13 @@ def main(run, boot, vm, release):
          and Path("/proc/sys/kernel/random/boot_id").read_text().strip() == boot
          and not os.path.lexists(host["ETC"] / "release-active.json"), "wrong signed source, boot, or opt-in")
     host["enrolled_writer"](m)
-    ready = host["cli"](["ready"])
-    need(ready.get("status") == "installed" and ready.get("private_healthy") is True
+    phase("READY")
+    # Stock cli() prints the receipt and returns an exit code; main() returns
+    # the same checked receipt, without polluting the signed witness stdout.
+    ready = host["main"](["ready"])
+    need(type(ready) is dict and ready.get("status") == "installed" and ready.get("private_healthy") is True
          and ready.get("proxy_healthy") is True and ready.get("run_id") == run, "source not installed or healthy")
+    phase("FIXTURE")
     host["trusted"](FIXTURE, directory=True)
     cred = {}
     for filename, key in (("manager-name", "username"), ("manager-password", "password")):
@@ -253,7 +268,7 @@ def main(run, boot, vm, release):
         host["enrolled_writer"](m)
         need(not os.path.lexists(marker), "existing intent: reconcile without re-POST")
         host["creation"](marker, {**point, "boot_id": boot, "vm_uuid": vm, "release": release})
-    out = api_witness(https(raw_cert.decode("ascii")), claim, cred, run, seed)
+    out = api_witness(https(raw_cert.decode("ascii")), claim, cred, run, seed, phase=phase)
     out.update(format="gfctl-lab-application-data-witness/1", run_id=run, vm_uuid=vm, boot_id=boot,
                release=release, image_digest=m["image_digest"], container_id=ready["container_id"])
     print(json.dumps(out, sort_keys=True))

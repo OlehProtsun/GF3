@@ -24,6 +24,18 @@ UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 ID = r"[0-9a-f]{32}"
 SUM = r"[0-9a-f]{64}"
 BACKUP = "gf-" + ID
+_host_stage = "LAUNCH"
+_GUEST_PHASES = ("GRANT|SEALED|SIGNATURE|MODE|SOURCE_BINDING|READY|FIXTURE|"
+                 "HEALTH|AUTH|SEED|CLAIM|POST|APP_READBACK|COPY_READ")
+_GUEST_REFUSAL = re.compile(r"gfctl-lab fixed lab request failed [(]rc=3[)]: (GFCTL_ENROLL_D04_(?:"
+    + _GUEST_PHASES + r")_(?:PERMISSION|SUBPROCESS|IO|VERIFICATION)(?::[1-5][0-9]{2})?)")
+
+
+def guest_refusal(fault):
+    # Reuse q.ssh's vetted sentinel only. Never publish exception context, raw input,
+    # command lines, API bodies or other output, even on an unknown failure.
+    match = _GUEST_REFUSAL.fullmatch(str(fault)) if type(fault) is ValueError else None
+    return match[1] if match else None
 
 
 def need(v, msg):
@@ -150,6 +162,8 @@ def get_job(client, checkpoint, want, rid, clock=time.monotonic, delay=time.slee
 
 
 def stage(job, state, observed):
+    global _host_stage
+    _host_stage = "QMP_READBACK"
     # The pinned stock qualification module itself revalidates the QMP,
     # exact media, issuer, checkout, target identities and pinned SSH.
     import kvm_installed_qualification as q
@@ -157,6 +171,7 @@ def stage(job, state, observed):
     s, proof, f, c, media = q.original(a)
     need(observed["vm_uuid"] == proof["vm_uuid"] and observed["boot_id"] == proof["boot_id"]
          and observed["disks"] == proof["disks"], "QMP did not confirm the same VM and disks after stock bootstrap")
+    _host_stage = "INSTALLED_RECEIPT"
     installed = q.m.readj(s / "bootstrap-terminal.json")
     run, boot, vm, instance = verify_install(c, media, f, proof, installed)
     expectation = {"boot_id": boot, "vm_uuid": vm, "run_id": run, "release": APP, "image_digest": OCI,
@@ -167,6 +182,7 @@ def stage(job, state, observed):
     grant = {**expectation, "kind": LANE, "instance": instance, "script_sha256": sha(body),
              "admin_sha256": sha(admin), "enrollment_manifest_sha256": media["manifest_sha256"],
              "tool_sha": PRODUCT}
+    _host_stage = "SIGNED_GRANT"
     q.m.put(s / "d04-data-started.json", raw({"run": run, "boot": boot, "may_have_posted": True}))
     private_grant = s / "d04-grant.json"
     signature = s / "d04-grant.json.sig"
@@ -181,7 +197,9 @@ def stage(job, state, observed):
                    + "\nexec(compile(ENVELOPE['admin'], '<d04-admin>', 'exec'))\n").encode("utf-8")
         return json.loads(q.ssh(proof, s, "gfctl-lab", "sudo -n /usr/bin/python3 -IB -", stdin=payload, timeout=160))
     start = time.monotonic()
+    _host_stage = "SOURCE_SSH"
     report = guest("write")
+    _host_stage = "SOURCE_RECEIPT"
     need(all(report.get(k) == v for k, v in expectation.items()) and report.get("format") == "gfctl-lab-application-data-witness/1"
          and report.get("seed_unchanged") is True and report.get("one_confirmed_business_post") is True
          and report.get("application_readback") is True, "application did not independently confirm the exact witness")
@@ -198,8 +216,11 @@ def stage(job, state, observed):
     want.update({k: f[k] for k in ("db_device", "db_inode", "mount_device", "mount_inode") if k in f})
     # Backup source vocabulary is mount_device/inode; independently attested VM uses volume_device/inode.
     want.update(mount_device=f["volume_device"], mount_inode=f["volume_inode"])
+    _host_stage = "BACKUP"
     bid, pin, op, plan_pin, count = get_job(client, lambda claim: q.m.put(s / "d04-backup-send.json", raw(claim)), want, rid)
+    _host_stage = "COPY_SSH"
     read = guest("read-copy", report=report, backup_id=bid, manifest_sha256=pin)
+    _host_stage = "FINAL_RECEIPT"
     need(read.get("verified_manifest") == pin and read.get("backup_id") == bid and read.get("files") == count
          and read.get("original_and_new_db_rows") is True and read.get("witness_media_verified") == 2,
          "independent sealed media or SQLite readback missing")
@@ -247,5 +268,6 @@ if __name__ == "__main__":
         main()
     except Exception as fault:
         # Never echo credential-bearing argv/guest input or raw authority records.
-        print("GFCTL_R4_NATIVE_D04_REFUSED", type(fault).__name__, file=sys.stderr)
+        print("GFCTL_R4_NATIVE_D04_REFUSED", _host_stage, type(fault).__name__,
+              guest_refusal(fault) if _host_stage in {"SOURCE_SSH", "COPY_SSH"} else None, file=sys.stderr)
         raise SystemExit(3)

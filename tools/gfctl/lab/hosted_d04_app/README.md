@@ -19,7 +19,10 @@ Only one small final public JSON artifact is retained: approved code/image and
 manifest digests, ephemeral LAB IDs, exact completion flags, the two GIF
 hashes, counts and timings. No SQLite/GIF/manifest bytes, image tar, host
 witness dump, private key, credential, policy, console record or VM disk
-is uploaded. Failures do not generate a completion artifact.
+is uploaded. Failed runs produce no completion artifact; the log may contain
+a fixed stage and error category plus an HTTP status, never an exception
+message or guest response. The POST stage denotes possible effect and must
+not be replayed.
 
 This qualifies the A-side application and installed local backup only, after
 an actual run. There is deliberately no Restic, external storage, restore,

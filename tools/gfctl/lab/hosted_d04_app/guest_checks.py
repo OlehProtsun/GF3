@@ -23,6 +23,28 @@ def need(ok):
         raise ValueError("unapproved native data witness")
 
 
+PHASES = frozenset(("GRANT", "SEALED", "SIGNATURE", "MODE", "SOURCE_BINDING", "READY", "FIXTURE",
+                    "HEALTH", "AUTH", "SEED", "CLAIM", "POST", "APP_READBACK", "COPY_READ"))
+_current_phase = "GRANT"
+
+
+def phase(name):
+    global _current_phase
+    need(name in PHASES)
+    _current_phase = name
+
+
+def refusal(fault):
+    kind = ("PERMISSION" if isinstance(fault, PermissionError) else
+            "SUBPROCESS" if isinstance(fault, subprocess.SubprocessError) else
+            "IO" if isinstance(fault, OSError) else "VERIFICATION")
+    tag = "GFCTL_ENROLL_D04_" + _current_phase + "_" + kind
+    status = getattr(fault, "http_status", None)
+    if type(status) is int and 100 <= status <= 599:
+        tag += ":" + str(status)
+    return tag
+
+
 def sha(blob):
     return hashlib.sha256(blob).hexdigest()
 
@@ -44,6 +66,7 @@ def load_host():
 def check_grant(box):
     body, data, sig, admin = (box[k] for k in ("body", "grant", "signature", "admin"))
     need(all(type(b) is bytes and 0 < len(b) <= n for b,n in zip((body,data,sig,admin),(32768,4096,16384,32768))))
+    phase("SEALED")
     h = load_host()
     m = h["guest"]()
     c = h["doc"](h["CONSOLE"])
@@ -60,6 +83,7 @@ def check_grant(box):
          and json.loads(data, object_pairs_hook=h["pairs"]) == expected)
     # Verify a separate destination/boot/code-bound signed opt-in with the
     # already-enrolled one-use publisher. No private key leaves the runner.
+    phase("SIGNATURE")
     fds = []
     try:
         for b in (sig, data):
@@ -134,15 +158,18 @@ def inspect_copy(witness, host, grant, report, backup_id, pin):
 
 
 def main(box):
+    phase("GRANT")
     h, g = check_grant(box)
+    phase("MODE")
     witness = {"__name__": "reviewed_d04_app_witness"}
     exec(compile(box["body"], "source_app_witness.py", "exec"), witness)
     if box["mode"] == "write":
         need(set(box) == {"body", "grant", "signature", "admin", "mode"})
-        witness["main"](g["run_id"], g["boot_id"], g["vm_uuid"], g["release"])
+        witness["main"](g["run_id"], g["boot_id"], g["vm_uuid"], g["release"], phase=phase)
     else:
         need(box["mode"] == "read-copy"
              and set(box) == {"body", "grant", "signature", "admin", "mode", "report", "backup_id", "manifest_sha256"})
+        phase("COPY_READ")
         print(json.dumps(inspect_copy(witness, h, g, box["report"], box["backup_id"], box["manifest_sha256"]), sort_keys=True))
 
 
@@ -151,7 +178,5 @@ if __name__ == "__main__":
         main(ENVELOPE)
     except Exception as fault:
         # Fixed category only; do not dump SQL values, credentials or shell command lines.
-        print("GFCTL_ENROLL_D04_" + ("PERMISSION" if isinstance(fault, PermissionError) else
-              "SUBPROCESS" if isinstance(fault, subprocess.SubprocessError) else
-              "IO" if isinstance(fault, OSError) else "VERIFICATION"), file=sys.stderr)
+        print(refusal(fault), file=sys.stderr)
         raise SystemExit(3)

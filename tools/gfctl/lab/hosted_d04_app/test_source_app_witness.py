@@ -6,7 +6,10 @@ from email.parser import BytesParser
 import hashlib
 import json
 import struct
+from pathlib import PurePosixPath
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 import source_app_witness as w
 
@@ -87,12 +90,63 @@ class Fixture:
             raw = raw[:-2] + b"~" + raw[-1:]
         return "image/gif", raw
 
-    def witness(self, seed=None):
+    def witness(self, seed=None, **kw):
         digest = hashlib.sha256(self.gifs[SEED["gif"]["key"]]).hexdigest()
-        return w.api_witness(self.call, self.claim, CREDS, RUN, seed or digest, utc=lambda: WHEN)
+        return w.api_witness(self.call, self.claim, CREDS, RUN, seed or digest, utc=lambda: WHEN, **kw)
 
 
 class AppWitness(unittest.TestCase):
+    def fake_native_main(self, readiness):
+        boot = "a432bbbb-dccc-4e51-83e4-8aa5c51e9aae"
+        vm = "abcdef01-4567-489a-bcde-123456789012"
+        program = Mock(parents=())
+        program.lstat.return_value = SimpleNamespace(st_uid=0, st_mode=0o100444, st_nlink=1)
+        boot_file = Mock()
+        boot_file.read_text.return_value = boot
+        manifest = dict(host_id="lab-a", scenario="new", run_id=RUN, vm_uuid=vm, release=RELEASE)
+        stop = LookupError("fixture boundary reached before any real I/O")
+        ready = Mock(return_value=readiness)
+        cli = Mock(return_value=0)  # pinned installed_host.cli prints and returns an integer, not a document
+        inputs = Mock(side_effect=stop)
+        self.enterContext(patch.object(w.sys, "platform", "linux"))
+        self.enterContext(patch.object(w.os, "geteuid", return_value=0, create=True))
+        self.enterContext(patch.object(w.os.path, "lexists", return_value=False))
+        self.enterContext(patch.object(w, "Path", side_effect=lambda p: boot_file if p.startswith("/proc/") else program))
+        self.enterContext(patch.object(w.runpy, "run_path", return_value={
+            "guest": lambda: manifest, "doc": lambda _: {"r4_recovery_data_lane": w.LANE},
+            "CONSOLE": object(), "ETC": PurePosixPath("/unused-test-etc"), "enrolled_writer": Mock(),
+            "main": ready, "cli": cli, "trusted": inputs,
+        }))
+        return lambda: w.main(RUN, boot, vm, RELEASE), ready, cli, inputs
+
+    def test_readiness_uses_checked_document_not_cli_exit_status(self):
+        source, ready, cli, inputs = self.fake_native_main(dict(
+            status="installed", private_healthy=True, proxy_healthy=True, run_id=RUN))
+        with self.assertRaisesRegex(LookupError, "fixture boundary"):
+            source()
+        ready.assert_called_once_with(["ready"])
+        cli.assert_not_called()
+        inputs.assert_called_once_with(w.FIXTURE, directory=True)
+
+    def test_bad_readiness_stops_before_fixture_or_write(self):
+        source, ready, cli, inputs = self.fake_native_main(dict(
+            status="installed", private_healthy=True, proxy_healthy=False, run_id=RUN))
+        with self.assertRaisesRegex(w.Refused, "source not installed or healthy"):
+            source()
+        ready.assert_called_once_with(["ready"])
+        cli.assert_not_called()
+        inputs.assert_not_called()
+
+    def test_write_phase_reports_uncertainty_without_replaying(self):
+        m = Fixture()
+        m.unknown_reply = True
+        phases = []
+        with self.assertRaises(TimeoutError):
+            m.witness(phase=phases.append)
+        self.assertEqual(phases, ["HEALTH", "AUTH", "SEED", "CLAIM", "POST"])
+        self.assertEqual(m.calls.count(("POST", "/api/communications/with-gif")), 1)
+        self.assertEqual(len(m.claims), 1)
+
     def test_exact_animated_gif_has_two_independently_decoded_distinct_frames(self):
         raw, normalized = w.gif_bytes(RUN)
         self.assertEqual(raw[:6], b"GIF89a")
