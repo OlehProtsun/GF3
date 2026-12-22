@@ -10,6 +10,7 @@ import sys
 import time
 
 from gfctl.adapters import postboot_sources as postboot
+from gfctl.adapters import single_host_observation as workload
 from gfctl.adapters.installed_identity import boot_id, trusted_file
 from gfctl.adapters.monitor_sources import host_signals, reading
 from gfctl.contracts import production_observation as contract
@@ -33,7 +34,7 @@ FIELDS = (
     "guard_last_trigger_at", "guard_next_at", "guard_last_completed_at",
     "cpu_percent", "host_uptime_s", "ram_total_bytes", "ram_available_bytes", "ram_used_percent",
     "swap_total_bytes", "swap_used_bytes", "disk_free_percent", "disk_available_bytes",
-    "inode_free_percent", "inode_available_count",
+    "inode_free_percent", "inode_available_count", "net_rx_bps", "net_tx_bps",
 )
 
 
@@ -152,9 +153,9 @@ def _capture():
     evidence = {**postboot.kernel_signals(now), **postboot.reboot_signals(now), **_system(now, mono)}
     # Two short observations, never read/write a sampler cache or DB. Filesystem
     # measurements describe / only, not the GF3 data volume or a remote store.
-    _, previous = host_signals(Path("/"), time.time(), {}, include_io=False)
+    _, previous = host_signals(Path("/"), time.time(), {})
     time.sleep(.15)
-    host, _ = host_signals(Path("/"), time.time(), previous, include_io=False)
+    host, _ = host_signals(Path("/"), time.time(), previous)
     return {**evidence, **host}
 
 
@@ -172,6 +173,7 @@ def observe():
             wall, mono = time.time(), time.monotonic()
             grant = contract.admission(raw, now=int(wall), uid=uid, machine=machine)
             evidence = _capture()
+            same_host = workload.read(now=time.time(), machine=machine, boot=boot)
             with _records() as current:
                 _require(all(records[name][1:] == current[name][1:] for name in FILES),
                          "production observation admission changed")
@@ -184,11 +186,18 @@ def observe():
         contract.admission(raw, now=int(now), uid=uid, machine=machine)
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
         raise Blocked("no current independently signed production observation admission") from exc
+    signals = {name: sample(name, evidence.get(name), now) for name in FIELDS}
+    signals.update((name, sample(name, record, now)) for name, record in same_host.items())
+    unverified = ["Guard completion and feeds", "GF3 release identity and actual restore",
+                  "offsite storage and integrity"]
+    for names, label in ((("app_state","nginx_container_state"), "GF3 and Nginx containers"),
+                         (("https_reachable","gf3_db_health"), "HTTPS and SQLite health"),
+                         (("auto_backup_inventory",), "automatic backup metadata")):
+        if not all(signals.get(n,{}).get("value") is not None for n in names):
+            unverified.append(label)
     return {
         "schema_version": 2, "kind": "ProductionObservation", "environment": "production",
         "scope": contract.SCOPE, "host_id": grant["host_id"], "timestamp": utc(now),
         "state": "partial", "mutation_authorized": False,
-        "signals": {name: sample(name, evidence.get(name), now) for name in FIELDS},
-        "unverified": ["GF3 and Nginx containers", "HTTPS and SQLite health", "Guard completion and feeds",
-                       "GF3 volume, releases and backups", "offsite storage and restore"],
+        "signals": signals, "unverified": unverified,
     }

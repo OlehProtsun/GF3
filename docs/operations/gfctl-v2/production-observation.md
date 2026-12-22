@@ -57,3 +57,26 @@ The signature authenticates **permission to observe**, not the output and never
 permission to mutate. Deploy/restore, writer fencing, privileged peer policies,
 v1-compatible installation/withdrawal, and separate production approval are
 different requirements. No production mutation can consume this report.
+
+
+## Optional single-host workload receipt
+
+This is an incomplete rollout integration, not a production installation
+authorization. The unprivileged reader retains its existing signed lease and
+never connects to Docker or makes an HTTP request. A separately reviewed
+root-owned publisher may provide the fixed receipt
+\`/run/gfctl-v2-live/observation.json\`. Its existing parent must be controlled by
+root, mode 0750, a non-root dedicated observer group. This group grants only
+sanitized receipts, never Docker, sudo, journal or data-volume access. The
+publisher neither creates that directory nor enables a service or timer; those
+are separate, inactive-by-default installation decisions. No payload, actor or
+client chooses a path, executable, health host or container.
+
+The publisher inspects only the two exact expected Docker names on the local
+socket and requires the expected named GF3 \`/data\` mount. It verifies rebuild
+consistency before/after inspection, checks the fixed HTTPS health endpoint via
+TLS SNI on 127.0.0.1 with the normal trust store, and reads only local GF3 backup
+*metadata*, never SQLite or GIF bytes. A metadata result does not verify backup
+bytes or restore. Unsupported hosts, absent, malformed, stale, future, foreign
+machine or rebooted receipts produce unknown signals, not guessed health. None of
+this data is an approval for deploy, rollback, restore, cleanup or handover.
