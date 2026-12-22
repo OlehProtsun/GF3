@@ -68,11 +68,17 @@ class Controller:
         # Revoke the old boot grant before changing manifests. Keep copies in protected operation evidence.
         identity=h.image(m);rid=h.c_id(m,identity)
         require(not h.observed_row(m,rid,identity=identity)["State"]["Running"],"writer already started unexpectedly")
-        if target["action"] in ("deploy","rollback"):
+        if target["action"] in ("deploy","rollback","maintenance-off"):
             # This is an intent, not success. It pins the evidence BEFORE the HTTP response
             # can be lost. Rechecking later is allowed to write receipts, never application data.
-            h.creation(work/"start-intent.json",{"operation":op,"approved":approved,"boot_id":rt.boot,
-                "target_sha256":digest(target),"container_id":rid,"pre_release":final,"private_qualification":qualification})
+            intent={"operation":op,"approved":approved,"boot_id":rt.boot,"target_sha256":digest(target),
+                    "container_id":rid,"pre_release":final,"private_qualification":qualification}
+            if target["action"]=="maintenance-off":
+                marker=h.doc(rt.maintenance)
+                require(self.maintenance_marker_matches(marker,target) and marker["operation"]!=op,
+                        "maintenance marker changed before start")
+                intent["maintenance"]=marker
+            h.creation(work/"start-intent.json",intent)
         for src,key in ((h.ETC/"writer-boundary.json","before-writer.json"),(h.RUN/"writer-permit.json","before-permit.json")):
             h.creation(work/key,h.doc(src));synced_remove(h,src)
         self.changed(op,"WRITES_MAY_RESUME","may_resume")
@@ -223,20 +229,35 @@ class Controller:
         return (fresh["target"]==t and fresh["current"]==plan["current"]
                 and all(plan["preconditions"].get(k)==v for k,v in fresh["preconditions"].items()))
 
+    def maintenance_marker_matches(self,marker,t):
+        return (type(marker) is dict and set(marker)=={"boot_id","set_sha256","release","operation"}
+                and marker["boot_id"]==self.rt.boot and marker["set_sha256"]==self.rt.checksum
+                and marker["release"]==t["from_release"] and type(marker["operation"]) is str
+                and re.fullmatch(ID,marker["operation"]) is not None)
+
     def writer_evidence(self,action,op,t):
         """Strict read-only positive evidence shared by automatic inspection and explicit locked recovery."""
         rt=self.rt;h=self.h;work=self.job(op)
-        if action not in ("deploy","rollback"):return None
+        if action not in ("deploy","rollback","maintenance-off"):return None
+        maintenance_exit=action=="maintenance-off"
         a=self.approval(op,t);approved=a["approval_digest"]
         latch={"operation":op,"approved":approved,"boot_id":rt.boot,"release":t["from_release"],"target":t["release"]}
         if (t["action"]!=action or t["set_sha256"]!=rt.checksum or t["boot_id"]!=rt.boot
-            or os.path.lexists(rt.maintenance)):return None
+            or (not maintenance_exit and os.path.lexists(rt.maintenance))):return None
         intent=h.doc(work/"start-intent.json")
         if (intent["operation"]!=op or intent["approved"]!=approved or intent["target_sha256"]!=digest(t)
             or intent["boot_id"]!=rt.boot):return None
         s=rt.active()
         if not s or s["release"]!=t["release"]:return None
         m=rt.signed(s);expected=h.writer_identity(m,rt.boot,approved)
+        if maintenance_exit:
+            marker=intent.get("maintenance")
+            if (not self.maintenance_marker_matches(marker,t) or marker["operation"]==op
+                or t["from_release"]!=t["release"] or intent["container_id"]!=t["from_container"]
+                or intent["pre_release"] is not None or intent["private_qualification"] is not None
+                or any(m[k]!=t[k] for k in ("host_id","instance","vm_uuid","installation_id","volume_id",
+                                          "db_inode","db_device","volume_inode","volume_device"))
+                or (os.path.lexists(rt.maintenance) and h.doc(rt.maintenance)!=marker)):return None
         if h.doc(h.ETC/"writer-boundary.json")!=expected or h.doc(h.RUN/"writer-permit.json")!=expected:return None
         # live() independently checks both HTTPS/DB and Docker health, enrolled volume, no other
         # running container and no legacy writer. The read-only EF connection includes the WAL.
@@ -245,6 +266,12 @@ class Controller:
             or identity["platform_digest"]!=t["platform_digest"] or s["schema_sha256"]!=t["schema_sha256"]):return None
         schema,ids=rt.schema()
         if schema!=t["schema_sha256"] or ids!=[row["id"] for row in profile_catalog(rt,s)["migrations"]]:return None
+        if maintenance_exit:
+            if schema!=t["before_schema"] or migrations.history_stamp(ids)!=t["before_history"]:return None
+            result={"action":action,"release":s["release"],"image_digest":t["platform_digest"],"container_id":rid,
+                    "volume_id":t["volume_id"],"schema_sha256":schema,"writes_may_resume_recorded":True,
+                    "rollback_database_restored":False,"pre_release":None,"private_qualification":None}
+            return {"target":t,"boot_id":rt.boot,"result":result},latch
         from gfctl.adapters.installed_ci import verify_slot
         if verify_slot(h,rt.base,s)!=t["qualification_lane"]:return None
         final=intent["pre_release"];q=intent["private_qualification"]
@@ -268,7 +295,8 @@ class Controller:
         if self.reconcile(action,op,t):return "completed"
         if self.failed_without_live_effect(action,op,t):return "no-effect"
         if not os.path.lexists(rt.inflight):return "unknown"
-        if action in ("maintenance-on","maintenance-off"):
+        maintenance_exit=action=="maintenance-off"
+        if action=="maintenance-on" or (maintenance_exit and not os.path.lexists(work/"start-intent.json")):
             if not self.terminal(action,op,t,accept_own_latch=True):return "unknown"
             a=self.approval(op,t)
             wanted={"operation":op,"approved":a["approval_digest"],"boot_id":rt.boot,"release":t["from_release"],"target":t["release"]}
@@ -276,20 +304,37 @@ class Controller:
             synced_remove(h,rt.inflight);return "completed"
         phase=self.status(op)
         if not phase or phase["phase"] not in ("WRITES_MAY_RESUME","COMPLETED") or phase["writes"]!="may_resume":return "unknown"
+        if maintenance_exit:
+            path=work/"checkpoint-08-writes_may_resume.json"
+            if not os.path.lexists(path):return "unknown"
+            boundary=h.doc(path)
+            approval_time=utc(self.approval(op,t)["plan"]["timestamp"])
+            if (set(boundary)!={"phase","writes","utc"} or boundary["phase"]!="WRITES_MAY_RESUME"
+                or boundary["writes"]!="may_resume" or not approval_time<=utc(boundary["utc"])<=datetime.now(timezone.utc)
+                or (phase["phase"]=="WRITES_MAY_RESUME" and phase!=boundary)):return "unknown"
         witness=self.writer_evidence(action,op,t)
         if not witness:return "unknown"
         complete,latch=witness
         if h.doc(rt.inflight)!=latch:return "unknown"
         if os.path.lexists(work/"complete.json"):
             if digest(h.doc(work/"complete.json"))!=digest(complete):return "unknown"
-        else:h.creation(work/"complete.json",complete)
         # A previous collector may have disappeared after the immutable checkpoint was fsynced
         # but before its state pointer was published. Never overwrite another checkpoint.
         cp=work/"checkpoint-09-completed.json"
+        checked=None
         if os.path.lexists(cp):
             checked=h.doc(cp)
             if set(checked)!={"phase","writes","utc"} or checked["phase"]!="COMPLETED" or checked["writes"]!="may_resume":return "unknown"
-            utc(checked["utc"])
+            timestamp=utc(checked["utc"])
+            if maintenance_exit and (not utc(boundary["utc"])<=timestamp<=datetime.now(timezone.utc)
+                                     or (phase["phase"]=="COMPLETED" and phase!=checked)):return "unknown"
+        elif maintenance_exit and phase["phase"]=="COMPLETED":return "unknown"
+        if maintenance_exit and os.path.lexists(rt.maintenance):
+            marker=h.doc(work/"start-intent.json")["maintenance"]
+            require(h.doc(rt.maintenance)==marker,"maintenance marker changed during readback")
+            synced_remove(h,rt.maintenance)
+        if not os.path.lexists(work/"complete.json"):h.creation(work/"complete.json",complete)
+        if checked:
             if phase!=checked:h.publish(work/"state.json",checked,0o600)
         else:self.changed(op,"COMPLETED","may_resume")
         require(h.doc(rt.inflight)==latch,"release fence changed during readback")

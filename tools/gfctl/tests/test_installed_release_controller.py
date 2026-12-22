@@ -1,6 +1,7 @@
 """Installed command and worker interfaces with a deterministic OS boundary; not a Docker/VM receipt."""
 from contextlib import redirect_stdout,nullcontext
 from copy import deepcopy
+from datetime import datetime,timezone
 import io
 import json
 from pathlib import Path
@@ -17,6 +18,7 @@ from gfctl.cli import main
 from gfctl.contracts import digest
 from gfctl.core.engine import Engine
 from gfctl.core.lab import Blocked,create_lab,open_lab
+from gfctl.core.migrations import history_stamp
 from gfctl.core.release import JOBS
 from gfctl.core.service_jobs import DurableService
 from gfctl.tui.installed import InstalledConsoleAdapter
@@ -202,6 +204,87 @@ class CIEvidence(unittest.TestCase):
             with self.assertRaises(Blocked):installed_ci.isolated(Mock(),{"host_id":host,"scenario":scenario,"isolation":iso},self.slot,self.c,Path("unused"),{})
 
 class RootFence(unittest.TestCase):
+    def maintenance_exit(self):
+        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
+        root=Path(tmp.name);op="a"*32;work=root/op;work.mkdir()
+        h=Mock(ETC=root,RUN=root)
+        h.doc.side_effect=lambda p:json.loads(p.read_bytes())
+        def create(p,obj):
+            with p.open("x",encoding="utf-8") as f:json.dump(obj,f)
+        h.creation.side_effect=create
+        h.publish.side_effect=lambda p,obj,_:p.write_text(json.dumps(obj),encoding="utf-8")
+        h.observed_row.return_value={"State":{"Running":False}}
+        rt=Mock(h=h,root=root,boot="current-boot",checksum="c"*64,
+                inflight=root/"inflight.json",maintenance=root/"maintenance.json")
+        ctrl=Controller(rt)
+        schema="d"*64;ids=["migration"]
+        identity={"runtime_image_id":"runtime","platform_digest":"platform"}
+        manifest={"release":"b"*40,"schema_sha256":schema,"host_id":"lab-a","instance":"instance",
+                  "vm_uuid":"vm","installation_id":"installed","volume_id":"vol-lab","db_inode":1,
+                  "db_device":2,"volume_inode":3,"volume_device":4}
+        t={**manifest,**identity,"action":"maintenance-off","from_release":manifest["release"],
+           "from_container":"exact-container","boot_id":rt.boot,"set_sha256":rt.checksum,
+           "before_schema":schema,"before_history":history_stamp(ids)}
+        rt.active.return_value=manifest;rt.signed.return_value=manifest
+        rt.live.return_value=(t["from_container"],identity,True,True)
+        rt.schema.return_value=(schema,ids)
+        h.image.return_value=identity;h.c_id.return_value=t["from_container"]
+        approved="e"*64
+        approved_at=datetime.now(timezone.utc).isoformat()
+        # The operation has already opened the exact writer. Model interruption before writing terminal metadata.
+        self.enterContext(patch.object(ctrl,"approval",return_value={"approval_digest":approved,"plan":{"timestamp":approved_at}}))
+        self.enterContext(patch("gfctl.adapters.release_broker.profile_catalog",return_value={"migrations":[{"id":ids[0]}]}))
+        self.enterContext(patch("gfctl.adapters.release_broker.synced_remove",side_effect=lambda _,p:p.unlink()))
+        create(rt.inflight,{"operation":op,"approved":approved,"boot_id":rt.boot,"release":t["from_release"],"target":t["release"]})
+        create(rt.maintenance,{"operation":"f"*32,"boot_id":rt.boot,"set_sha256":rt.checksum,"release":t["release"]})
+        grants=(root/"writer-boundary.json",root/"writer-permit.json")
+        for grant in grants:create(grant,{"approved_plan_sha256":"prior"})
+        expected={"approved_plan_sha256":approved,"volume_id":t["volume_id"]}
+        h.writer_identity.return_value=expected
+        def enroll(*_,approve):
+            for grant in grants:create(grant,expected)
+        h.enrolled_writer.side_effect=enroll
+        ctrl.changed(op,"APPROVED")
+        ctrl.start(t,op,approved,manifest,manifest,None,None)
+        h.reset_mock()
+        return ctrl,op,t
+
+    def test_maintenance_exit_review_recovers_missing_receipt_without_starting_writer(self):
+        for marker_removed in (False,True):
+            with self.subTest(marker_removed=marker_removed):
+                ctrl,op,t=self.maintenance_exit();rt=ctrl.rt;work=ctrl.job(op)
+                if marker_removed:rt.maintenance.unlink()
+                self.assertFalse(ctrl.reconcile("maintenance-off",op,t))
+                self.assertEqual(ctrl.review("maintenance-off",op,t),"completed")
+                self.assertTrue(ctrl.reconcile("maintenance-off",op,t))
+                receipt=rt.h.doc(work/"complete.json")
+                self.assertEqual(receipt["target"],t)
+                self.assertEqual(receipt["result"]["container_id"],t["from_container"])
+                self.assertTrue(receipt["result"]["writes_may_resume_recorded"])
+                self.assertFalse(rt.inflight.exists());self.assertFalse(rt.maintenance.exists())
+                rt.h.dock.assert_not_called();rt.h.enrolled_writer.assert_not_called();rt.app_run.assert_not_called()
+
+    def test_maintenance_exit_review_rejects_mismatched_evidence(self):
+        for evidence,key in (("start-intent.json","approved"),("start-intent.json","boot_id"),("start-intent.json",None),
+                             ("inflight.json","operation"),("writer-permit.json","approved_plan_sha256"),
+                             ("maintenance.json","operation"),("signed-volume","db_inode"),
+                             ("live-container",None),("history",None),("state.json","utc"),
+                             ("checkpoint-08-writes_may_resume.json",None)):
+            with self.subTest(evidence=evidence,key=key):
+                ctrl,op,t=self.maintenance_exit();rt=ctrl.rt;h=rt.h;work=ctrl.job(op)
+                if evidence=="signed-volume":rt.signed.return_value={**rt.signed.return_value,key:999}
+                elif evidence=="live-container":rt.live.return_value=("foreign",*rt.live.return_value[1:])
+                elif evidence=="history":rt.schema.return_value=(t["schema_sha256"],["other"])
+                else:
+                    path=(work if evidence in ("start-intent.json","state.json","checkpoint-08-writes_may_resume.json") else rt.root)/evidence
+                    if key is None:path.unlink()
+                    else:path.write_text(json.dumps({**h.doc(path),key:"foreign"}),encoding="utf-8")
+                self.assertEqual(ctrl.review("maintenance-off",op,t),"unknown")
+                self.assertTrue(rt.inflight.is_file());self.assertTrue(rt.maintenance.is_file())
+                self.assertFalse((work/"complete.json").exists())
+                h.creation.assert_not_called();h.publish.assert_not_called()
+                h.dock.assert_not_called();h.enrolled_writer.assert_not_called();rt.app_run.assert_not_called()
+
     def test_denied_peers_preserve_writer_grants_and_block_start(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td);op="a"*32;work=root/op;work.mkdir()
