@@ -117,6 +117,23 @@ class LaneTests(unittest.TestCase):
             with self.subTest(reason=reason):
                 self.assertEqual(owner.refusal_reason(fault), reason)
 
+    def test_activation_accepts_only_the_same_guest_dashboard_marker(self):
+        from types import SimpleNamespace
+        foreign = Path('/etc/gfctl-v2/disposable-lab.json')
+        stock = SimpleNamespace(LABS=(owner.viewer.MARKER, foreign, q.MARKER))
+        guest_marker = {'kind': owner.viewer.KIND, 'scope': owner.viewer.SCOPE, 'vm_uuid': VM}
+        markers = {q.MARKER, owner.viewer.MARKER}
+        with patch.object(owner.os.path, 'lexists', side_effect=markers.__contains__), patch.object(q, 'read') as read:
+            read.return_value = q.canon(guest_marker)
+            self.assertEqual(owner.dashboard_marker(stock, {'vm_uuid': VM}), q.sha(read.return_value))
+            read.assert_called_once_with(owner.viewer.MARKER, 2048)
+            read.return_value = q.canon({**guest_marker, 'vm_uuid': STALE})
+            with self.assertRaisesRegex(ValueError, 'foreign-LAB-dashboard-marker'):
+                owner.dashboard_marker(stock, {'vm_uuid': VM})
+            markers.add(foreign)
+            with self.assertRaisesRegex(ValueError, 'foreign-LAB-marker-or-production-authority'):
+                owner.dashboard_marker(stock, {'vm_uuid': VM})
+
     def test_owner_lane_is_narrow_and_separate_from_previous_positive_data_job(self):
         cfg=(LAB/'hosted-managed.workflow.example').read_text()
         self.assertIn(OWNER_REF,cfg);self.assertNotIn(HOSTED_REF,cfg)

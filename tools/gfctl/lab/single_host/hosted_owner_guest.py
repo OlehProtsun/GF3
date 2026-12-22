@@ -149,6 +149,17 @@ def scheduler(stock):
     return stock.scheduler_inventory()
 
 
+def dashboard_marker(stock, where):
+    # This independent marker is required by the read-only dashboard. Keep it
+    # installed and bind its exact protected bytes to the signed owner snapshot.
+    q.need(not any(os.path.lexists(path) for path in stock.LABS if path not in (q.MARKER, viewer.MARKER)),
+           'foreign-LAB-marker-or-production-authority')
+    raw = q.read(viewer.MARKER, 2048)
+    q.need(q.record(raw) == {'kind': viewer.KIND, 'scope': viewer.SCOPE, 'vm_uuid': where['vm_uuid']},
+           'foreign-LAB-dashboard-marker')
+    return q.sha(raw)
+
+
 def inspect(where, witness, stock):
     live=side(where)
     layout=refs(); present=os.path.lexists(STORE)
@@ -165,6 +176,7 @@ def inspect(where, witness, stock):
         sched=None
     return {'kind':'LAB_EXISTING_V1_OWNER_BASIS/1','source':q.SOURCE,'console':verified_console(witness,stock),
             'programs_sha256':dependency_digest(), 'layout_sha256':q.sha(q.canon(layout)),
+            'dashboard_marker_sha256':dashboard_marker(stock,where),
             'scheduler_sha256':sched, 'workload':live, 'ledger_sha256':stable_hash(STORE/'control.json'),
             'publication_sha256':stable_hash(PUB), 'menu_journal_sha256':stable_hash(STORE/'gfctl-v1-session.json'),
             'stock_production_entry_denied':fixed_denial(), **perm.DENIAL}
@@ -587,8 +599,6 @@ def run():
     with ct.both_locks(switching=True):
         q.need(inspect(where,w,stock)==basis and int(time.time())<g['expires'],
                'owner-review-changed-before-apply')
-        q.need(not any(os.path.lexists(x) for x in stock.LABS if x!=q.MARKER),
-               'foreign-LAB-marker-or-production-authority')
         created,receipt=ct._apply(g['action'],g['request'],g['reviewed_issued'],g['approval'],None)
     return {'created':created,'receipt':receipt,'request':g['request'],**perm.DENIAL}
 
@@ -613,6 +623,7 @@ REASONS = {
     'LAB-owner-publication-incomplete':'lab-owner-publication-incomplete',
     'queued-or-changed-LAB-scheduler':'queued-or-changed-lab-scheduler',
     'foreign-LAB-marker-or-production-authority':'foreign-lab-marker-or-production-authority',
+    'foreign-LAB-dashboard-marker':'foreign-lab-dashboard-marker',
     'actual-EF90-linked-LAB-data-not-proven':'lab-data-or-ef-witness-mismatch',
     'not-the-single-autostarting-LAB-writer':'lab-writer-witness-mismatch',
     'real-Nginx-loopback-port-not-healthy':'lab-nginx-witness-mismatch',
