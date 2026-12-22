@@ -50,10 +50,17 @@ class IndependentBackup(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"local-point-content-differs"):self.check()
     def test_refuses_stale_or_nonterminal_ledger_or_relabelled_review(self):
         for partial in ({**self.ledger,"status":"live-intent"},{**self.ledger,"result_sha256":"a"*64},
-                        {**self.ledger,"backup_site":[0,0,0,0]},{**self.ledger,"target":"b"*64}):
+                        {**self.ledger,"backup_site":[0,0,0,0]},{**self.ledger,"target":"b"*64},{**self.ledger,"ingress_sha256":"c"*64}):
             with self.subTest(row=partial["status"]),self.assertRaises(ValueError):self.check(ledger=partial)
         with self.assertRaisesRegex(ValueError,"unbound-local-backup-plan"):
             self.check(review={**self.review,"approval":"1"*64})
+    def test_missing_or_unbound_ingress_cannot_attest_a_backup(self):
+        for val in (None,"1"*63,"Z"*64,"2"*64):
+            plan=dict(self.review["plan"])
+            if val is None:del plan["ingress_sha256"]
+            else:plan["ingress_sha256"]=val
+            altered={**self.review,"plan":plan,"approval":w.digest(plan)}
+            with self.subTest(value=val),self.assertRaises(ValueError):self.check(review=altered)
     def test_refuses_changing_source_window_after_capture(self):
         self.case.live.execute("INSERT INTO records VALUES('later-synthetic-only')");self.case.live.commit()
         with self.assertRaisesRegex(ValueError,"source-changed-from-qualified-backup-window"):self.check()
@@ -72,7 +79,7 @@ class GoldenGF3BackupStorage(unittest.TestCase):
         product=Path(os.environ["GFCTL_TEST_BACKUP_PRODUCT"]).resolve(strict=True)
         sys.path[:0]=[str(product/"tools/gfctl"),str(product/"deploy/security/tests"),str(product/"tools/gfctl/tests")]
         import test_gf3_same_host_backup as bak
-        import test_same_host_cache_cleanup as cleanup
+        import test_gf3_same_host_storage as cleanup
         import managed_backup_witness as verify
         seed=Path(os.environ["GFCTL_TEST_SYNTHETIC_GOLDEN"]).resolve(strict=True)
         self.assertEqual((seed.stat().st_size,hashlib.sha256(seed.read_bytes()).hexdigest()),
@@ -106,23 +113,39 @@ class GoldenGF3BackupStorage(unittest.TestCase):
         row=case.control.load()["requests"][review["plan"]["request"]]
         def reopen():return verify.witness(live,case.control.state.parent,before=before,review=review,ledger=row)
         verified=reopen();self.assertEqual(verified["manifest_sha256"],finished["manifest_sha256"])
+        # Genuine enrolled Control methods and its one durable ledger for both operations.
+        # Only the test role, workload/Git and runtime image projections are fixtures.
+        # The signed OCI envelopes, open files, SQLite WAL, locks and measured unlink are real.
+        import tempfile
         from unittest.mock import patch
-        # Both genuine writes must use the same test filesystem; do not compare a tmpfs
-        # cache with a different /tmp mount. Only fixture workspace selection is scoped.
-        c=cleanup.LocalCache()
-        with patch("tempfile.tempdir",str(case.root)):c.setUp()
+        c=cleanup.One();orig=tempfile.TemporaryDirectory
+        def workspace(*args,**kw):
+            if kw.get("dir")=="/dev/shm":kw["dir"]=str(case.root)
+            return orig(*args,**kw)
+        # Fixture pathname selection only, not product role or safety-check substitution.
+        with patch.object(tempfile,"TemporaryDirectory",workspace):c.setUp()
         self.addCleanup(c.doCleanups)
-        stale=c.obj.stat();self.assertEqual(c.root.stat().st_dev,live.stat().st_dev)
-        approved=c.plan();old=c.fingerprint()
+        c.control=case.control
+        c.img.doc.update(control_review=case.control.load()["review"],issued=case.now-10,expires=case.now+180)
+        c.img.seal();stale_path=c.catalog.objects/c.stale
+        stale=stale_path.stat();self.assertEqual(c.root.stat().st_dev,live.stat().st_dev)
+        old=c.fingerprint();after_backup=case.control.load();approved=c.plan();outer=approved["control"]
+        self.assertEqual(outer["ledger_sha256"],verify.digest(after_backup))
+        self.assertEqual(outer["ingress_sha256"],review["plan"]["ingress_sha256"])
+        self.assertEqual(outer["generation"],review["plan"]["generation"])
         free=lambda loc: os.statvfs(loc).f_bavail*os.statvfs(loc).f_frsize
-        available=free(c.root);res=c.op.apply(*approved);released=free(c.root)-available
-        self.assertEqual(res["state"],"complete");self.assertFalse(c.obj.exists())
-        self.assertGreater(stale.st_blocks*512,0);self.assertGreater(released,0)
+        available=free(c.root);res=c.apply(approved);released=free(c.root)-available
+        self.assertEqual(res["state"],"complete");self.assertFalse(stale_path.exists());self.assertFalse(res["replay_allowed"])
+        self.assertGreater(stale.st_blocks*512,8<<20);self.assertGreater(released,8<<20)
+        shared=case.control.load();self.assertIsNone(shared["active"]);self.assertEqual(shared["requests"][review["plan"]["request"]],row)
+        row2=shared["requests"][outer["request"]];self.assertEqual(row2["status"],"cache-completed")
+        self.assertEqual(row2["ingress_sha256"],row["ingress_sha256"])
+        self.assertEqual(c.apply(approved),res);self.assertEqual(case.control.load(),shared)
         self.assertEqual(c.fingerprint(),old);self.assertEqual(reopen(),verified)
         self.assertEqual(case.protected.read_bytes(),b"untouched-v1-hourly-copy")
         if os.getenv("GFCTL_TEST_SHOW_SANITIZED_EVIDENCE")=="1":
             print(json.dumps({"scope":"component-not-vm-or-production","seed_artifact":17376136643,
-                "same_filesystem":True,"wal_business_marker":True,"ef_count":90,"media_count":2,"referenced_gifs":1,
+                "same_filesystem":True,"one_durable_control_ledger":True,"same_ingress_generation":True,"wal_business_marker":True,"ef_count":90,"media_count":2,"referenced_gifs":1,
                 "logical_sqlite_sha256":verified["logical_db_sha256"],"backup_reopened_before_and_after_cleanup":True,
                 "eligible_cache_blocks_bytes":stale.st_blocks*512,"statvfs_available_delta_bytes":released,
                 "other_storage_sentinels_unchanged":len(old),"stock_ingress_or_runtime_qualified":False,

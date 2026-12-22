@@ -134,14 +134,15 @@ def witness(live,state_parent,*,before,review,ledger):
     need(keys(review,"plan identity approval") and keys(review["identity"],"release workload_sha256 app_container volume db_inode shelf_parent ef_ids_sha256"),
          "unknown-reviewed-backup-identity")
     p,identity,approval=review["plan"],review["identity"],review["approval"]
-    need(keys(p,"kind owner action generation review boot ledger_sha256 request target issued expires") and p["kind"]=="gf3-same-host-control-v1-local-backup-plan"
+    need(keys(p,"kind owner action generation review boot ledger_sha256 ingress_sha256 request target issued expires") and p["kind"]=="gf3-same-host-control-v1-local-backup-plan"
          and p["owner"]=="v2" and p["action"]=="backup-local" and exact(p["request"],32) and p["target"]==digest(identity) and approval==digest(p)
-         and all(exact(p[k],64) for k in ("review","ledger_sha256")) and str(UUID(p["boot"]))==p["boot"]
+         and all(exact(p[k],64) for k in ("review","ledger_sha256","ingress_sha256")) and str(UUID(p["boot"]))==p["boot"]
          and type(p["generation"]) is int and p["generation"]>0 and type(p["issued"]) is int and p["expires"]==p["issued"]+300,
          "unbound-local-backup-plan")
     rid=p["request"];header={**{k:p[k] for k in ("request","generation","boot","target","issued")},"approval":approval}
     need(type(ledger) is dict and ledger.get("status")=="backup-completed" and ledger.get("action")=="backup-local" and
-         all(ledger.get(k)==v for k,v in header.items() if k!="request") and exact(ledger.get("result_sha256"),64),
+         all(ledger.get(k)==v for k,v in header.items() if k!="request") and exact(ledger.get("result_sha256"),64) and
+         ledger.get("ingress_sha256")==p["ingress_sha256"],
          "missing-separate-terminal-backup-readback")
     known=now["content"]
     need(exact(identity["release"],40) and exact(identity["workload_sha256"],64) and exact(identity["app_container"],64) and
