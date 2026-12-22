@@ -17,7 +17,7 @@ import uuid
 
 HERE=Path(__file__).resolve().parent
 REPO=HERE.parents[3]
-BRANCH="refs/heads/codex/gf3-r4-storage-kvm-lab"
+BRANCH="refs/heads/codex/gf3-r4-lab-storage-8d0bb09-1222"
 SOURCE="https://cloud-images.ubuntu.com/releases/resolute/release-20261212/"
 IMAGE="ubuntu-26.04-server-cloudimg-amd64.img"
 IMAGE_SHA="3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0"
@@ -174,7 +174,7 @@ class Lab:
         self.netdev=("user,id=g0,restrict=on,ipv6=off,net=192.0.2.0/24,host=192.0.2.2,dhcpstart=192.0.2.15,"
                      f"hostfwd=tcp:127.0.0.1:{self.port}-192.0.2.15:22")
         args=["qemu-system-x86_64","-name",self.host,"-machine","q35,accel=kvm,smbios-entry-point-type=64",
-              "-cpu","host","-uuid",self.vm_uuid,"-smp","2","-m","2048","-display","none","-nodefaults",
+              "-cpu","host","-uuid",self.vm_uuid,"-smp","2","-m","4096","-display","none","-nodefaults",
               "-no-user-config","-monitor","none","-serial",f"file:{d/'guest.serial'}",
               "-qmp",f"unix:{self.ctrl},server=on,wait=off",
               "-drive",f"file={self.osdisk},if=none,id=os,format=qcow2","-device","virtio-blk-pci,drive=os,addr=0x5",
