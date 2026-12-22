@@ -4,11 +4,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 import math, json, os, re, sys, hashlib, subprocess
 from gfctl.adapters.hourly_offsite import DEFAULT, tiers, need
-from gfctl.core.lab import atomic_json, read_private
+from gfctl.core.lab import Blocked, atomic_json, read_private
 from gfctl.adapters.installed_identity import guest, WITNESS, trusted_file
 
 KIND="gfctl.offsite-observations"
 CACHE="offsite-observations-v1.json"
+GROWTH="offsite-verified-growth-v1.json"
 STORAGE=Path("/run/gfctl-offsite-independent")
 PUB=Path("/etc/gfctl-lab-trust/storage-observer.gpg")
 ALERTS={"hourly-policy-invalid","hourly-not-enrolled","no-verified-hourly-backup","missed-hourly-backup","clock-or-record-invalid",
@@ -47,9 +48,36 @@ def retention_audit(items,limits,complete):
     need(len(ids)-len(expire)>=2 and not held.intersection(expire),"safety floor would be crossed")
     return {**base,"state":"audited-no-deletion","would_keep":len(ids)-len(expire),"would_expire":len(expire)}
 
+def daily_growth(now, prior, point=None):
+    """Bounded historical facts only. Never infer a live quota from a historical sample."""
+    need(isinstance(prior,(list,tuple)) and len(prior)<=30,"invalid growth history")
+    by={}
+    for row in (*prior,*(() if point is None else (point,))):
+        need(type(row) is dict and set(row)=={"observed_utc","used_bytes"} and
+             type(row["used_bytes"]) is int and 0<=row["used_bytes"]<=2**63-1,"invalid growth sample")
+        when=row["observed_utc"];used=row["used_bytes"]
+        need(isinstance(when,str) and 0<len(when)<=35,"invalid growth timestamp")
+        if age(now,when)>31*86400:continue
+        instant=utc(when)
+        need(instant not in by or by[instant]["used_bytes"]==used,"ambiguous growth observation")
+        by[instant]={"observed_utc":when,"used_bytes":used}
+    days={}
+    for when in sorted(by):days[when.date()]=by[when]
+    return list(days.values())[-30:]
+
+def growth_binding(conf,witness):
+    """Do not carry history between differently enrolled stores or trust identities."""
+    scope=witness.get("offsite") or {}
+    fields=(conf.get("run_id"),scope.get("repository_id"),scope.get("storage_vm_uuid"),
+            scope.get("storage_disk_uuid"),witness.get("offsite_observer_fingerprint"),
+            witness.get("offsite_observer_key_sha256"))
+    if not all(isinstance(s,str) and 0<len(s)<=128 for s in fields):return None
+    return hashlib.sha256(json.dumps(fields,separators=(",",":")).encode("utf-8")).hexdigest()
+
 def observe(events,now,*,scheduled=False,provider=None,prior_samples=(),limits=None):
     out=unknown();out.update(as_of_utc=stamp(now),state="observed")
     out["source"]["observation"]="installed-lab-ledger";res=out["verification"];hist=out["history"];alerts=[]
+    out["usage"]["growth_samples"]=daily_growth(now,prior_samples)
     caps={};uploads={};verified=[];rest=[];recent_check=[]
     for event in events:
         if event.get("phase")!="succeeded" or event.get("checkpoint")!="observed-effect":continue
@@ -93,15 +121,10 @@ def observe(events,now,*,scheduled=False,provider=None,prior_samples=(),limits=N
         if n>4200:alerts.append("storage-observation-stale")
         elif provider.get("reachable") is not True:alerts.append("storage-unreachable")
         else:
-            samples=[dict(x) for x in prior_samples if set(x)=={"observed_utc","used_bytes"} and type(x["used_bytes"]) is int and x["used_bytes"]>=0 and age(now,x["observed_utc"])<=31*86400]
             used,cap,free=(provider[x] for x in ("used_bytes","capacity_bytes","free_bytes"))
             need(all(type(v) is int and 0<=v<=2**63-1 for v in (used,cap,free)) and cap>0 and used+free<=cap,"untrusted storage capacity")
-            by={x["observed_utc"]:x["used_bytes"] for x in samples};need(t not in by or by[t]==used,"ambiguous growth observation");by[t]=used
-            # One latest observed sample per UTC day; no duplicated refresh rows or invented zeroes.
-            days={}
-            for when,value in sorted(by.items(),key=lambda z:utc(z[0])):days[utc(when).date()]=(when,value)
             out["usage"]={"used_bytes":used,"capacity_bytes":cap,"free_bytes":free,"observed_utc":t,
-                "growth_samples":[{"observed_utc":k,"used_bytes":v} for k,v in list(days.values())[-30:]]}
+                "growth_samples":daily_growth(now,prior_samples,{"observed_utc":t,"used_bytes":used})}
             count=provider["snapshot_count"];need(type(count) is int and 0<=count<=2**31,"unknown snapshot inventory")
             hist["snapshot_count"]=count
             rows=provider["snapshots"];need(type(rows) is list and len(rows)<=1024,"unbounded snapshot inventory")
@@ -154,8 +177,7 @@ def refresh(conf,root,now=None):
     from gfctl.core import journal
     from gfctl.adapters.hourly_offsite import installed_policy,POLICY
     now=now or datetime.now(timezone.utc);p=root/"work"/CACHE
-    try:previous=cached(root,now,require_fresh=False)["usage"]["growth_samples"]
-    except Exception:previous=[]
+    previous=[];binding=None;history=p.with_name(GROWTH)
     expected=os.path.lexists(POLICY)
     try:pol=installed_policy()
     except Exception:pol=None
@@ -163,6 +185,15 @@ def refresh(conf,root,now=None):
     try:
         witness=json.loads(trusted_file(WITNESS))
         expected=expected or "offsite_hourly_sha256" in witness
+        binding=growth_binding(conf,witness)
+        if binding:
+            try:
+                saved=read_private(history,limit=16384)
+                if type(saved) is dict and set(saved)=={"binding","samples"} and saved["binding"]==binding:
+                    previous=daily_growth(now,saved["samples"])
+            except (OSError,ValueError,TypeError,OverflowError,KeyError,Blocked):
+                # No trusted, bounded series for this enrollment. Do not import unbound old cache data.
+                previous=[]
         ext=provider_observation(conf,witness)
     except Exception:ext=None;bad=True
     try:
@@ -172,7 +203,11 @@ def refresh(conf,root,now=None):
         if bad:d['state']='blocked';d["alerts"]=[k for k in d["alerts"] if k!="storage-observation-not-enrolled"]+["storage-observation-invalid"]
     except Exception:
         d=unknown("journal-unavailable");d.update(state="blocked",as_of_utc=stamp(now))
+        d["usage"]["growth_samples"]=previous
     if expected and pol is None:d['state']='blocked';d['alerts'].append('hourly-policy-invalid')
+    if binding and d["usage"]["observed_utc"] is not None:
+        # Only a valid current provider observation advances history; a failed refresh cannot erase it.
+        atomic_json(history,{"binding":binding,"samples":d["usage"]["growth_samples"]})
     atomic_json(p,d);return d
 
 def cached(root,now=None,require_fresh=True):
@@ -199,6 +234,8 @@ def cached(root,now=None,require_fresh=True):
         if require_fresh and age(now,d["as_of_utc"])>900:
             # Keep historical observations/time, explicitly marked as stale; don't report an old age as current.
             d["state"]="stale";d["rpo"]["verified_capture_age_seconds"]=None;d["history"]["missed_hours"]=None
+            if d["availability"]["observed_utc"] is not None:d["availability"]["state"]="stale"
+            d["usage"].update(used_bytes=None,capacity_bytes=None,free_bytes=None)
             if "observer-cache-stale" not in d["alerts"]:d["alerts"].append("observer-cache-stale")
         return d
     except Exception:return unknown("observer-cache-missing")

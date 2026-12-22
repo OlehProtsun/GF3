@@ -166,6 +166,67 @@ class Suite(unittest.TestCase):
     for delta,name in ((-5000,"storage-observation-stale"),(-60,"storage-unreachable")):
         bad=o.observe([],NOW,provider={**d,"observed_utc":t(delta),"reachable":False})
         self.assertIn(name,bad["alerts"]);self.assertIsNone(bad["usage"]["used_bytes"])
+ def test_reporter_keeps_measured_growth_through_outage_without_displaying_live_capacity(self):
+    from gfctl.tui.storage_offsite import _forecast, offsite_view
+    conf={"run_id":self.m["run_id"]}
+    w=self.home/"work";w.mkdir(mode=0o700)
+    identity={"repository_id":REPO,"storage_vm_uuid":str(uuid.uuid4()),"storage_disk_uuid":str(uuid.uuid4())}
+    witness={"offsite":identity,"offsite_observer_fingerprint":"A"*40,"offsite_observer_key_sha256":"a"*64}
+    report={"reachable":True,"used_bytes":10,"capacity_bytes":100,"free_bytes":90,
+            "snapshot_count":0,"complete_inventory":True,"snapshots":[]}
+    def at(day):return NOW+timedelta(days=day)
+    def observed(day,used):
+        return {**report,"observed_utc":at(day).isoformat(),"used_bytes":used,"free_bytes":100-used}
+    with patch.object(h,"POLICY",self.home/"unenrolled"),patch.object(h,"installed_policy",return_value=None), \
+         patch.object(o,"trusted_file",side_effect=lambda *_:json.dumps(witness).encode()), \
+         patch("gfctl.core.journal.connect") as journal,patch.object(o,"provider_observation") as meter:
+        journal.return_value.__enter__.return_value.execute.return_value=[]
+        def run(when,reading):
+            meter.return_value=reading
+            o.refresh(conf,self.home,when)
+            return o.cached(self.home,when)
+        def amounts(r):return [x["used_bytes"] for x in r["usage"]["growth_samples"]]
+        for day,used in enumerate((10,20,30)):
+            d=run(at(day),observed(day,used))
+        self.assertIn("~",_forecast(d["usage"],d["state"]))
+        for when,reading,expected in ((at(2)+timedelta(minutes=1),{**observed(2,30),"reachable":False},"unreachable"),
+                                      (at(2)+timedelta(hours=2),observed(2,30),"stale"),
+                                      (at(3),None,"unknown")):
+            d=run(when,reading)
+            self.assertEqual(d["availability"]["state"],expected)
+            self.assertEqual(amounts(d),[10,20,30])
+            self.assertTrue(all(d["usage"][f] is None for f in ("used_bytes","free_bytes","capacity_bytes")))
+            self.assertEqual(_forecast(d["usage"],d["state"]),"Unavailable")
+        meter.side_effect=Blocked("invalid independent report")
+        o.refresh(conf,self.home,at(3));d=o.cached(self.home,at(3))
+        self.assertEqual(d["state"],"blocked");self.assertEqual(amounts(d),[10,20,30])
+        self.assertIsNone(d["usage"]["used_bytes"]);self.assertEqual(_forecast(d["usage"],d["state"]),"Unavailable")
+        meter.side_effect=None
+        d=run(at(4),observed(4,40))
+        self.assertEqual(amounts(d),[10,20,30,40]);self.assertEqual(d["usage"]["used_bytes"],40)
+        self.assertIn("~",_forecast(d["usage"],d["state"]))
+        # A stopped reporter must not make the last measurement look live.
+        stale=o.cached(self.home,at(4)+timedelta(seconds=901))
+        self.assertEqual(stale["state"],"stale");self.assertEqual(stale["availability"]["state"],"stale")
+        self.assertEqual(amounts(stale),[10,20,30,40]);self.assertIsNotNone(stale["usage"]["observed_utc"])
+        self.assertTrue(all(stale["usage"][f] is None for f in ("used_bytes","free_bytes","capacity_bytes")))
+        self.assertEqual(_forecast(stale["usage"],stale["state"]),"Unavailable")
+        rows={r.key:r for r in offsite_view(stale,"Offsite Storage","lab-a").rows}
+        self.assertEqual(rows["offsite-used_bytes"].value,"Unknown")
+        self.assertEqual(rows["offsite-free_bytes"].value,"Unknown")
+        self.assertEqual(rows["offsite-forecast"].value,"Unavailable")
+        history=offsite_view(stale,"Backup History","lab-a").rows
+        self.assertEqual([r.value for r in history if r.key.startswith("offsite-growth-")],["10 B","20 B","30 B","40 B"])
+        self.assertEqual(o.cached(self.home,at(4),require_fresh=False)["usage"]["used_bytes"],40)
+        # Re-enrolling another destination in the same workspace must not merge unrelated usage.
+        witness["offsite"]={**identity,"storage_disk_uuid":str(uuid.uuid4())}
+        d=run(at(5),observed(5,9))
+        self.assertEqual(amounts(d),[9]);self.assertEqual(_forecast(d["usage"],d["state"]),"Unavailable")
+        self.assertEqual(amounts(run(at(37),None)),[])
+        # A malformed *local* sample must not mask a newly verified independent reading.
+        record=json.loads((w/o.GROWTH).read_bytes());record["samples"]=[{"used_bytes":7,"observed_utc":None}]
+        atomic_json(w/o.GROWTH,record)
+        self.assertEqual(amounts(run(at(38),observed(38,12))),[12])
  def test_independent_signed_observer_can_supply_B_data_RTO_without_claiming_cutover(self):
     report={"reachable":True,"observed_utc":t(-1),"used_bytes":42,"capacity_bytes":1024,"free_bytes":950,
      "snapshot_count":1,"complete_inventory":True,"snapshots":[{"snapshot":SID,"captured_at":t(-89),"verified":True,"restore_tested":True,"held":False}],
