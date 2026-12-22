@@ -42,8 +42,14 @@ for (const role of ["manager", "employee"]) {
         const panel = page.getByRole("complementary", { name: "System news", exact: true });
         await expect(panel).toBeInViewport({ ratio: 1 });
         await page.getByRole("button", { name: "News settings", exact: true }).click();
-        await expect(page.getByRole("dialog", { name: "Developer access" }).locator('[class*="surface_"]')).toBeInViewport({ ratio: 1 });
-        await page.goto("/manager-profile");
+        const developerAccess = page.getByRole("dialog", { name: "Developer access", exact: true });
+        await expect(developerAccess.locator('[class*="surface_"]')).toBeInViewport({ ratio: 1 });
+        // Dismiss these panels as a user would. Reloading the same page can race
+        // the mocked unavailable presence hub's retry in an outgoing document.
+        await developerAccess.getByRole("button", { name: "Cancel", exact: true }).click();
+        await expect(developerAccess).toBeHidden();
+        await panel.getByRole("button", { name: "Close system news", exact: true }).click();
+        await expect(panel).toBeHidden();
         await page.getByRole("button", { name: "Open notepad", exact: true }).click();
         await expect(page.getByRole("dialog", { name: "Manager notepad", exact: true })).toBeInViewport({ ratio: 1 });
       }
