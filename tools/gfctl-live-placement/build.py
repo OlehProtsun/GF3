@@ -17,7 +17,9 @@ FIXED.update({'__main__.py':BASE+'main.py','assets/client.py':BASE+'client.py','
    'assets/requirements-tui.lock':'tools/gfctl/requirements-tui.lock','observer.py':'tools/gfctl-observer/observer.py',
    'compatibility.py':'tools/gfctl-observer/compatibility.py','gfctl/__init__.py':'tools/gfctl/gfctl/__init__.py',
    'gfctl/contracts/__init__.py':'tools/gfctl/gfctl/contracts/__init__.py'})
-ENV={**os.environ,'GIT_OPTIONAL_LOCKS':'0','GIT_ALLOW_PROTOCOL':'','GIT_NO_LAZY_FETCH':'1','GIT_TERMINAL_PROMPT':'0'}
+ENV={'PATH':os.defpath,'LC_ALL':'C','HOME':'/nonexistent','GIT_OPTIONAL_LOCKS':'0',
+     'GIT_ALLOW_PROTOCOL':'','GIT_NO_LAZY_FETCH':'1','GIT_TERMINAL_PROMPT':'0','GIT_NO_REPLACE_OBJECTS':'1',
+     'GIT_CONFIG_GLOBAL':os.devnull,'GIT_CONFIG_NOSYSTEM':'1'}
 
 
 def objects(repository,rev):

@@ -87,12 +87,13 @@ def main():
     sys.path.insert(0,str(verify_lib(slot,meta)))
     need(os.readlink(ptr)==g)
     # Neither route goes through the generic CLI or imports the worker.
-    if dashboard:
-        from gfctl.tui.single_host import run
-        return run()
-    from gfctl.adapters.production_observer import observe
     from gfctl.core.lab import Blocked
-    try:result=observe()
+    try:
+        if dashboard:
+            from gfctl.tui.single_host import run
+            return run()
+        from gfctl.adapters.production_observer import observe
+        result=observe()
     except Blocked:
         print('{"result":"OBSERVATION_NOT_ADMITTED","scope":"tool-only","activation_authorized":false}')
         return 3

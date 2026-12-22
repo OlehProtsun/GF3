@@ -20,6 +20,7 @@ import client
 import live_wire as w
 import live_policy as policy
 import live_slots as slots
+from build import FIXED,objects
 from live_bundle import TOOL_MODULES,ASSETS,unpack
 
 NOW=2000000000
@@ -111,6 +112,26 @@ class WirePolicy(unittest.TestCase):
                 observer.inventory=replace_inode
                 with self.assertRaisesRegex(w.Refused,'identity-changed'):policy.capture_baseline()
 
+    def test_raw_git_builder_ignores_local_replace_for_exact_commit(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo=Path(td)
+            env={'PATH':'/usr/bin:/bin','HOME':td,'GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':os.devnull}
+            def git(*args):
+                return subprocess.check_output(['git','-C',td,*args],env=env,stderr=subprocess.DEVNULL,timeout=10)
+            def commit(label):
+                git('add','.');git('-c','user.name=Local Fixture','-c','user.email=fixture@invalid.example',
+                    '-c','commit.gpgsign=false','-c','core.hooksPath=/dev/null','commit','-m',label)
+                return git('rev-parse','HEAD').decode().strip()
+            git('init','--initial-branch=fixture')
+            target=FIXED['assets/client.py']
+            for path in FIXED.values():
+                p=repo/path;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(b'pinned-fixture\n')
+            pinned=commit('Pinned source')
+            (repo/target).write_bytes(b'unrelated newer fixture\n')
+            newer=commit('Different local revision');git('replace',pinned,newer)
+            self.assertEqual(git('show',pinned+':'+target),b'unrelated newer fixture\n')
+            self.assertEqual(objects(repo,pinned)[target],b'pinned-fixture\n')
+
     def test_pure_wheels_exact_payload_and_no_bootstrap_or_extra_code(self):
         m,files=unpack(demo_bundle())
         self.assertEqual(len([n for n in files if n.startswith('wheels/')]),10)
@@ -145,9 +166,11 @@ class WirePolicy(unittest.TestCase):
         from unittest.mock import Mock
         p=Path('/production-fixture-current');g='gen-'+('f'*64);slot=Path('/synthetic-only-slot');fallback=ModuleType('gfctl.tui.single_host')
         fallback.run=Mock(return_value=7)
+        lab_types=ModuleType('gfctl.core.lab')
+        lab_types.Blocked=type('FixtureObserverBlocked',(Exception,),{})
         lib=Mock(return_value=slot/'lib')
         with ExitStack() as stack:
-            for fake in (patch.dict(sys.modules,{'gfctl.tui.single_host':fallback}),patch.object(client,'selected',return_value=(p,g,slot,{},{})),
+            for fake in (patch.dict(sys.modules,{'gfctl.tui.single_host':fallback,'gfctl.core.lab':lab_types}),patch.object(client,'selected',return_value=(p,g,slot,{},{})),
                          patch.object(client,'verify_lib',lib),patch.object(os,'readlink',return_value=g),
                          patch.object(sys,'flags',SimpleNamespace(isolated=True,no_site=True,dont_write_bytecode=True)),
                          patch.object(sys,'path',list(sys.path)),patch.object(os,'geteuid',return_value=1234),patch.object(os,'getuid',return_value=1234)):
@@ -155,7 +178,7 @@ class WirePolicy(unittest.TestCase):
             for args in (['production','dashboard','--json'],['deploy'],['demo','tui']):
                 with patch.object(sys,'argv',['client.py',*args]),patch('builtins.print'):
                     self.assertEqual(client.main(),2)
-            with patch.object(sys,'argv',['client.py','production','dashboard']),patch('builtins.print'):
+            with patch.object(sys,'argv',['client.py','production','dashboard']),patch('builtins.print') as output:
                 with patch.object(sys,'stdin',SimpleNamespace(isatty=lambda:False)):
                     self.assertEqual(client.main(),2)
                 lib.assert_not_called();fallback.run.assert_not_called()
@@ -163,8 +186,12 @@ class WirePolicy(unittest.TestCase):
                 with patch.object(sys,'stdin',t),patch.object(sys,'stdout',t):
                     with patch.object(os,'geteuid',return_value=0),self.assertRaises(ValueError):client.main()
                     self.assertEqual(client.main(),7)
-            lib.assert_called_once_with(slot,{})
-            fallback.run.assert_called_once_with()
+                    lib.assert_called_once_with(slot,{})
+                    fallback.run.assert_called_once_with()
+                    fallback.run.side_effect=lab_types.Blocked('synthetic unavailable admission, never raw output')
+                    self.assertEqual(client.main(),3)
+                    self.assertEqual(json.loads(output.call_args.args[0])['result'],'OBSERVATION_NOT_ADMITTED')
+                    self.assertNotIn('synthetic unavailable',output.call_args.args[0])
 
     def test_preexec_frozen_pyzip_imports_and_only_exact_fd_bytes(self):
         if not hasattr(fcntl,'F_ADD_SEALS'):self.skipTest('native constants required')
