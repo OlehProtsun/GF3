@@ -1,5 +1,6 @@
 """Fixed same-host Guard journal projection, no raw strings in UI evidence."""
 import json
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -53,6 +54,10 @@ class GuardProjectionTests(unittest.TestCase):
         self.assertIsNone(d["scan"])
         self.assertNotIn("guard_last_completed_at",r)
         self.assertNotIn("/root/private",json.dumps(r))
+
+    def test_journal_timeout_is_only_missing_guard_evidence(self):
+        with patch.object(s,"run",side_effect=subprocess.TimeoutExpired("journalctl",1)):
+            self.assertEqual(s.capture(BOOT),{})
 
     def test_query_is_current_boot_stock_root_unit_only(self):
         with patch.object(s.time,"time",return_value=NOW),patch.object(s.time,"monotonic_ns",return_value=MI*1000), \

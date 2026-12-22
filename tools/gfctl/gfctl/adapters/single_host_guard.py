@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import time
 
 from gfctl.adapters.monitor_sources import reading
@@ -125,5 +126,5 @@ def capture(boot):
                   "--grep="+FILTER,f"_SYSTEMD_UNIT={UNIT}","_TRANSPORT=stdout","_UID=0"],
                  limit=131072)
         return project(data,boot=boot,now=now,mono=mono)
-    except (Blocked,OSError,ValueError,TypeError,KeyError,RecursionError):
+    except (Blocked,OSError,ValueError,TypeError,KeyError,RecursionError,subprocess.SubprocessError):
         return {}
