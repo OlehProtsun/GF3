@@ -17,8 +17,17 @@ FIELDS=frozenset(('Id','LoadState','UnitFileState','ActiveState','ActiveEnterTim
 DAEMON_FIELDS=frozenset(('MainPID','InvocationID'))
 NAMES=('gf3-gf3-app-1','gf3-nginx-1')
 FMT='|'.join(('{{.Name}}','{{.Id}}','{{.Image}}','{{.HostConfig.RestartPolicy.Name}}','{{.State.Status}}',
-     '{{if .State.Health}}{{.State.Health.Status}}{{end}}','{{.State.StartedAt}}'))
+     '{{$health := index .State "Health"}}{{if eq $health nil}}none{{else}}{{$health.Status}}{{end}}','{{.State.StartedAt}}'))
 PENDING=frozenset(('docker-boot-pending','containerd-boot-pending','guard-timer-boot-pending','containers-boot-pending'))
+BLOCKED_REASONS=frozenset(('fresh-read-only-admission-required','invalid-autostart-unit-shape','unexpected-autostart-unit',
+    'unit-not-entered-during-this-boot','expected-persistent-startup-unit-disabled','expected-startup-unit-failed',
+    'missing-same-boot-daemon-identity','pinned-ssh-did-not-autostart','lock-mount-is-not-reboot-volatile',
+    'missing-kernel-boot-time','unexpected-reboot-uptime','reboot-container-inspection-failed',
+    'wrong-incumbent-container-startup-policy','unexpected-reboot-container-state','unknown-container-start-instant',
+    'container-start-not-in-current-boot','daemon-or-guard-reentered-during-readback','changed-reboot-placement-input',
+    'foreign-reboot-slot-reader','unexpected-reboot-active-slot','wrong-reboot-signed-slot-metadata',
+    'changed-reboot-generation-entrypoints','changed-fresh-read-only-admission'))
+
 
 
 def unit(name):
@@ -65,12 +74,15 @@ def birth():
 
 def container(name,boot_epoch,now):
     # The caller proves docker.service and containerd.service are already active before opening the Docker socket.
-    raw=q.query('/usr/bin/docker','--host=unix:///run/docker.sock','container','inspect','--format',FMT,'--',name)
+    try:
+        raw=q.query('/usr/bin/docker','--host=unix:///run/docker.sock','container','inspect','--format',FMT,'--',name)
+    except (OSError,ValueError,TypeError,subprocess.SubprocessError) as fault:
+        raise ValueError('reboot-container-inspection-failed') from fault
     cols=raw.split('|')
     q.need(len(raw)<=512 and len(cols)==7 and cols[0]=='/'+name and q.match(q.H64,cols[1]) and q.match('sha256:'+q.H64,cols[2])
            and cols[3]=='unless-stopped','wrong-incumbent-container-startup-policy')
     q.need(cols[4] in ('created','running','restarting','exited'),'unexpected-reboot-container-state')
-    q.need(cols[4]=='running' and (cols[5]=='healthy' if name==NAMES[0] else cols[5] in ('','healthy')),'containers-boot-pending')
+    q.need(cols[4]=='running' and (cols[5]=='healthy' if name==NAMES[0] else cols[5] in ('none','healthy')),'containers-boot-pending')
     stamp=cols[6]
     q.need(q.match(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z',stamp),
            'unknown-container-start-instant')
@@ -142,4 +154,8 @@ if __name__=='__main__':
         print(q.canon(run()).decode('ascii'))
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError,subprocess.SubprocessError) as fault:
         result='LAB_V1_REBOOT_STARTUP_PENDING' if str(fault) in PENDING else 'LAB_V1_REBOOT_STARTUP_BLOCKED'
-        print(q.canon({'result':result,'production_authorized':False}).decode('ascii'));raise SystemExit(3)
+        out={'result':result,'production_authorized':False}
+        if result=='LAB_V1_REBOOT_STARTUP_BLOCKED':
+            reason=str(fault)
+            out['reason']=reason if reason in BLOCKED_REASONS else 'unclassified-reboot-qualification-refusal'
+        print(q.canon(out).decode('ascii'));raise SystemExit(3)

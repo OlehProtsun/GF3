@@ -3,6 +3,7 @@ import subprocess
 import time
 
 import qualification as q
+from hosted_reboot_guest import BLOCKED_REASONS
 
 GET_BOOT='/usr/bin/cat /proc/sys/kernel/random/boot_id'
 REBOOT='sudo -n /usr/bin/systemctl reboot'
@@ -79,6 +80,10 @@ def startup(ssh,current,probe_sha,before,placed):
     q.need(len(answer.stdout)<=4096,'unbounded-reboot-startup-projection')
     out=q.record(answer.stdout.removesuffix(b'\n'))
     if answer.returncode:
+        if (answer.returncode==3 and q.shape(out,'result production_authorized reason')
+            and out['result']=='LAB_V1_REBOOT_STARTUP_BLOCKED' and out['production_authorized'] is False
+            and type(out['reason']) is str and out['reason'] in BLOCKED_REASONS):
+            raise ValueError(out['reason'])
         q.need(answer.returncode==3 and out=={'result':'LAB_V1_REBOOT_STARTUP_PENDING','production_authorized':False},
                'known-autostart-preconditions-refused')
         return None

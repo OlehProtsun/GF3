@@ -198,6 +198,19 @@ class GuestReadOnlyProbe(unittest.TestCase):
             self.assertIn('container',query.call_args.args);self.assertIn('inspect',query.call_args.args)
             self.assertNotIn('start',query.call_args.args)
             with self.assertRaisesRegex(ValueError,'not-in-current-boot'):g.container(g.NAMES[0],e+11,e+20)
+        proxy=payload.replace('/gf3-gf3-app-1','/gf3-nginx-1').replace('|healthy|','|none|')
+        with patch.object(q,'query',return_value=proxy) as call:
+            self.assertEqual(g.container(g.NAMES[1],e,e+20)["restart"],"unless-stopped")
+            argv=call.call_args.args
+            fmt=argv[argv.index('--format')+1]
+            self.assertIn('if eq $health nil',fmt)
+            self.assertNotIn('.State.Health',fmt)
+        with patch.object(q,'query',return_value=payload.replace('|healthy|','|none|')):
+            with self.assertRaisesRegex(ValueError,'containers-boot-pending'):
+                g.container(g.NAMES[0],e,e+20)
+        with patch.object(q,'query',side_effect=subprocess.CalledProcessError(1,['docker'])):
+            with self.assertRaisesRegex(ValueError,'reboot-container-inspection-failed'):
+                g.container(g.NAMES[1],e,e+20)
         with patch.object(q,'query',return_value=payload.replace('unless-stopped','no')):
             with self.assertRaisesRegex(ValueError,'startup-policy'):g.container(g.NAMES[0],e,e+20)
 
