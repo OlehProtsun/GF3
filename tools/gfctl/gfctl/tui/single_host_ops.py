@@ -143,3 +143,59 @@ def run_storage():
         if req and backup.stock.exact(req,32):msg+=" Запит: "+req
         print(msg,file=sys.stderr)
         return 3
+
+
+def run_rollback():
+    """Fixed single-host managed image rollback, without any command or path input."""
+    from gfctl.tui import _require_plain_terminal
+    from gfctl.adapters import single_host_rollback as managed
+    _require_plain_terminal()
+    req=None
+    try:
+        ctrl=backup.open_controller()
+        review=managed.plan(ctrl); n=review["native"]; req=n["request"]
+        print("Rollback · попередній перевірений образ, без відновлення БД")
+        print("Поточний Git:",n["source"],"\nЦільовий Git:",n["target"],"\nЦільовий образ:",n["target_id"])
+        print("Погоджена схема EF:",n["data"]["schema"],"\nОстання перевірена копія:",n["backup"]["request"])
+        print("Номер запиту:",req,"\nНа час переходу застосунок буде коротко недоступний. Nginx і Guard залишаються запущеними.")
+        token=input("Введіть ROLLBACK і повний цільовий SHA через пробіл; Enter = скасувати: ").strip()
+        if token!="ROLLBACK "+n["target"]:
+            print("Скасовано. Перехід не розпочато."); return 1
+        out=managed.apply(ctrl,review,token)
+        print("Rollback перевірено: Git, маніфест, контейнер, HTTPS/БД, дані й медіа збігаються.")
+        print("SHA-256 квитанції:",out["result_sha256"]); return 0
+    except (Exception,KeyboardInterrupt):
+        print("Rollback не підтверджено. Не повторюйте операцію автоматично.",file=sys.stderr)
+        if req: print("Перевірте квитанцію запиту:",req,file=sys.stderr)
+        return 3
+
+
+def run_rollback_status():
+    from gfctl.tui import _require_plain_terminal
+    from gfctl.adapters import single_host_rollback as managed
+    _require_plain_terminal()
+    try:
+        ctrl=backup.open_controller()
+        req=input("Квитанція Rollback · номер запиту: ").strip()
+        result=managed.inspect_request(ctrl,req)
+        if result["state"]=="not-admitted":
+            print("Запит не було допущено до операції."); return 0
+        if result["state"]=="unresolved-writer-boundary":
+            print("Стан застосунку після дозволу на запис невизначений. Повторний запуск заборонено."); return 3
+        if result.get("committed") is True:
+            print("Історичну квитанцію звірено. Цільовий Git:",result["target"])
+            print("SHA-256 квитанції:",result["result_sha256"]); return 0
+        if result["state"]=="manual-review":
+            print("Операцію зупинено до запуску цільового образу. Етап:",result["phase"])
+            token=input("Для окремо погодженого продовження введіть RESUME та номер запиту; Enter = лише перегляд: ").strip()
+            if token!="RESUME "+req: return 1
+        else:
+            print("Цільовий стан перевірено, але квитанцію ще не закрито.")
+            token=input("Введіть RECONCILE та номер запиту, щоб записати квитанцію без повторного запуску: ").strip()
+            if token!="RECONCILE "+req: return 1
+        final=managed.inspect_request(ctrl,req,typed=token)
+        if final.get("committed") is not True: return 3
+        print("Rollback перевірено. SHA-256 квитанції:",final["result_sha256"]); return 0
+    except (Exception,KeyboardInterrupt):
+        print("Квитанція або стан невідомі. Автоматичного відновлення чи повтору не було.",file=sys.stderr)
+        return 3

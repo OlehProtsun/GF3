@@ -39,8 +39,9 @@ SWITCH = {"activate-v2": ("v1", "v2"), "return-v1": ("v2", "v1")}
 APPS = {"app-start": "start", "app-stop": "stop", "app-restart": "restart"}
 BACKUP = "backup-local"
 STORAGE = "storage-clean-one"
-REQUESTS = {*SWITCH, *APPS, BACKUP, STORAGE, "deploy", "legacy-prepare", "legacy-engine"}
-PHASES = {"running", "live-intent", "applied", "release-completed", "lifecycle-completed", "backup-completed", "backup-not-published", "cache-completed", "cache-refused",
+ROLLBACK = "rollback-image"
+REQUESTS = {*SWITCH, *APPS, BACKUP, STORAGE, ROLLBACK, "deploy", "legacy-prepare", "legacy-engine"}
+PHASES = {"running", "live-intent", "applied", "release-completed", "lifecycle-completed", "backup-completed", "backup-not-published", "cache-completed", "cache-refused", "rollback-completed",
           "no-live-intent", "refused-before-live-intent"}
 RUNTIME = {"running", "live-intent"}
 MUTATIONS = {"deploy", "maintenance-deploy", "rollback"}
@@ -634,7 +635,7 @@ class Control:
                     "invalid same-host request type")
             action = row["action"]
             fields = {"action", "target", "generation", "boot", "issued", "approval", "status"}
-            if action in {*APPS, BACKUP, STORAGE}:
+            if action in {*APPS, BACKUP, STORAGE, ROLLBACK}:
                 fields.add("result_sha256")
             if action == BACKUP:
                 fields.add("backup_site")
@@ -644,7 +645,7 @@ class Control:
                         and site[1] > 0 and site[3] > 0 and site[0] == site[2],
                         "unknown local backup destination identity")
             # Older rows remain inspectable but never authorize a new effect without a bound ingress.
-            if action in {*APPS, BACKUP, STORAGE, "deploy"} and "ingress_sha256" in row:
+            if action in {*APPS, BACKUP, STORAGE, ROLLBACK, "deploy"} and "ingress_sha256" in row:
                 fields.add("ingress_sha256")
                 require(matches(row["ingress_sha256"],64), "invalid private v2 ingress receipt")
             require(set(row) == fields and row["status"] in PHASES
@@ -652,11 +653,12 @@ class Control:
                     and type(row["boot"]) is str and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", row["boot"]),
                     "invalid same-host request receipt")
             require((action == "deploy" and matches(row["target"], 40)) or
-                    (action in {*APPS, BACKUP, STORAGE} and matches(row["target"], 64)) or
-                    (action not in {*APPS, BACKUP, STORAGE, "deploy"} and row["target"] is None), "invalid same-host operation target")
-            if action in {*APPS, BACKUP, STORAGE}:
+                    (action in {*APPS, BACKUP, STORAGE, ROLLBACK} and matches(row["target"], 64)) or
+                    (action not in {*APPS, BACKUP, STORAGE, ROLLBACK, "deploy"} and row["target"] is None), "invalid same-host operation target")
+            if action in {*APPS, BACKUP, STORAGE, ROLLBACK}:
                 finals = ({"backup-completed"} if action == BACKUP else
-                          {"cache-completed", "cache-refused"} if action == STORAGE else {"lifecycle-completed"})
+                          {"cache-completed", "cache-refused"} if action == STORAGE else
+                          {"rollback-completed"} if action == ROLLBACK else {"lifecycle-completed"})
                 allowed = {*RUNTIME, "refused-before-live-intent", *finals}
                 if action == BACKUP:
                     allowed.add("backup-not-published")
@@ -665,7 +667,7 @@ class Control:
                              else row["result_sha256"] is None), "invalid typed mutation receipt")
             else:
                 require(row["status"] not in {"backup-completed", "backup-not-published", "lifecycle-completed",
-                                              "cache-completed", "cache-refused"},
+                                              "cache-completed", "cache-refused", "rollback-completed"},
                         "typed result does not belong to this operation")
             require((action.startswith("legacy-") and row["issued"] is row["approval"] is None) or
                     (not action.startswith("legacy-") and type(row["issued"]) is int
@@ -679,7 +681,7 @@ class Control:
                 if row["status"] in RUNTIME:
                     ongoing.append(request)
                     require(row["generation"] == data["generation"] and
-                            (action in {*APPS, BACKUP, STORAGE, "deploy"}) == (data["owner"] == "v2"), "active request has wrong owner")
+                            (action in {*APPS, BACKUP, STORAGE, ROLLBACK, "deploy"}) == (data["owner"] == "v2"), "active request has wrong owner")
         for idx in sorted(changes):
             require(idx == generation and owner == changes[idx][0], "same-host ownership history is discontinuous")
             owner, generation = changes[idx][1], generation + 1
@@ -953,6 +955,51 @@ class Control:
         state["active"] = None
         write_state(self.state, state)
         return row
+
+    def rollback_plan(self, request, native_sha, issued, *, fds):
+        self._app_locks_held(fds)
+        self.maintenance_idle()
+        state = self.load()
+        require(state["owner"] == "v2" and state["active"] is None and len(state["requests"]) < MAX_RECEIPTS
+                and matches(request,32) and request not in state["requests"] and matches(native_sha,64)
+                and type(issued) is int and 0 < issued <= int(self.now()) < issued + 120,
+                "same-host image rollback is not admissible")
+        return {"kind": SCHEMA + "-image-rollback-plan", "action": ROLLBACK, "owner": "v2",
+                "request": request, "target": native_sha, "issued": issued, "expires": issued + 120,
+                "generation": state["generation"], "review": state["review"], "boot": self.boot_id(),
+                "ledger_sha256": digest(state), "ingress_sha256": self.current_v2_ingress()}
+
+    def rollback_begin(self, plan, approval, *, fds):
+        self._app_locks_held(fds)
+        current = self.rollback_plan(plan["request"],plan["target"],plan["issued"],fds=fds)
+        state = self.load()
+        require(current == plan and digest(plan) == approval and digest(state) == plan["ledger_sha256"]
+                and self.current_v2_ingress() == plan["ingress_sha256"], "rollback review or authority changed")
+        row = {k: plan[k] for k in ("action","target","generation","boot","issued","ingress_sha256")}
+        row.update(approval=approval,status="live-intent",result_sha256=None)
+        state["active"] = plan["request"]
+        state["requests"][plan["request"]] = row
+        write_state(self.state, state)
+
+    def rollback_effect(self, request, target, approval, *, fds):
+        self._app_locks_held(fds)
+        self.maintenance_idle()
+        state, row = self._owned(request)
+        require(state["owner"]=="v2" and row["generation"]==state["generation"] and row["action"]==ROLLBACK
+                and row["approval"]==approval and row["target"]==target and row["status"]=="live-intent"
+                and self.current_v2_ingress()==row.get("ingress_sha256"), "rollback lost exact current authority")
+
+    def rollback_finish(self, request, target, approval, result_sha, *, fds):
+        # Reconciliation is receipt-only, even following reboot: no new workload, Git or release effect.
+        self._app_locks_held(fds)
+        state = self.load()
+        row = state["requests"].get(request)
+        require(state["owner"]=="v2" and state["active"]==request and row and row["generation"]==state["generation"]
+                and row["action"]==ROLLBACK and row["approval"]==approval and row["target"]==target
+                and row["status"]=="live-intent" and matches(result_sha,64), "no matching active rollback receipt")
+        row.update(status="rollback-completed",result_sha256=result_sha)
+        state["active"] = None
+        write_state(self.state, state)
 
     def app_plan(self, data, action, request, native_sha, workload_sha, issued, expires, *, fds):
         # No CLI or wire route calls this. The enrolled application bridge validates both typed inputs.
