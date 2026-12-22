@@ -166,7 +166,7 @@ def app_source():
             with journal.connect(root) as con:
                 rows=[json.loads(raw) for (raw,) in con.execute('select body from events order by seq')]
             summary=observe(rows,datetime.now(timezone.utc),scheduled=True)
-            need(summary['history']['capture_count']==summary['history']['verified_upload_count']==1 and summary['verification']['full_media'] and summary['rpo']['verified_capture_age_seconds'] is not None,'native service history does not prove complete point')
+            need(summary['history']['capture_count']==summary['history']['verified_upload_count']==1 and summary['verification']['full_media'] and summary['rpo']['verified_capture_age_seconds'] is None,'unreconciled history must not assert present availability')
             return {'snapshot':slot['snapshot'],'manifest':slot['manifest'],'id':slot['backup'],'captured_at':out['captured_at'],'repository_id':repo,
                 'files':{v['name']:v['sha256'] for v in out['files']},'marker_sha256':hashlib.sha256(marker.encode()).hexdigest(),'actual_submit_count':stages.count('accepted'),
                 'overwrite_http_status':a,'delete_absent_canary_http_status':b,'delete_existing_canary_http_status':existing,'no_storage_key_on_source':True,'rpo_seconds':summary['rpo']['verified_capture_age_seconds']}
@@ -194,7 +194,7 @@ def synthetic_preflight():
     W=Path(os.environ['W']);T=Path(os.environ['T'])
     need(os.geteuid()==0 and W==Path('/home/runner/work/GF3/GF3') and T==Path('/home/runner/work/_temp/gfctl-box-synthetic-inputs')
          and not BASE.exists() and not Path('/opt/gf').exists() and 'Hetzner' not in scalar(Path('/sys/class/dmi/id/sys_vendor')) and
-         run('git','-c','safe.directory='+str(W),'-C',W,'branch','--show-current').stdout.strip()==b'codex/gf3-r4-lab-1221-a7','refuse nonfresh or unrelated environment')
+         run('git','-c','safe.directory='+str(W),'-C',W,'branch','--show-current').stdout.strip()==b'codex/gf3-r4-rights-7a3c42a','refuse nonfresh or unrelated environment')
     run('ip','link','set','lo','up');need(not run('ip','route','show','default').stdout and not run('ip','-6','route','show','default').stdout,'outside route exists')
     # sysfs mount can reflect the parent mount namespace; rtnetlink and the process netns inode measure the current network stack.
     links=json.loads(run('ip','-j','link','show').stdout);names=[x['ifname'] for x in links]
@@ -204,10 +204,25 @@ def synthetic_preflight():
     directory(BASE,0o755);directory(PUB,0o755)
     shutil.copyfile(T/'restic-test',RESTIC);RESTIC.chmod(0o755);shutil.copyfile(T/'rclone-test',BOX);BOX.chmod(0o755)
     need(sha(RESTIC)=='01143daba61a1dc8afb0cb3d03ba83e6b118f55b6b146b27473a09efc3df13d6','Restic executable differs')
-    directory(PUB/'pkg',0o755);shutil.copytree(W/'tools/gfctl/gfctl',PUB/'pkg'/'gfctl',ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
+    # The exact wheel built from the pinned product, never a lookalike module on this LAB branch.
+    import zipfile
+    wheel=T/'product.whl';need(sha(wheel)=='540f62a09a87292202ae33397f644b27c16de88d4ef04293a38ed1b71263b54e','wrong candidate wheel in the isolated kernel')
+    directory(PUB/'pkg',0o755)
+    with zipfile.ZipFile(wheel) as z:
+        names=z.namelist()
+        need(len(names)==len(set(names))==108 and 'gfctl/contracts/offsite_access.py' in names,'unexpected wheel membership')
+        for row in z.infolist():
+            name=row.filename
+            if not name.startswith('gfctl/'):continue
+            pp=Path(name)
+            need('..' not in pp.parts and str(pp)==name and pp.suffix in ('.py','.tcss','.json') and row.file_size<=1048576,'invalid wheel member')
+            dest=PUB/'pkg'/pp;dest.parent.mkdir(mode=0o755,parents=True,exist_ok=True)
+            file(dest,z.read(row),0o644)
+    print('GFCTL_R4_TYPED_PRODUCT product=7a3c42aa2fd188984e9095a9f766448d2aea8a0e wheel=540f62a09a87292202ae33397f644b27c16de88d4ef04293a38ed1b71263b54e',flush=True)
     for v in (PUB/'pkg').rglob('*'):
         need(not v.is_symlink(),'unexpected source link');v.chmod(0o755 if v.is_dir() else 0o644)
     shutil.copyfile(Path(__file__),PUB/'lab.py');(PUB/'lab.py').chmod(0o644)
+    shutil.copyfile(Path(__file__).with_name('access_canary.py'),PUB/'access_canary.py');(PUB/'access_canary.py').chmod(0o644)
     leg=BASE/'legacy-job';legacy_user='gfbox-legacy';users=[SRC,BROKER,READER,STORE,legacy_user]
     for user in users:
         try:pwd.getpwnam(user)
@@ -245,6 +260,9 @@ def synthetic_preflight():
         legacy_digest={str(p.relative_to(JAIL/'legacy')):sha(p) for p in (JAIL/'legacy').rglob('*') if p.is_file()}
         native_rest(BR,BROKER,'v2/'+NAME+'/complete',BR/'initial.pass','init','--repository-version','2')
         native_rest(BR,BROKER,'v2/'+NAME+'/complete',BR/'initial.pass','key','add','--new-password-file',BR/'initial-independent.pass')
+        # A separate, empty scratch repository for a non-backup ordinary canary. Never insert into /complete.
+        native_rest(BR,BROKER,'v2/'+NAME+'/permission-test',BR/'initial.pass','init','--repository-version','2')
+        native_rest(BR,BROKER,'v2/'+NAME+'/permission-test',BR/'initial.pass','key','add','--new-password-file',BR/'initial-independent.pass')
         # After offline provisioning the broker cannot retain either Restic repository password; provider backend SSH key stays only on the independent broker.
         sealed=BASE/'offline-publisher-custody';directory(sealed,0o700)
         for k in ('initial.pass','initial-independent.pass'):(BR/k).rename(sealed/k)
@@ -280,6 +298,8 @@ def synthetic_preflight():
         APP.rename(sealed/'source-credentials-and-volume')
         file(REC/'selected.json',json.dumps(a),0o600,READER);file(REC/'witness.json',json.dumps({**ids,'repository_id':a['repository_id']}),0o600,READER)
         result=actor_program('reader',READER,REC);measure=result.pop('sftp_capacity');meter=result.pop('signed_report_candidate')
+        sys.path.insert(0,str(PUB));import access_canary
+        probe_scope=access_canary.qualify(sys.modules[__name__], ids, a['repository_id'], http)
         # Transfer only public signed metrics and an independently pinned public verification key; the absent primary never obtains the SFTP or escrow credentials.
         from unittest.mock import patch
         from gfctl.adapters import offsite_observations as diagnostics
@@ -289,12 +309,33 @@ def synthetic_preflight():
         with patch.object(diagnostics,'PUB',trust/'storage-observer.gpg'),patch.object(diagnostics,'STORAGE',trust):
             signed=diagnostics.provider_observation({'run_id':ids['run_id']},cn);need(signed==meter,'signed storage observation changed')
             opts=diagnostics.observe([],datetime.now(timezone.utc),provider=signed)
-            need(opts['verification']['independent_read_credentials'] is True and opts['verification']['writer_cannot_delete'] is True and opts['rto']['scope']=='private-data-restore','signed independent role or drill evidence rejected')
+            need(opts['verification']['independent_read_credentials'] is None and opts['verification']['writer_cannot_delete'] is None and opts['rto']['scope']=='private-data-restore','old evidence overclaimed; actual original private restore still required')
             good=(trust/'observation.json').read_bytes();(trust/'observation.json').write_bytes(good+b' ')
             try:diagnostics.provider_observation({'run_id':ids['run_id']},cn)
             except Exception:pass
             else:raise RuntimeError('tampered independent observation trusted')
             (trust/'observation.json').write_bytes(good)
+        # Verify the separately signed current receipt against independently pinned subject IDs. Wrong-repo remains unknown.
+        report_dir=BASE/'independent-access-public';directory(report_dir,0o755)
+        for dest,from_ in [('observation.json','access-observation.json'),('observation.json.sig','access-observation.json.sig'),
+                           ('storage-observer.gpg','storage-observer.gpg')]:file(report_dir/dest,(REC/from_).read_bytes(),0o644)
+        with patch.object(diagnostics,'PUB',report_dir/'storage-observer.gpg'),patch.object(diagnostics,'STORAGE',report_dir):
+            probe_observer={**cn,'offsite':{**ids,'repository_id':probe_scope['repository_id']},'offsite_access_scope':probe_scope}
+            verified=diagnostics.provider_observation({'run_id':ids['run_id']},probe_observer)
+            observed=diagnostics.observe([],datetime.now(timezone.utc),provider=verified,access_scope=probe_scope)
+            need(observed['verification']['writer_cannot_delete'] is True and observed['verification']['independent_read_credentials'] is None
+                 and observed['verification']['legacy_writer_cannot_delete'] is None,'strong scope not projected accurately')
+            other=diagnostics.observe([],datetime.now(timezone.utc),provider=verified,access_scope={**probe_scope,'repository_id':a['repository_id']})
+            need(other['verification']['writer_cannot_delete'] is None,'test rights leaked into complete backup repository')
+            from gfctl.tui.storage_offsite import offsite_view
+            view={row.key:row.value for row in offsite_view(observed,'Restore Verification','LAB').rows}
+            need([view['verify-delete'],view['verify-read'],view['verify-legacy-delete']]==['Yes','Unknown','Unknown'],'actual sheet projection overclaimed')
+            facts=verified['credential_exercise']
+            print('GFCTL_R4_TYPED_ACCESS '+json.dumps({'scope':'empty synthetic repository only; not complete, legacy or live BX11',
+                'authenticated_create_status':facts['created']['http_status'],'writer_overwrite_status':facts['overwrite']['http_status'],
+                'writer_delete_existing_status':facts['delete']['http_status'],'read_before_after_equal':facts['before']['sha256']==facts['after']['sha256'],
+                'independent_readonly_open_status':facts['reader_write']['sftp_status'],'wrong_repo_refused':True,
+                'current_writer_proof':True,'legacy_writer_unknown':True,'no_backups_were_targeted':True}),flush=True)
         st=os.statvfs(JAIL);need(abs(measure['capacity_bytes']-st.f_blocks*st.f_frsize)<=1024,'SFTP unit/measurement differs from OS')
         after={str(q.relative_to(JAIL/'legacy')):sha(q) for q in (JAIL/'legacy').rglob('*') if q.is_file()}
         need(after==legacy_digest and not (JAIL/'reader-canary-that-must-not-be-created').exists(),'legacy bytes or readonly root changed')
@@ -353,6 +394,15 @@ if __name__=='__main__':
     os.umask(0o077)
     try:
         if sys.argv[1:]==[]:synthetic_preflight()
+        elif len(sys.argv)==2 and sys.argv[1] in ('access-create','access-deny','access-before','access-after','access-sign'):
+            # -I drops script directory; fixed immutable harness modules only.
+            sys.path.insert(0,str(PUB));sys.path.insert(0,str(PUB/'pkg'))
+            import access_canary
+            role=sys.argv[1];h=sys.modules[__name__]
+            if role in ('access-create','access-deny'):receipt=access_canary.writer(h,role)
+            elif role in ('access-before','access-after'):receipt=access_canary.reader(h,role)
+            else:receipt=access_canary.sign(h)
+            print(json.dumps(receipt))
         elif sys.argv[1:]==['source']:print(json.dumps(app_source()))
         elif sys.argv[1:]==['reader']:print(json.dumps(reader()))
         else:raise RuntimeError('fixed roles only')

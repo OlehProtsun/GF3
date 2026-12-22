@@ -2,12 +2,14 @@
 # No private provider, no third-party marketplace code, no access tokens. Fetch only officially authenticated dependencies before network isolation.
 set -euo pipefail
 test "${GITHUB_ACTIONS:-}" = true && test "${GITHUB_REPOSITORY:-}" = OlehProtsun/GF3
-test "${GITHUB_REF:-}" = refs/heads/codex/gf3-r4-lab-1221-a7 && test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+test "${GITHUB_REF:-}" = refs/heads/codex/gf3-r4-rights-7a3c42a && test "${RUNNER_ENVIRONMENT:-}" = github-hosted
 test "$(id -u)" != 0 && test "$(uname -m)" = x86_64
 . /etc/os-release
 test "$ID:$VERSION_ID" = ubuntu:26.04
 test ! -e /opt/gf && test "$GITHUB_WORKSPACE" = /home/runner/work/GF3/GF3
 T="$RUNNER_TEMP/gfctl-box-synthetic-inputs";mkdir -m 700 "$T";cd "$T"
+cp -- "$RUNNER_TEMP/gfctl-2.0.0-py3-none-any.whl" "$T/product.whl"
+echo '540f62a09a87292202ae33397f644b27c16de88d4ef04293a38ed1b71263b54e  product.whl' | sha256sum --check -
 sudo apt-get -q update
 # Pinned upstream build closes the pipe reader before the SFTP handle on partial reads.
 archive=rclone-v1.76.1-linux-amd64
