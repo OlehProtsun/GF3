@@ -1,14 +1,14 @@
 name: R4 native installed five-release CLI and TUI
 on:
   push:
-    branches: [codex/gf3-r4-native-8d0bb09-1222]
+    branches: [codex/gf3-r4-lab-native-8d0bb09-1222]
     paths: [.github/workflows/r4-lab-five.yml, tools/gfctl/lab/hosted_release_chain/**, tools/gfctl/lab/hosted_clean_slots/**]
 permissions:
   contents: read
   actions: read
 jobs:
   fresh-a:
-    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-native-8d0bb09-1222'
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-native-8d0bb09-1222'
     runs-on: ubuntu-26.04
     timeout-minutes: 95
     env:
@@ -27,7 +27,7 @@ jobs:
       - name: Require actual KVM access and install official host-only tools
         run: |
           set -euo pipefail
-          test "$RUNNER_ENVIRONMENT" = github-hosted; test "$GITHUB_REPOSITORY" = OlehProtsun/GF3; test "$GITHUB_REF" = refs/heads/codex/gf3-r4-native-8d0bb09-1222
+          test "$RUNNER_ENVIRONMENT" = github-hosted; test "$GITHUB_REPOSITORY" = OlehProtsun/GF3; test "$GITHUB_REF" = refs/heads/codex/gf3-r4-lab-native-8d0bb09-1222
           test ! -e /opt/gf; test -c /dev/kvm; test "$(git -C product rev-parse HEAD)" = "$GF3_NATIVE_TOOL_SOURCE"
           test -f product/tools/gfctl/lab/kvm_installed_qualification.py
           sudo apt-get -q update
