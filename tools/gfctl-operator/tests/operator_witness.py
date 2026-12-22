@@ -215,7 +215,7 @@ def main(wheels):
     shell=["/bin/sh","-c","command -v gfctl; exec gfctl"]
     deploy_marker=b"Deploy PROD2"
     cancel="Скасовано".encode()
-    code,screen=pty_command(root,shell,((deploy_marker,b"1"),(b"[11]",b"1"),
+    code,screen=pty_command(root,shell,((b"Start / Stop / Restart:",b"a"),(deploy_marker,b"1"),(b"[11]",b"1"),
                                    (TARGET.encode(),b"\x1b"),(cancel,b"q")))
     assert code==0 and path.encode() in screen
     calls=(root/"run/witness/gateway-calls").read_text().splitlines()
@@ -261,7 +261,7 @@ def main(wheels):
         "result":"PASS","prefix":"gfctl then literal 11 then Escape","verified_runtime_files":len(hashes),
         "wheel_pins":len(pins),"typed_site_signature_verified":True,"idempotent_installer":True,
         "distinct_signature_namespace_enforced":True,"unknown_runtime_refused":True,"withdrawal_refused":True,
-        "v1_kept":True,"argument_refused":True,"review_calls":1,"stock_apply_calls":0,"size":"80x24","deploy_reconnect":reconnect}))
+        "v1_kept":True,"argument_refused":True,"lifecycle_kept_disabled":True,"review_calls":1,"stock_apply_calls":0,"size":"80x24","deploy_reconnect":reconnect}))
 
 
 if __name__=="__main__":

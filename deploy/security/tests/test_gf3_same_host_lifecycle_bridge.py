@@ -194,6 +194,25 @@ class LifecycleBridgeTest(unittest.TestCase):
         self.assertTrue(self.run_app(reviewed)["replayed_readback"])
         self.assertEqual(len(self.calls), 1)
 
+    def test_independent_after_proof_cannot_finish_a_second_unrecorded_restart(self):
+        self.enter_v2()
+        value=self.review_app("app-restart")
+
+        def change_after_readback(*args):
+            result=self.run_native(*args)
+            # Same container, image, volume and health, but no longer the
+            # exact startup witnessed by the native readback.
+            self.live["started_at"]="2026-12-22T13:02:00.123456789Z"
+            return result
+
+        with patch.object(native,"apply",side_effect=change_after_readback), \
+                self.assertRaisesRegex(Recovery,"no longer matches"):
+            self.run_app(value)
+        self.assertEqual(len(self.calls),1)
+        self.assertEqual(self.control.load()["active"],value["plan"]["request"])
+        self.assertEqual(self.run_app(value)["receipt"]["status"],"live-intent")
+        self.assertEqual(len(self.calls),1)
+
     def test_bound_plan_rejects_alternate_mutator_and_stock_engine_cannot_use_lifecycle(self):
         self.enter_v2()
         reviewed = self.review_app("app-restart")

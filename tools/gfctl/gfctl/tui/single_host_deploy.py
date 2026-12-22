@@ -317,6 +317,7 @@ def _show_dialog_result():
 class ManagedConsole(DeployConsole):
     """Fixed root SSH menu; the observer and the legacy v1 shell never import it."""
     TITLE = "GF3 v2 · Односерверне керування"
+    CSS = "#operator-lifecycle-status { margin: 0 2; height: auto; }"
     BINDINGS = [("b", "backup", "Backup"), ("i", "backup_status", "Стан копії"),
                 ("r", "deploy_receipt", "Квитанція Deploy"), ("s", "storage", "Storage")]
 
@@ -337,6 +338,8 @@ class ManagedConsole(DeployConsole):
         yield Button("[I] Стан / квитанція Backup", id="operator-backup-status")
         yield Button("[R] Квитанція Deploy", id="operator-deploy-receipt")
         yield Button("[S] Storage / очищення", id="operator-storage")
+        yield Static("Start / Stop / Restart: вимкнено без перевірки схеми БД та процесів запису.",
+                     id="operator-lifecycle-status", markup=False)
         yield Footer()
 
     def _draw(self):
@@ -376,6 +379,8 @@ class ManagedConsole(DeployConsole):
 
     def _operator_dialog(self, kind, *, inspect):
         self.menu_prefix = False
+        if kind not in ("Backup","Storage"):
+            return  # No Lifecycle bridge, fallback backup or more privileged dispatch.
         if self.busy or isinstance(self.screen, ModalScreen) or self.ownership["owner"] != "v2" or (not inspect and not self._eligible()):
             return
         self.busy = True

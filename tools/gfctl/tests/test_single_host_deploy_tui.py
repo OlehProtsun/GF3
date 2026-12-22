@@ -428,6 +428,23 @@ class TextualDeploy(unittest.IsolatedAsyncioTestCase):
                     storage.assert_not_called()
                     self.assertIn("Storage", app.note)
 
+    async def test_management_menu_explicitly_leaves_lifecycle_disabled_without_workload_proof(self):
+        for size in ((80,24),(120,36)):
+            check=Mock()
+            app=ManagedConsole(IDLE,check)
+            with patch.object(stock,"plan") as plan, patch.object(stock,"apply") as apply, \
+                    patch("gfctl.adapters.single_host_lifecycle_control.plan_operation") as lifecycle:
+                async with app.run_test(size=size) as pilot:
+                    status=app.query_one("#operator-lifecycle-status",Static)
+                    self.assertIn("Start / Stop / Restart: вимкнено",str(status.content))
+                    self.assertLessEqual(status.region.bottom,size[1])
+                    await pilot.press("a","u","z")
+                    app._operator_dialog("Lifecycle",inspect=False)
+                    check.assert_not_called()
+                    lifecycle.assert_not_called()
+                    plan.assert_not_called()
+                    apply.assert_not_called()
+
 
 if __name__=="__main__":
     unittest.main()

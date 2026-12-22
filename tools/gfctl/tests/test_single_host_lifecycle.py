@@ -1,6 +1,7 @@
 """Prove the narrow existing-container adapter without any Docker invocation."""
 import copy
 import subprocess
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -14,6 +15,16 @@ BASE={"boot":"12345678-1234-1234-1234-123456789012","container":"2"*64,
       "db_dev":9,"db_ino":11,"restart_policy":"unless-stopped",
       "state":"running","started_at":"2026-12-22T13:00:00.123456789Z"}
 STARTED="2026-12-22T13:01:00.123456789Z"
+HEALTHY={key:{"value":"ok"} for key in l.HEALTH_FIELDS}
+WAITING={"https_reachable":{"value":"fail"}}
+
+
+def monotonic_fixture():
+    t=[0.0]
+    def elapsed(): return t[0]
+    def sleep(sec): t[0]+=sec
+    return SimpleNamespace(monotonic=elapsed,sleep=sleep)
+
 
 
 class Lifecycle(unittest.TestCase):
@@ -49,12 +60,61 @@ class Lifecycle(unittest.TestCase):
                 events=[]
                 effect=Mock(side_effect=lambda *v:events.append(("intent",v)))
                 invoke=Mock(side_effect=lambda argv:events.append(("exec",argv)))
-                health=Mock(return_value={k:{"value":"ok"} for k in ("https_reachable","gf3_db_health","private_health")})
-                result=self.execute(plan,l.digest(plan),effect,Mock(side_effect=(b,b,a)),invoke,health)
+                health=Mock(return_value=HEALTHY)
+                result=self.execute(plan,l.digest(plan),effect,Mock(side_effect=(b,b,a,a)),invoke,health)
+                self.assertEqual(result["native_readback_sha256"],l.digest(a))
                 self.assertEqual([x[0] for x in events],["intent","exec"])
                 self.assertEqual(events[1][1],[*l.SELECT,action,"--",BASE["container"]])
                 self.assertTrue(result["database_inode_unchanged"])
                 self.assertEqual(health.call_count,0 if action=="stop" else 1)
+
+    def test_restart_waits_for_real_readback_without_reissuing_docker(self):
+        plan=l.review("restart",REQUEST,BASE,now=NOW)
+        after={**BASE,"started_at":STARTED}
+        clock=monotonic_fixture()
+        health=Mock(side_effect=(WAITING,WAITING,HEALTHY))
+        effect,invoke=Mock(),Mock()
+        read=Mock(side_effect=(BASE,BASE,after,after,after,after))
+        with patch.object(l,"time",clock):
+            result=self.execute(plan,l.digest(plan),effect,read,invoke,health)
+        effect.assert_called_once_with(REQUEST,l.digest(plan))
+        invoke.assert_called_once_with([*l.SELECT,"restart","--",BASE["container"]])
+        self.assertEqual(health.call_count,3)
+        self.assertEqual(clock.monotonic(),l.HEALTH_INTERVAL*2)
+        self.assertEqual(result["native_readback_sha256"],l.digest(after))
+
+    def test_health_timeout_and_late_ok_are_unresolved_without_replay(self):
+        plan=l.review("restart",REQUEST,BASE,now=NOW)
+        after={**BASE,"started_at":STARTED}
+        for late in (False,True):
+            with self.subTest(late=late):
+                time=monotonic_fixture()
+                def probe(_now):
+                    if late:
+                        time.sleep(l.HEALTH_WINDOW+1)
+                        return HEALTHY
+                    return WAITING
+                samples=Mock(side_effect=probe)
+                reads=Mock(side_effect=[BASE,BASE]+[after]*(l.HEALTH_ATTEMPTS+1))
+                effect,invoke=Mock(),Mock()
+                with patch.object(l,"time",time),self.assertRaisesRegex(Recovery,"health was not confirmed"):
+                    self.execute(plan,l.digest(plan),effect,reads,invoke,samples)
+                effect.assert_called_once()
+                invoke.assert_called_once()
+                self.assertEqual(samples.call_count,1 if late else l.HEALTH_ATTEMPTS)
+                if not late: self.assertLessEqual(time.monotonic(),l.HEALTH_WINDOW)
+
+    def test_even_green_health_does_not_confirm_changed_post_effect_identity(self):
+        plan=l.review("restart",REQUEST,BASE,now=NOW)
+        after={**BASE,"started_at":STARTED}
+        for drift in ({**after,"db_ino":12},{**after,"started_at":"2026-12-22T13:02:00.123456789Z"}):
+            with self.subTest(drift=drift):
+                effect,invoke=Mock(),Mock()
+                read=Mock(side_effect=(BASE,BASE,after,drift))
+                with patch.object(l,"time",monotonic_fixture()),self.assertRaisesRegex(Recovery,"identity changed"):
+                    self.execute(plan,l.digest(plan),effect,read,invoke,Mock(return_value=HEALTHY))
+                effect.assert_called_once()
+                invoke.assert_called_once()
 
     def test_expiry_after_durable_boundary_no_command(self):
         plan=l.review("restart",REQUEST,BASE,now=NOW)

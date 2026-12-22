@@ -34,6 +34,10 @@ STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]{8,18}Z")
 IDENTITY = ("boot","container","image","revision","mount_dev","mount_ino","db_dev","db_ino","restart_policy")
 STATE = {*IDENTITY,"state","started_at"}
 PLAN = {"kind","action","request_id","issued","expires","before"}
+HEALTH_FIELDS = ("https_reachable","gf3_db_health","private_health")
+HEALTH_WINDOW = 30.0
+HEALTH_INTERVAL = 2.0
+HEALTH_ATTEMPTS = 15
 
 
 def need(ok):
@@ -101,6 +105,28 @@ def result_matches(action,before,after):
     return after["started_at"]!=before["started_at"]
 
 
+def verify_readiness(after, current, health, clock):
+    # docker start/restart acknowledges the daemon before GF3 is ready.
+    # Retry only bounded observations while the controller retains its lease.
+    deadline = time.monotonic() + HEALTH_WINDOW
+    for attempt in range(HEALTH_ATTEMPTS):
+        if time.monotonic() >= deadline:
+            break
+        signals = health(clock())
+        need(type(signals) is dict and type(signals.get("https_reachable")) is dict
+             and all(type(signals.get(k,{})) is dict for k in HEALTH_FIELDS))
+        if current()!=after:
+            raise Recovery("application identity changed during health readback; never replay")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        if all(signals.get(k,{}).get("value")=="ok" for k in HEALTH_FIELDS):
+            return
+        if attempt + 1 < HEALTH_ATTEMPTS:
+            time.sleep(min(HEALTH_INTERVAL,remaining))
+    raise Recovery("application health was not confirmed after the effect; never replay")
+
+
 def apply(plan, approved, lock_and_record_effect, *, clock=time.time,
           current=read_current, invoke=docker_effect, health=tls_health):
     """Call only from the fixed enrolled worker; not a public operation surface.
@@ -129,12 +155,11 @@ def apply(plan, approved, lock_and_record_effect, *, clock=time.time,
         if not result_matches(action,before,after):
             raise Recovery("application lifecycle readback ambiguous; never replay")
         if action!="stop":
-            signals=health(clock())
-            if any(signals.get(n,{}).get("value")!="ok"
-                   for n in ("https_reachable","gf3_db_health","private_health")):
-                raise Recovery("application health was not confirmed after the effect; never replay")
+            verify_readiness(after,current,health,clock)
+    except Recovery:
+        raise
     except (OSError,ValueError,TypeError,KeyError,Blocked,subprocess.SubprocessError) as exc:
         raise Recovery("same-host lifecycle readback ambiguous; never replay") from exc
     return {"kind":"gfctl-v2-same-host-lifecycle-result/1","request_id":request_id,
-            "action":action,"state":after["state"],"image_unchanged":True,
+            "action":action,"state":after["state"],"native_readback_sha256":digest(after),"image_unchanged":True,
             "database_inode_unchanged":True,"network_or_guard_changed_by_adapter":False}

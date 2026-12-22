@@ -16,8 +16,8 @@ STABLE = {"boot", "container", "image", "revision", "nginx_id", "nginx_image", "
           "guard_contract_sha256", "actual_ef", "actual_schema"}
 ACTIONS = {"app-start": "start", "app-stop": "stop", "app-restart": "restart"}
 ENVELOPE = {"plan", "native"}
-RESULT = {"kind", "request_id", "action", "state", "image_unchanged", "database_inode_unchanged",
-          "network_or_guard_changed_by_adapter"}
+RESULT = {"kind", "request_id", "action", "state", "native_readback_sha256",
+          "image_unchanged", "database_inode_unchanged", "network_or_guard_changed_by_adapter"}
 
 def require(ok, message):
     if not ok:
@@ -121,11 +121,12 @@ def apply_operation(control, envelope, approval, read_verified_workload, *, now=
                     and result["kind"] == "gfctl-v2-same-host-lifecycle-result/1"
                     and result["request_id"] == request and result["action"] == native_plan["action"]
                     and result["state"] == native.ACTIONS[result["action"]][1]
-                    and result["image_unchanged"] is True and result["database_inode_unchanged"] is True
+                    and sha(result["native_readback_sha256"]) and result["image_unchanged"] is True and result["database_inode_unchanged"] is True
                     and result["network_or_guard_changed_by_adapter"] is False):
                 raise Recovery("lifecycle terminal readback is not verified")
             after = native.read_current()
-            if not native.result_matches(native_plan["action"], before, after):
+            if (not native.result_matches(native_plan["action"], before, after)
+                    or native.digest(after) != result["native_readback_sha256"]):
                 raise Recovery("existing app no longer matches the admitted lifecycle result")
             after_full, after_stable = workload_hash(native_plan, after, "after", read_verified_workload, now)
             if after_stable != stable:
