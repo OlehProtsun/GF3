@@ -1017,7 +1017,8 @@ def staging_profile(m):
 # These are absent, not merely stopped, on a private destination. No polkit
 # grant to start an app unit is installed on this type of host.
 WRITER_UNITS=("gfctl-lab-app.service","gfctl-lab-nginx.service","gfctl-lab-observe.service","gfctl-lab-observe.timer",
-              "gfctl-lab-monitor.service","gfctl-lab-release.socket","gfctl-lab-release@.service")
+              "gfctl-lab-monitor.service","gfctl-lab-release.socket","gfctl-lab-release@.service",
+              "gfctl-lab-peer-policy.socket","gfctl-lab-peer-policy@.service")
 
 def unused_writer_paths():
     return [Path("/etc/systemd/system")/n for n in WRITER_UNITS]+[Path("/etc/polkit-1/rules.d/60-gfctl-lab.rules")]
@@ -1042,7 +1043,7 @@ def staging_state(m,ready):
     viewer=str(pwd.getpwnam("gfctl-viewer").pw_uid);restore=str(pwd.getpwnam("gfctl-restore-operator").pw_uid)
     staging_bindings(m,reg,viewer,restore)
     forbidden=unused_writer_paths()+[ETC/"writer-boundary.json",RUN/"writer-permit.json",ETC/"release-active.json",
-                                    ETC/"release-inflight.json",Path("/run/gfctl-lab-release.sock")]
+                                    ETC/"release-inflight.json",Path("/run/gfctl-lab-release.sock"),Path("/run/gfctl-lab-peer-policy.sock")]
     need(not any(os.path.lexists(p) for p in forbidden),"destination has a writer, grant or unresolved selection")
     for unit in WRITER_UNITS:
         q=execute(["/usr/bin/systemctl","show",unit.replace("@.","@gfctl-probe."),"-p","LoadState","-p","ActiveState","--no-pager"],check=False)
@@ -1074,7 +1075,7 @@ def admission(m):
     fixed=[ETC,Path("/usr/libexec/gfctl-lab"), Path("/opt/gfctl-lab"),Path("/var/lib/gfctl-lab"),
            Path("/usr/local/bin/gfctl-v2"),Path("/etc/polkit-1/rules.d/60-gfctl-lab.rules"),
            Path("/etc/tmpfiles.d/gfctl-lab.conf"),Path("/run/lock/gf3-prod-deploy.lock"),RUN]
-    units=["gfctl-lab.socket","gfctl-lab.service","gfctl-lab-release.socket","gfctl-lab-release@.service","gfctl-lab-app.service","gfctl-lab-nginx.service","gfctl-lab-observe.service","gfctl-lab-observe.timer","gfctl-lab-monitor.service"]
+    units=["gfctl-lab.socket","gfctl-lab.service","gfctl-lab-release.socket","gfctl-lab-release@.service","gfctl-lab-peer-policy.socket","gfctl-lab-peer-policy@.service","gfctl-lab-app.service","gfctl-lab-nginx.service","gfctl-lab-observe.service","gfctl-lab-observe.timer","gfctl-lab-monitor.service"]
     fixed += [Path("/etc/systemd/system")/x for x in units]
     names=tuple(operator_keys(doc(CONSOLE)))+("gfctl-runner","gfctl-proxy")
     if here.exists():
@@ -1090,6 +1091,7 @@ def admission(m):
             else: trusted(pp,bounded=2**20)
         verify_peers(m)
         return {"admitted":"same-enrollment"}
+    need(not os.path.lexists("/run/gfctl-lab-peer-policy.sock"),"occupied peer policy socket; do not adopt")
     need(not any(pp.exists() or pp.is_symlink() for pp in fixed),"occupied installation path; do not adopt")
     for n in names:
         try: pwd.getpwnam(n)

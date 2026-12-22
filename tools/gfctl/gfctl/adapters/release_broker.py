@@ -13,6 +13,7 @@ import sqlite3
 import stat
 import time
 from gfctl.adapters.channel import peer_uid,read_frame,send_frame
+from gfctl.adapters.peer_policy import prove as prove_peer_policy
 from gfctl.adapters.installed_identity import shared_lock
 from gfctl.adapters.installed_release import ACTIONS,SOCKET
 from gfctl.adapters.release_runtime import Runtime,maintenance_marker_matches,media_hashes,require
@@ -64,7 +65,7 @@ class Controller:
 
     def start(self,target,op,approved,old,new,final,qualification):
         rt=self.rt;h=self.h;m=rt.signed(new);work=self.job(op)
-        h.verify_peers(m)
+        prove_peer_policy(op,approved,rt.boot,"grant")
         # Revoke the old boot grant before changing manifests. Keep copies in protected operation evidence.
         identity=h.image(m);rid=h.c_id(m,identity)
         require(not h.observed_row(m,rid,identity=identity)["State"]["Running"],"writer already started unexpectedly")
@@ -150,6 +151,9 @@ class Controller:
             self.changed(op,"APPROVED")
             # Bind a second operator-visible execution of the same plan ID, even with a different job ID, to no new effects.
             h.creation(rt.root/("consent-"+doc["id"]+".json"),{"operation":op,"approved":approved})
+            # Fail without stopping the healthy enrolled writer if host policy cannot be verified.
+            # Repeat with a fresh challenge at the last possible moment in start().
+            if action in ("deploy","rollback","maintenance-off"):prove_peer_policy(op,approved,rt.boot,"preflight")
             final=None;test=None;rid=t["from_container"];boundary=False
             if action in ("deploy","rollback","release-rehearse"):
                 self.changed(op,"REHEARSING_PRIVATE_COPY")

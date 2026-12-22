@@ -1,0 +1,23 @@
+[Unit]
+Description=Read-only policy testimony for one disposable GF3 writer approval
+ConditionVirtualization=vm
+ConditionPathExists=/etc/gfctl-v2/disposable-lab.json
+[Service]
+Type=exec
+ExecStart=/opt/gfctl-lab/verified/bin/python -I -B -m gfctl.adapters.peer_policy
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+User=root
+Group=root
+UMask=0077
+# This authority must see actual host policy, not the release broker's restricted view.
+# Ubuntu sudo refuses policy-list queries with NoNewPrivileges; that refusal is not a denial of sudo rights.
+# No network, command endpoint, mutable grant or caller-chosen target. Keep the release broker unchanged.
+IPAddressDeny=any
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_SETGID CAP_SETUID CAP_AUDIT_WRITE CAP_SYS_RESOURCE
+ReadOnlyPaths=/etc/gfctl-v2 /opt/gfctl-lab /usr/libexec/gfctl-lab /mnt/gfctl-offline
+RuntimeMaxSec=45
+MemoryMax=128M
+TasksMax=24
+Restart=no

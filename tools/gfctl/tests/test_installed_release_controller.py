@@ -204,6 +204,45 @@ class CIEvidence(unittest.TestCase):
             with self.assertRaises(Blocked):installed_ci.isolated(Mock(),{"host_id":host,"scenario":scenario,"isolation":iso},self.slot,self.c,Path("unused"),{})
 
 class RootFence(unittest.TestCase):
+    def test_denied_early_peer_preflight_preserves_live_writer_and_can_prove_no_effect(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);coord=root/"coord";coord.mkdir();coord=create_lab(coord)
+            edge=Boundary(open_lab(coord)["instance"])
+            def observed(q):
+                state=edge.call(q)
+                if q["verb"]=="peek":state["target"]["from_container"]="8"*64
+                return state
+            srv=DurableService(coord,factory=lambda action,_:InstalledRelease(action,observed),identity=open_lab,
+                               boot_id="lab-boot",authorize=lambda uid,role:True,snapshot=lambda:None)
+            self.addCleanup(srv.close)
+            plan=srv.plan(17,"deploy");t=plan["target"]
+            old={"release":edge.baseline};new={"release":edge.next};op="d"*32
+            jobs=root/"jobs";jobs.mkdir();folder=root/"primary";folder.mkdir()
+            from gfctl.core import backup
+            (folder/backup.DB).write_bytes(b"synthetic-size-only");(folder/backup.MEDIA).mkdir()
+            h=Mock(ETC=root,RUN=root);h.datadir.return_value=folder
+            h.doc.side_effect=lambda p:json.loads(p.read_bytes())
+            def create(p,obj):
+                with p.open("x",encoding="utf-8") as f:json.dump(obj,f)
+            h.creation.side_effect=create
+            h.publish.side_effect=lambda p,obj,_:p.write_text(json.dumps(obj),encoding="utf-8")
+            rt=Mock(h=h,root=jobs,slots=[old,new],inflight=root/"inflight.json")
+            rt.active.return_value=old;rt.signed.side_effect=lambda slot:slot
+            rt.peek.side_effect=lambda action:observed({"verb":"peek","action":action})
+            rt.capture.side_effect=AssertionError("private copy began before peer-policy denial")
+            peer=self.enterContext(patch("gfctl.adapters.release_broker.prove_peer_policy",side_effect=Blocked("peer grant cannot be proved")))
+            ctrl=Controller(rt)
+            with patch("gfctl.adapters.release_broker.role"),patch("gfctl.adapters.release_broker.shared_lock",return_value=nullcontext()), \
+                 patch("gfctl.adapters.release_broker.os.statvfs",create=True,return_value=Mock(f_favail=200000)):
+                with self.assertRaisesRegex(Blocked,"peer grant cannot be proved"):
+                    ctrl.apply("deploy",op,plan,digest(plan))
+            peer.assert_called_once_with(op,digest(plan),rt.boot,"preflight")
+            self.assertEqual(ctrl.status(op)["phase"],"APPROVED")
+            self.assertTrue(ctrl.failed_without_live_effect("deploy",op,t))
+            self.assertFalse(rt.inflight.exists())
+            rt.capture.assert_not_called();rt.rehearsal.assert_not_called()
+            h.dock.assert_not_called();h.enrolled_writer.assert_not_called()
+
     def maintenance_exit(self,start_writer=True):
         tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
         root=Path(tmp.name);op="a"*32;work=root/op;work.mkdir()
@@ -247,7 +286,8 @@ class RootFence(unittest.TestCase):
             for grant in grants:create(grant,expected)
         h.enrolled_writer.side_effect=enroll
         ctrl.changed(op,"APPROVED")
-        ctrl.start(t,op,approved,manifest,manifest,None,None)
+        with patch("gfctl.adapters.release_broker.prove_peer_policy"):
+            ctrl.start(t,op,approved,manifest,manifest,None,None)
         h.reset_mock()
         return ctrl,op,t
 
@@ -325,7 +365,7 @@ class RootFence(unittest.TestCase):
             h=Mock(ETC=root,RUN=root)
             h.doc.side_effect=lambda p:json.loads(p.read_bytes())
             h.observed_row.return_value={"State":{"Running":False}}
-            h.verify_peers.side_effect=ValueError("unexpected account privilege")
+            peer=self.enterContext(patch("gfctl.adapters.release_broker.prove_peer_policy",side_effect=ValueError("unexpected account privilege")))
             h.dock.side_effect=AssertionError("unexpected Docker call")
             rt=Mock(h=h,root=root);ctrl=Controller(rt)
             old={"release":"a"*40};new={"release":"b"*40}
@@ -335,7 +375,7 @@ class RootFence(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"unexpected account privilege"):
                     ctrl.start({"action":"deploy"},op,"c"*64,old,new,{},{})
             rt.signed.assert_called_once_with(new)
-            h.verify_peers.assert_called_once_with(manifest)
+            peer.assert_called_once_with(op,"c"*64,rt.boot,"grant")
             self.assertEqual(boundary.read_bytes(),b'{"boot_id":"prior"}')
             self.assertEqual(permit.read_bytes(),b'{"boot_id":"prior"}')
             self.assertFalse(list(work.iterdir()))

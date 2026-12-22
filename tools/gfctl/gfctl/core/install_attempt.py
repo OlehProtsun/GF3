@@ -114,7 +114,7 @@ REASONS = {'AttributeError': 'attribute',
  'unknown container state': 'container-state',
  'wrong container executable or identity': 'container-identity',
  'wrong private endpoint configuration': 'endpoint-config'}
-UNITS = ("gfctl-lab-nginx.service","gfctl-lab-app.service","gfctl-lab.socket","gfctl-lab-release.socket",
+UNITS = ("gfctl-lab-nginx.service","gfctl-lab-app.service","gfctl-lab.socket","gfctl-lab-peer-policy.socket","gfctl-lab-release.socket",
          "gfctl-lab-observe.timer","gfctl-lab-monitor.service")
 def validated(doc):
     if type(doc) is not dict or set(doc)!={"stage","event","rc","reason","unit"}:

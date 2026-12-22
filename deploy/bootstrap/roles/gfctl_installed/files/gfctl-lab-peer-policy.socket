@@ -1,0 +1,14 @@
+[Unit]
+Description=Root-only host policy reader for an already-approved disposable GF3 writer
+ConditionVirtualization=vm
+ConditionPathExists=/etc/gfctl-v2/disposable-lab.json
+[Socket]
+ListenStream=/run/gfctl-lab-peer-policy.sock
+Accept=yes
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+MaxConnections=2
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

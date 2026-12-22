@@ -157,6 +157,8 @@
     mode: '0644'
   loop:
     - {src: private-nginx.conf, dst: /etc/gfctl-v2/private-nginx.conf}
+    - {src: gfctl-lab-peer-policy.socket, dst: /etc/systemd/system/gfctl-lab-peer-policy.socket}
+    - {src: gfctl-lab-peer-policy@.service, dst: /etc/systemd/system/gfctl-lab-peer-policy@.service}
     - {src: gfctl-lab-release.socket, dst: /etc/systemd/system/gfctl-lab-release.socket}
     - {src: gfctl-lab-release@.service, dst: /etc/systemd/system/gfctl-lab-release@.service}
     - {src: gfctl-lab-app.service, dst: /etc/systemd/system/gfctl-lab-app.service}
@@ -221,7 +223,7 @@
     daemon_reload: true
     enabled: "{{ item != 'gfctl-lab-app.service' }}"
     state: started
-  loop: [gfctl-lab-nginx.service, gfctl-lab-app.service, gfctl-lab.socket, gfctl-lab-release.socket, gfctl-lab-observe.timer, gfctl-lab-monitor.service]
+  loop: [gfctl-lab-nginx.service, gfctl-lab-app.service, gfctl-lab.socket, gfctl-lab-peer-policy.socket, gfctl-lab-release.socket, gfctl-lab-observe.timer, gfctl-lab-monitor.service]
 - name: Positively verify status from the independent local TLS and Docker paths
   ansible.builtin.command:
     argv: [/usr/bin/python3, -I, -B, /usr/libexec/gfctl-lab/installed_host.py, ready]
