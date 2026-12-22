@@ -99,6 +99,23 @@ class HostedOnly(unittest.TestCase):
         with self.assertRaises(AssertionError):
             ns["lab_proxy_bridge"](unsafe)
 
+    def test_waits_until_unchanged_signature_is_current_on_guest(self):
+        def read(at):
+            return subprocess.CompletedProcess([],0,str(at).encode(),b"")
+        with patch("time.time",return_value=12345),patch("time.sleep"):
+            with patch.object(hosted,"checked",side_effect=AssertionError("not a mutation")):
+                from unittest.mock import Mock
+                ssh=Mock(side_effect=[read(12344),read(12345)])
+                hosted.witness_clock_ready(ssh,12345,12430)
+                self.assertEqual(ssh.call_count,2)
+                self.assertEqual(ssh.call_args.args,("/usr/bin/date -u +%s",))
+        with patch("time.time",return_value=12345):
+            from unittest.mock import Mock
+            with self.assertRaisesRegex(ValueError,"lab-witness-clock-disagrees"):
+                hosted.witness_clock_ready(Mock(return_value=read(12200)),12345,12430)
+            with self.assertRaisesRegex(ValueError,"insufficient-signed-lab-window"):
+                hosted.witness_clock_ready(Mock(return_value=read(12345)),12345,12347)
+
     def test_explicit_non_hosted_refusal_before_any_artifact_or_vm_operation(self):
         with tempfile.TemporaryDirectory() as td:
             out=Path(td)/"out"

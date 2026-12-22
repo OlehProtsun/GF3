@@ -125,7 +125,9 @@ def bound(witness_raw,witness_sig,attestor,approval_raw,approval_sig,approver,ob
         and a["production_authorized"] is a["writer_authorized"] is a["activation_authorized"] is False
         and a["witness_sha256"]==sha(witness_raw),"foreign-or-promoted-lab-approval")
     need(type(now) is type(w["issued"]) is type(w["expires"]) is type(a["issued"]) is type(a["expires"]) is int
-        and 0<w["issued"]<=a["issued"]<=now<a["expires"]<=w["expires"]<=w["issued"]+120,"expired-lab-admission")
+        and 0<w["issued"]<=a["issued"]<a["expires"]<=w["expires"]<=w["issued"]+120,"invalid-lab-admission-window")
+    need(a["issued"]<=now,"lab-admission-not-yet-valid")
+    need(now<a["expires"],"expired-lab-admission")
     if a["verb"] in ("facts","status"):
         need(all(a[k] is None for k in ("action","request_id","placement_expires","plan_sha256")),"nonpassive-lab-observation")
     else:

@@ -73,7 +73,9 @@ def foreground(env,base,capture,fresh,first):
 
 
 def exercise(a,keys,d,pf,iden,generation,ssh,sign):
+    from hosted import witness_clock_ready
     now=int(time.time())
+    witness_clock_ready(ssh,now,now+145)
     grant=q.canon({"kind":KIND,"scope":SCOPE,"production_authorized":False,"mutation_authorized":False,"reader_uid":UID,"issued":now,"expires":now+145,
         "machine":q.sha(b"gfctl-production-observer-machine-v1:"+pf["machine_id"].encode("ascii")),**iden,
         "bundle_sha256":q.BUNDLE,"generation":generation,

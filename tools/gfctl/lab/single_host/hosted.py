@@ -132,7 +132,7 @@ SAFE_QUALIFY_PHASES = frozenset({
     "bad-live-generation-state","live-generation-receipt-differs","unexpected-live-generation-member",
     "foreign-or-full-live-tool-namespace","untrusted-live-tool-pointer","foreign-live-generation",
     "foreign-live-tool-machine","wrong-or-expired-live-host-enrollment","nonpassive-lab-observation",
-    "expired-lab-admission","foreign-or-unattested-lab-host","changed-lab-authority-during-operation",
+    "expired-lab-admission","invalid-lab-admission-window","lab-admission-not-yet-valid","foreign-or-unattested-lab-host","changed-lab-authority-during-operation",
     "stock-and-lab-roles-not-independent","lab-postcondition-identity-changed","stock-denial-no-longer-proven",
     "foreign-live-slot-content-or-mode","foreign-live-slot-directory","foreign-live-slot-file",
     "unavailable-lab-precondition","wrong-test-input-shape","unexpected-qualifier-json",
@@ -166,6 +166,22 @@ def guest_result(step, result):
         raise ValueError(stage)
     return result
 
+
+def witness_clock_ready(ssh,issued,expires):
+    # Read the authenticated guest clock rather than accepting a future or
+    # expired signature. No clock change, backdating, added TTL or retry of apply.
+    end=time.monotonic()+5
+    while time.monotonic()<end:
+        res=ssh("/usr/bin/date -u +%s",limit=2,check=False)
+        raw=res.stdout.strip()
+        q.need(res.returncode==0 and re.fullmatch(rb"[1-9][0-9]{0,11}",raw) is not None,"unavailable-lab-witness-clock")
+        guest_now=int(raw); local_now=int(time.time())
+        q.need(abs(guest_now-local_now)<=5,"lab-witness-clock-disagrees")
+        q.need(max(guest_now,local_now)<expires-2,"insufficient-signed-lab-window")
+        if guest_now>=issued:
+            return
+        time.sleep(.15)
+    raise ValueError("lab-witness-clock-not-ready")
 
 def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d):
     pf=proof(boot);slot=a.tree/"qualification";inv=a.tree/"inventory.json"
@@ -218,6 +234,7 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d):
             "production_authorized":False,"writer_authorized":False,"activation_authorized":False,"issued":ns,
             "expires":t["expires"],"witness_sha256":q.sha(raw),"verb":verb,"action":action,"request_id":request,
             "placement_expires":expires,"plan_sha256":plan})
+        witness_clock_ready(ssh,ns,expires if expires is not None else t["expires"])
         guest("records",{"topology.json":raw,"topology.json.sig":lab_sign(keys,"hypervisor",raw),
               "approval.json":approval,"approval.json.sig":lab_sign(keys,"operator",approval)})
         out=json.loads(guest_result("qualify-"+verb,ssh("sudo -n /usr/bin/python3 -I -S -B /run/gfctl-v1-fixture/qualification/qualification.py",limit=100,check=False)).stdout)
