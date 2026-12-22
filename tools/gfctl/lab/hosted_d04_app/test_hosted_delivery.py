@@ -47,6 +47,98 @@ def event():
             "head_commit":{"id":HEAD},"commits":[{"id":HEAD}]}
 
 
+def put(repo,rel,data):
+    p=repo/rel
+    p.parent.mkdir(parents=True,exist_ok=True)
+    p.write_bytes(data)
+
+
+def commit(repo,subject):
+    h.git(repo,"add","-A")
+    h.git(repo,"-c","user.name=D04 sandbox","-c","user.email=d04@example.invalid",
+          "-c","commit.gpgsign=false","-c","core.hooksPath=/dev/null","commit","-qm",subject)
+    return h.git(repo,"rev-parse","HEAD").decode().strip()
+
+
+def checkout_evidence(head,parent):
+    e={**{k:h.os.environ[k] for k in ("PATH","SYSTEMROOT") if k in h.os.environ},**env()}
+    e["GITHUB_SHA"]=head
+    v=event()
+    v.update(before=parent,after=head,head_commit={"id":head},commits=[{"id":head}])
+    return e,v
+
+
+class RealGitDirection(unittest.TestCase):
+    def test_shallow_checkout_accepts_additions_not_descendant_or_modified_intent(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo=Path(td)/"source"
+            repo.mkdir()
+            h.git(repo,"init","-q")
+            put(repo,"kept.txt",b"initial\n")
+            put(repo,"retired.txt",b"initial\n")
+            parent=commit(repo,"Synthetic fixture base")
+            doc={**intent(),"parent_sha":parent}
+            for name,data in zip(h.FILENAMES,(matchbytes(doc),ENROLLMENT,PEM)):
+                put(repo,h.LOCATION+name,data)
+            head=commit(repo,h.TITLE+NONCE)
+            shallow=Path(td)/"lane"
+            h.git(Path(td),"-c","protocol.file.allow=always","clone","-q","--depth=2",
+                  repo.as_uri(),str(shallow))
+            self.assertEqual(h.git(shallow,"rev-parse","--is-shallow-repository").strip(),b"true")
+            self.assertEqual(h.git(shallow,"rev-list","--count","HEAD").strip(),b"2")
+            actual_head,actual_parent,changes=h.fresh_intent(shallow)
+            self.assertEqual((actual_head,actual_parent),(head,parent))
+            self.assertCountEqual(changes,CHANGES)
+            e,v=checkout_evidence(head,parent)
+            subject=h.git(shallow,"show","-s","--format=%s","HEAD").decode().strip()
+            verified=h.audit_intent((shallow/(h.LOCATION+"intent.json")).read_bytes(),ENROLLMENT,PEM,NOW)
+            h.audit_event(e,v,verified,actual_head,actual_parent,subject,changes)
+            put(repo,"kept.txt",b"modified\n")
+            put(repo,"added.txt",b"new\n")
+            put(repo,h.LOCATION+"intent.json",matchbytes(doc)+b"\n")
+            (repo/"retired.txt").unlink()
+            descendant=commit(repo,h.TITLE+NONCE)
+            self.assertCountEqual(h.head_diff(repo)[2],[("A","added.txt"),("M","kept.txt"),
+              ("D","retired.txt"),("M",h.LOCATION+"intent.json")])
+            self.assertIsNone(h.fresh_intent(repo))
+            e,v=checkout_evidence(descendant,head)
+            with self.assertRaises(ValueError):
+                h.audit_event(e,v,verified,descendant,head,subject,h.head_diff(repo)[2])
+
+    def test_actual_landing_and_follow_on_inventories_are_preflight_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo=Path(td)
+            h.git(repo,"init","-q")
+            for status,rel in h.LANDING_FILES:
+                if status=="M":
+                    put(repo,rel,b"prior\n")
+            parent=commit(repo,"Synthetic fixture base")
+            for _,rel in h.LANDING_FILES:
+                put(repo,rel,b"landing\n")
+            landed=commit(repo,h.LANDING_TITLE)
+            e,v=checkout_evidence(landed,parent)
+            with patch.object(h,"push_event",return_value=v),patch.dict(h.os.environ,e,clear=True):
+                self.assertTrue(h.code_landing(repo))
+            self.assertIsNone(h.fresh_intent(repo))
+            for _,rel in h.CORRECTION_FILES:
+                put(repo,rel,b"corrected\n")
+            fixed=commit(repo,h.CORRECTION_TITLE)
+            e,v=checkout_evidence(fixed,landed)
+            with patch.object(h,"push_event",return_value=v),patch.dict(h.os.environ,e,clear=True):
+                self.assertFalse(h.code_landing(repo))  # synthetic parent is not the fixed hosted parent
+                with patch.object(h,"CORRECTION_PARENT",landed):
+                    self.assertTrue(h.code_landing(repo))
+            self.assertIsNone(h.fresh_intent(repo))
+            for _,rel in h.CORRECTION_FILES:
+                put(repo,rel,b"different\n")
+            put(repo,"unrelated.txt",b"not a code-only follow-on\n")
+            extra=commit(repo,h.CORRECTION_TITLE)
+            e,v=checkout_evidence(extra,fixed)
+            with patch.object(h,"push_event",return_value=v),patch.dict(h.os.environ,e,clear=True), \
+                 patch.object(h,"CORRECTION_PARENT",fixed):
+                self.assertFalse(h.code_landing(repo))
+
+
 class ApprovalSafety(unittest.TestCase):
     def accept_event(self,e=None,v=None,subject=None,changed=None):
         h.audit_event(env() if e is None else e,event() if v is None else v,intent(),HEAD,PARENT,

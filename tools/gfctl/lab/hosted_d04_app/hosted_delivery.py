@@ -34,6 +34,9 @@ LANDING_TITLE = "Validate disabled native D04 portable handoff"
 D04 = "tools/gfctl/lab/hosted_d04_app/"
 LANDING_FILES = {("M",WORKFLOW), *(("M",D04+n) for n in ("README.md","guest_checks.py","run_native.py","test_native_lane.py")),
                  *(("A",D04+n) for n in ("hosted_delivery.py","portable_handoff.py","rehearse_portable_component.py","test_hosted_delivery.py"))}
+CORRECTION_TITLE = "Validate native D04 Git change direction"
+CORRECTION_PARENT = "39a428a2fa53f432f4e959ccbe3058f16e7507a6"
+CORRECTION_FILES = {("M",D04+n) for n in ("hosted_delivery.py","test_hosted_delivery.py")}
 RESTIC = "https://github.com/restic/restic/releases/download/v0.18.1/restic_0.18.1_linux_amd64.bz2"
 ARCHIVE_SIZE = 10138120
 BINARY_SIZE = 30871736
@@ -122,9 +125,11 @@ def head_diff(cwd):
     parts=git(cwd,"rev-list","--parents","-n","1","HEAD").decode("ascii").split()
     if len(parts)!=2:
         return None
-    changed=git(cwd,"diff","--name-status","--no-renames","-z",*parts,"--").decode("utf-8").split("\0")
+    head,parent=parts
+    # rev-list emits child first; the push inventory is old tree -> new tree.
+    changed=git(cwd,"diff","--name-status","--no-renames","-z",parent,head,"--").decode("utf-8").split("\0")
     need(changed[-1]=="" and (len(changed)-1)%2==0,"unexpected owner commit file inventory")
-    return *parts, list(zip(changed[:-1:2],changed[1:-1:2]))
+    return head,parent,list(zip(changed[:-1:2],changed[1:-1:2]))
 
 
 def fresh_intent(cwd):
@@ -142,13 +147,17 @@ def push_event():
 
 
 def code_landing(lane):
-    if git(lane,"show","-s","--format=%s","HEAD").decode().strip()!=LANDING_TITLE:
+    subject=git(lane,"show","-s","--format=%s","HEAD").decode().strip()
+    if subject not in (LANDING_TITLE,CORRECTION_TITLE):
         return False
     diff=head_diff(lane)
     if diff is None:
         return False
     head,parent,items=diff
-    if len(items)!=len(LANDING_FILES) or set(items)!=LANDING_FILES:
+    if subject==CORRECTION_TITLE and parent!=CORRECTION_PARENT:
+        return False
+    expected=LANDING_FILES if subject==LANDING_TITLE else CORRECTION_FILES
+    if len(items)!=len(expected) or set(items)!=expected:
         return False
     audit_owner_push(os.environ,push_event(),head,parent,first_only=False)
     return True
