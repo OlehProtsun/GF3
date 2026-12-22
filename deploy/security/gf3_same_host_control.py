@@ -41,7 +41,7 @@ BACKUP = "backup-local"
 STORAGE = "storage-clean-one"
 ROLLBACK = "rollback-image"
 REQUESTS = {*SWITCH, *APPS, BACKUP, STORAGE, ROLLBACK, "deploy", "legacy-prepare", "legacy-engine"}
-PHASES = {"running", "live-intent", "applied", "release-completed", "lifecycle-completed", "backup-completed", "backup-not-published", "cache-completed", "cache-refused", "rollback-completed",
+PHASES = {"running", "live-intent", "applied", "release-completed", "lifecycle-completed", "backup-completed", "backup-not-published", "cache-completed", "cache-refused", "rollback-completed", "rollback-no-live-effect",
           "no-live-intent", "refused-before-live-intent"}
 RUNTIME = {"running", "live-intent"}
 MUTATIONS = {"deploy", "maintenance-deploy", "rollback"}
@@ -810,7 +810,7 @@ class Control:
             if action in {*APPS, BACKUP, STORAGE, ROLLBACK}:
                 finals = ({"backup-completed"} if action == BACKUP else
                           {"cache-completed", "cache-refused"} if action == STORAGE else
-                          {"rollback-completed"} if action == ROLLBACK else {"lifecycle-completed"})
+                          {"rollback-completed", "rollback-no-live-effect"} if action == ROLLBACK else {"lifecycle-completed"})
                 allowed = {*RUNTIME, "refused-before-live-intent", *finals}
                 if action == BACKUP:
                     allowed.add("backup-not-published")
@@ -819,7 +819,7 @@ class Control:
                              else row["result_sha256"] is None), "invalid typed mutation receipt")
             else:
                 require(row["status"] not in {"backup-completed", "backup-not-published", "lifecycle-completed",
-                                              "cache-completed", "cache-refused", "rollback-completed"},
+                                              "cache-completed", "cache-refused", "rollback-completed", "rollback-no-live-effect"},
                         "typed result does not belong to this operation")
             require((action.startswith("legacy-") and row["issued"] is row["approval"] is None) or
                     (not action.startswith("legacy-") and type(row["issued"]) is int
@@ -1141,15 +1141,16 @@ class Control:
                 and row["approval"]==approval and row["target"]==target and row["status"]=="live-intent"
                 and self.current_v2_ingress()==row.get("ingress_sha256"), "rollback lost exact current authority")
 
-    def rollback_finish(self, request, target, approval, result_sha, *, fds):
+    def rollback_finish(self, request, target, approval, result_sha, *, fds, before_stop=False):
         # Reconciliation is receipt-only, even following reboot: no new workload, Git or release effect.
         self._app_locks_held(fds)
         state = self.load()
         row = state["requests"].get(request)
         require(state["owner"]=="v2" and state["active"]==request and row and row["generation"]==state["generation"]
                 and row["action"]==ROLLBACK and row["approval"]==approval and row["target"]==target
-                and row["status"]=="live-intent" and matches(result_sha,64), "no matching active rollback receipt")
-        row.update(status="rollback-completed",result_sha256=result_sha)
+                and row["status"]=="live-intent" and matches(result_sha,64) and type(before_stop) is bool,
+                "no matching active rollback receipt")
+        row.update(status="rollback-no-live-effect" if before_stop else "rollback-completed",result_sha256=result_sha)
         state["active"] = None
         write_state(self.state, state)
 

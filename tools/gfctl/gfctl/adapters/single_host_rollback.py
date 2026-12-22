@@ -225,7 +225,7 @@ class Installed:
         proof=_latest_backup(self.ctrl,witness,source,target)
         return {"kind":"gfctl-observed-image-only-rollback/1","request":request,"source":source,"target":target,
                 "source_bundle":name,"source_manifest_sha256":_hash(trusted_file(original/"release.json",32768)),
-                "source_compose_sha256":q["current_compose_sha256"],"source_container":app["Id"],"source_id":cur[1],
+                "source_compose_sha256":q["current_compose_sha256"],"source_container":app["Id"],"source_started":app["State"]["StartedAt"],"source_id":cur[1],
                 "target_id":q["target"]["runtime_image_id"],"qualification":sha,"baseline":list(base),
                 "protected":protected,"app_runtime_sha256":_app_policy(app,q["schema"],vol),"data":witness,"backup":proof}
     def static(self,n):
@@ -276,6 +276,20 @@ class Installed:
         r.docker_data_users(db,"gf3-data",{app["Id"]})
         r.host_database_users(db,lambda p:(p,*(p.with_name(p.name+s) for s in ("-wal","-shm","-journal"))))
         need(data.proof(db,frozen=True)==n["data"] and self.protected()==n["protected"])
+    def source_still_serving(self,n):
+        # A normal employee write does not turn an undispatched stop into an application effect.
+        # This readback never claims DB bytes are unchanged or permits a different/restarted writer.
+        app=self.r.container("gf3-app"); db=self.db(); vs=db.parent.lstat(); ds=fs.regular(db)
+        need(self.placements(n)==(n["source"],self.source(n)) and self.protected()==n["protected"]
+             and app["Id"]==n["source_container"] and app["Image"]==n["source_id"]
+             and app["State"]["StartedAt"]==n["source_started"] and app["State"]["Running"] is True
+             and app["Config"]["Labels"].get("org.opencontainers.image.revision")==n["source"]
+             and _app_policy(app,n["data"]["schema"],"gf3-data")==n["app_runtime_sha256"]
+             and [vs.st_dev,vs.st_ino]==n["data"]["volume_inode"] and [ds.st_dev,ds.st_ino]==n["data"]["db_inode"]
+             and _hash(trusted_file(self.source(n)/"release.json",32768))==n["source_manifest_sha256"])
+        self.prep.verify_health(n["source"],tuple(n["baseline"]),self.prep.read_approval()[2])
+        need(self.placements(n)==(n["source"],self.source(n)) and self.r.container("gf3-app")["Id"]==n["source_container"])
+
     def stop(self,n):
         app=self.r.container("gf3-app")
         need(self.placements(n)==(n["source"],self.source(n)) and app["Id"]==n["source_container"]
@@ -342,6 +356,9 @@ def _read(ctrl,row,req):
              and rec["request"]==req and rec["seq"]==i and rec["phase"]==phase and rec["previous"]==previous)
         need(type(rec["payload"]) is dict if phase=="verified" else rec["payload"] is None)
         entries.append(rec); previous=backup.digest(rec)
+    if os.path.lexists(p/"cancelled-before-stop.json"):
+        need(entries and entries[-1]["phase"] in {"admitted","stage-intent","staged"})
+        known.add("cancelled-before-stop.json")
     need({x.name for x in p.iterdir()}==known and entries)
     return rev,entries
 
@@ -448,12 +465,34 @@ def apply(ctrl,review,typed,*,runtime=Installed):
             return _drive(ctrl,review,rt,fds,entries)
 
 
+def _before_stop_result(ctrl,rev,row,entries,rt,fds,*,commit=False):
+    c,n,req=_valid(rev); phase=entries[-1]["phase"]
+    need(phase in {"admitted","stage-intent","staged"})
+    p=_area(ctrl,req); path=p/"cancelled-before-stop.json"
+    rec={"request":req,"state":"no-live-effect","source":n["source"],"target":n["target"],"source_id":n["source_id"],
+         "last_durable_phase":phase,"last_entry_sha256":backup.digest(entries[-1]),"approval":rev["approval"],
+         "stop_or_writer_dispatched":False,"replay_allowed":False}
+    if os.path.lexists(path):
+        need(fs.read_json(fs.private(path),8192)==rec)
+    else:
+        need(row["status"]=="live-intent" and rt is not None)
+        rt.source_still_serving(n)
+        if commit: fs.write_json(path,rec); fs.sync_dir(p)
+    sha=backup.digest(rec)
+    if row["status"]=="rollback-no-live-effect": need(row["result_sha256"]==sha)
+    elif commit: ctrl.rollback_finish(req,c["target"],rev["approval"],sha,fds=fds,before_stop=True)
+    return {**rec,"result_sha256":sha,"committed":commit or row["status"]=="rollback-no-live-effect"}
+
+
 def inspect_request(ctrl,req,*,typed="",runtime=Installed):
-    need(stock.exact(req,32) and typed in ("","RECONCILE "+req,"RESUME "+req))
+    need(stock.exact(req,32) and typed in ("","RECONCILE "+req,"RESUME "+req,"CANCEL "+req))
     with ctrl.app_locks() as fds:
         state=ctrl.load(); row=state["requests"].get(req)
         if row is None: return {"request":req,"state":"not-admitted","replay_allowed":False}
         rev,entries=_read(ctrl,row,req); c,n,_=_valid(rev); phase=entries[-1]["phase"]
+        if row["status"]=="rollback-no-live-effect" or os.path.lexists(_area(ctrl,req)/"cancelled-before-stop.json"):
+            need(typed in ("","CANCEL "+req,"RECONCILE "+req))
+            return _before_stop_result(ctrl,rev,row,entries,None,fds,commit=bool(typed))
         if row["status"]=="rollback-completed":
             return _finish(ctrl,rev,row,entries,None,fds,commit=False)
         need(row["status"]=="live-intent" and state["active"]==req)
@@ -461,6 +500,8 @@ def inspect_request(ctrl,req,*,typed="",runtime=Installed):
             return _finish(ctrl,rev,row,entries,None,fds,commit=typed=="RECONCILE "+req)
         rt=runtime(ctrl)
         with rt.guard():
+            if typed=="CANCEL "+req:
+                return _before_stop_result(ctrl,rev,row,entries,rt,fds,commit=True)
             if phase=="writes-may-resume":
                 try: return _finish(ctrl,rev,row,entries,rt,fds,commit=typed=="RECONCILE "+req)
                 except (ValueError,OSError,RuntimeError,KeyError):
@@ -471,4 +512,4 @@ def inspect_request(ctrl,req,*,typed="",runtime=Installed):
                 # This is explicitly requested, never a delayed or automatic operation after reboot.
                 return _drive(ctrl,rev,rt,fds,entries)
             return {"request":req,"state":"manual-review","phase":phase,"source":n["source"],"target":n["target"],
-                    "resume_needs_new_confirmation":True,"replay_allowed":False}
+                    "resume_needs_new_confirmation":True,"cancel_before_stop":phase in {"admitted","stage-intent","staged"},"replay_allowed":False}

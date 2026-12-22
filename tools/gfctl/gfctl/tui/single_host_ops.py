@@ -165,8 +165,10 @@ def run_rollback():
         print("Rollback перевірено: Git, маніфест, контейнер, HTTPS/БД, дані й медіа збігаються.")
         print("SHA-256 квитанції:",out["result_sha256"]); return 0
     except (Exception,KeyboardInterrupt):
-        print("Rollback не підтверджено. Не повторюйте операцію автоматично.",file=sys.stderr)
-        if req: print("Перевірте квитанцію запиту:",req,file=sys.stderr)
+        if req:
+            print("Rollback не підтверджено. Не повторюйте операцію автоматично. Перевірте квитанцію:",req,file=sys.stderr)
+        else:
+            print("Rollback не розпочато: немає повного допуску. Перевірте власника v2, підписи саме цієї пари образів, збіг схеми та останню перевірену локальну копію.",file=sys.stderr)
         return 3
 
 
@@ -182,20 +184,30 @@ def run_rollback_status():
             print("Запит не було допущено до операції."); return 0
         if result["state"]=="unresolved-writer-boundary":
             print("Стан застосунку після дозволу на запис невизначений. Повторний запуск заборонено."); return 3
+        if result["state"]=="no-live-effect":
+            if not result["committed"]:
+                if input("Запит скасовано до зупинки. Для запису квитанції введіть RECONCILE та номер запиту: ").strip()!="RECONCILE "+req:
+                    return 1
+                result=managed.inspect_request(ctrl,req,typed="RECONCILE "+req)
+            print("Цей Rollback не запускав зупинку, заміну Git або контейнера. Квитанція:",result["result_sha256"]); return 0
         if result.get("committed") is True:
             print("Історичну квитанцію звірено. Цільовий Git:",result["target"])
             print("SHA-256 квитанції:",result["result_sha256"]); return 0
         if result["state"]=="manual-review":
             print("Операцію зупинено до запуску цільового образу. Етап:",result["phase"])
+            if result.get("cancel_before_stop"):
+                print("До зупинки можна звірити наявний здоровий застосунок і скасувати запит: CANCEL та номер запиту.")
             token=input("Для окремо погодженого продовження введіть RESUME та номер запиту; Enter = лише перегляд: ").strip()
-            if token!="RESUME "+req: return 1
+            if token not in ({"RESUME "+req,"CANCEL "+req} if result.get("cancel_before_stop") else {"RESUME "+req}): return 1
         else:
             print("Цільовий стан перевірено, але квитанцію ще не закрито.")
             token=input("Введіть RECONCILE та номер запиту, щоб записати квитанцію без повторного запуску: ").strip()
             if token!="RECONCILE "+req: return 1
         final=managed.inspect_request(ctrl,req,typed=token)
         if final.get("committed") is not True: return 3
-        print("Rollback перевірено. SHA-256 квитанції:",final["result_sha256"]); return 0
+        if final["state"]=="no-live-effect": print("Скасовано до зупинки. Квитанція:",final["result_sha256"])
+        else: print("Rollback перевірено. SHA-256 квитанції:",final["result_sha256"])
+        return 0
     except (Exception,KeyboardInterrupt):
         print("Квитанція або стан невідомі. Автоматичного відновлення чи повтору не було.",file=sys.stderr)
         return 3

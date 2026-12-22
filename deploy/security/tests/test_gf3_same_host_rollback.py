@@ -75,6 +75,8 @@ class Physical:
     def fail(self,step):
         self.calls.append(step)
         if self.interrupt==step: raise RuntimeError("interrupted "+step)
+    def source_still_serving(self,n):
+        rb.need(self.phase=="source" and self.placements(n)==(self.head,self.old) and self.protected()==n["protected"])
     def stop(self,n):
         self.phase="stopped"
         self.fail("stop")
@@ -140,6 +142,26 @@ class Rollback(unittest.TestCase):
         self.assertTrue(out["committed"]); self.assertEqual(self.rt.calls.count("git"),1)
         self.assertEqual((self.repo_version(),rows.proof(self.src)),("1",self.rt.expected))
     def repo_version(self): return (self.rt.repo/"FrontEnd/version.txt").read_text()
+    def test_business_write_can_cancel_only_confirmed_undispatched_stop(self):
+        self.start(); original=self.rt.verify_candidate
+        def wrote(n):
+            original(n)
+            with self.live:self.live.execute("UPDATE records SET token='new committed employee entry'")
+        with patch.object(self.rt,"verify_candidate",side_effect=wrote):
+            with self.assertRaises((ValueError,RuntimeError)): self.apply()
+        self.assertEqual(self.inspect()["phase"],"staged"); self.assertTrue(self.inspect()["cancel_before_stop"])
+        self.assertEqual(self.rt.calls,[])
+        self.control.ingress=lambda:(_ for _ in ()).throw(ValueError("revoked"))
+        out=self.inspect("CANCEL "+self.req); self.assertTrue(out["committed"]); self.assertFalse(out["stop_or_writer_dispatched"])
+        self.assertEqual(self.control.load()["active"],None); self.assertEqual(self.inspect()["state"],"no-live-effect")
+        self.assertEqual(self.live.execute("SELECT token FROM records").fetchone()[0],"new committed employee entry")
+        with self.assertRaises((ValueError,RuntimeError)): self.apply()
+    def test_after_first_possible_stop_cancellation_is_never_an_unlock(self):
+        self.start();self.rt.interrupt="stop"
+        with self.assertRaises(RuntimeError): self.apply()
+        self.assertEqual(self.inspect()["phase"],"stop-intent"); self.assertFalse(self.inspect()["cancel_before_stop"])
+        with self.assertRaises((ValueError,RuntimeError)): self.inspect("CANCEL "+self.req)
+        self.assertEqual(self.control.load()["active"],self.req)
     def test_writer_boundary_never_starts_twice_or_unblocks_on_old_state(self):
         self.start(); self.rt.interrupt="start-before"
         with self.assertRaises(RuntimeError): self.apply()
@@ -197,6 +219,17 @@ class Rollback(unittest.TestCase):
         self.rt.nginx_file.write_text("changed")
         with self.assertRaises((ValueError,RuntimeError)): self.inspect("RESUME "+self.req)
         self.assertEqual(self.rt.calls,["stop"])
+    def test_git_refuses_ignored_workstation_file_without_moving_the_branch(self):
+        self.start(); repo=self.rt.repo; g=self.rt.git
+        (repo/".gitignore").write_text("FrontEnd/ignored.txt\n"); g("add",".gitignore")
+        kept=repo/"FrontEnd/ignored.txt"; kept.write_bytes(b"old tracked fixture");g("add","-f","FrontEnd/ignored.txt")
+        g("commit","-m","Retained fixture"); target=self.rt.check(); targettree=g("rev-parse","HEAD^{tree}").strip()
+        g("rm","FrontEnd/ignored.txt");g("commit","-m","Current fixture")
+        head=self.rt.check(); srctree=g("rev-parse","HEAD^{tree}").strip()
+        kept.write_bytes(b"new unmanaged bytes"); self.assertEqual(self.rt.check(),head)
+        rb.git_pair(g,head,target,srctree,targettree)
+        with self.assertRaises((ValueError,RuntimeError)): rb.select_git(g,self.rt.check,head,target)
+        self.assertEqual(self.rt.check(),head); self.assertEqual(kept.read_bytes(),b"new unmanaged bytes")
     def test_cannot_tamper_completed_receipt_or_unqualified_market(self):
         self.start(); self.apply()
         p=rb._area(self.control,self.req); last=p/"10-verified.json"
