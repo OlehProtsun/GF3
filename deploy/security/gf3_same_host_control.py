@@ -240,32 +240,39 @@ def secure_memfd(label, raw):
     try:
         require(os.write(fd, raw) == len(raw), "short protected-memory write")
         os.lseek(fd, 0, os.SEEK_SET)
-        flags = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SEAL
-        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, flags)
+        # Stable Linux UAPI even on Python builds without exported fcntl seal names.
+        flags = 0x000f
+        fcntl.fcntl(fd, getattr(fcntl,"F_ADD_SEALS",1033), flags)
+        require(fcntl.fcntl(fd,getattr(fcntl,"F_GET_SEALS",1034))&flags==flags,"incomplete protected-memory seals")
         return fd
     except BaseException:
         os.close(fd)
         raise
 
 
-def verify_cold_signature(raw, sig, key, *, uid):
+def verify_site_signature(raw, sig, key, *, uid, principal, namespace, role="site"):
     authority = sealed_read(key, uid, 512)
-    prefix = (COLD_PRINCIPAL + ' namespaces="' + COLD_NAMESPACE + '" ssh-ed25519 ').encode("ascii")
+    prefix = (principal + ' namespaces="' + namespace + '" ssh-ed25519 ').encode("ascii")
     require(authority.startswith(prefix) and re.fullmatch(rb"[A-Za-z0-9+/]{68}\n",authority[len(prefix):])
-            and sig.startswith(b"-----BEGIN SSH SIGNATURE-----\n"), "invalid cold commissioning authority")
-    site = sealed_read(key.parent/"site",uid,512)
-    site_prefix=b'gf3-hook-site namespaces="gf3-same-host-managed-hooks-site-v1" ssh-ed25519 '
+            and sig.startswith(b"-----BEGIN SSH SIGNATURE-----\n"), "invalid purpose-specific local site authority")
+    require(role in {"site","publisher"},"unknown startup signing purpose")
+    site = sealed_read(key.parent/role,uid,512)
+    site_prefix=(f'gf3-hook-{role} namespaces="gf3-same-host-managed-hooks-{role}-v1" ssh-ed25519 ').encode("ascii")
     require(site.startswith(site_prefix) and site[len(site_prefix):] == authority[len(prefix):],
-            "cold commissioning signer is not the previously enrolled local site authority")
+            "purpose-specific signer is not the previously enrolled local site authority")
     with ExitStack() as stack:
         fds=[]
         for source in (authority, sig):
             fd=secure_memfd("gf3-one-host-reviewed-authority",source); stack.callback(os.close,fd); fds.append(fd)
-        result = subprocess.run(("/usr/bin/ssh-keygen","-Y","verify","-I",COLD_PRINCIPAL,"-n",COLD_NAMESPACE,
+        result = subprocess.run(("/usr/bin/ssh-keygen","-Y","verify","-I",principal,"-n",namespace,
                                  "-f",f"/proc/self/fd/{fds[0]}","-s",f"/proc/self/fd/{fds[1]}"),
                                 input=raw,pass_fds=tuple(fds),timeout=10,cwd="/",stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL,env={"HOME":"/nonexistent","LC_ALL":"C","PATH":os.defpath})
-        require(result.returncode == 0, "cold commissioning signature is not authorized")
+        require(result.returncode == 0, "local site signature is not authorized")
+
+
+def verify_cold_signature(raw, sig, key, *, uid):
+    return verify_site_signature(raw,sig,key,uid=uid,principal=COLD_PRINCIPAL,namespace=COLD_NAMESPACE)
 
 
 def scheduler_inventory(*, uid=0, roots=SCHED_DIRS, at_spools=AT_SPOOLS, jobs=EMPTY_JOBS, rescue=False):
@@ -359,6 +366,151 @@ def checked_alias(alias, menu_path, uid, allowed_bytes):
         return True
     require(sealed_read(alias,uid,256<<10) in allowed_bytes,"unsupported or alternate v1 operator command")
     return False
+
+
+# Stock producer for the only admitted v2 startup mounts. No caller path or signer selection.
+STARTUP_ROOT = Path("/etc/gfctl-v2-managed-hooks/startup")
+STARTUP_KEY = Path("/etc/gfctl-v2-managed-hooks/trust/startup-profile")
+STARTUP_NS = "gf3-single-host-managed-startup-v1"
+STARTUP_ID = "gf3-managed-startup-site"
+STARTUP_SCOPE = "existing-gf3-data;two-readonly-binds;normal-verify-only"
+STARTUP_DB = Path("/var/lib/docker/volumes/gf3-data/_data/SQLite.db")
+CATALOG_SQL = ("SELECT type,name,tbl_name,sql FROM main.sqlite_schema WHERE substr(lower(name),1,7) <> 'sqlite_' "
+               "AND name <> '__EFMigrationsLock' ORDER BY type COLLATE BINARY,name COLLATE BINARY")
+
+
+def _startup_catalog(file, *, fenced=False):
+    """Same byte framing as GF3 VerifyAsync; never create a WAL/SHM at the privileged boundary."""
+    import sqlite3
+    from contextlib import closing
+    info=file.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and 0<info.st_size<=512<<20,"unexpected SQLite database")
+    for suffix in ("-wal","-shm","-journal"):
+        p=file.with_name(file.name+suffix)
+        if os.path.lexists(p):
+            x=p.lstat(); require(stat.S_ISREG(x.st_mode) and x.st_nlink==1,"unsafe SQLite sidecar")
+    wal=file.with_name(file.name+"-wal"); shm=file.with_name(file.name+"-shm")
+    require(not os.path.lexists(file.with_name(file.name+"-journal")),"rollback journal prevents profile admission")
+    fd=os.open(file,os.O_NOFOLLOW|os.O_RDONLY|os.O_CLOEXEC)
+    with os.fdopen(fd,"rb") as f:
+        require(os.path.samestat(info,os.fstat(f.fileno())),"SQLite name changed")
+        header=f.read(20)
+    immutable=fenced and (not wal.exists() or wal.stat().st_size==0)
+    require(header[:16]==b"SQLite format 3\0" and header[18:20] in (b"\1\1",b"\2\2")
+            and (header[18:20]!=b"\2\2" or immutable or (wal.exists() and shm.exists() and shm.stat().st_size>0)),
+            "no safe SQLite read-only snapshot")
+    schema=hashlib.sha256(b"gfctl-sqlite-catalog-v1\0"); history=hashlib.sha256(b"gfctl-sqlite-history-v1\0")
+    def frame(h,v):
+        if v is None: h.update(b"\xff"*4);return
+        require(type(v) is str and len(v)<=2<<20,"unexpected catalog value")
+        x=v.encode("utf-8");h.update(len(x).to_bytes(4,"big")+x)
+    def ddl(s):
+        if s is None:return s
+        out=[]; quoted=None; i=0
+        while i<len(s):
+            c=s[i]
+            if quoted:
+                if c==quoted:
+                    if i+1<len(s) and s[i+1]==quoted and quoted!="]": out.append(c);i+=1
+                    else: quoted=None
+            elif c in ("'",'"',chr(96),"["):quoted="]" if c=="[" else c
+            elif c=="\r" and i+1<len(s) and s[i+1]=="\n":i+=1;c="\n"
+            out.append(c);i+=1
+        return "".join(out)
+    uri=file.as_uri()+"?mode=ro"+("&immutable=1" if immutable else "")
+    with closing(sqlite3.connect(uri,uri=True,timeout=1)) as db:
+        deadline=time.monotonic()+30
+        db.set_progress_handler(lambda:int(time.monotonic()>deadline),10000)
+        db.execute("PRAGMA trusted_schema=OFF"); db.execute("PRAGMA query_only=ON"); db.execute("BEGIN")
+        before=db.execute("PRAGMA data_version").fetchone()[0]
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='__EFMigrationsLock'").fetchone():
+            require(not db.execute('SELECT 1 FROM "__EFMigrationsLock" LIMIT 1').fetchone(),"active EF lock")
+        ids=db.execute('SELECT MigrationId FROM "__EFMigrationsHistory" ORDER BY MigrationId COLLATE BINARY LIMIT 4097').fetchall()
+        require(0<len(ids)<=4096 and len(set(ids))==len(ids),"invalid EF migration sequence")
+        for (mid,) in ids:
+            require(type(mid) is str and re.fullmatch(r"[0-9]{14}_[A-Za-z0-9_]{1,160}",mid),"invalid EF migration")
+            frame(history,mid)
+        for i,row in enumerate(db.execute(CATALOG_SQL)):
+            require(i<16384,"catalog limit reached")
+            for j,v in enumerate(row): frame(schema,ddl(v) if j==3 else v)
+        db.rollback(); require(db.execute("PRAGMA data_version").fetchone()[0]==before,"SQLite changed during read")
+    require(os.path.samestat(info,file.lstat()),"SQLite name changed during observation")
+    if immutable:
+        require(stamp(info)==stamp(file.lstat()) and (not wal.exists() or wal.stat().st_size==0),
+                "fenced database changed during inspection")
+    return schema.hexdigest(),history.hexdigest()
+
+
+def read_startup_site(control, request, target, db, vol, *, fds, before, stage,
+                      root=STARTUP_ROOT, key=STARTUP_KEY, fixed_db=STARTUP_DB):
+    """Only callable from an already-admitted stock child while BOTH original flocks are held."""
+    control._app_locks_held(fds)
+    state,row=control._owned(request)
+    require(state["owner"]=="v2" and row["action"]=="deploy" and row["target"]==target and matches(target,40)
+            and matches(before,40) and row["generation"]==state["generation"] and row["status"] in {"running","live-intent"}
+            and row.get("ingress_sha256")==control.current_v2_ingress() and stage in {"before","fenced-before","fenced-after","after"}
+            and db==fixed_db and vol=="gf3-data","no exact current managed startup lease")
+    uid=control.uid
+    raw=sealed_read(root/"profile.json",uid,16384,private=True)
+    verify_site_signature(raw,sealed_read(root/"profile.json.sig",uid,8192),key,uid=uid,principal=STARTUP_ID,namespace=STARTUP_NS)
+    d=decode(raw)
+    machine=sealed_read(control.machine,uid,64).decode("ascii").strip()
+    require(matches(machine,32),"invalid site machine")
+    fixed={"kind":STARTUP_NS+"/1","scope":STARTUP_SCOPE,"machine_sha256":hashlib.sha256(("gf3-same-host-release-v1:"+machine).encode("ascii")).hexdigest(),
+           "boot":control.boot_id(),"owner":"v2","generation":state["generation"],"review":state["review"],
+           "before":before,"target":target,"volume":"gf3-data"}
+    digests=("before_schema","expected_schema","before_history","expected_history","stamp_sha256","qualification_sha256")
+    nodes=("volume_inode","database_inode","marker_inode","generation_file_inode","volume_file_inode")
+    require(type(d) is dict and set(d)==set(fixed).union(digests,nodes,{"volume_uid","issued","expires"})
+        and all(type(d[k]) is type(v) and d[k]==v for k,v in fixed.items()) and all(matches(d[k],64) for k in digests)
+        and all(type(d[k]) is list and len(d[k])==2 and all(type(x) is int and x>0 for x in d[k]) for k in nodes)
+        and type(d["volume_uid"]) is int and 0<=d["volume_uid"]<2**32 and type(d["issued"]) is type(d["expires"]) is int
+        and 0<d["issued"]<=int(control.now())<d["expires"]<=d["issued"]+86400 and canonical(d)+b"\n"==raw,
+        "signed profile does not bind this host, boot, generation and release")
+    qualification=sealed_read(root/"qualification.json",uid,16384,private=True)
+    verify_site_signature(qualification,sealed_read(root/"qualification.json.sig",uid,8192),key.parent/"startup-qualification",
+        uid=uid,principal="gf3-managed-startup-publisher",namespace="gf3-single-host-startup-qualification-v1",role="publisher")
+    require(sealed_read(key.parent/"site",uid,512).split()[-1]!=sealed_read(key.parent/"publisher",uid,512).split()[-1],
+            "site and release qualification must not share a public key")
+    q=decode(qualification)
+    require(hashlib.sha256(qualification).hexdigest()==d["qualification_sha256"] and type(q) is dict and set(q)=={
+        "kind","before","target","before_schema","expected_schema","before_history","expected_history","normal","release_image_id","release_tree","platform_digest","config_digest","id_semantics","rootfs_sha256"} and
+        q["kind"]=="gf3-startup-observed-qualification/1" and all(q[k]==d[k] for k in ("before","target","before_schema","expected_schema","before_history","expected_history"))
+        and q["normal"]=="observed-existing-enrolled-volume-verify-only" and matches(q["release_tree"],40)
+        and all(type(q[k]) is str and q[k].startswith("sha256:") and matches(q[k][7:],64) for k in ("release_image_id","platform_digest","config_digest"))
+        and q["platform_digest"]!=q["config_digest"] and matches(q["rootfs_sha256"],64) and
+        ((q["id_semantics"]=="config-id-match" and q["release_image_id"]==q["config_digest"]) or
+         (q["id_semantics"]=="descriptor-platform-id" and q["release_image_id"]==q["platform_digest"])),
+        "no site-bound qualified verify-only startup subject")
+    def id2(st):return [st.st_dev,st.st_ino]
+    trusted_directory(db.parent.parent,uid)
+    v=db.parent.lstat();x=db.lstat()
+    require(stat.S_ISDIR(v.st_mode) and v.st_uid==d["volume_uid"] and not v.st_mode&0o022 and id2(v)==d["volume_inode"]
+            and stat.S_ISREG(x.st_mode) and x.st_nlink==1 and id2(x)==d["database_inode"],"registered volume or DB changed")
+    files={}
+    for name,pin in (("enrolled-generation","generation_file_inode"),("enrolled-volume","volume_file_inode")):
+        path=root/name; value=sealed_read(path,uid,64)
+        st=path.lstat()
+        require(id2(st)==d[pin] and stat.S_IMODE(st.st_mode) in {0o444,0o644},"unreadable or replaced startup source")
+        files[name]=value
+    token=files["enrolled-volume"]
+    require(files["enrolled-generation"] in (b"v2",b"v2\n") and re.fullmatch(rb"[0-9a-f]{32}\n?",token)
+            and hashlib.sha256(token.removesuffix(b"\n")).hexdigest()==d["stamp_sha256"],"wrong pinned enrollment contents")
+    marker=db.parent/".gfctl-volume-id"
+    fd=os.open(marker,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+    with os.fdopen(fd,"rb") as f:
+        m=os.fstat(f.fileno())
+        require(id2(m)==d["marker_inode"] and stat.S_ISREG(m.st_mode) and m.st_nlink==1 and m.st_uid==uid
+                and stat.S_IMODE(m.st_mode) in {0o444,0o644} and f.read(65).removesuffix(b"\n")==token.removesuffix(b"\n")
+                and stamp(m)==stamp(marker.lstat()),"wrong physical enrolled-volume marker")
+    pair=_startup_catalog(db,fenced=stage.startswith("fenced-"))
+    expected=((d["before_schema"],d["before_history"]) if stage in {"before","fenced-before"} else
+              (d["expected_schema"],d["expected_history"]))
+    require(pair==expected and id2(v)==id2(db.parent.lstat()) and id2(x)==id2(db.lstat()) and
+            state["active"]==request and row["ingress_sha256"]==control.current_v2_ingress(),"live schema/EF or admission drift")
+    return {"schema":d["expected_schema"],"before_schema":d["before_schema"],"before_history":d["before_history"],
+            "expected_history":d["expected_history"],"source_root":str(root),"target":target,
+            "release_tree":q["release_tree"],**{k:q[k] for k in ("release_image_id","platform_digest","config_digest","id_semantics","rootfs_sha256")},"site_sha256":hashlib.sha256(raw).hexdigest()}
 
 
 def qualified_ingress(control):

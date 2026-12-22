@@ -267,12 +267,142 @@ def mounts(service):
     return {row["target"]: row for row in service.get("volumes", [])}
 
 
-def validate(config, cidr, volume, domain=DOMAIN):
+# Set only inside main() after the incumbent root engine has admitted this exact deploy child.
+# No environment variable or command-line flag can inject a registry, coercion, mount or proof.
+from contextvars import ContextVar
+_CURRENT_STARTUP = ContextVar("gf3_narrow_managed_startup",default=None)
+STARTUP_ROOT = Path("/etc/gfctl-v2-managed-hooks/startup")
+STARTUP_TARGETS = ("enrolled-generation","enrolled-volume")
+
+
+def startup_proof(stage="before"):
+    read=_CURRENT_STARTUP.get()
+    return None if read is None else read(stage)
+
+
+@contextmanager
+def startup_scope(module, controller, args, held_fd, environ):
+    req=environ.get(module.REQ_ENV)
+    if req is None or args.action not in {"preflight","deploy","maintenance-deploy"}:
+        yield; return
+    state=controller.load()
+    if state["owner"]!="v2":
+        yield; return
+    row=state["requests"].get(req)
+    require(row and row["action"]=="deploy" and row["target"]==args.sha and state["active"]==req,
+            "no managed release subject for startup")
+    pfd=int(environ[module.FD_ENV])
+    source=git("rev-parse","HEAD").strip()
+    first=None
+    def read(stage):
+        nonlocal first
+        db=maintenance_database("gf3-data")
+        require(git("rev-parse","HEAD").strip() in ((source,args.sha) if stage in {"after","fenced-after"} else (source,)),
+                "checkout drifted from the admitted managed release")
+        observed=module.read_startup_site(controller,req,args.sha,db,"gf3-data",fds=(pfd,held_fd),before=source,stage=stage)
+        require(observed["source_root"]==str(STARTUP_ROOT)
+                and git("rev-parse","--verify",args.sha+"^{tree}").strip()==observed["release_tree"],
+                "qualified target Git tree or local startup source changed")
+        if first is None: first=observed["site_sha256"]
+        require(first==observed["site_sha256"],"managed startup grant changed within release")
+        return observed
+    token=_CURRENT_STARTUP.set(read)
+    try:
+        # Fail before fetching/building/stopping or preparing the physical release.
+        read("before")
+        yield
+    finally:
+        _CURRENT_STARTUP.reset(token)
+
+
+def startup_binds():
+    return [{"type":"bind","source":str(STARTUP_ROOT/name),"target":"/run/gfctl/"+name,
+             "read_only":True,"bind":{"create_host_path":False}} for name in STARTUP_TARGETS]
+
+
+def project_startup(config,p):
+    app=config["services"]["gf3-app"]; rows=app["volumes"]; env=app["environment"]
+    require(type(rows) is list and len(rows)==1 and rows[0].get("type")=="volume" and rows[0].get("target")=="/data"
+            and not rows[0].get("read_only") and set(mounts(app))=={"/data"}
+            and all(k not in env for k in ("DatabaseStartup__ExpectedSchemaSha256","DatabaseStartup__BeforeSchemaSha256","DatabaseStartup__BeforeHistorySha256"))
+            and env.get("DatabaseStartup__Generation") in (None,"v1")
+            and env.get("DatabaseStartup__RequireExistingDatabase")=="true" and env.get("DatabaseStartup__BackupBeforeMigrate")=="true"
+            and env.get("ConnectionStrings__Default")=="Data Source=/data/SQLite.db"
+            and env.get("GF3_CONNECTION_STRING") in (None,"","Data Source=/data/SQLite.db"),
+            "managed profile requires unmodified stock one-volume inputs")
+    app["volumes"]=[*rows,*startup_binds()]
+    env.update(DatabaseStartup__Generation="v2", DatabaseStartup__ExpectedSchemaSha256=p["schema"],
+               DatabaseStartup__BeforeSchemaSha256=p["before_schema"], DatabaseStartup__BeforeHistorySha256=p["before_history"])
+
+
+def check_startup_mounts(app,p):
+    rows=app.get("volumes",[]); target=mounts(app)
+    require(len(target)==len(rows),"duplicate backend mount")
+    if p is None:
+        require(set(target)=={"/data"} and app["environment"].get("DatabaseStartup__Generation") in (None,"v1"),
+                "unexpected backend mounts or unqualified managed startup")
+    else:
+        expected=startup_binds()
+        require(set(target)=={"/data",*(x["target"] for x in expected)} and all(target[x["target"]]==x for x in expected)
+                and app["environment"].get("DatabaseStartup__Generation")=="v2"
+                and app["environment"].get("DatabaseStartup__ExpectedSchemaSha256")==p["schema"]
+                and app["environment"].get("DatabaseStartup__BeforeSchemaSha256")==p["before_schema"]
+                and app["environment"].get("DatabaseStartup__BeforeHistorySha256")==p["before_history"],
+                "only exact readonly noncreating registered binds with verified schema are allowed")
+
+
+def verify_profile_image(p):
+    rows=docker_json("image","inspect",p["release_image_id"])
+    require(type(rows) is list and len(rows)==1,"qualified local image missing")
+    item=rows[0]; layers=item["RootFS"]["Layers"]
+    require(item["Id"]==p["release_image_id"] and p["target"]==item["Config"]["Labels"].get("org.opencontainers.image.revision")
+            and (item["Os"],item["Architecture"])==("linux","amd64") and item["RootFS"]["Type"]=="layers" and
+            type(layers) is list and 0<len(layers)<=128 and all(type(x) is str and re.fullmatch(r"sha256:[0-9a-f]{64}",x) for x in layers)
+            and hashlib.sha256(json.dumps(layers,separators=(",",":")).encode("ascii")).hexdigest()==p["rootfs_sha256"],
+            "local image revision, identity, architecture or layer chain differs from qualification")
+    desc=item.get("Descriptor")
+    if desc is None:
+        require(p["id_semantics"]=="config-id-match" and p["release_image_id"]==p["config_digest"] and
+                any(type(v) is str and re.fullmatch(r"[a-z0-9][a-z0-9._:/-]{0,255}@"+p["platform_digest"],v)
+                    for v in (item.get("RepoDigests") or ())),"tag-only image or wrong platform")
+    else:
+        require(p["id_semantics"]=="descriptor-platform-id" and type(desc) is dict and desc.get("digest")==p["platform_digest"]==p["release_image_id"]
+                and desc.get("mediaType")=="application/vnd.oci.image.manifest.v1+json",
+                "wrong qualified local platform descriptor")
+
+
+def verify_startup_bundle(bundle,stage,*,unchanged=False):
+    p=startup_proof(stage)
+    if p is None: return None
+    verify_profile_image(p)
+    cfg=protected_json(bundle/"compose.json")
+    app=cfg["services"]["gf3-app"]
+    check_startup_mounts(app,p)
+    require(app["image"]==p["release_image_id"] and
+            (not unchanged or (p["schema"]==p["before_schema"] and p["expected_history"]==p["before_history"])),
+            "staged profile differs from the verified image or requires an unauthorized migration")
+    return p
+
+
+def checked_data_mount(item,p):
+    all_mounts=item["Mounts"]
+    if p is None:
+        require(len(all_mounts)==1,"unexpected legacy container mounts")
+        return all_mounts[0]
+    target={r["Destination"]:r for r in all_mounts}
+    require(len(all_mounts)==len(target)==3 and set(target)=={"/data",*("/run/gfctl/"+k for k in STARTUP_TARGETS)}
+            and all(x["Type"]=="bind" and x["RW"] is False and x["Source"]==str(STARTUP_ROOT/k)
+                    for k in STARTUP_TARGETS for x in (target["/run/gfctl/"+k],))
+            and item.get("Image")==p["release_image_id"],"Docker startup mount or qualified image changed")
+    return target["/data"]
+
+
+def validate(config, cidr, volume, domain=DOMAIN, *, managed=None):
     app, nginx = (config["services"][name] for name in ("gf3-app", "nginx"))
     require(set(config["services"]) == {"gf3-app", "nginx"}, "Unexpected candidate services")
     require(all(set(service["networks"]) == {"gf3-internal"} for service in (app, nginx)),
             "Candidate uses a different network")
-    require(set(mounts(app)) == {"/data"}, "Unexpected backend mounts")
+    check_startup_mounts(app,managed)
     env = app["environment"]
     require(env.get("GF3_TRUSTED_PROXY_CIDR") == cidr, "Effective trusted CIDR differs from the Docker subnet")
     network = ipaddress.ip_network(cidr)
@@ -599,7 +729,14 @@ def stage(sha, before, cidr, volume, nginx_image):
 
 def stage_bundle(bundle, work, cidr, volume, nginx_image, app_image, *, build=False):
     config = render(work)
-    bound = validate(config, cidr, volume)
+    managed = startup_proof("before")
+    if managed is not None:
+        project_startup(config,managed); verify_profile_image(managed)
+        require(not build or (managed["before_schema"]==managed["schema"] and managed["before_history"]==managed["expected_history"]),
+                "ordinary deploy may not change managed schema")
+        require(build or app_image==managed["release_image_id"],"rehearsed maintenance image differs from approved startup")
+        app_image=managed["release_image_id"]
+    bound = validate(config,cidr,volume) if managed is None else validate(config,cidr,volume,managed=managed)
     template = bundle / "gf3.conf.template"
     shutil.copyfile(bound[TEMPLATE]["source"], template)
     template.chmod(0o644)
@@ -611,7 +748,7 @@ def stage_bundle(bundle, work, cidr, volume, nginx_image, app_image, *, build=Fa
     except ReleaseError:
         command("docker", "pull", nginx_image, timeout=600)
     config["services"]["nginx"]["image"] = local_image(nginx_image, f"gf3-nginx:{bundle.name}")
-    if build:
+    if build and managed is None:
         command("docker", "build", "-t", app_image, str(work), timeout=1800, capture=False)
     config["services"]["gf3-app"]["image"] = app_image
     freeze(config, volume)
@@ -857,9 +994,12 @@ def verify_ssh_and_certbot():
 
 
 def cutover(candidate, previous, baseline, previous_active=None):
+    verify_startup_bundle(candidate,"before",unchanged=True)
     try:
         backend(candidate)
         verify_backend_env(candidate)
+        managed=verify_startup_bundle(candidate,"after",unchanged=True)
+        if managed is not None: checked_data_mount(container("gf3-app"),managed)
         start_nginx(candidate)
         require(topology() == baseline, "Network ID, CIDR or database volume changed during deploy")
         verify_web(candidate)
@@ -954,7 +1094,12 @@ def preflight(source, sha, baseline):
     check_git_write_ready()
     safe_path(source / "deploy/.env", private=True)
     verify_tooling(sha)
-    validate(render(source), baseline[1], baseline[2])
+    config=render(source)
+    managed=startup_proof("before")
+    if managed is not None:
+        project_startup(config,managed); verify_profile_image(managed)
+    if managed is None: validate(config,baseline[1],baseline[2])
+    else: validate(config,baseline[1],baseline[2],managed=managed)
     command("systemd-analyze", "verify", "/etc/systemd/system/gf3-guard.service",
             "/etc/systemd/system/gf3-guard.timer")
     print(f"Preflight OK: {baseline[1]}, volume {baseline[2]}")
@@ -1115,9 +1260,10 @@ def maintenance_compose(bundle, mode):
 
 
 def migrate_fenced(bundle, database, baseline, assert_quiet, assert_unchanged):
+    verify_startup_bundle(bundle,"fenced-before")
     compose(bundle, "create", "--no-build", "--pull", "never", "--force-recreate", "gf3-app")
     item = container("gf3-app")
-    data, = item["Mounts"]
+    data = checked_data_mount(item,startup_proof("fenced-before"))
     configuration = item["HostConfig"]
     require(data["Name"] == baseline[2] and Path(data["Source"]) == database.parent and data["RW"]
             and data["Destination"] == "/data" and configuration["NetworkMode"] == "none"
@@ -1128,6 +1274,7 @@ def migrate_fenced(bundle, database, baseline, assert_quiet, assert_unchanged):
             "Migration container is not isolated")
     assert_quiet()
     assert_unchanged()
+    verify_startup_bundle(bundle,"fenced-before")
     command("docker", "start", item["Id"])
     try:
         require(command("docker", "wait", item["Id"], timeout=900).strip() == "0", "EF migration startup failed")
@@ -1138,10 +1285,11 @@ def migrate_fenced(bundle, database, baseline, assert_quiet, assert_unchanged):
 
 
 def private_health(bundle, baseline):
+    verify_startup_bundle(bundle,"fenced-after")
     compose(bundle, "create", "--no-build", "--pull", "never", "--force-recreate", "gf3-app", "nginx")
     app = container("gf3-app")
     nginx = container("nginx")
-    data, = app["Mounts"]
+    data = checked_data_mount(app,startup_proof("fenced-after"))
     require(not data["RW"] and data["Name"] == baseline[2] and data["Destination"] == "/data"
             and app["Config"]["Cmd"] == ["--gf3-maintenance-health"]
             and not app["HostConfig"]["PortBindings"]
@@ -1190,6 +1338,7 @@ def maintenance_cutover(tool, transaction, candidate, previous, current, target,
 
     def reopen(bundle, staged, sha, complete):
         verify_fence(fence)
+        if complete=="COMPLETED": verify_startup_bundle(staged,"fenced-after")
         # Commit this boundary before starting a writable application, even behind the kernel fence.
         transaction.advance("WRITES_MAY_RESUME")
         print("SQLite restore is now prohibited. Verifying ordinary application startup behind the ingress fence.",
@@ -1428,8 +1577,11 @@ def main():
             if control is None:
                 perform(args)
             else:
-                with control.Control().engine(args.action, getattr(args, "sha", None), held.fileno(), os.environ):
-                    perform(args)
+                controller=control.Control()
+                # Read both signed grants and the actual DB/volume before recording the first live child effect.
+                # Controller._app_locks_held and _owned independently verify this child at the read boundary.
+                with startup_scope(control,controller,args,held.fileno(),os.environ):
+                    with controller.engine(args.action,getattr(args,"sha",None),held.fileno(),os.environ): perform(args)
     except (ReleaseError, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired, sqlite3.Error,
             tarfile.TarError, KeyboardInterrupt) as error:
         known = isinstance(error, ReleaseError) or (control is not None and isinstance(error, control.Refused))
