@@ -113,6 +113,54 @@ def _ids(release, image):
          "exact release and compatible immutable image digest required")
 
 
+def _capture_data(stage, source, *, all_media, reserve_check=lambda: None):
+    """One verified SQLite/WAL and immutable-media point. Caller owns private staging and publication."""
+    reserve_check()
+    with new_file(stage / DB):
+        pass
+    # GF media keys reference immutable files but the DB does not hold a content hash.
+    # Remember their filesystem identities before the WAL snapshot to detect same-length
+    # replacement, cleanup or rewriting between the DB read and first media copy.
+    source_media = source.parent / MEDIA
+    def stamp(name):
+        st = regular(source_media / name)
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    pre_media = {name: stamp(name) for name in _media_names(source_media)}
+    captured_at = datetime.now(timezone.utc).isoformat()
+    started = time.monotonic()
+    def progress(*_):
+        reserve_check()
+        need(time.monotonic() - started < 120, "SQLite online backup timed out")
+    with closing(_db(source)) as live, closing(_db(stage / DB, writable=True)) as snapshot:
+        live.backup(snapshot, pages=256, progress=progress)
+        need(snapshot.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete", "non-standalone snapshot")
+        history, refs = _inspect(snapshot)
+    with (stage / DB).open("r+b") as output:
+        os.fsync(output.fileno())
+    available = _media_names(source_media)
+    need(set(refs) <= available, "referenced attachment absent")
+    target_media = mkdir(stage, MEDIA)
+    chosen = sorted(available if all_media else refs)
+    files = [_entry(stage, DB)]
+    for name in chosen:
+        reserve_check()
+        need(pre_media.get(name) == stamp(name), "referenced attachment changed during database snapshot; retry")
+        size, sha = copy_private(source_media / name, target_media / name)
+        need(name not in refs or size == refs[name], "attachment size differs from captured DB")
+        files.append({"name": MEDIA + "/" + name, "size": size, "sha256": sha, "mode": "0600"})
+    # Cleanup/replacement during the copy invalidates the point; no partial pack is published.
+    if all_media:
+        need(set(pre_media) == available == _media_names(source_media), "media inventory changed during complete capture")
+    for entry in files[1:]:
+        name = entry["name"].split("/")[1]
+        need(stamp(name) == pre_media[name] and digest_file(source_media / name) == (entry["size"], entry["sha256"]), "media changed after copy")
+    def still_current():
+        reserve_check()
+        if all_media:
+            need(set(pre_media) == _media_names(source_media) and all(stamp(n) == previous for n,previous in pre_media.items()), "full media inventory changed before publishing")
+    return files, history, captured_at, still_current
+
+
 def capture(root: Path, source: Path, *, release: str, image_digest: str, kind="regular-dr", fence=None, source_guard=None):
     """Capture in a pre-existing, owned private vault. fence() must re-prove external writer/delivery isolation."""
     _ids(release, image_digest)
@@ -143,42 +191,7 @@ def capture(root: Path, source: Path, *, release: str, image_digest: str, kind="
             writer.execute("BEGIN IMMEDIATE")  # Exclude another SQLite writer for the entire same-point capture.
             fenced()
         stage = stack.enter_context(staging(root))
-        with new_file(stage / DB):
-            pass
-        # GF media keys reference immutable files but the DB does not hold a content hash.
-        # Remember their filesystem identities before the WAL snapshot to detect same-length
-        # replacement, cleanup or rewriting between the DB read and first media copy.
-        source_media = source.parent / MEDIA
-        def stamp(name):
-            st = regular(source_media / name)
-            return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-        pre_media = {name: stamp(name) for name in _media_names(source_media)}
-        captured_at = datetime.now(timezone.utc).isoformat()
-        started = time.monotonic()
-        def progress(*_):
-            need(time.monotonic() - started < 120, "SQLite online backup timed out")
-        with closing(_db(source)) as live, closing(_db(stage / DB, writable=True)) as snapshot:
-            live.backup(snapshot, pages=256, progress=progress)
-            need(snapshot.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete", "non-standalone snapshot")
-            history, refs = _inspect(snapshot)
-        with (stage / DB).open("r+b") as output:
-            os.fsync(output.fileno())
-        available = _media_names(source_media)
-        need(set(refs) <= available, "referenced attachment absent")
-        target_media = mkdir(stage, MEDIA)
-        chosen = sorted(available if all_media else refs)
-        files = [_entry(stage, DB)]
-        for name in chosen:
-            need(pre_media.get(name) == stamp(name), "referenced attachment changed during database snapshot; retry")
-            size, sha = copy_private(source_media / name, target_media / name)
-            need(name not in refs or size == refs[name], "attachment size differs from captured DB")
-            files.append({"name": MEDIA + "/" + name, "size": size, "sha256": sha, "mode": "0600"})
-        # Cleanup/replacement during the copy invalidates the point; no partial pack is published.
-        if all_media:
-            need(set(pre_media) == available == _media_names(source_media), "media inventory changed during complete capture")
-        for entry in files[1:]:
-            name = entry["name"].split("/")[1]
-            need(stamp(name) == pre_media[name] and digest_file(source_media / name) == (entry["size"], entry["sha256"]), "media changed after copy")
+        files, history, captured_at, still_current = _capture_data(stage, source, all_media=all_media)
         fenced()
         artifact_id = "gf-" + uuid.uuid4().hex
         doc = record("BackupManifest", backup_type=kind, backup_id=artifact_id, captured_at=captured_at, files=files,
@@ -188,11 +201,10 @@ def capture(root: Path, source: Path, *, release: str, image_digest: str, kind="
                      directory_mode="0700", restore_evidence=[])
         write_json(stage / MANIFEST, doc)
         verify(stage)
-        sync_dir(target_media)
+        sync_dir(stage / MEDIA)
         sync_dir(stage)
         fenced()
-        if all_media:
-            need(set(pre_media) == _media_names(source_media) and all(stamp(n) == previous for n,previous in pre_media.items()), "full media inventory changed before publishing")
+        still_current()
         source_ok()  # Last chance before any visible name is published.
         publish(stage, root / artifact_id)
         return root / artifact_id
