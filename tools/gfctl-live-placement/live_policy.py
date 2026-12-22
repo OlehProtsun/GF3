@@ -9,12 +9,16 @@ import stat
 import sys
 import time
 
-from live_wire import SCOPE, ROOT, HEX32, HEX40, HEX64, UUID, Refused, canonical, doc, envelope, match, need, read, sha
+from live_wire import SCOPE, ROOT, HEX32, HEX40, HEX64, UUID, Refused, canonical, doc, envelope, match, need, opened, read, sha, stamp
 
 ENROLLMENT=ROOT/'enrollment.json'
 OBSERVATION=ROOT/'observation.json'
 APPROVAL=ROOT/'approval.json'
 HOME_V1=Path('/var/lib/docker/volumes')
+OS_RELEASE=Path('/usr/lib/os-release')
+MACHINE_ID=Path('/etc/machine-id')
+PRODUCT_UUID=Path('/sys/devices/virtual/dmi/id/product_uuid')
+BOOT_ID=Path('/proc/sys/kernel/random/boot_id')
 V1_PROFILE='1a8d5da3f2a1e874bba2a8e59232fee01cec880f'
 LAB_MARKERS=(Path('/etc/gfctl-r4/disposable-v1.json'),Path('/etc/gfctl-v2/disposable-lab.json'),Path('/etc/gfctl-disposable.json'))
 PLACE={'place','upgrade'}
@@ -23,20 +27,43 @@ HOST=r'[a-z][a-z0-9-]{0,62}'
 STABLE_FIELDS={'host','checkout','active','app','guard','menu','capacity','helpers','maintenance_clear','proxy'}
 
 
-def host_facts():
-    # Production identification is not a request path or an address. No network
-    # or machine-config enumeration, no use of LAB practice keys or enrollment.
-    need(sys.platform=='linux' and os.uname().machine=='x86_64','live-linux-amd64-required')
+def _binding(kind,value):
+    return sha(('gfctl-live-placement-'+kind+'-v1:'+value).encode('ascii'))
+
+
+def _kernel_identity(path):
+    # procfs/sysfs often report a size unrelated to the returned bytes. Limit
+    # the real read, still refuse non-regular/symlink/non-root/changed inputs.
+    with opened(path) as (fd,s):
+        raw=os.read(fd,65)
+        need(0<len(raw)<=64 and stamp(s)==stamp(os.fstat(fd))==stamp(path.lstat()),'untrusted-live-kernel-identity')
+    return raw.removesuffix(b'\n').decode('ascii')
+
+
+def host_identity():
+    # Fixed local root-only metadata, no v1 inventory, site grant or registry writes.
+    need(sys.platform=='linux' and os.geteuid()==0 and os.uname().machine=='x86_64','live-linux-amd64-root-required')
     need(not any(os.path.lexists(p) for p in LAB_MARKERS),'disposable-identity-refused')
-    platform={k:v.strip('"') for row in read(Path('/usr/lib/os-release'),8192).decode('ascii').splitlines() if '=' in row for k,v in [row.split('=',1)]}
-    need(platform.get('ID')=='ubuntu' and platform.get('VERSION_ID')=='26.04','live-ubuntu-26.04-required')
-    local=read(Path('/etc/machine-id'),64).removesuffix(b'\n').decode('ascii')
-    fw=Path('/sys/devices/virtual/dmi/id/product_uuid').read_text(encoding='ascii').strip().lower()
-    boot=Path('/proc/sys/kernel/random/boot_id').read_text(encoding='ascii').strip()
-    need(match(HEX32,local) and local!='0'*32 and match(UUID,fw) and fw not in {'00000000-0000-0000-0000-000000000000','ffffffff-ffff-ffff-ffff-ffffffffffff'}
-      and match(UUID,boot),'unknown-live-host-identity')
-    def bind(kind,value):return sha(('gfctl-live-placement-'+kind+'-v1:'+value).encode('ascii'))
-    return {'machine_sha256':bind('machine',local),'firmware_sha256':bind('firmware',fw),'boot_sha256':bind('boot',boot)}
+    platform={}
+    for row in read(OS_RELEASE,8192).decode('ascii').splitlines():
+        k,sep,v=row.partition('=')
+        if sep and k in {'ID','VERSION_ID'}:
+            need(k not in platform,'ambiguous-live-os-release')
+            platform[k]=v[1:-1] if v.startswith('"') and v.endswith('"') else v
+    need(platform=={'ID':'ubuntu','VERSION_ID':'26.04'},'live-ubuntu-26.04-required')
+    local=read(MACHINE_ID,64).removesuffix(b'\n').decode('ascii')
+    fw=_kernel_identity(PRODUCT_UUID).lower()
+    need(match(HEX32,local) and local!='0'*32 and match(UUID,fw) and fw not in {'00000000-0000-0000-0000-000000000000','ffffffff-ffff-ffff-ffff-ffffffffffff'},
+         'unknown-live-host-identity')
+    need(not any(os.path.lexists(p) for p in LAB_MARKERS),'disposable-identity-refused')
+    return {'machine_sha256':_binding('machine',local),'firmware_sha256':_binding('firmware',fw)}
+
+
+def host_facts():
+    base=host_identity()
+    boot=_kernel_identity(BOOT_ID)
+    need(match(UUID,boot) and boot!='00000000-0000-0000-0000-000000000000','unknown-live-host-boot')
+    return {**base,'boot_sha256':_binding('boot',boot)}
 
 
 def live_label(h):

@@ -20,6 +20,7 @@ import client
 import live_wire as w
 import live_policy as policy
 import live_slots as slots
+import main as entry
 from build import FIXED,objects
 from live_bundle import TOOL_MODULES,ASSETS,unpack
 
@@ -71,6 +72,55 @@ def approve(p):return {'kind':'gfctl-live-placement-approval/1','scope':w.SCOPE,
 
 
 class WirePolicy(unittest.TestCase):
+    def test_bootstrap_host_identity_only_accepts_typed_nonlab_platform(self):
+        from types import SimpleNamespace
+        machine=b'6'*32+b'\n';firmware='12ce8834-4ba5-3db5-8244-f485ef48c01b'
+        os_release=b'ID=ubuntu\nVERSION_ID="26.04"\n'
+        def read(p,limit):
+            return {policy.OS_RELEASE:os_release,policy.MACHINE_ID:machine}[p]
+        with patch.object(policy,'read',side_effect=read),patch.object(policy,'_kernel_identity',return_value=firmware) as k, \
+             patch.object(os,'geteuid',return_value=0),patch.object(os,'uname',return_value=SimpleNamespace(machine='x86_64')), \
+             patch.object(os.path,'lexists',return_value=False):
+            document=policy.host_identity()
+            self.assertEqual(document,{'machine_sha256':policy._binding('machine',machine.decode().strip()),
+                  'firmware_sha256':policy._binding('firmware',firmware)})
+            self.assertNotIn(firmware,json.dumps(document));k.assert_called_once_with(policy.PRODUCT_UUID)
+            with patch.object(os.path,'lexists',side_effect=lambda p:p==policy.LAB_MARKERS[1]), \
+                 self.assertRaisesRegex(w.Refused,'disposable-identity-refused'):policy.host_identity()
+            with patch.object(os,'geteuid',return_value=1001),self.assertRaises(w.Refused):policy.host_identity()
+            with patch.object(os,'uname',return_value=SimpleNamespace(machine='aarch64')), \
+                 self.assertRaises(w.Refused):policy.host_identity()
+            for bad in (b'',b'ID=debian\nVERSION_ID="13"\n',b'ID=ubuntu\nID=other\nVERSION_ID="26.04"\n'):
+                with patch.object(policy,'read',return_value=bad),self.assertRaises(w.Refused):policy.host_identity()
+            k.return_value='';self.assertRaises(w.Refused,policy.host_identity)
+            k.return_value=firmware;machine=b'00000000000000000000000000000000\n'
+            self.assertRaises(w.Refused,policy.host_identity)
+
+    def test_host_bootstrap_verified_release_and_no_early_site_or_other_verbs(self):
+        from types import SimpleNamespace
+        raw=demo_bundle();sig=b'fixture-signature';argv=['/proc/self/fd/11','host-identity']
+        def take(n,cap):
+            return {'GFCTL_LIVE_ARCHIVE_FD':(raw,11),'GFCTL_LIVE_SIGNATURE_FD':(sig,12)}[n]
+        with patch.object(sys,'argv',argv),patch.object(os,'geteuid',return_value=0), \
+             patch.object(entry,'frozen',side_effect=take),patch.object(entry,'read',return_value=b'fixture-public') as read, \
+             patch.object(entry,'verify') as verify,patch.object(entry,'emit') as emit, \
+             patch.object(entry.policy,'host_identity',return_value={k:H[k] for k in ('machine_sha256','firmware_sha256')}) as host, \
+             patch.object(entry,'context',side_effect=w.Refused('site-enrollment-required')) as site:
+            entry.run(SimpleNamespace(verb='host-identity'))
+            verify.assert_called_once_with(raw,sig,b'fixture-public','release');read.assert_called_once_with(entry.TRUST/'release',512)
+            host.assert_called_once();site.assert_not_called();out=emit.call_args.args[0]
+            self.assertEqual(set(out),{'result','source_sha','machine_sha256','firmware_sha256','release_signature_checked','site_enrollment_checked'})
+            self.assertFalse(out['site_enrollment_checked']);self.assertTrue(out['release_signature_checked'])
+            with self.assertRaisesRegex(w.Refused,'site-enrollment-required'):entry.run(SimpleNamespace(verb='facts'))
+            with patch.object(entry,'verify',side_effect=w.Refused('wrong-signed-release')):
+                with self.assertRaisesRegex(w.Refused,'wrong-signed-release'):entry.run(SimpleNamespace(verb='host-identity'))
+            host.assert_called_once()
+            with patch.object(entry,'frozen',side_effect=w.Refused('trusted-offline-bootstrap-required')):
+                with self.assertRaisesRegex(w.Refused,'trusted-offline-bootstrap-required'):entry.run(SimpleNamespace(verb='host-identity'))
+            with patch.object(sys,'argv',[*argv,'--path','/fixture/anything']),patch.object(sys,'stderr',io.StringIO()):
+                with self.assertRaises(SystemExit) as failure:entry.main()
+                self.assertEqual(failure.exception.code,2)
+
     def test_exact_site_fixture_production_and_not_lab_or_wrong_package(self):
         raw=demo_bundle();d=enroll(raw)
         self.assertEqual(policy.identify_enrollment(w.canonical(d),H,w.sha(raw),SRC,NOW),d)
@@ -250,6 +300,18 @@ class IsolatedPlacement(unittest.TestCase):
         self.assertEqual((self.v1/'menu').read_bytes(),b'unchanged-v1-menu')
         self.assertEqual((self.v1/'sqlite').read_bytes(),b'unchanged-v1-data')
         return r
+
+    def test_kernel_identity_reader_refuses_untrusted_shape_and_paths(self):
+        p=self.v1/'firmware';p.write_bytes(b'validated-fixture\n')
+        self.assertEqual(policy._kernel_identity(p),'validated-fixture')
+        linked=self.v1/'linked';linked.symlink_to(p)
+        with self.assertRaises(w.Refused):policy._kernel_identity(linked)
+        p.chmod(0o666)
+        with self.assertRaises(w.Refused):policy._kernel_identity(p)
+        p.chmod(0o600);p.write_bytes(b'f'*65)
+        with self.assertRaises(w.Refused):policy._kernel_identity(p)
+        p.write_bytes(b'')
+        with self.assertRaises(w.Refused):policy._kernel_identity(p)
 
     def test_real_atomic_install_upgrade_rollback_and_withdraw_coexisting_v1(self):
         a=demo_bundle();b=demo_bundle('b'*40)

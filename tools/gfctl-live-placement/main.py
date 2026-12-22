@@ -13,7 +13,7 @@ import zipfile
 import live_policy as policy
 import live_slots as slots
 from live_bundle import unpack
-from live_wire import SCOPE,HOME,MAX_BUNDLE,HEX32,HEX64,Refused,authorities,canonical,doc,envelope,match,need,read,sha,verify
+from live_wire import SCOPE,HOME,TRUST,MAX_BUNDLE,HEX32,HEX64,Refused,authorities,canonical,doc,envelope,match,need,read,sha,verify
 
 PASSIVE={'scope':SCOPE,'application_writer':False,'activation_authorized':False,'worker_enabled':False,'v1_replaced':False}
 
@@ -86,6 +86,11 @@ def run(a):
     sig,_=frozen('GFCTL_LIVE_SIGNATURE_FD',2048)
     need(sys.argv[0]==f'/proc/self/fd/{fd}','unknown-verified-executable-descriptor')
     m,_=unpack(raw)
+    if a.verb=='host-identity':
+        verify(raw,sig,read(TRUST/'release',512),'release')
+        emit({'result':'SIGNED_PLACEMENT_HOST_IDENTITY',**policy.host_identity(),
+              'source_sha':m['source_sha'],'release_signature_checked':True,'site_enrollment_checked':False})
+        return
     if a.verb in {'facts','status'}:
         c=context(raw,sig,m)
         if a.verb=='facts':
@@ -123,7 +128,7 @@ def run(a):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False);sub=p.add_subparsers(dest='verb',required=True)
-    for x in ('identity','facts','status'):sub.add_parser(x,allow_abbrev=False)
+    for x in ('identity','host-identity','facts','status'):sub.add_parser(x,allow_abbrev=False)
     for x in ('plan','apply'):
         a=sub.add_parser(x,allow_abbrev=False);a.add_argument('action',choices=sorted(policy.ACTIONS))
         a.add_argument('--request-id',required=True);a.add_argument('--expires',required=x=='apply',type=int)
