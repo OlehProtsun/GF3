@@ -59,7 +59,8 @@ class ControlTest(unittest.TestCase):
         self.control = c.Control(uid=self.uid, policy=self.policy, state=self.ledger, prepare=self.legacy_prepare,
                                  deploy=self.legacy_deploy, files=self.paths, labs=(self.marker,),
                                  machine=self.machine, boot=self.boot, now=lambda: self.now, workload=lambda: self.workload,
-                                 candidate=lambda target: (TARGET, *self.ci))
+                                 candidate=lambda target: (TARGET, *self.ci), ingress=lambda: "3" * 64)
+        self.control.entry.touch(mode=0o600)
         review = {"schema": 1, "engine": c.ENGINE,
                   "machine_sha256": hashlib.sha256(("gf3-same-host-release-v1:" + "b" * 32).encode()).hexdigest(),
                   "source": "8" * 40, "sha256": {name: hashlib.sha256(path.read_bytes()).hexdigest()

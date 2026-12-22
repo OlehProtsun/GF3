@@ -48,6 +48,15 @@ MAX_LEDGER = 2 << 20
 MAX_AGE = 300
 FD_ENV = "GF3_HANDOFF_PREPARE_FD"
 REQ_ENV = "GF3_HANDOFF_REQUEST"
+ENTRY_ENV = "GF3_V1_OPERATOR_FD"
+TICKET_ENV = "GF3_V1_OPERATOR_GENERATION"
+MENU_PINS = frozenset({"582200f62900359d7e7593ba430c3d35ce10129e47842826bd585bab9b7b995a",
+                       "b54f28e0e4e4a36c2296e96e069d0f4cb0a179eb18847fda91eb8d88e6759313"})
+MENU_WRAPPER = b"#!/bin/sh\nexec /usr/bin/python3 -I -S -B /usr/local/libexec/gf3/gf3_same_host_control.py run-v1-menu \"$@\"\n"
+MENU_ARGV = frozenset({(), ("menu",), ("status",), ("doctor",), ("logs",), ("logs", "all"),
+                       ("logs", "app"), ("logs","nginx"), ("storage",), ("cleanup",), ("cleanup","--apply"),
+                       ("backup",), ("offsite",), ("offsite-backup",), ("cert",), ("check",), ("deploy",),
+                       ("rollback",), ("help",), ("--help",), ("-h",)})
 
 
 class Refused(ValueError):
@@ -182,19 +191,186 @@ def write_state(path, value):
         Path(pending).unlink(missing_ok=True)
 
 
+# One local host, one enrolled operator. This is separate from the D04/05 recovery roles.
+COLD_NAMESPACE = "gf3-same-host-operator-commission-v1"
+COLD_PRINCIPAL = "gf3-operator-cold"
+COLD_KEY = Path("/etc/gfctl-v2-managed-hooks/trust/operator-cold")
+LEGACY_ALIAS = Path("/usr/local/bin/gfctl")
+COLD_KIND = "gf3-same-host-cold-commission/1"
+COLD_SCOPE = "full-v1-entry;interactive-operators-only;no-deferred-writers"
+SCHED_DIRS = tuple(Path(p) for p in (
+    "/etc/systemd/system", "/usr/local/lib/systemd/system", "/usr/lib/systemd/system", "/run/systemd/system",
+    "/run/systemd/transient", "/run/systemd/generator", "/run/systemd/generator.early", "/run/systemd/generator.late",
+    "/etc/systemd/user", "/root/.config/systemd/user", "/root/.local/share/systemd/user", "/etc/systemd/system-generators", "/usr/local/lib/systemd/system-generators",
+    "/usr/lib/systemd/system-generators", "/etc/cron.d", "/etc/cron.hourly", "/etc/cron.daily",
+    "/etc/cron.weekly", "/etc/cron.monthly", "/etc/cron.yearly", "/etc/anacrontab", "/etc/crontab",
+    "/etc/rc.local", "/etc/init.d", "/var/spool/cron/crontabs", "/var/lib/systemd/linger",
+    "/opt/gf/ops/gfcheck.sh", "/opt/gf/ops/gfcleanup.sh", "/opt/gf/ops/gfstorage.sh", "/opt/gf/ops/gfoffsite.sh"))
+AT_SPOOLS = tuple(Path(p) for p in ("/var/spool/cron/atjobs", "/var/spool/at", "/var/spool/atjobs"))
+EMPTY_JOBS = ("/usr/bin/systemctl","--system","--plain","--no-pager","--no-legend","list-jobs")
+
+
+def secure_memfd(label, raw):
+    fd = os.memfd_create(label, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    try:
+        require(os.write(fd, raw) == len(raw), "short protected-memory write")
+        os.lseek(fd, 0, os.SEEK_SET)
+        flags = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SEAL
+        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, flags)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def verify_cold_signature(raw, sig, key, *, uid):
+    authority = sealed_read(key, uid, 512)
+    prefix = (COLD_PRINCIPAL + ' namespaces="' + COLD_NAMESPACE + '" ssh-ed25519 ').encode("ascii")
+    require(authority.startswith(prefix) and re.fullmatch(rb"[A-Za-z0-9+/]{68}\n",authority[len(prefix):])
+            and sig.startswith(b"-----BEGIN SSH SIGNATURE-----\n"), "invalid cold commissioning authority")
+    site = sealed_read(key.parent/"site",uid,512)
+    site_prefix=b'gf3-hook-site namespaces="gf3-same-host-managed-hooks-site-v1" ssh-ed25519 '
+    require(site.startswith(site_prefix) and site[len(site_prefix):] == authority[len(prefix):],
+            "cold commissioning signer is not the previously enrolled local site authority")
+    with ExitStack() as stack:
+        fds=[]
+        for source in (authority, sig):
+            fd=secure_memfd("gf3-one-host-reviewed-authority",source); stack.callback(os.close,fd); fds.append(fd)
+        result = subprocess.run(("/usr/bin/ssh-keygen","-Y","verify","-I",COLD_PRINCIPAL,"-n",COLD_NAMESPACE,
+                                 "-f",f"/proc/self/fd/{fds[0]}","-s",f"/proc/self/fd/{fds[1]}"),
+                                input=raw,pass_fds=tuple(fds),timeout=10,cwd="/",stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,env={"HOME":"/nonexistent","LC_ALL":"C","PATH":os.defpath})
+        require(result.returncode == 0, "cold commissioning signature is not authorized")
+
+
+def scheduler_inventory(*, uid=0, roots=SCHED_DIRS, at_spools=AT_SPOOLS, jobs=EMPTY_JOBS, rescue=False):
+    """Fingerprint reviewed local scheduling configuration; never execute/read out its commands.
+
+    Full operator-authority scope is established by independent site review of this inventory,
+    including transitive site-owned scripts, not by guessing a process name or a command substring.
+    Delayed jobs in at or the systemd transaction queue are never grandfathered in.
+    """
+    for root in at_spools:
+        if os.path.lexists(root):
+            require(root.is_dir() and not root.is_symlink() and
+                    all(p.name in {".SEQ", ".lock", "spool"} for p in root.iterdir()),
+                    "pending or unknown at/batch job; no ownership change")
+            sub=root/"spool"
+            require(not os.path.lexists(sub) or (sub.is_dir() and not sub.is_symlink() and not any(sub.iterdir())),
+                    "pending at/batch spool; no ownership change")
+    res=subprocess.run(jobs,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env={"LC_ALL":"C","PATH":os.defpath,
+                       "HOME":"/nonexistent","SYSTEMD_PAGER":"cat"},cwd="/",timeout=8,check=False)
+    lines = res.stdout.decode("ascii").strip().splitlines()
+    quiet = not lines or lines == ["No jobs running."]
+    if rescue and not quiet:
+        quiet = all(re.fullmatch(r"\s*[0-9]+\s+(?:emergency|rescue)\.(?:target|service)\s+start\s+(?:waiting|running)\s*",v)
+                    for v in lines)
+    require(res.returncode == 0 and quiet,
+            "system scheduler transaction active or unknown; no ownership change")
+    rows=[]; total=0
+    def visit(path):
+        nonlocal total
+        require(len(rows) < 12000, "scheduler inventory exceeds the reviewed cap")
+        # Only admission-tree inputs may vary here. A logind session scope cannot schedule ExecStart.
+        if path.parent == Path("/run/systemd/transient") and re.fullmatch(r"session-[0-9]+\.scope",path.name):
+            require(path.is_file() and not path.is_symlink() and path.lstat().st_uid == 0,
+                    "unknown transient session scope")
+            return
+        if path == Path("/etc/systemd/system/default.target"):
+            require(path.is_symlink() and path.resolve(strict=True) in
+                    {Path("/usr/lib/systemd/system")/(n+".target") for n in ("rescue","emergency","multi-user","graphical")},
+                    "unknown default startup target")
+            return  # the separate installer checks this safety latch and never rewrites it
+        try:
+            a=path.lstat()
+        except FileNotFoundError:
+            rows.append([str(path),"absent"]);return
+        require(a.st_uid in {0, uid}, "scheduler input has a non-administrative owner")
+        mode=stat.S_IMODE(a.st_mode)
+        if stat.S_ISLNK(a.st_mode):
+            # A symlink can point outside the scanned dirs; pin its *target bytes* as well as its spelling.
+            dest=path.resolve(strict=True)
+            require(dest == Path("/dev/null") or dest.is_file() or
+                    (dest.is_dir() and any(dest == r or r in dest.parents for r in roots)),
+                    "unknown scheduler link target")
+            target=None
+            if dest.is_file() and dest != Path("/dev/null"):
+                raw=sealed_read(dest,uid,2<<20); total+=len(raw);target=hashlib.sha256(raw).hexdigest()
+            rows.append([str(path),"link",os.readlink(path),target])
+        elif stat.S_ISDIR(a.st_mode):
+            require(not mode & 0o022 or path == Path("/var/spool/cron/crontabs") and mode == 0o1730,
+                    "writable scheduler configuration directory")
+            rows.append([str(path),"directory",mode])
+            for item in sorted(path.iterdir(),key=lambda x:x.name):
+                visit(item)
+        elif stat.S_ISREG(a.st_mode):
+            require(not mode & 0o022 and a.st_size <= 2<<20, "unsafe scheduler configuration file")
+            # Packaged unit aliases may be hardlinks; read only bounded bytes of the inspected inode.
+            fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+            with os.fdopen(fd,"rb") as f:
+                require(stamp(os.fstat(fd)) == stamp(a),"scheduler file changed")
+                raw=f.read((2<<20)+1)
+                require(len(raw)==a.st_size and stamp(os.fstat(fd)) == stamp(path.lstat()) == stamp(a),
+                        "scheduler inventory changed during inspection")
+            total+=len(raw);rows.append([str(path),"file",mode,hashlib.sha256(raw).hexdigest()])
+        else:
+            raise Refused("unknown scheduler file type")
+        require(total<=96<<20,"scheduler inventory exceeds byte limit")
+        require(stamp(path.lstat()) == stamp(a), "scheduler path changed during inspection")
+    for root in roots: visit(root)
+    return digest(rows)
+
+
+def qualified_ingress(control):
+    review,files=control.reviewed_tools()
+    require(files["menu"] == MENU_WRAPPER, "stock menu does not use the protected operator entry")
+    original=sealed_read(control.original_menu,control.uid,256<<10,private=True)
+    original_hash=hashlib.sha256(original).hexdigest()
+    require(original_hash in MENU_PINS, "unrecognized original v1 menu identity")
+    alias=LEGACY_ALIAS
+    require((alias.is_symlink() and alias.resolve(strict=True)==control.files["menu"].resolve(strict=True))
+            or (not alias.is_symlink() and sealed_read(alias,control.uid,1024)==MENU_WRAPPER),
+            "unsupported or alternate v1 operator command")
+    p=control.state.parent/"gfctl-operator-enrollment.json"
+    raw=sealed_read(p,control.uid,8192,private=True)
+    sig=sealed_read(p.with_suffix(".json.sig"),control.uid,2048,private=True)
+    verify_cold_signature(raw,sig,COLD_KEY,uid=control.uid)
+    d=decode(raw)
+    expected={"kind":COLD_KIND,"scope":COLD_SCOPE,"review":review,"menu_sha256":original_hash,
+              "scheduler_sha256":scheduler_inventory(uid=control.uid)}
+    require(type(d) is dict and set(d)==set(expected)|{"publishing_boot","request","issued","expires"} and
+            all(d[k]==v for k,v in expected.items()) and matches(d["request"],32) and d["request"]!="0"*32
+            and type(d["publishing_boot"]) is str and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",d["publishing_boot"])
+            and d["publishing_boot"]!="00000000-0000-0000-0000-000000000000"
+            and type(d["issued"]) is type(d["expires"]) is int and 0<d["issued"]<d["expires"]<=d["issued"]+300
+            and canonical(d)+b"\n"==raw,"cold enrollment or reviewed scheduler inventory differs")
+    published=decode(sealed_read(control.state.parent/"gfctl-operator-publication.json",control.uid,1024,private=True))
+    require(published=={"kind":"gf3-one-host-publication/1","cold_sha256":hashlib.sha256(raw).hexdigest(),
+                        "publishing_boot":d["publishing_boot"],"request":d["request"]},
+            "no matching durable completed publisher receipt")
+    require(control.boot_id()!=d["publishing_boot"],"cold boot after closing old operator ingress not yet observed")
+    return hashlib.sha256(raw).hexdigest()
+
+
 class Control:
     # Production callers use the fixed defaults. Tests supply a private fixture via Python, not argv/env.
     def __init__(self, *, uid=0, policy=POLICY, state=STATE, prepare=PREPARE, deploy=DEPLOY,
-                 files=None, labs=LABS, machine=MACHINE, boot=BOOT, now=time.time, workload=None, candidate=None):
+                 files=None, labs=LABS, machine=MACHINE, boot=BOOT, now=time.time, workload=None, candidate=None, ingress=None):
         self.uid, self.policy, self.state = uid, policy, state
         self.prepare, self.deploy = prepare, deploy
         self.files, self.labs = FILES if files is None else files, labs
         self.machine, self.boot, self.now = machine, boot, now
         self.workload = self.stock_workload if workload is None else workload
         self.candidate = self.stock_candidate if candidate is None else candidate
+        self.entry = state.parent / "gfctl-operator-entry.lock"
+        self.menu_journal = state.parent / "gfctl-v1-session.json"
+        self.original_menu = state.parent / "gfctl-v1-menu.original"
+        self.incomplete = state.parent / "gfctl-operator-commissioning.incomplete"
+        self.ingress = self.verified_ingress if ingress is None else ingress
 
     def reviewed_tools(self):
         require(os.geteuid() == self.uid, "same-host root authority required")
+        require(not os.path.lexists(self.incomplete), "operator commissioning is incomplete; both writers are closed")
         require(not any(os.path.lexists(p) for p in self.labs), "disposable LAB cannot enroll the same-host adapter")
         expected = decode(sealed_read(self.policy, self.uid, 8192, private=True))
         machine = sealed_read(self.machine, self.uid, 64).decode("ascii").strip()
@@ -211,6 +387,78 @@ class Control:
             require(hashlib.sha256(raw[key]).hexdigest() == expected["sha256"][key],
                     "installed stock control path differs from review")
         return digest(expected), raw
+
+    def verified_ingress(self):
+        # The independent cold commissioning protocol never infers safety from an empty flock.
+        return qualified_ingress(self)
+
+    def menu_idle(self):
+        if not os.path.lexists(self.menu_journal):
+            return
+        d=decode(sealed_read(self.menu_journal,self.uid,1024,private=True))
+        require(type(d) is dict and set(d)=={"kind","request","generation","boot","result"}
+                and d["kind"]=="gf3-v1-operator-session/1" and matches(d["request"],32)
+                and type(d["generation"]) is int and d["generation"]>=0 and type(d["boot"]) is str
+                and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",d["boot"])
+                and d["result"]=="terminal-exit", "an interrupted v1 menu has an uncertain outcome; inspect without replay")
+
+    def verify_v1_fd(self, fd, ticket):
+        verify_held(self.entry, fd, self.uid)
+        data = self.load()
+        require(data["owner"] == "v1" and ticket == self.boot_id() + ":" + str(data["generation"]),
+                "legacy operator lease belongs to a different owner, generation or boot")
+        return fd
+
+    @contextmanager
+    def legacy_session(self, environ, *, terminal):
+        # Start before any waiting stock lock; there is no queue at the ownership boundary.
+        fd_text, ticket = environ.get(ENTRY_ENV), environ.get(TICKET_ENV)
+        if fd_text is not None or ticket is not None:
+            require(type(fd_text) is str and re.fullmatch(r"[3-9]|[1-9][0-9]{1,5}", fd_text)
+                    and type(ticket) is str, "malformed inherited v1 operator lease")
+            fd = self.verify_v1_fd(int(fd_text), ticket)
+            yield fd, ticket
+            return
+        require(terminal, "scheduled/non-interactive legacy entry has no admitted operator lease")
+        with locked(self.entry, self.uid) as fd:
+            data = self.load()
+            require(data["owner"] == "v1" and data["active"] is None,
+                    "legacy operator does not own control or prior work is unresolved")
+            self.maintenance_idle()
+            self.menu_idle()
+            self.ingress()
+            yield fd, self.boot_id() + ":" + str(data["generation"])
+
+    def legacy_menu(self, arguments):
+        require(tuple(arguments) in MENU_ARGV and all(os.isatty(fd) for fd in (0,1,2)),
+                "v1 operator requires a real terminal and an exact supported command")
+        with self.legacy_session({}, terminal=True) as (lease, ticket):
+            _, files = self.reviewed_tools()
+            require(files["menu"] == MENU_WRAPPER, "full v1 menu is not behind the reviewed entry wrapper")
+            raw = sealed_read(self.original_menu, self.uid, 256 << 10, private=True)
+            require(hashlib.sha256(raw).hexdigest() in MENU_PINS, "unrecognized original v1 menu")
+            # A script file sealed in memory keeps interactive stdin attached to the SSH terminal.
+            script = os.memfd_create("gf3-reviewed-v1-menu", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+            try:
+                require(os.write(script, raw) == len(raw), "short write of reviewed v1 menu")
+                os.lseek(script, 0, os.SEEK_SET)
+                flags = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
+                fcntl.fcntl(script, fcntl.F_ADD_SEALS, flags)
+                term = os.environ.get("TERM", "dumb")
+                if not re.fullmatch(r"[a-zA-Z0-9._+-]{1,40}", term):
+                    term = "dumb"
+                env = {"HOME":"/root", "PATH":"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                       "LC_ALL":"C", "TERM":term, ENTRY_ENV:str(lease), TICKET_ENV:ticket}
+                receipt={"kind":"gf3-v1-operator-session/1","generation":int(ticket.split(":")[1]),
+                         "boot":self.boot_id(),"request":secrets.token_hex(16),"result":"open"}
+                write_state(self.menu_journal,receipt)
+                result = subprocess.run(("/bin/bash","--noprofile","--norc",f"/proc/self/fd/{script}", *arguments),
+                                      cwd="/", env=env, pass_fds=(lease,script), check=False).returncode
+                if result==0:
+                    write_state(self.menu_journal,{**receipt,"result":"terminal-exit"})
+                return result
+            finally:
+                os.close(script)
 
     def stock_preparer(self):
         # Only the pinned stock source is executed; callers choose fixed reader functions below.
@@ -335,9 +583,11 @@ class Control:
         require(not os.path.lexists(self.state.parent / "maintenance-active.json"),
                 "existing stock maintenance is unresolved; no ownership change")
 
-    def both_locks(self):
+    def both_locks(self, *, switching=False):
         stack = ExitStack()
         try:
+            if switching:
+                stack.enter_context(locked(self.entry, self.uid))
             stack.enter_context(locked(self.prepare, self.uid))
             stack.enter_context(locked(self.deploy, self.uid))
         except BaseException:
@@ -364,6 +614,10 @@ class Control:
                 "generation": data["generation"], "review": data["review"], "ledger_sha256": digest(data),
                 "boot": self.boot_id(), "workload_sha256": current,
                 "target": target, "issued": issued, "expires": issued + MAX_AGE}
+        if action in SWITCH:
+            self.menu_idle()
+            plan["ingress_sha256"] = self.ingress()
+            require(matches(plan["ingress_sha256"], 64), "cold entry and queue baseline not confirmed")
         if action == "deploy":
             sha, run, attempt = self.candidate(target)
             require(matches(sha, 40) and (target is None or sha == target)
@@ -375,7 +629,7 @@ class Control:
     def apply(self, action, request, issued, approval, *, target=None, prepare_fd=None, deploy_fd=None):
         # Both durable writer entry points share exactly the locks used by the stock v1 menu and Guard.
         if action in SWITCH:
-            with self.both_locks():
+            with self.both_locks(switching=True):
                 return self._apply(action, request, issued, approval, target)
         require(action == "deploy" and matches(target, 40) and prepare_fd is not None and deploy_fd is not None,
                 "deploy admission must come from the locked stock prepare entry point with its exact SHA")
@@ -625,6 +879,8 @@ class Control:
 def cli():
     p = argparse.ArgumentParser(description=__doc__)
     subs = p.add_subparsers(dest="verb", required=True)
+    legacy = subs.add_parser("run-v1-menu", allow_abbrev=False)
+    legacy.add_argument("arguments", nargs=argparse.REMAINDER)
     status = subs.add_parser("status")
     status.add_argument("--request")
     for verb in ("plan", "apply"):
@@ -639,6 +895,8 @@ def cli():
     args = p.parse_args()
     control = Control()
     try:
+        if args.verb == "run-v1-menu":
+            return control.legacy_menu(args.arguments)
         if args.verb == "status":
             state = control.load()
             if args.request is not None:
@@ -648,7 +906,7 @@ def cli():
             if args.request is not None:
                 result["request"] = state["requests"][args.request]
         elif args.verb == "plan":
-            with control.both_locks():
+            with control.both_locks(switching=args.action in SWITCH):
                 result = control.plan(control.load(), args.action, args.request, args.target)
             result = {"plan": result, "confirmation": digest(result)}
         else:

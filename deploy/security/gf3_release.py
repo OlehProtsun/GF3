@@ -1417,10 +1417,14 @@ def main():
         safe_path(ROOT)
         safe_path(STATE, private=True)
         safe_path(RUNTIME / "state/guard.lock", private=True)
-        with lock(DEPLOY_LOCK) as held:
+        # Renew is the independent scheduled certificate job, not an operator command.
+        control = None if args.action == "renew" else same_host_module()
+        from contextlib import nullcontext
+        admission = nullcontext()
+        if control is not None and not (control.REQ_ENV in os.environ or control.FD_ENV in os.environ):
+            admission = control.Control().legacy_session(os.environ, terminal=all(os.isatty(fd) for fd in (0,1,2)))
+        with admission, lock(DEPLOY_LOCK) as held:
             no_active_maintenance()
-            # Certificate renewal belongs to systemd/Certbot, not either operator tool.
-            control = None if args.action == "renew" else same_host_module()
             if control is None:
                 perform(args)
             else:

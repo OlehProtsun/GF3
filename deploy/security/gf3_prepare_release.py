@@ -684,12 +684,20 @@ def main():
         release.safe_path(ENGINE)
         release.safe_path(release.ROOT)
         release.safe_path(release.STATE, private=True)
-        with release.lock(release.STATE / "gfctl-prepare.lock") as held:
-            control = release.same_host_module()
-            if control is None:
-                release.require(options.same_host_deploy is None, "No reviewed same-host control is installed")
+        # Intake precedes any blocking stock lock: an old waiter cannot become a new generation.
+        control = release.same_host_module()
+        if control is None:
+            release.require(options.same_host_deploy is None, "No reviewed same-host control is installed")
+            with release.lock(release.STATE / "gfctl-prepare.lock"):
                 return run_preparer(options)
-            return controlled_preparer(options, control, held)
+        if options.same_host_deploy is not None:
+            # This route has an exact boot/generation/expiry/ledger approval. Never issue a v1 ticket.
+            with release.lock(release.STATE / "gfctl-prepare.lock") as held:
+                return controlled_preparer(options, control, held)
+        owner = control.Control()
+        with owner.legacy_session(os.environ, terminal=all(os.isatty(fd) for fd in (0,1,2))):
+            with release.lock(release.STATE / "gfctl-prepare.lock") as held:
+                return controlled_preparer(options, control, held)
     except (release.ReleaseError, OSError, ValueError, KeyError, AttributeError, TypeError,
             subprocess.TimeoutExpired, sqlite3.Error, EOFError, KeyboardInterrupt) as error:
         known = isinstance(error, release.ReleaseError) or (control is not None and isinstance(error, control.Refused))
