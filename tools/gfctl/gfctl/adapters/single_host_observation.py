@@ -35,7 +35,7 @@ MAX_CACHE = 8192
 HOST = re.compile(r"[0-9a-f]{64}")
 FLAGS = ("app_container_health", "nginx_container_state", "app_state", "app_restart_policy", "app_restart_count", "containers_running",
          "https_reachable", "private_health", "gf3_db_health", "tls_remaining_days", "auto_backup_age_s",
-         "auto_backup_latest_at", "auto_backup_count", "auto_backup_inventory",
+         "auto_backup_latest_at", "auto_backup_count", "auto_backup_inventory", "auto_backup_history",
          "guard_details", "guard_last_completed_at")
 ENVELOPE = {"kind","machine","boot","wall","mono_ns","signals"}
 KIND = "gfctl-v2-same-host-observation/1"
@@ -144,13 +144,14 @@ def capture():
         out["app_state"]=reading("running" if a[2]=="running" else "stopped",now)
     if a[2]=="running" and p[2]=="running":
         out.update(tls_health(now))
-    if a[2]=="running":
-        try:
-            v=volume()
-            out.update(automatic_backup_signals(v,now))
-            require(v.identity==volume().identity)
-        except FAIL:
-            out={k:value for k,value in out.items() if not k.startswith("auto_backup_")}
+    # The fixed Docker readback binds the same /data volume even if GF3 is
+    # stopped. The local backup shelf stays useful during an outage.
+    try:
+        v=volume()
+        out.update(automatic_backup_signals(v,now))
+        require(v.identity==volume().identity)
+    except FAIL:
+        out={k:value for k,value in out.items() if not k.startswith("auto_backup_")}
     try:
         require((a,p)==inventory())
     except FAIL:

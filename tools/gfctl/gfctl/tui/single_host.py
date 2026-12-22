@@ -46,6 +46,27 @@ def clean(result, now):
     return result
 
 
+def backup_history(text, signals, now):
+    rec=sample("auto_backup_history",signals.get("auto_backup_history"),now)
+    text.append("\nІсторія копій v1 · UTC\n",style="bold cyan")
+    if rec["quality"]!="fresh":
+        text.append("Історія копій недоступна або застаріла.\n",style="yellow")
+    else:
+        h=rec["value"]
+        rows=h["rows"]
+        if h["state"]=="empty":
+            text.append("Автоматичних копій немає.\n")
+        elif h["state"]=="partial":
+            text.append("Неповна інвентаризація: загальна кількість і найновіша копія невідомі.\n",style="yellow")
+        else:
+            text.append(f"Показано {len(rows)} із {h['retained_count']}.\n",style="dim")
+        for r in rows:
+            text.append(f"{r['created_at']}  ·  БД {r['db_bytes']/1048576:.2f} MiB  ·  "
+                        f"GIF {r['gif_count']} ({r['gif_bytes']/1024:.1f} KiB)\n")
+    text.append("Цілісність і відновлення не перевірялись. BX11 тут не перевіряється.\n",style="dim")
+    text.append("Ручний Backup недоступний у режимі читання; штатний розклад v1 не змінено.\n",style="dim")
+
+
 def display(panel, result, *, now=None):
     now=time.time() if now is None else now
     result=clean(result,now)
@@ -88,7 +109,7 @@ def display(panel, result, *, now=None):
             for name,feed in scan["feeds"].items():
                 text.append(name+"  "+feed["state_at_scan"]+"\n")
     if panel=="Локальні копії":
-        text.append("Метадані ≠ перевірена цілісність чи відновлення. BX11 тут не перевіряється.\n",style="dim")
+        backup_history(text,result["signals"],now)
     return text
 
 

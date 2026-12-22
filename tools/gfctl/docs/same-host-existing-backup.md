@@ -53,6 +53,32 @@ reads and target placement reject links, wrong owner/mount, or a changing
 selected point. Unknown permissions or unsafe live aliases fail closed at the
 broker, not by changing ownership/permissions on existing data.
 
+## Read-only backup history in the installed single-host dashboard
+
+Open the admitted `gfctl-v2 production dashboard` in a terminal and press **4**.
+The existing root observation collector reads only bounded manifests and
+member metadata from the fixed app volume, even while the app container is
+stopped if Docker can still attest its exact mount. No database or GIF payload
+is opened, and neither the automatic backup schedule nor any access to offsite
+storage is changed. The same typed history is available in `production status --json`.
+
+The panel lists up to ten most recent visible stock v1 rows (capture UTC,
+SQLite size, and count/size of referenced GIFs). A missing or stale receipt is
+not an empty shelf. Malformed bundles, an interrupted/oversized enumeration or
+a rotation race prevent reporting the total or latest as known. Unknown partial
+observations are not successful backups. No raw names, paths or hashes are
+displayed. The installed read-only key cannot start a backup, verify a payload,
+or materialize data. Previous collector builds without the history signal
+show the new panel as unavailable until the matching collector is in place.
+Pair the collector and reader when upgrading; older readers refuse cache fields they
+do not know.
+
+For an on-demand copy use the existing GF3 Database page's manual-copy action
+if the SystemManager tools are enabled. That sanctioned path uses the same
+snapshot producer and serialization gate as the hourly backups, but saves to
+GF3's separate manual-copy shelf without automatic rotation. The TUI does not
+reuse application credentials, call that action, or count its copies here.
+
 ## Evidence and limits
 
 A verified **data** copy is not app/HTTPS health, ordinary or maintenance

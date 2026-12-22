@@ -85,13 +85,13 @@ class WorkloadTests(unittest.TestCase):
     def test_stopped_app_is_not_reported_as_healthy(self):
         a,b=row(s.APP,state="exited"),row(s.NGINX)
         with patch.object(s,"inventory",side_effect=((a,b),(a,b))), \
-             patch.object(s,"tls_health") as tls,patch.object(s,"volume") as mount:
+             patch.object(s,"tls_health") as tls,patch.object(s,"volume",side_effect=Blocked("unknown")) as mount:
             snap=s.capture()
         self.assertEqual(snap["app_state"]["value"],"stopped")
         self.assertEqual(snap["containers_running"]["value"],1)
         self.assertNotIn("gf3_db_health",snap)
         tls.assert_not_called()
-        mount.assert_not_called()
+        mount.assert_called_once_with()  # A stopped app can still have an attested backup shelf.
 
     def test_tls_only_local_verified_fixed_host_no_redirect_or_network_controls(self):
         raw=MagicMock(); raw.__enter__.return_value=raw

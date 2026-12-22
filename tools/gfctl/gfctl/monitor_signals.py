@@ -47,6 +47,39 @@ def texts(pattern):
 
 UNIT_PATTERN = r"(?=.{1,120}$)(?:[A-Za-z0-9._:@-]|\\x[0-9a-f]{2})+\.[A-Za-z]+"
 KERNEL_PATTERN = r"[0-9][A-Za-z0-9._+~-]{0,95}"
+AUTO_BACKUP_MAX_DIRS = 48
+AUTO_BACKUP_MAX_MEDIA = 300
+AUTO_BACKUP_MAX_GIF = 3 << 20   # The stock v1 SqliteMediaBackup member limit.
+AUTO_BACKUP_HISTORY_ROWS = 10
+
+
+def auto_backup_sort(row):
+    return row["created_at"], row["db_bytes"], row["gif_count"], row["gif_bytes"]
+
+
+def auto_backup_history(v):
+    """Fixed metadata-only shape: no paths, IDs, checksum bytes or raw errors."""
+    if (type(v) is not dict or set(v)!={"state","retained_count","rows"}
+        or type(v["rows"]) is not list or len(v["rows"])>AUTO_BACKUP_HISTORY_ROWS):
+        return False
+    rows, count, state = v["rows"], v["retained_count"], v["state"]
+    if state=="partial":
+        if count is not None:
+            return False
+    elif (type(count) is not int or not 0<=count<=AUTO_BACKUP_MAX_DIRS
+          or state!=("present" if count else "empty") or len(rows)!=min(count,AUTO_BACKUP_HISTORY_ROWS)):
+        return False
+    for row in rows:
+        if (type(row) is not dict or set(row)!={"created_at","db_bytes","gif_count","gif_bytes"}
+            or not guard.is_utc(row["created_at"]) or (epoch(row["created_at"]) or 0)<=0
+            or type(row["db_bytes"]) is not int or not 100<=row["db_bytes"]<=2**53
+            or type(row["gif_count"]) is not int or not 0<=row["gif_count"]<=AUTO_BACKUP_MAX_MEDIA
+            or type(row["gif_bytes"]) is not int
+            or not row["gif_count"]<=row["gif_bytes"]<=row["gif_count"]*AUTO_BACKUP_MAX_GIF):
+            return False
+    return rows==sorted(rows,key=auto_backup_sort,reverse=True)
+
+
 SYSTEM_NAMES = ("docker","containerd","gf3_unit","nginx_unit","ssh_socket","ssh_service","guard_timer")
 
 SPECS: dict[str, Spec] = {
@@ -124,6 +157,7 @@ SPECS: dict[str, Spec] = {
     "auto_backup_latest_at": Spec("backup.gf3_retained_metadata", "UTC", 90, pattern=guard.UTC),
     "auto_backup_count": Spec("backup.gf3_retained_metadata", "copies", 90),
     "auto_backup_inventory": Spec("backup.gf3_retained_metadata", "state", 90, ("present","empty","partial")),
+    "auto_backup_history": Spec("backup.gf3_retained_metadata", "summary", 10, validate_value=auto_backup_history),
     **{f"{n}_state": Spec("systemd.unit", "state", 12, guard.UNIT_STATE) for n in SYSTEM_NAMES if n!="guard_timer"},
     **{f"{n}_boot": Spec("systemd.unit_file", "state", 12, guard.UNIT_FILE) for n in SYSTEM_NAMES},
     "guard_completed_age_s": Spec("guard.completed_journal", "s", 60),
@@ -177,6 +211,8 @@ def sample(name: str, record: Any, now: float) -> dict:
         valid = type(v) in (float, int) and abs(v) <= 2**53 and math.isfinite(v)
         valid = valid and (v >= 0 or name == "tls_remaining_days")
         valid = valid and (spec.ceiling is None or v <= spec.ceiling)
+    if valid and name == "auto_backup_history":
+        valid = all(epoch(row["created_at"]) <= when for row in v["rows"])
     if not valid:
         result["error"] = "invalid_value"
         return result
