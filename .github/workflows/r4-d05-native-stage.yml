@@ -1,0 +1,58 @@
+name: R4 isolated native D05 private staging
+on:
+  push:
+    branches: [codex/gf3-r4-d05-native-stage-1222]
+    paths:
+      - .github/workflows/r4-d05-native-stage.yml
+      - tools/gfctl/lab/kvm_staging/**
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: gfctl-native-d05-71632-private-stage-1222
+  cancel-in-progress: false
+env:
+  CANDIDATE_SHA: 71632ff4605445c23cda551acc5f5c0351d82587
+  CANDIDATE_WHEEL_SHA256: 7bae78442aef4d009432eea3139f379e8622bbd36c7f1be562d788d8bc4263a3
+  GF3_PLANNED_MOVE: '1'
+jobs:
+  private-data-only:
+    if: >-
+      github.repository == 'OlehProtsun/GF3' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/codex/gf3-r4-d05-native-stage-1222' &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: candidate
+          persist-credentials: false
+      - name: Verify the exact candidate, isolated runner and fixed receipt contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_TEMP" = /home/runner/work/_temp
+          test -c /dev/kvm && test ! -e /opt/gf && test "$(id -u)" != 0 && test "$(uname -m)" = x86_64
+          . /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:26.04
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git -C candidate status --porcelain --untracked-files=all)"
+          python3 -IBu tools/gfctl/lab/kvm_staging/test_wire.py
+          python3 -IBu tools/gfctl/lab/kvm_staging/test_qualification.py
+          test ! -e "$RUNNER_TEMP/gfctl-2.0.0-py3-none-any.whl"
+          (cd candidate/tools/gfctl; python3 -B -c 'import os,wheel_backend; wheel_backend.build_wheel(os.environ["RUNNER_TEMP"])')
+          printf '%s  %s\n' "$CANDIDATE_WHEEL_SHA256" "$RUNNER_TEMP/gfctl-2.0.0-py3-none-any.whl" | sha256sum --check
+      - name: Verify pinned existing synthetic fixture inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IBu tools/gfctl/lab/kvm_staging/qualification.py inputs
+      - name: Stage only the exact cold F privately on isolated B and publish a sanitized receipt
+        run: python3 -IBu tools/gfctl/lab/kvm_staging/qualification.py stage
