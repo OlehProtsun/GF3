@@ -62,6 +62,21 @@ jobs:
           test "$(git -C exact-history rev-parse "$V1_SOURCE:tools/gfctl-install/lab/pinned_nginx.py")" = "$(git hash-object "$w/pinned_nginx.py")"
           python3 -I -S -B -c 'from pathlib import Path; import runpy,sys; runpy.run_path(sys.argv[1])["obtain"](Path(sys.argv[2]))' "$w/pinned_nginx.py" "$w/nginx.oci.tar"
           python3 -I -B tools/gfctl/lab/single_host/prepare.py --product product --history exact-history --candidate "$TOOL_SOURCE" --nginx-oci "$w/nginx.oci.tar" --out "$w/v1-tree"
+      - name: Verify the owner contract and independently build the unsigned installation material
+        run: |
+          set -euo pipefail; umask 077
+          w="$RUNNER_TEMP/r4-v1-qualification-prep"
+          GFCTL_TEST_BACKUP_PRODUCT="$PWD/product" /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p test_single_host_v1_owner.py
+          /usr/bin/python3 -B -m unittest discover -v -s product/tools/gfctl-existing-v1/tests -p test_preflight.py
+          /usr/bin/python3 -B product/tools/gfctl-existing-v1/build.py --repo product --revision "$TOOL_SOURCE" --wheels "$w/wheels" --out "$w/unsigned-kit"
+          cmp "$w/gfctl-live-r4.pyz" "$w/unsigned-kit/gfctl-live-r4.pyz"
+      - name: Retain unsigned exact-source installation material for audit
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-gfctl-unsigned-kit-9fcc6c3-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/r4-v1-qualification-prep/unsigned-kit/
+          retention-days: 7
+          if-no-files-found: error
       - name: Make real KVM and official host utilities available on this disposable runner only
         run: |
           set -euo pipefail

@@ -99,6 +99,24 @@ class RealApprovals(unittest.TestCase):
 
 
 class LaneTests(unittest.TestCase):
+    def test_guest_refusals_report_fixed_codes_without_exception_details(self):
+        class Refused(RuntimeError):
+            pass
+
+        cases = (
+            (Refused('expired or future same-host plan'), 'expired-or-future-plan'),
+            (ValueError('queued-or-changed-LAB-scheduler'), 'queued-or-changed-lab-scheduler'),
+            (ValueError('post-install-cold-boot-required'), 'post-install-cold-boot-required'),
+            (OSError('/private/guest/identity.pem'), 'guest-io-failed'),
+            (KeyError('private-record-field'), 'guest-data-contract-failed'),
+            (subprocess.TimeoutExpired(['/private/guest/command'], 10), 'guest-command-timeout'),
+            (ValueError('private-token-shaped-field'), 'native-LAB-owner-gate-unavailable'),
+            (ValueError('/private/guest/input'), 'native-LAB-owner-gate-unavailable'),
+        )
+        for fault, reason in cases:
+            with self.subTest(reason=reason):
+                self.assertEqual(owner.refusal_reason(fault), reason)
+
     def test_owner_lane_is_narrow_and_separate_from_previous_positive_data_job(self):
         cfg=(LAB/'hosted-managed.workflow.example').read_text()
         self.assertIn(OWNER_REF,cfg);self.assertNotIn(HOSTED_REF,cfg)

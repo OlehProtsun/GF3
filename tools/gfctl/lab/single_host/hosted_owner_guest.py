@@ -603,7 +603,56 @@ REASONS = {
     'unexpected owner or running/unresolved request; no ownership change':'stock-control-busy',
     'exact same-host plan approval required':'stale-plan-or-approval',
     'pending or unknown at/batch job; no ownership change':'pending-at-job',
+    'expired or future same-host plan':'expired-or-future-plan',
+    'same-host plan expired during final workload verification':'plan-expired-during-workload-check',
+    'request ID was used for a different plan':'request-id-conflict',
+    'invalid or missing durable same-host control state':'invalid-control-ledger',
+    'invalid same-host request receipt':'invalid-control-receipt',
+    'invalid same-host operation target':'invalid-control-target',
+    'different-LAB-owner-disk-or-machine':'different-lab-owner-disk-or-machine',
+    'LAB-owner-publication-incomplete':'lab-owner-publication-incomplete',
+    'queued-or-changed-LAB-scheduler':'queued-or-changed-lab-scheduler',
+    'foreign-LAB-marker-or-production-authority':'foreign-lab-marker-or-production-authority',
+    'actual-EF90-linked-LAB-data-not-proven':'lab-data-or-ef-witness-mismatch',
+    'not-the-single-autostarting-LAB-writer':'lab-writer-witness-mismatch',
+    'real-Nginx-loopback-port-not-healthy':'lab-nginx-witness-mismatch',
+    'different-local-release-or-network-remote':'lab-release-witness-mismatch',
 }
+
+FIXED_REFUSALS = {
+    'fixed-guest-owner-command-only',
+    'native-LAB-boot-services-not-enabled',
+    'post-install-cold-boot-required',
+    'other-installed-owner-controls-this-host',
+    'owner-review-changed-before-plan',
+    'owner-review-changed-before-apply',
+    'owner-basis-boot-ip-code-or-ledger-drift',
+    'stale-isolated-owner-approval',
+    'no-exact-native-switch-approval',
+    'overlapping-stock-authority-or-existing-other-entry',
+    'owner-approval-not-bound-to-current-isolated-qmp-guest',
+}
+
+# Classify only fixed reasons and exception classes. Never return fault arguments
+# from OS, JSON, or subprocess diagnostics.
+def refusal_reason(fault):
+    msg = str(fault)
+    if msg in REASONS:
+        return REASONS[msg]
+    if msg in FIXED_REFUSALS:
+        return msg
+    if isinstance(fault, subprocess.TimeoutExpired):
+        return 'guest-command-timeout'
+    if isinstance(fault, subprocess.SubprocessError):
+        return 'guest-command-failed'
+    if isinstance(fault, OSError):
+        return 'guest-io-failed'
+    if isinstance(fault, sqlite3.Error):
+        return 'guest-sqlite-failed'
+    if isinstance(fault, (TypeError, AttributeError, KeyError, EOFError, json.JSONDecodeError)):
+        return 'guest-data-contract-failed'
+    return 'native-LAB-owner-gate-unavailable'
+
 
 if __name__=='__main__':
     try:
@@ -611,7 +660,6 @@ if __name__=='__main__':
         if type(result) is int:sys.exit(result)
         print(q.canon(result).decode('ascii'))
     except (ValueError,TypeError,AttributeError,KeyError,OSError,RuntimeError,ImportError,EOFError,sqlite3.Error,subprocess.SubprocessError) as fault:
-        msg=str(fault)
-        print(q.canon({'kind':'LAB_OWNER_REFUSED','reason':REASONS.get(msg,msg if q.match(r'[a-z0-9-]{1,85}',msg) else 'native-LAB-owner-gate-unavailable'),
+        print(q.canon({'kind':'LAB_OWNER_REFUSED','reason':refusal_reason(fault),
                        **perm.DENIAL}).decode('ascii'))
         sys.exit(3)

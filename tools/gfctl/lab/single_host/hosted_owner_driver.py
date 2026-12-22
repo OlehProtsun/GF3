@@ -173,11 +173,14 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
         q.need(q.sha(q.canon(pl))==r['confirmation'] and pl['request']==rid and pl['action']==action and
                pl['generation']==generation-1 and pl['boot']==current['boot_id'] and pl['target'] is None and 'ci' not in pl,
                'same-LAB-owner-plan-not-exact')
+        checkpoint(action+'-planned')
         a=op('apply',rid,action,r)
         q.need(a['created'] is True and a['receipt']['status']=='applied'
                and a['receipt']['approval']==r['confirmation'],'missing-durable-native-control-switch')
+        checkpoint(action+'-apply-acknowledged')
         after=check(now_state(),expected,generation)
         q.need(after['requests'][rid]==a['receipt'],'switch-receipt-not-read-from-stock-control-ledger')
+        checkpoint(action+'-ledger-confirmed',request=rid,generation=generation)
         replay=op('apply',rid,action,r)
         q.need(replay['created'] is False and replay['receipt']==a['receipt'] and check(now_state(),expected,generation)==after,
                'stock-apply-retry-reexecuted-instead-of-readback')
