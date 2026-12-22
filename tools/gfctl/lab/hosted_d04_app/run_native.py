@@ -24,9 +24,12 @@ UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 ID = r"[0-9a-f]{32}"
 SUM = r"[0-9a-f]{64}"
 BACKUP = "gf-" + ID
+RUNNER_ROOT = Path("/home/runner/work/_temp")
+SMALL_SYNTHETIC = {"manager-name": 512, "manager-password": 512, "fixture.json": 4096}
 _host_stage = "LAUNCH"
-_GUEST_PHASES = ("GRANT|SEALED|SIGNATURE|MODE|SOURCE_BINDING|READY|FIXTURE|"
-                 "HEALTH|AUTH|SEED|CLAIM|POST|APP_READBACK|COPY_READ")
+_GUEST_PHASES = ("GRANT|SEALED|SIGNATURE|MODE|SOURCE_BINDING|READY|FIXTURE_ROOT|"
+                 "FIXTURE_NAME|FIXTURE_PASSWORD|FIXTURE_SEED|TLS_PIN|HEALTH|AUTH|SEED|"
+                 "CLAIM|POST|APP_READBACK|COPY_READ")
 _GUEST_REFUSAL = re.compile(r"gfctl-lab fixed lab request failed [(]rc=3[)]: (GFCTL_ENROLL_DATA_(?:"
     + _GUEST_PHASES + r")_(?:PERMISSION|SUBPROCESS|IO|VERIFICATION)(?::[1-5][0-9]{2})?)")
 
@@ -55,14 +58,57 @@ def raw(obj):
     return (json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode()
 
 
+def copy_fixture(source, destination):
+    """Copy only pinned disposable inputs without serializing host hardlink counts to ISO."""
+    root = RUNNER_ROOT
+    uid = os.geteuid()
+    limit = SMALL_SYNTHETIC.get(source.name)
+    need(uid != 0 and Path(os.environ["RUNNER_TEMP"]) == root and root.resolve() == root
+         and source.parent == root / "gf3-r3-hosted-input" and destination.parent == root / "gf3-r4-kvm" / "cd"
+         and destination.name == source.name and limit is not None, "foreign synthetic fixture staging")
+    for directory in (source.parent, destination.parent.parent, destination.parent):
+        st = directory.lstat()
+        need(directory.resolve() == directory and stat.S_ISDIR(st.st_mode) and st.st_uid == uid
+             and stat.S_IMODE(st.st_mode) == 0o700, "untrusted fixture staging directory")
+
+    def snapshot(st):
+        return (st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_nlink, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    with os.fdopen(os.open(source, flags), "rb") as file:
+        st = os.fstat(file.fileno())
+        need(stat.S_ISREG(st.st_mode) and st.st_uid == uid and st.st_nlink == 1
+             and not st.st_mode & 0o022 and 0 < st.st_size <= limit, "untrusted small synthetic input")
+        data = file.read(limit + 1)
+        need(len(data) == st.st_size and snapshot(st) == snapshot(os.fstat(file.fileno()))
+             == snapshot(source.lstat()), "synthetic input changed during read")
+    fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o400)
+    with os.fdopen(fd, "wb") as file:
+        os.fchmod(file.fileno(), 0o400)
+        file.write(data)
+        file.flush()
+        os.fsync(file.fileno())
+    # No credential bytes or their hashes are exported. The independent stock
+    # guest still verifies the readonly volume, trusted file metadata and fixture pin.
+    with os.fdopen(os.open(destination, flags), "rb") as file:
+        st = os.fstat(file.fileno())
+        need(stat.S_ISREG(st.st_mode) and st.st_uid == uid and st.st_nlink == 1
+             and stat.S_IMODE(st.st_mode) == 0o400 and st.st_size == len(data)
+             and file.read(limit + 1) == data and snapshot(st) == snapshot(destination.lstat()),
+             "single-link synthetic staging verification failed")
+
+
 def splice(source):
-    """Only add a fresh issuer flag and replace unrelated stages in this job.
+    """Add bounded fixture staging and a fresh issuer flag to the isolated job.
     Input must be the exact stock Git blob; no checkout file is rewritten.
     """
     prefix = b"blob " + str(len(source)).encode() + b"\0"
     need(hashlib.sha1(prefix + source).hexdigest() == CONTROLLER_BLOB, "different native harness bytes")
     text = source.decode("utf-8")
     anchors = [
+        ("        if src.is_dir():shutil.copytree(src,i/n)\n        else:os.link(src,i/n)\n",
+         '        if n in ("manager-name","manager-password","fixture.json"):__d04_copy_fixture(src,i/n)\n'
+         "        elif src.is_dir():shutil.copytree(src,i/n)\n        else:os.link(src,i/n)\n"),
         ('                ident=json.loads((state/\'identity.json\').read_bytes())\n',
          '                ident=json.loads((state/\'identity.json\').read_bytes())\n'
          '                __d04_enable(state,ident)\n'),
@@ -260,7 +306,8 @@ def main():
     need(source == parent.read_bytes(), "pinned stock controller is not the raw checkout")
     sys.path.insert(0, str(cwd / "product/tools/gfctl/lab"))
     exec(compile(splice(source), str(parent), "exec"),
-         {"__name__": "__main__", "__file__": str(parent), "__d04_enable": enable, "__d04_stage": stage})
+         {"__name__": "__main__", "__file__": str(parent), "__d04_enable": enable, "__d04_stage": stage,
+          "__d04_copy_fixture": copy_fixture})
 
 
 if __name__ == "__main__":

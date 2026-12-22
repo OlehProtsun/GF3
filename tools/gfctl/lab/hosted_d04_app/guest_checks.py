@@ -23,8 +23,9 @@ def need(ok):
         raise ValueError("unapproved native data witness")
 
 
-PHASES = frozenset(("GRANT", "SEALED", "SIGNATURE", "MODE", "SOURCE_BINDING", "READY", "FIXTURE",
-                    "HEALTH", "AUTH", "SEED", "CLAIM", "POST", "APP_READBACK", "COPY_READ"))
+PHASES = frozenset(("GRANT", "SEALED", "SIGNATURE", "MODE", "SOURCE_BINDING", "READY", "FIXTURE_ROOT",
+                    "FIXTURE_NAME", "FIXTURE_PASSWORD", "FIXTURE_SEED", "TLS_PIN", "HEALTH", "AUTH",
+                    "SEED", "CLAIM", "POST", "APP_READBACK", "COPY_READ"))
 _current_phase = "GRANT"
 
 

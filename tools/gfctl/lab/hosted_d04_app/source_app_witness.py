@@ -248,16 +248,20 @@ def main(run, boot, vm, release, *, phase=lambda _: None):
     ready = host["main"](["ready"])
     need(type(ready) is dict and ready.get("status") == "installed" and ready.get("private_healthy") is True
          and ready.get("proxy_healthy") is True and ready.get("run_id") == run, "source not installed or healthy")
-    phase("FIXTURE")
+    phase("FIXTURE_ROOT")
     host["trusted"](FIXTURE, directory=True)
     cred = {}
-    for filename, key in (("manager-name", "username"), ("manager-password", "password")):
+    for filename, key, label in (("manager-name", "username", "FIXTURE_NAME"),
+                                 ("manager-password", "password", "FIXTURE_PASSWORD")):
+        phase(label)
         path = FIXTURE / filename
         host["trusted"](path, bounded=512)
         val = path.read_text().strip()
         need(0 < len(val) <= 128 and val.isprintable(), "invalid synthetic manager input")
         cred[key] = val
+    phase("FIXTURE_SEED")
     seed = host["doc"](FIXTURE / "fixture.json")["original_gif_sha256"]
+    phase("TLS_PIN")
     cert = host["ETC"] / "lab-tls.crt"
     host["trusted"](cert, bounded=8192)
     raw_cert = cert.read_bytes()

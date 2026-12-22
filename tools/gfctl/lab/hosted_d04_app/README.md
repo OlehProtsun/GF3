@@ -8,6 +8,11 @@ The separate launcher composes narrow hooks on the pinned original controller
 in memory. A one-use launch flag is added to the independently transferred
 console only before media issuance; the same enrolled publisher independently
 signs the VM/boot/run/release/image/container and exact guest-witness code.
+Only the three private synthetic inputs (manager name, manager password and
+fixture JSON) are staged as bounded, byte-identical single-link files.
+Rock Ridge otherwise preserves host hardlink counts and the installed host
+would correctly refuse those regular files. Existing readonly media,
+seed pins, host checks and the separate TLS pin all remain mandatory.
 The application writes exactly one communication with a generated two-frame
 GIF through its authenticated private HTTPS API. A lost HTTP response never
 causes a second POST. An unrelated seeded row and GIF must remain identical.

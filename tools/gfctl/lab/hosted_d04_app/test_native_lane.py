@@ -1,9 +1,13 @@
 from copy import deepcopy
+import os
 from pathlib import Path
 import subprocess
 import re
 import sqlite3
+import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 import run_native as lane
 import guest_checks as guest
@@ -33,6 +37,60 @@ class Contracts(unittest.TestCase):
         self.addCleanup(guest.phase, "GRANT")
         guest.phase("READY")
         self.assertEqual(guest.refusal(ValueError("unapproved private material")), "GFCTL_ENROLL_DATA_READY_VERIFICATION")
+        for stage in ("FIXTURE_ROOT", "FIXTURE_NAME", "FIXTURE_PASSWORD", "FIXTURE_SEED", "TLS_PIN"):
+            guest.phase(stage)
+            typed = guest.refusal(ValueError("never emit a credential or path"))
+            self.assertIsNotNone(re.fullmatch(ssh_allowlist, typed.encode("ascii")))
+            self.assertEqual(lane.guest_refusal(ValueError(prefix + typed)), typed)
+
+    def small_fixture_paths(self):
+        top = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        src, dst = top / "gf3-r3-hosted-input", top / "gf3-r4-kvm" / "cd"
+        src.mkdir(mode=0o700)
+        dst.parent.mkdir(mode=0o700)
+        dst.mkdir(mode=0o700)
+        self.enterContext(patch.object(lane, "RUNNER_ROOT", top))
+        self.enterContext(patch.dict(os.environ, {"RUNNER_TEMP": str(top)}))
+        return src, dst
+
+    @unittest.skipUnless(sys.platform == "linux", "native POSIX link/mode semantics")
+    def test_only_three_bounded_fixture_files_stage_as_exact_single_links(self):
+        src, dst = self.small_fixture_paths()
+        for name in sorted(lane.SMALL_SYNTHETIC):
+            original, copy = src / name, dst / name
+            original.write_bytes(b"synthetic-only fixture")
+            original.chmod(0o600)
+            lane.copy_fixture(original, copy)
+            self.assertEqual(copy.read_bytes(), original.read_bytes())
+            self.assertEqual((copy.stat().st_nlink, copy.stat().st_mode & 0o777), (1, 0o400))
+            self.assertNotEqual(copy.stat().st_ino, original.stat().st_ino)
+            with self.assertRaises(FileExistsError):
+                lane.copy_fixture(original, copy)
+
+    @unittest.skipUnless(sys.platform == "linux", "native POSIX link/mode semantics")
+    def test_refuses_alias_oversize_mutable_and_unlisted_fixture_sources(self):
+        src, dst = self.small_fixture_paths()
+        outside = src / "unlisted"
+        outside.write_bytes(b"synthetic")
+        with self.assertRaises(ValueError):
+            lane.copy_fixture(outside, dst / outside.name)
+        name = src / "manager-name"
+        name.write_bytes(b"x" * 513)
+        with self.assertRaises(ValueError):
+            lane.copy_fixture(name, dst / name.name)
+        name.write_bytes(b"synthetic")
+        name.chmod(0o666)
+        with self.assertRaises(ValueError):
+            lane.copy_fixture(name, dst / name.name)
+        name.chmod(0o600)
+        os.link(name, outside.with_name("alternate-link"))
+        with self.assertRaises(ValueError):
+            lane.copy_fixture(name, dst / name.name)
+        linked = src / "manager-password"
+        linked.symlink_to(outside)
+        with self.assertRaises(OSError):
+            lane.copy_fixture(linked, dst / linked.name)
+        self.assertEqual(list(dst.iterdir()), [])
 
     def test_exact_native_harness_has_narrow_hooks_and_no_source_edit(self):
         path = Path("harness") / lane.CONTROLLER
@@ -44,6 +102,8 @@ class Contracts(unittest.TestCase):
         self.assertIn("expected_extra[str(signed)]=True", body)
         self.assertIn("sudo systemctl poweroff", body)
         self.assertIn("__d04_stage(d,state,proof(b1))", body)
+        self.assertIn('if n in ("manager-name","manager-password","fixture.json"):__d04_copy_fixture(src,i/n)', body)
+        self.assertIn("else:os.link(src,i/n)", body)
         compile(body, str(path), "exec")
         self.assertEqual(path.read_bytes(), before)
         with self.assertRaises(ValueError):
