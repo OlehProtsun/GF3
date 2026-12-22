@@ -138,7 +138,7 @@ class Catalog:
         need(sum(r["identity"][2] for r in rows)<=32<<20,"per-plan content verification byte limit exceeded")
         need(all(r["id"]!=d["current"] and r["expires"]<=time.time() for r in rows),"cache is still referenced or retained")
         return [self.exact(d,k,src,rehash=True) for k in keys]
-    def remove_one(self,src,hold,op,row):
+    def remove_one(self,src,hold,op,row,*,before_unlink=None):
         key=row["id"];need(SID.fullmatch(op) and OID.fullmatch(key),"invalid private token")
         token=op+"-"+key;old=os.open(key,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=src)
         staged=False
@@ -154,5 +154,12 @@ class Catalog:
                 raise Recovery("object changed at atomic transfer; nothing unverified was deleted")
             os.fsync(src);os.fsync(hold)
             # hold is mode 0700, dedicated service UID only; the catalog lock serializes every cooperating writer.
+            if before_unlink is not None:
+                # The separate managed adapter may require a final protection
+                # check after quarantine but before the irreversible unlink.
+                before_unlink()
+                need(ident(os.fstat(old))==ident(future) and
+                     os.path.samestat(future,os.stat(token,dir_fd=hold,follow_symlinks=False)),
+                     "claimed cache changed at the protection boundary")
             os.unlink(token,dir_fd=hold);staged=False;os.fsync(hold)
         finally:os.close(old)

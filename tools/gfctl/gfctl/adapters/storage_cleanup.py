@@ -10,7 +10,7 @@ class Receipt:
     def __init__(self,dirpath,op):
         need(SID.fullmatch(op),"bad cleanup operation");self.p=dirpath/(op+".op")
     def fd(self,flags):
-        fd=os.open(self.p,flags|os.O_NOFOLLOW|os.O_CLOEXEC,0o600);s=os.fstat(fd)
+        fd=os.open(self.p,flags|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK,0o600);s=os.fstat(fd)
         if not ordinary(s):os.close(fd);raise Recovery("unsafe cleanup journal ownership or links")
         return fd
     def begin(self,value):
