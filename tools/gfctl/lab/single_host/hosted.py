@@ -117,18 +117,46 @@ def prepare_media(a,state):
     checked("/usr/bin/genisoimage","-quiet","-R","-J","-uid","0","-gid","0","-file-mode","0444","-dir-mode","0555","-V","GF3_R4_V1","-o",a.iso,a.tree)
 
 
+GUEST_STAGES = frozenset({"mount", "enable-services", "baseline-setup", "baseline-final-observe",
+    "baseline-locks", "guest-stage", "guest-row", "guest-records", "qualify-facts",
+    "qualify-plan", "qualify-apply", "qualify-status"})
+SAFE_BASELINE_PHASES = frozenset({"wrapper", "request", "identity", "media", "baseline-primary",
+    "legacy-lock", "observation", "lock-contention", "baseline-freshness", "baseline-image",
+    "baseline-seed", "baseline-git", "baseline-legacy-files", "baseline-stack", "baseline-restore",
+    "baseline-incumbent-health"})
+
+def guest_result(step, result):
+    q.need(step in GUEST_STAGES, "unknown-fixed-native-guest-step")
+    if result.returncode:
+        stage = "guest-" + step + ("-rc-" + str(result.returncode) if 0 < result.returncode <= 255 else "-interrupted")
+        if step.startswith("baseline-") and len(result.stdout) <= 512:
+            try:
+                doc = json.loads(result.stdout)
+                if (q.shape(doc, "result scope detail phase") and doc["result"] == "BLOCKED"
+                    and doc["scope"] == "single-host-native-fixture" and doc["detail"] == "no admitted fixture outcome"
+                    and type(doc["phase"]) is str and doc["phase"] in SAFE_BASELINE_PHASES):
+                    stage += "-" + doc["phase"]
+            except (TypeError, ValueError):
+                pass
+        raise ValueError(stage)
+    return result
+
+
 def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d):
     pf=proof(boot);slot=a.tree/"qualification";inv=a.tree/"inventory.json"
     digest=q.sha(inv.read_bytes());identity={"vm_uuid":pf["vm_uuid"],"hostname":name,"boot_id":boot,"inventory_sha256":digest}
     qmp=read_blob(a.history,OLD,"tools/gfctl-install/lab/side_by_side.py",512<<10)
-    qw.attest_hypervisor(qmp,pf,pf["port"])
-    ssh("sudo -n /usr/bin/install -m 0755 -d /run/gfctl-v1-fixture && sudo -n /usr/bin/mount -t iso9660 -o ro,nosuid,nodev,noexec /dev/disk/by-label/GF3_R4_V1 /run/gfctl-v1-fixture",limit=30)
-    ssh("sudo -n /usr/bin/systemctl enable docker.service containerd.service",limit=30)
+    try:qw.attest_hypervisor(qmp,pf,pf["port"])
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError) as fault:
+        raise ValueError("native-qmp-transcript-refused") from fault
+    guest_result("mount", ssh("sudo -n /usr/bin/install -m 0755 -d /run/gfctl-v1-fixture && sudo -n /usr/bin/mount -t iso9660 -o ro,nosuid,nodev,noexec /dev/disk/by-label/GF3_R4_V1 /run/gfctl-v1-fixture",limit=30,check=False))
+    guest_result("enable-services", ssh("sudo -n /usr/bin/systemctl enable docker.service containerd.service",limit=30,check=False))
 
     def baseline(verb,check=True):
         args=q.canon({"scope":"isolated-existing-v1-single-host-lab","phase":verb,"nonce":nonce,"uuid":pf["vm_uuid"],
             "machine_id":pf["machine_id"],"boot_id":boot,"inventory_sha256":digest})
-        return ssh("sudo -n /usr/bin/python3 -I -B /run/gfctl-v1-fixture/fixture/baseline-only.py "+verb,limit=1100 if verb=="setup" else 90,check=check,stdin=args)
+        result=ssh("sudo -n /usr/bin/python3 -I -B /run/gfctl-v1-fixture/fixture/baseline-only.py "+verb,limit=1100 if verb=="setup" else 90,check=False,stdin=args)
+        return guest_result("baseline-"+("final-observe" if verb=="observe" else verb),result) if check else result
     initialized=json.loads(baseline("setup").stdout)
     q.need(initialized["restore_preboot_health"] is True and initialized["sole_live_consumer"] is True,"actual-v1-baseline-not-proven")
     end=time.monotonic()+455;first=None
@@ -144,7 +172,7 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d):
 
     def guest(action,items=None):
         req=q.canon({"action":action,"identity":identity,"records":None if items is None else {k:base64.b64encode(v).decode("ascii") for k,v in items.items()}})
-        return json.loads(ssh("sudo -n /usr/bin/python3 -I -S -B /run/gfctl-v1-fixture/qualification/hosted_guest.py",stdin=req,limit=45).stdout)
+        return json.loads(guest_result("guest-"+action,ssh("sudo -n /usr/bin/python3 -I -S -B /run/gfctl-v1-fixture/qualification/hosted_guest.py",stdin=req,limit=45,check=False)).stdout)
     staged=guest("stage")["identity"]
     base_row=guest("row");q.need(base_row["db_inode"]==first["database"]["inode"],"active-row-not-active-v1-db")
     site={"kind":"gfctl-live-placement-enrollment/1","scope":STOCK_SCOPE,"host_id":name,
@@ -167,7 +195,7 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d):
             "placement_expires":expires,"plan_sha256":plan})
         guest("records",{"topology.json":raw,"topology.json.sig":lab_sign(keys,"hypervisor",raw),
               "approval.json":approval,"approval.json.sig":lab_sign(keys,"operator",approval)})
-        out=json.loads(ssh("sudo -n /usr/bin/python3 -I -S -B /run/gfctl-v1-fixture/qualification/qualification.py",limit=100).stdout)
+        out=json.loads(guest_result("qualify-"+verb,ssh("sudo -n /usr/bin/python3 -I -S -B /run/gfctl-v1-fixture/qualification/qualification.py",limit=100,check=False)).stdout)
         q.need(out["result"]=="LAB_QUALIFICATION_ONLY" and out["stock_production_admission"]=="DENIED_DISPOSABLE_IDENTITY"
                and out["production_authorized"] is out["writer_authorized"] is False,"missing-stock-denial-and-lab-isolation")
         return out["stock_result"]

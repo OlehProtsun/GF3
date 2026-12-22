@@ -80,14 +80,19 @@ def native_observation(w,nonce,inv):
     result.update(witness_scope="native-synthetic-v1-observation-only",writer_authority_inferred=False)
     return result
 
+BASELINE_PHASE="wrapper"
+
 def entry(mode):
+    global BASELINE_PHASE
     need(mode in ("setup","observe","locks"),"not a baseline-only action")
     need(sys.flags.isolated and sys.flags.dont_write_bytecode,"use the isolated fixture entry point")
+    BASELINE_PHASE="request"
     request_raw=sys.stdin.buffer.read(8193)
     need(0<len(request_raw)<=8192,"bad fixture request size")
     spec=strict_json(request_raw)
     need(type(spec) is dict and set(spec)=={"scope","phase","nonce","uuid","machine_id","boot_id","inventory_sha256"}
          and spec["phase"]==mode and spec["scope"]=="isolated-existing-v1-single-host-lab","wrong fixture request")
+    BASELINE_PHASE="identity"
     nonempty_assertions()
     nonce=spec["nonce"]
     uid=r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
@@ -101,19 +106,23 @@ def entry(mode):
     need(inventory.is_file() and inventory.stat().st_nlink==1 and 0<inventory.stat().st_size<=16384,"untrusted fixture inventory")
     raw=inventory.read_bytes();inv=strict_json(raw)
     need(raw==canon(inv) and h(raw)==spec["inventory_sha256"],"fixture media differs from the private runner proof")
+    BASELINE_PHASE="media"
     checked_media(inv)
     w=Path("/root/gf3-v1-qual-"+nonce)
     if mode=="locks":
         # Probe both already existing stock lock files; never create a missing lock.
+        BASELINE_PHASE="lock-contention"
         import importlib.util
         spec=importlib.util.spec_from_file_location("fixture_lock_probe",M/"fixture/lock_probe.py")
         mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
         return {"scope":"synthetic-lab-probe-only","boot":boot(),"locks":mod.run(*LOCKS)}
     if mode=="setup":
         need(not any(os.path.lexists(p) for p in FORBIDDEN_BOOTSTRAP),"preexisting new placement scope, not a fresh fixture")
+        BASELINE_PHASE="baseline-primary"
         primary_setup(w,nonce,inv)
         # Establish the preparer inode on this fresh analogue using the exact stock lock primitive
         # only. Do not fetch/deploy or fake the Guard lock; systemd creates that one on its own.
+        BASELINE_PHASE="legacy-lock"
         import runpy
         engine=LEGACY_FILES["gf3_release.py"]
         need(stamp(engine,True)["sha256"]=="528cb72d40bf1f5df0b7cfb31461566e4071306b3398e98ff8181616099ddf4e",
@@ -121,12 +130,14 @@ def entry(mode):
         namespace=runpy.run_path(str(engine))
         need(namespace["STATE"]==LOCKS[0].parent and namespace["DEPLOY_LOCK"]==LOCKS[1],"changed stock lock scope")
         with namespace["lock"](LOCKS[0]):pass
+    BASELINE_PHASE="observation"
     return native_observation(w,nonce,inv)
 
 if __name__=="__main__":
     try:
         need(len(sys.argv)==2,"single baseline action required")
         print(json.dumps(entry(sys.argv[1]),sort_keys=True))
-    except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError):
-        print('{"result":"BLOCKED","scope":"single-host-native-fixture","detail":"no admitted fixture outcome"}')
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,ImportError,sqlite3.Error,subprocess.SubprocessError):
+        print(json.dumps({"result":"BLOCKED","scope":"single-host-native-fixture","detail":"no admitted fixture outcome",
+            "phase":BASELINE_PHASE},sort_keys=True))
         raise SystemExit(3)

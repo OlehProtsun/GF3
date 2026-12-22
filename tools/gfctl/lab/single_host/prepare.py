@@ -78,6 +78,22 @@ def baseline_guest(old,tail):
             if node.name=="primary_setup":
                 need(sample.count(REMOVE_OLD_TRUST)==1,"old installer trust boundary changed")
                 sample=sample.replace(REMOVE_OLD_TRUST,"")
+                # Track only fixed, reviewed fixture stages; never expose guest output.
+                checkpoints = (
+                    ("    need(not any(os.path.lexists", "baseline-freshness"),
+                    ("    fx=M/", "baseline-image"),
+                    ("    w.mkdir(", "baseline-seed"),
+                    ('    cmd("git","init",', "baseline-git"),
+                    ('    for p in ("/usr/local/libexec/gf3"', "baseline-legacy-files"),
+                    ('    for n in ("assemble_stack.py","verify_restore.py"):', "baseline-stack"),
+                    ('    return {"setup":True,', "baseline-incumbent-health"),
+                )
+                for marker, phase in checkpoints:
+                    need(sample.count(marker)==1,"old fixture checkpoint boundary changed")
+                    sample=sample.replace(marker,f'    globals()["BASELINE_PHASE"]={phase!r}\n'+marker)
+                start='        cmd("/usr/bin/python3","-I","-B",fx/n,'
+                need(sample.count(start)==1,"old fixture helper checkpoint boundary changed")
+                sample=sample.replace(start,'        globals()["BASELINE_PHASE"]={"assemble_stack.py":"baseline-stack","verify_restore.py":"baseline-restore"}[n]\n'+start)
             keep.append(sample);functions.add(node.name)
     need(constants==ALLOW_CONST and functions==ALLOW_FN,"unreviewed fixture structure")
     prefix="import hashlib,io,json,os,platform,re,sqlite3,stat,subprocess,sys,tarfile,time\nfrom pathlib import Path\n"

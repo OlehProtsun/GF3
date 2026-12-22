@@ -28,6 +28,24 @@ class HostedOnly(unittest.TestCase):
         self.assertEqual(res.returncode,3)
         self.assertIn(b"HOSTED_R3_INPUT_PROJECTION_BLOCKED",res.stdout)
 
+    def test_failed_ssh_readback_emits_only_fixed_stage_and_status(self):
+        def result(doc, rc=3):
+            return subprocess.CompletedProcess("private test argv",rc,q.canon(doc),b"private stderr")
+        valid={"result":"BLOCKED","scope":"single-host-native-fixture",
+               "detail":"no admitted fixture outcome","phase":"baseline-git"}
+        with self.assertRaisesRegex(ValueError,r"^guest-baseline-setup-rc-3-baseline-git$"):
+            hosted.guest_result("baseline-setup",result(valid))
+        for bad in ({**valid,"phase":"private-guest-value"},{**valid,"foreign":"private"},
+                    {**valid,"detail":"odd"}):
+            with self.assertRaisesRegex(ValueError,r"^guest-baseline-setup-rc-3$"):
+                hosted.guest_result("baseline-setup",result(bad))
+        with self.assertRaisesRegex(ValueError,r"^guest-qualify-apply-rc-3$"):
+            hosted.guest_result("qualify-apply",result(valid))
+        with self.assertRaisesRegex(ValueError,r"^unknown-fixed-native-guest-step$"):
+            hosted.guest_result("private-argv",result(valid))
+        ok=result({},0)
+        self.assertIs(hosted.guest_result("baseline-setup",ok),ok)
+
     def test_explicit_non_hosted_refusal_before_any_artifact_or_vm_operation(self):
         with tempfile.TemporaryDirectory() as td:
             out=Path(td)/"out"
