@@ -20,7 +20,7 @@ OLD=os.getenv("GFCTL_V1_TEST_REVIEWED_HISTORICAL_GIT")
 
 class HostedOnly(unittest.TestCase):
     def test_explicit_new_ref_and_provider_preflight_never_reuse_old_ref(self):
-        self.assertEqual(HOSTED_REF,"refs/heads/codex/gf3-v20-lab-existing-v1-1222")
+        self.assertEqual(HOSTED_REF,"refs/heads/codex/gf3-v20-lab-existing-v1-data-1222")
         for draft in R.glob('*.workflow.example'):
             text=draft.read_text()
             self.assertIn(HOSTED_REF,text)

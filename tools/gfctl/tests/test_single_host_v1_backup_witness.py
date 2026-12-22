@@ -84,7 +84,7 @@ class GoldenGF3BackupStorage(unittest.TestCase):
         seed=Path(os.environ["GFCTL_TEST_SYNTHETIC_GOLDEN"]).resolve(strict=True)
         self.assertEqual((seed.stat().st_size,hashlib.sha256(seed.read_bytes()).hexdigest()),
                          (876170,"62169273c9d0400c0f8a64f67ac5781c9b8facadcab3b3b28a0ee0e62d1fefae"))
-        case=bak.Backup();case.setUp();self.addCleanup(case.doCleanups);case.now=int(time.time());case.init()
+        case=bak.Backup();case.setUp();self.addCleanup(case.doCleanups);case.now=int(time.time());case.init();case.control.now=time.time  # same live clock as Storage across second boundaries
         live=case.root/"reviewed-synthetic-gf3";live.mkdir(0o700)
         case.src=live/verify.DB
         name="aabbccddeeff00112233445566778899.gif"

@@ -4,7 +4,7 @@ import stat
 from pathlib import Path
 
 HOSTED_REPO="OlehProtsun/GF3"
-HOSTED_REF="refs/heads/codex/gf3-v20-lab-existing-v1-1222"
+HOSTED_REF="refs/heads/codex/gf3-v20-lab-existing-v1-data-1222"
 HOSTED_TEMP=Path("/home/runner/work/_temp")
 
 

@@ -11,7 +11,7 @@ from managed_target_entry import PINNED_SCHEMA_READER
 from hosted_scope import require_hosted
 
 
-def stage(a,state,checked,save):
+def stage(a,state,checked,save,*,all_slots=True):
     root=require_hosted();job=root/'gf3-r4-v1-qualification-kvm';qual=a.tree/'qualification'
     q.need(a.tree==job/'second-media' and state==job/'test-authority' and
            all(p.resolve()==p and p.stat().st_uid==os.getuid() and stat.S_ISDIR(p.lstat().st_mode) and not p.stat().st_mode&0o077 for p in (job,a.tree,qual,state)),
@@ -24,6 +24,7 @@ def stage(a,state,checked,save):
     folder=qual/'managed-fixtures';folder.mkdir(mode=0o700);save(folder/'native.zip',raw);save(folder/'migrations-reader.py',m)
     for name in ('managed_target_entry.py','managed_target_fixtures.py'):shutil.copyfile(Path(__file__).parent/name,qual/name)
     for label,s in zip(('r3','baseline','first','second','control'),slots,strict=True):
+        if not all_slots and label!='baseline':continue
         src=root/'gf3-clean-subjects'/label/'application.oci.tar';q.need(src==src.resolve(strict=True),'redirected-historical-lab-archive')
         dst=folder/s.release;dst.mkdir(mode=0o700)
         with os.fdopen(os.open(src,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC),'rb') as inp, (dst/'application.oci.tar').open('xb') as out:

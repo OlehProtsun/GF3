@@ -124,10 +124,13 @@ def prepare_media(a,state):
         hosted_dashboard.media(a.tree,state,checked,save,read_blob(repo,q.SOURCE,"deploy/security/gf3_same_host_control.py",2<<20))
     if getattr(a,"same_vm_reboot",False):
         shutil.copyfile(DIR/"hosted_reboot_guest.py",x/"hosted_reboot_guest.py")
-    if getattr(a,"managed_target_media",False):
+    if getattr(a,"managed_target_media",False) or getattr(a,"same_guest_data",False):
         # Optional immutable input preparation only; cannot activate a writer or alter the passive lane.
         import managed_target_stage
-        managed_target_stage.stage(a,state,checked,save)
+        managed_target_stage.stage(a,state,checked,save,all_slots=getattr(a,"managed_target_media",False))
+    if getattr(a,"same_guest_data",False):
+        import hosted_data_driver
+        hosted_data_driver.media(a,state,checked,save)
     checked("/usr/bin/genisoimage","-quiet","-R","-J","-uid","0","-gid","0","-file-mode","0444","-dir-mode","0555","-V","GF3_R4_V1","-o",a.iso,a.tree)
 
 
@@ -242,6 +245,7 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None):
         b=stock_body(data);return {name:b,name+".sig":stock_sign(keys,role,b)}
     guest("records",stock_record("enrollment.json","site",site))
     seq=0
+    fresh_lab={}
     def native(verb,action=None,request=None,expires=None,plan=None):
         nonlocal seq
         seq+=1;stamp=d/f"witness-input-{seq:02}.json";save(stamp,q.canon(proof(boot)))
@@ -253,6 +257,7 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None):
             "expires":t["expires"],"witness_sha256":q.sha(raw),"verb":verb,"action":action,"request_id":request,
             "placement_expires":expires,"plan_sha256":plan})
         witness_clock_ready(ssh,ns,expires if expires is not None else t["expires"])
+        fresh_lab.update(topology=t,passive=q.record(approval))
         guest("records",{"topology.json":raw,"topology.json.sig":lab_sign(keys,"hypervisor",raw),
               "approval.json":approval,"approval.json.sig":lab_sign(keys,"operator",approval)})
         out=json.loads(guest_result("qualify-"+verb,ssh("sudo -n /usr/bin/python3 -I -S -B /run/gfctl-v1-fixture/qualification/qualification.py",limit=100,check=False)).stdout)
@@ -309,6 +314,16 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None):
                 # Withdraw the passive tool even if this separate viewer exercise refuses.
                 dashboard_error=str(fault) if q.match(r"[a-z0-9-]{1,90}",str(fault)) else "unavailable-read-only-lab-dashboard"
                 save(a.out/"lab-dashboard-blocked.json",q.canon({"kind":"LAB_DASHBOARD_BLOCKED","stage":dashboard_error,"production_authorized":False}))
+        if action=="place" and getattr(a,"same_guest_data",False):
+            import hosted_data_driver
+            def refresh_data():
+                native("facts");return fresh_lab["topology"],fresh_lab["passive"]
+            data=hosted_data_driver.exercise(a,keys,ssh,refresh_data,lambda:proof(boot),first,data_basis,a.out,lab_sign)
+            checked_live=json.loads(baseline("observe").stdout)
+            q.need(all(checked_live[k]==first[k] for k in ("app","app_image","nginx","nginx_image","database","legacy","gif_sha","release"))
+                   and checked_live["https"] is checked_live["sole_live_consumer"] is True and guest("row")==base_row,
+                   "isolated-copy-cache-altered-the-incumbent")
+            save(a.out/"lab-existing-v1-physical-data.json",q.canon(data))
         if action=="place" and getattr(a,"same_vm_reboot",False):
             import hosted_reboot
             q.need(callable(waitssh),"missing-pinned-same-vm-ssh-wait")
@@ -339,6 +354,7 @@ def main():
     ap.add_argument("--dashboard",action="store_true",help="separately qualify the synthetic read-only SSH dashboard")
     ap.add_argument("--same-vm-reboot",action="store_true",help="qualify one reboot of the admitted LAB VM after passive place")
     ap.add_argument("--managed-target-media",action="store_true",help="stage five signed, test-only OCI inputs for read-only exact-target previews; never grants an operator")
+    ap.add_argument("--same-guest-data",action="store_true",help="qualify separate QMP-signed copy/cache effects in their own test shelf; does not transfer v1 control")
     a=ap.parse_args();os.umask(0o077)
     temp=require_hosted();q.need(a.out.parent==temp and
          a.prepared.is_relative_to(temp) and a.bundle.is_relative_to(temp) and a.prepared.resolve()==a.prepared and a.bundle.resolve()==a.bundle,

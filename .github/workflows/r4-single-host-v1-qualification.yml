@@ -1,19 +1,19 @@
 # Disposable native passive qualification only; no production or handover.
-name: R4 single-host v1 passive qualification
+name: R4 existing-v1 isolated single-guest data rehearsal
 on:
   push:
-    branches: [codex/gf3-v20-lab-existing-v1-1222]
+    branches: [codex/gf3-v20-lab-existing-v1-data-1222]
     paths: [.github/workflows/r4-single-host-v1-qualification.yml, tools/gfctl/lab/single_host/**]
 permissions:
   contents: read
   actions: read
 jobs:
-  native-passive:
-    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-v20-lab-existing-v1-1222'
+  native-data-rehearsal:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-v20-lab-existing-v1-data-1222'
     runs-on: ubuntu-26.04
-    timeout-minutes: 42
+    timeout-minutes: 55
     env:
-      TOOL_SOURCE: c7a474c82e0fe15342d0d104b874c9fbcc8b6276
+      TOOL_SOURCE: e048fb16a8e732cc5396cdec5bab2af4a62968f0
       HARNESS_SOURCE: e9673714f685f33d0729e2d9a32725a56c428a5a
       V1_SOURCE: 386a4177457804024a6015316d3ec0d322f726f9
       R3_SOURCE: 3da3c9d10177e75ceeb9508dcecfe7fd06049492
@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: c7a474c82e0fe15342d0d104b874c9fbcc8b6276
+          ref: e048fb16a8e732cc5396cdec5bab2af4a62968f0
           path: product
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -36,7 +36,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted && test "$GITHUB_REPOSITORY" = OlehProtsun/GF3
-          test "$GITHUB_REF" = refs/heads/codex/gf3-v20-lab-existing-v1-1222
+          test "$GITHUB_REF" = refs/heads/codex/gf3-v20-lab-existing-v1-data-1222
           test ! -e /opt/gf && test -c /dev/kvm
           test "$(git -C product rev-parse HEAD)" = "$TOOL_SOURCE"
           test "$(git -C exact-history rev-parse HEAD)" = "$HARNESS_SOURCE"
@@ -49,6 +49,10 @@ jobs:
         run: |
           set -euo pipefail; umask 077
           /usr/bin/python3 -B tools/gfctl/lab/single_host/hosted_r3_inputs.py --history exact-history
+      - name: Verify the two exact historical LAB artifacts; do not contact production or publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: /usr/bin/python3 -B tools/gfctl/lab/single_host/hosted_data_inputs.py
       - name: Rebuild pinned tool and protected second-media tree without any deployment
         run: |
           set -euo pipefail; umask 077
@@ -56,7 +60,7 @@ jobs:
           python3 -m pip --isolated --disable-pip-version-check download --no-deps --only-binary=:all: --require-hashes --dest "$w/wheels" -r product/tools/gfctl/requirements-tui.lock
           test "$(find "$w/wheels" -maxdepth 1 -name '*.whl' -type f | wc -l)" = 9
           python3 -B product/tools/gfctl-live-placement/build.py --repo product --revision "$TOOL_SOURCE" --wheels "$w/wheels" --out "$w/gfctl-live-r4.pyz"
-          printf '%s  %s\n' 64f807af730abc7f0c2f094a8c4846660d77c3b91be4a19436d9065635f5272d "$w/gfctl-live-r4.pyz" | sha256sum --check
+          printf '%s  %s\n' 78c3227b7d2356592ec98d54935bfdce1ed098f122e0a60a230b012a58f80469 "$w/gfctl-live-r4.pyz" | sha256sum --check
           git -C exact-history show "$V1_SOURCE:tools/gfctl-install/lab/pinned_nginx.py" > "$w/pinned_nginx.py"
           test "$(git -C exact-history rev-parse "$V1_SOURCE:tools/gfctl-install/lab/pinned_nginx.py")" = "$(git hash-object "$w/pinned_nginx.py")"
           python3 -I -S -B -c 'from pathlib import Path; import runpy,sys; runpy.run_path(sys.argv[1])["obtain"](Path(sys.argv[2]))' "$w/pinned_nginx.py" "$w/nginx.oci.tar"
@@ -72,7 +76,8 @@ jobs:
         run: |
           set -euo pipefail; umask 077
           w="$RUNNER_TEMP/r4-v1-qualification-prep"
-          /usr/bin/python3 -B tools/gfctl/lab/single_host/hosted.py --history exact-history --prepared "$w/v1-tree" --bundle "$w/gfctl-live-r4.pyz" --out "$RUNNER_TEMP/gf3-r4-v1-passive-receipts" --dashboard --same-vm-reboot
+          /usr/bin/python3 -B tools/gfctl/lab/single_host/hosted.py --history exact-history --prepared "$w/v1-tree" --bundle "$w/gfctl-live-r4.pyz" --out "$RUNNER_TEMP/gf3-r4-v1-passive-receipts" --dashboard --same-vm-reboot --same-guest-data
+          test -s "$RUNNER_TEMP/gf3-r4-v1-passive-receipts/lab-existing-v1-physical-data.json"
           test -s "$RUNNER_TEMP/gf3-r4-v1-passive-receipts/passive-terminal.json"
           test -s "$RUNNER_TEMP/gf3-r4-v1-passive-receipts/lab-existing-v1-data-basis.json"
           test -s "$RUNNER_TEMP/gf3-r4-v1-passive-receipts/lab-passive-reboot-terminal.json"
@@ -81,10 +86,11 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: r4-gfctl-existing-v1-passive-c7a-${{ github.run_id }}-${{ github.run_attempt }}
+          name: r4-gfctl-existing-v1-lab-data-e048-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/gf3-r4-v1-passive-receipts/completed-passive-steps.json
             ${{ runner.temp }}/gf3-r4-v1-passive-receipts/passive-terminal.json
+            ${{ runner.temp }}/gf3-r4-v1-passive-receipts/lab-existing-v1-physical-data.json
             ${{ runner.temp }}/gf3-r4-v1-passive-receipts/lab-existing-v1-data-basis.json
             ${{ runner.temp }}/gf3-r4-v1-passive-receipts/lab-passive-reboot-terminal.json
             ${{ runner.temp }}/gf3-r4-v1-passive-receipts/lab-place-apply-only.json

@@ -3,14 +3,14 @@
 name: R4 single-host v1 passive qualification preparation
 on:
   push:
-    branches: [codex/gf3-v20-lab-existing-v1-1222]
+    branches: [codex/gf3-v20-lab-existing-v1-data-1222]
     paths: [.github/workflows/r4-single-host-v1-qualification.yml, tools/gfctl/lab/single_host/**]
 permissions:
   contents: read
   actions: read
 jobs:
   prepare-only:
-    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-v20-lab-existing-v1-1222'
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-v20-lab-existing-v1-data-1222'
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     env:
@@ -37,7 +37,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted && test "$GITHUB_REPOSITORY" = OlehProtsun/GF3
-          test "$GITHUB_REF" = refs/heads/codex/gf3-v20-lab-existing-v1-1222
+          test "$GITHUB_REF" = refs/heads/codex/gf3-v20-lab-existing-v1-data-1222
           test ! -e /opt/gf && test -c /dev/kvm
           test "$(git -C product rev-parse HEAD)" = "$TOOL_SOURCE"
           test "$(git -C exact-history rev-parse HEAD)" = "$HARNESS_SOURCE"
