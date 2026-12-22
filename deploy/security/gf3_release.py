@@ -43,6 +43,9 @@ CONFIG = "/etc/nginx"
 SHA = re.compile(r"[0-9a-f]{40}")
 IMAGE_DIGEST = re.compile(r"nginx@sha256:[0-9a-f]{64}")
 DEPLOY_LOCK = Path("/run/lock/gf3-prod-deploy.lock")
+SAME_HOST_PATH = Path("/usr/local/libexec/gf3/gf3_same_host_control.py")
+SAME_HOST_REVIEW = Path("/etc/gfctl/same-host-release-review.json")
+SAME_HOST_STATE = Path("/var/lib/gf3-deploy/gfctl-same-host-control.json")
 ENV = {key: os.environ[key] for key in ("HOME", "PATH", "LANG", "LC_ALL", "SSH_AUTH_SOCK")
        if key in os.environ}
 ENV.update(GIT_TERMINAL_PROMPT="0", DOCKER_HOST="unix:///var/run/docker.sock")
@@ -178,7 +181,43 @@ def lock(path):
             except BlockingIOError:
                 require(time.monotonic() < deadline, f"Lock timeout: {path}")
                 time.sleep(0.25)
-        yield
+        yield handle
+
+
+def same_host_configured():
+    return any(os.path.lexists(path) for path in (SAME_HOST_PATH, SAME_HOST_REVIEW, SAME_HOST_STATE))
+
+
+def same_host_module():
+    if not same_host_configured():
+        return None
+
+    def protected_bytes(path, limit, private=False):
+        safe_path(path, private=private)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as stream:
+            info, named = os.fstat(fd), path.lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
+                    and info.st_nlink == 1 and (info.st_dev, info.st_ino) == (named.st_dev, named.st_ino)
+                    and (not private or stat.S_IMODE(info.st_mode) == 0o600)
+                    and 0 < info.st_size <= limit, "Untrusted same-host control input")
+            raw = stream.read(limit + 1)
+            def stamp(s):
+                return (s.st_dev, s.st_ino, s.st_uid, s.st_gid, s.st_mode, s.st_nlink,
+                        s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+            require(len(raw) == info.st_size and stamp(os.fstat(fd)) == stamp(info) == stamp(path.lstat()),
+                    "Same-host control file changed while loading")
+            return raw
+
+    reviewed = json.loads(protected_bytes(SAME_HOST_REVIEW, 8192, private=True))
+    raw = protected_bytes(SAME_HOST_PATH, 2 << 20)
+    require(reviewed.get("engine") == "gf3-stock-same-host-release-v1"
+            and hashlib.sha256(raw).hexdigest() == reviewed.get("sha256", {}).get("control"),
+            "Same-host control code was not independently reviewed")
+    module = ModuleType("gf3_same_host_control")
+    module.__file__ = str(SAME_HOST_PATH)
+    exec(compile(raw, module.__file__, "exec"), module.__dict__)
+    return module
 
 
 def compose(bundle, *args, **kwargs):
@@ -848,7 +887,10 @@ def verify_backend_env(bundle):
 
 
 def verify_tooling(sha):
-    for path in (Path(__file__), Path(__file__).with_name("gf3_guard.py"), GUARD_TIMER_UNIT, GUARD_SERVICE_UNIT):
+    paths = (Path(__file__), Path(__file__).with_name("gf3_guard.py"), GUARD_TIMER_UNIT, GUARD_SERVICE_UNIT)
+    if same_host_configured():
+        paths += (SAME_HOST_PATH,)
+    for path in paths:
         safe_path(path)
         require(git("hash-object", "--no-filters", str(path)).strip() ==
                 git("rev-parse", f"{sha}:deploy/security/{path.name}").strip(),
@@ -1369,49 +1411,62 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
+    control = None
     try:
         require(os.geteuid() == 0, "Run with the approved root deployment account")
         safe_path(ROOT)
         safe_path(STATE, private=True)
         safe_path(RUNTIME / "state/guard.lock", private=True)
-        with lock(DEPLOY_LOCK):
+        with lock(DEPLOY_LOCK) as held:
             no_active_maintenance()
-            if args.action == "deploy":
-                deploy_and_activate(args.sha, args.nginx_image)
-                return 0
-            if args.action == "maintenance-deploy":
-                maintenance_deploy(args.bundle, args.sha, args.nonce)
-                return 0
-            with lock(RUNTIME / "state/guard.lock"):
-                if args.action == "preflight":
-                    preflight(args.source, args.sha, topology())
-                elif args.action == "renew":
-                    renew()
-                else:
-                    safe_path(args.bundle, private=True)
-                    require(args.bundle.parent == STATE and args.bundle.name.startswith("rollback-"),
-                            "Use a retained rollback bundle")
-                    active = protected_json(active_bundle() / "release.json")
-                    prior = protected_json(args.bundle / "release.json")
-                    require(SHA.fullmatch(active["sha"]) and SHA.fullmatch(prior["sha"])
-                            and migration_fingerprint(ROOT, active["sha"]) == migration_fingerprint(ROOT, prior["sha"]),
-                            "Code rollback cannot cross a SQLite migration. Keep current data for controlled recovery.")
-                    config = json.loads((args.bundle / "compose.json").read_text())
-                    recorded = json.loads((args.bundle / "baseline.json").read_text())
-                    bridge, = docker_json("network", "inspect", NETWORK)
-                    require(bridge["Id"] == recorded[0] and config["volumes"]["gf3-data"]["name"] == recorded[2],
-                            "Wrong recovery network or volume")
-                    docker_json("volume", "inspect", recorded[2])
-                    recover(args.bundle, acme=True)
-                    require(topology() == tuple(recorded), "Recovered topology differs from backup")
-                    if not (args.bundle / "guard-enabled").is_file():
-                        command("systemctl", "disable", "--now", "gf3-guard.timer")
+            # Certificate renewal belongs to systemd/Certbot, not either operator tool.
+            control = None if args.action == "renew" else same_host_module()
+            if control is None:
+                perform(args)
+            else:
+                with control.Control().engine(args.action, getattr(args, "sha", None), held.fileno(), os.environ):
+                    perform(args)
     except (ReleaseError, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired, sqlite3.Error,
             tarfile.TarError, KeyboardInterrupt) as error:
-        detail = str(error) if isinstance(error, ReleaseError) else f"{type(error).__name__}; check local release state"
+        known = isinstance(error, ReleaseError) or (control is not None and isinstance(error, control.Refused))
+        detail = str(error) if known else f"{type(error).__name__}; check local release state"
         print(f"GF3 release: {detail}", file=sys.stderr)
         return 1
     return 0
+
+
+def perform(args):
+    # Caller holds the stock deployment lock; an additional controller can admit, not redefine, release operations.
+    if args.action == "deploy":
+        deploy_and_activate(args.sha, args.nginx_image)
+        return
+    if args.action == "maintenance-deploy":
+        maintenance_deploy(args.bundle, args.sha, args.nonce)
+        return
+    with lock(RUNTIME / "state/guard.lock"):
+        if args.action == "preflight":
+            preflight(args.source, args.sha, topology())
+        elif args.action == "renew":
+            renew()
+        else:
+            safe_path(args.bundle, private=True)
+            require(args.bundle.parent == STATE and args.bundle.name.startswith("rollback-"),
+                    "Use a retained rollback bundle")
+            active = protected_json(active_bundle() / "release.json")
+            prior = protected_json(args.bundle / "release.json")
+            require(SHA.fullmatch(active["sha"]) and SHA.fullmatch(prior["sha"])
+                    and migration_fingerprint(ROOT, active["sha"]) == migration_fingerprint(ROOT, prior["sha"]),
+                    "Code rollback cannot cross a SQLite migration. Keep current data for controlled recovery.")
+            config = json.loads((args.bundle / "compose.json").read_text())
+            recorded = json.loads((args.bundle / "baseline.json").read_text())
+            bridge, = docker_json("network", "inspect", NETWORK)
+            require(bridge["Id"] == recorded[0] and config["volumes"]["gf3-data"]["name"] == recorded[2],
+                    "Wrong recovery network or volume")
+            docker_json("volume", "inspect", recorded[2])
+            recover(args.bundle, acme=True)
+            require(topology() == tuple(recorded), "Recovered topology differs from backup")
+            if not (args.bundle / "guard-enabled").is_file():
+                command("systemctl", "disable", "--now", "gf3-guard.timer")
 
 
 if __name__ == "__main__":
