@@ -1,5 +1,6 @@
 """Entrypoint in an immutable tool generation. The original v1 stays the default.
-No operation, even a status socket open, on a host without separate managed admission.
+No service socket or managed operation without the separate LAB admission.
+The exact local production observation uses its own independently signed read grant.
 """
 import hashlib
 import json
@@ -105,12 +106,20 @@ def main():
     need(info["sha256"]==ident and info["source"]==doc["source"] and info["production"] is False,
          "wrong installed tool generation")
     args=sys.argv[1:]
-    passive=[x for x in args if x!="--json"] in (["self","check"],["help"],["version"],["--version"],["--help"],["-h"])
+    words=[x for x in args if x!="--json"]
     sys.path.insert(0,str(lib))
+    if words[:1]==["production"]:
+        # This is not a service operation. Only the exact read command reaches
+        # the independent production observer; its refusal cannot use either
+        # the managed LAB path or the legacy snapshot fallback.
+        need(args==["production","status","--json"],"use exactly production status --json for observation")
+        from gfctl.cli import main as operator
+        return operator(["production","status","--json"])
+    passive=words in (["self","check"],["help"],["version"],["--version"],["--help"],["-h"])
     if not passive:
         try:permit=authorize(doc,info)
         except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError):
-            if [x for x in args if x!="--json"] in ([],["status"],["dashboard"]):
+            if words in ([],["status"],["dashboard"]):
                 return observation(args,info,doc,"missing or not current")
             raise
         wheel=list((slot/"wheels").glob("gfctl-*-py3-none-any.whl"))

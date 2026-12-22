@@ -243,4 +243,114 @@ class RootSlotTests(unittest.TestCase):
         with self.assertRaisesRegex(payload.Refused,"slot bytes"):slots.validate_current(self.home,gen,s,self.load)
 
 
+
+class ProductionObserverLauncherTests(unittest.TestCase):
+    """Selected-generation launcher tests with a synthetic ownership/placement fixture."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="gfctl-placement-route-")
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name).resolve()
+        self.home = base / "tool"
+        self.generation = "gen-" + "7" * 64
+        self.slot = "8" * 64
+        selected = self.home / self.generation
+        selected.mkdir(parents=True)
+        self.pointer = self.home / "current"
+        self.entry = selected / "client.py"
+        self.entry.write_bytes((ROOT / "client.py").read_bytes())
+        self.state = selected / "state.json"
+        self.state.write_text(json.dumps({"slot": self.slot, "source": "a" * 40, "machine": "2" * 64,
+            "v1_snapshot": {"at": 1000, "release": "b" * 40, "app_health": "healthy"}}), encoding="utf-8")
+        toolslot = self.home / ("slot-" + self.slot)
+        (toolslot / "lib").mkdir(parents=True)
+        (toolslot / "package.json").write_text(json.dumps({"sha256": self.slot, "source": "a" * 40,
+                                                            "production": False}), encoding="utf-8")
+        self.wheel = toolslot / "wheels" / "gfctl-2.0.0-py3-none-any.whl"
+        self.wheel.parent.mkdir()
+        self.wheel.write_bytes(b"synthetic-LAB-wheel")
+        self.v1 = base / "gfctl-v1"
+        self.v1.write_bytes(b"unchanged-v1")
+        self.enterContext(mock.patch.object(client, "HOME", self.home))
+        self.enterContext(mock.patch.object(client, "__file__", str(self.entry)))
+        self.enterContext(mock.patch.object(client, "safe", side_effect=lambda path, directory=False: path))
+        self.enterContext(mock.patch.object(client, "os", mock.Mock(readlink=lambda path: self.generation)))
+        real_lstat = Path.lstat
+        self.enterContext(mock.patch.object(Path, "lstat", lambda p: (mock.Mock(st_mode=stat.S_IFLNK, st_uid=0)
+                                                                     if p == self.pointer else real_lstat(p))))
+        self.system = mock.Mock(flags=mock.Mock(isolated=True, no_site=True, dont_write_bytecode=True), path=[])
+        self.enterContext(mock.patch.object(client, "sys", self.system))
+        # Consume the exact checked-out core CLI under the existing clean test interpreter.
+        self.enterContext(mock.patch.object(sys, "path", [str(ROOT.parent / "gfctl"), *sys.path]))
+        self.managed = self.enterContext(mock.patch.object(client, "authorize", side_effect=ValueError("no managed permit")))
+        self.worker = self.enterContext(mock.patch("gfctl.cli.service_call",
+                                                  side_effect=AssertionError("observer reached LAB worker")))
+        self.observe = self.enterContext(mock.patch("gfctl.adapters.production_observer.observe"))
+
+    def invoke(self, *args):
+        self.system.argv = [str(self.entry), *args]
+        capture = io.StringIO()
+        with contextlib.redirect_stdout(capture), contextlib.redirect_stderr(io.StringIO()):
+            rc = client.main()
+        return rc, json.loads(capture.getvalue()) if capture.getvalue() else None
+
+    def test_exact_observer_route_does_not_read_managed_admission_or_worker(self):
+        self.observe.return_value = {"schema_version": 2, "kind": "ProductionObservation",
+                                     "environment": "production", "state": "partial", "mutation_authorized": False}
+        rc, view = self.invoke("production", "status", "--json")
+        self.assertEqual((rc, view["kind"], view["state"]), (7, "ProductionObservation", "partial"))
+        self.assertFalse(view["mutation_authorized"])
+        self.observe.assert_called_once_with()
+        self.managed.assert_not_called()
+        self.worker.assert_not_called()
+        self.assertEqual(self.v1.read_bytes(), b"unchanged-v1")
+
+    def test_refused_observer_returns_core_error_without_v1_fallback(self):
+        from gfctl.core.lab import Blocked
+        self.observe.side_effect = Blocked("no current independently signed production observation admission")
+        rc, view = self.invoke("production", "status", "--json")
+        self.assertEqual((rc, view["code"]), (3, 3))
+        self.assertIn("independently signed", view["error"])
+        self.assertNotIn("last_witness", view)
+        self.assertNotIn("signals", view)
+        self.managed.assert_not_called()
+        self.worker.assert_not_called()
+
+    def test_malformed_production_forms_do_not_reach_either_authority(self):
+        for args in (("production", "status"), ("production", "deploy", "--json"),
+                     ("production", "status", "--json", "--json"), ("--json", "production", "status"),
+                     ("production", "status", "--json", "--service"),
+                     ("production", "status", "--json", "--lab", "x"),
+                     ("production", "status", "--json", "--host", "lab-a"),
+                     ("production", "status", "--json", "--confirm", "0" * 64)):
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError, "production status --json"):
+                self.invoke(*args)
+        self.observe.assert_not_called()
+        self.managed.assert_not_called()
+        self.worker.assert_not_called()
+
+    def test_v1_snapshot_and_existing_managed_route_keep_their_own_gates(self):
+        rc, view = self.invoke("status", "--json")
+        self.assertEqual(rc, 0)
+        self.assertFalse(view["live"])
+        self.assertFalse(view["writer_connected"])
+        self.assertEqual(view["last_witness"]["release"], "b" * 40)
+        with self.assertRaisesRegex(ValueError, "no managed permit"):
+            self.invoke("deploy", "apply", "--json")
+        self.observe.assert_not_called()
+        self.worker.assert_not_called()
+
+        self.managed.side_effect = None
+        self.managed.return_value = {"core_wheel_sha256": payload.sha(self.wheel.read_bytes())}
+        with mock.patch("gfctl.cli.main", return_value=0) as operator:
+            self.assertEqual(self.invoke("ops", "show", "production", "--json")[0], 0)
+        operator.assert_called_once_with(["--service", "ops", "show", "production", "--json"])
+        self.assertEqual(self.v1.read_bytes(), b"unchanged-v1")
+
+    def test_withdrawn_slot_never_reaches_observer(self):
+        self.state.write_text('{"slot":null}', encoding="ascii")
+        with self.assertRaisesRegex(ValueError, "v2 withdrawn"):
+            self.invoke("production", "status", "--json")
+        self.observe.assert_not_called()
+        self.worker.assert_not_called()
 if __name__=="__main__":unittest.main()
