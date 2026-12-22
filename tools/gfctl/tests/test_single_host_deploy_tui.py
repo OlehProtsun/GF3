@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import time
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -12,7 +13,7 @@ from unittest.mock import Mock, patch
 from gfctl.adapters import single_host_deploy as stock
 from gfctl.cli import main
 from gfctl.core.lab import Blocked
-from gfctl.tui.single_host_deploy import ConfirmRelease, DeployConsole
+from gfctl.tui.single_host_deploy import ConfirmRelease, DeployConsole, ManagedConsole
 from textual.widgets import Button, Input, Static
 
 
@@ -182,6 +183,85 @@ class TextualDeploy(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 plan.assert_called_once()
                 apply.assert_called_once()
+
+    async def test_literal_11_is_scoped_and_only_opens_a_review(self):
+        for size in ((80,24),(120,36)):
+            with self.subTest(size=size):
+                app=ManagedConsole(IDLE, lambda: None)
+                review=stock.reviewed_plan(document(),REQUEST,NOW)
+                with patch.object(stock,"plan",return_value=review) as plan, patch.object(stock,"apply") as apply:
+                    async with app.run_test(size=size) as pilot:
+                        await pilot.press("1","x","1")
+                        plan.assert_not_called()
+                        await pilot.press("1")
+                        await self.wait_for_review(app,pilot)
+                        plan.assert_called_once()
+                        field=app.screen.query_one("#release-sha",Input)
+                        self.assertTrue(field.has_focus)
+                        self.assertTrue(app.screen.query_one("#release-cancel",Button).region.bottom <= size[1])
+                        await pilot.press("1","1")
+                        self.assertEqual(field.value, "11")
+                        await pilot.press("escape")
+                        apply.assert_not_called()
+
+    async def test_11_fails_closed_for_busy_owner_stale_generation_and_revocation(self):
+        for initial in ({**IDLE,"owner":"v1"}, {**IDLE,"active":REQUEST}):
+            app=ManagedConsole(initial, lambda: None)
+            with patch.object(stock,"plan") as plan:
+                async with app.run_test(size=(80,24)) as pilot:
+                    await pilot.press("1","1","b")
+                    plan.assert_not_called()
+                    self.assertTrue(app.query_one("#operator-backup",Button).disabled)
+        other=stock.reviewed_plan(document(generation=3),REQUEST,NOW)
+        for admit,expected in ((Mock(side_effect=ValueError()),0),(lambda: None,1)):
+            app=ManagedConsole(IDLE, admit)
+            with patch.object(stock,"plan",return_value=other) as plan, patch.object(stock,"apply") as apply:
+                async with app.run_test(size=(80,24)) as pilot:
+                    await pilot.press("1","1")
+                    await pilot.pause(.15)
+                    self.assertEqual(plan.call_count,expected)
+                    self.assertNotIsInstance(app.screen,ConfirmRelease)
+                    apply.assert_not_called()
+
+    async def test_withdrawn_menu_between_review_and_confirmation_never_spawns_stock(self):
+        app=ManagedConsole(IDLE,Mock(side_effect=[None,ValueError()]))
+        review=stock.reviewed_plan(document(),REQUEST,NOW)
+        with patch.object(DeployConsole,"suspend",new=TextualDeploy.suspended), \
+                patch.object(stock,"plan",return_value=review),patch.object(stock,"apply") as apply:
+            async with app.run_test(size=(80,24)) as pilot:
+                await pilot.press("1","1")
+                await self.wait_for_review(app,pilot)
+                app.screen.query_one("#release-sha",Input).value=SHA
+                await pilot.press("enter")
+                apply.assert_not_called()
+
+    async def test_fixed_backup_route_and_stale_generation_have_no_cli_argument(self):
+        for current,expected in ((IDLE,1),({**IDLE,"generation":2},0)):
+            backup=Mock(return_value=0)
+            app=ManagedConsole(IDLE,lambda: None)
+            with patch.dict(sys.modules,{"gfctl.tui.single_host_ops":SimpleNamespace(run_backup=backup)}), \
+                    patch.object(stock,"status",return_value=current), \
+                    patch.object(DeployConsole,"suspend",new=TextualDeploy.suspended):
+                async with app.run_test(size=(80,24)) as pilot:
+                    await pilot.press("b")
+                    await pilot.pause()
+                    self.assertEqual(backup.call_count,expected)
+                    if expected: backup.assert_called_once_with()
+                    else: self.assertTrue(app.query_one("#operator-backup",Button).disabled)
+
+    async def test_i_inspects_existing_request_without_creating_or_replaying_a_backup(self):
+        current={**IDLE,"active":REQUEST,"operation_state":"running-or-unresolved"}
+        info,start=Mock(return_value=0),Mock()
+        app=ManagedConsole(current, lambda: None)
+        with patch.dict(sys.modules,{"gfctl.tui.single_host_ops":SimpleNamespace(run_backup=start,run_backup_status=info)}), \
+                patch.object(stock,"status",return_value=current), \
+                patch.object(DeployConsole,"suspend",new=TextualDeploy.suspended):
+            async with app.run_test(size=(80,24)) as pilot:
+                self.assertTrue(app.query_one("#operator-backup",Button).disabled)
+                self.assertFalse(app.query_one("#operator-backup-status",Button).disabled)
+                await pilot.press("i")
+                info.assert_called_once_with()
+                start.assert_not_called()
 
 
 if __name__=="__main__":

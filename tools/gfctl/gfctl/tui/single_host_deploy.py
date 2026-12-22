@@ -5,6 +5,7 @@ import secrets
 
 from textual.app import App, SuspendNotSupported
 from textual.containers import Horizontal, Vertical
+from textual.events import Key
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Static
 
@@ -79,6 +80,7 @@ class DeployConsole(App):
         self.ownership = first
         self.busy = False
         self.pending = None
+        self.menu_prefix = False
         self.note = ""
 
     def compose(self):
@@ -110,7 +112,19 @@ class DeployConsole(App):
         if event.button.id == "deploy-11":
             self.action_review()
 
+    def on_key(self, event: Key):
+        # Numeric menu entry, not a global shortcut: never consume SHA input.
+        if event.key != "1" or isinstance(self.screen, ModalScreen) or self.busy or not self._eligible():
+            self.menu_prefix = False
+            return
+        event.stop()
+        if self.menu_prefix:
+            self.action_review()
+        else:
+            self.menu_prefix = True
+
     def action_review(self):
+        self.menu_prefix = False
         if not self._eligible() or self.busy:
             return
         self.busy = True
@@ -118,9 +132,13 @@ class DeployConsole(App):
         self._draw()
         self.run_worker(self._review,thread=True,exit_on_error=False)
 
+    def _admitted(self):
+        pass  # The original direct stock console has no separate menu selection.
+
     def _review(self):
         value = None
         try:
+            self._admitted()
             value = stock.plan(secrets.token_hex(16))
         except (Blocked,OSError,ValueError,TypeError):
             pass
@@ -130,6 +148,8 @@ class DeployConsole(App):
             pass  # The foreground console closed; a review has no live effect.
 
     def _review_ready(self,value):
+        if value is not None and value.plan["generation"] != self.ownership["generation"]:
+            value = None  # An old SSH menu must not start a later owner's operation.
         self.pending = value
         if value is None:
             self.busy = False
@@ -151,6 +171,7 @@ class DeployConsole(App):
                 # Keep errors inside the suspend context so the Textual driver
                 # resumes even when the exact stock handoff refuses.
                 try:
+                    self._admitted()
                     result = stock.apply(review,sha)
                 except Blocked:
                     refused = True
@@ -174,4 +195,98 @@ def run():
     _require_plain_terminal()
     first = stock.status()
     DeployConsole(first).run()
+    return 0
+
+
+class ManagedConsole(DeployConsole):
+    """Fixed root SSH menu; the observer and the legacy v1 shell never import it."""
+    TITLE = "GF3 v2 · Односерверне керування"
+    BINDINGS = [("b", "backup", "Backup"), ("i", "backup_status", "Стан копії")]
+
+    def __init__(self, first, admit):
+        super().__init__(first)
+        self._admit = admit
+
+    def _admitted(self):
+        try:
+            self._admit()
+        except (OSError, ValueError, TypeError):
+            raise Blocked("operator session withdrawn; no new operation admitted") from None
+
+    def compose(self):
+        yield Static("", id="deploy-body", markup=False)
+        yield Button("[11] Deploy PROD2", id="deploy-11", variant="primary")
+        yield Button("[B] Backup", id="operator-backup")
+        yield Button("[I] Стан / квитанція Backup", id="operator-backup-status")
+        yield Footer()
+
+    def _draw(self):
+        super()._draw()
+        self.query_one("#operator-backup", Button).disabled = self.busy or not self._eligible()
+        self.query_one("#operator-backup-status", Button).disabled = self.busy or self.ownership["owner"] != "v2"
+
+    def on_button_pressed(self, event: Button.Pressed):
+        if event.button.id == "operator-backup":
+            self.action_backup()
+        elif event.button.id == "operator-backup-status":
+            self.action_backup_status()
+        else:
+            super().on_button_pressed(event)
+
+    def action_backup(self):
+        self._backup_dialog(inspect=False)
+
+    def action_backup_status(self):
+        self._backup_dialog(inspect=True)
+
+    def _backup_dialog(self, *, inspect):
+        self.menu_prefix = False
+        if self.busy or isinstance(self.screen, ModalScreen) or self.ownership["owner"] != "v2" or (not inspect and not self._eligible()):
+            return
+        self.busy = True
+        self._draw()
+        try:
+            self._admitted()
+            current = stock.status()
+            if current["owner"] != "v2" or (not inspect and current["active"] is not None) or current["generation"] != self.ownership["generation"]:
+                raise Blocked("owner changed")
+            # This fixed adapter performs its own confirmation, admission, and
+            # readback. A return code is not evidence that a backup exists.
+            if inspect:
+                from gfctl.tui.single_host_ops import run_backup_status as dialog
+            else:
+                from gfctl.tui.single_host_ops import run_backup as dialog
+        except (Blocked, ImportError, OSError, TypeError, ValueError):
+            self.note = "Backup недоступний: право керування або адаптер не підтверджено."
+        else:
+            try:
+                with self.suspend():
+                    try:
+                        dialog()
+                    except (Blocked, OSError, ValueError, TypeError):
+                        pass
+                self.note = "Сеанс Backup закрито. Результат перевіряйте за квитанцією та в історії копій."
+            except SuspendNotSupported:
+                self.note = "Для Backup потрібен інтерактивний термінал."
+        finally:
+            # Unknown or changed ownership disables writes for this entire UI.
+            try:
+                state = stock.status()
+                if state["generation"] != self.ownership["generation"]:
+                    raise Blocked("owner changed")
+                self.ownership = state
+            except (Blocked, OSError, ValueError, TypeError):
+                self.ownership = {**self.ownership, "owner": "невідомий"}
+            self.busy = False
+            self._draw()
+
+
+def run_managed(admit):
+    from gfctl.tui import _require_plain_terminal
+    _require_plain_terminal()
+    admit()
+    first = stock.status()
+    if first["owner"] != "v2":
+        raise Blocked("v2 is not the active operator; leave this session to use the original v1")
+    ManagedConsole(first, admit).run()
     return 0
