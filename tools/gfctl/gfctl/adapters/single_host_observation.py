@@ -42,8 +42,11 @@ KIND = "gfctl-v2-same-host-observation/1"
 DOCKER = ("/usr/bin/docker","-H","unix:///var/run/docker.sock","container","inspect")
 APP = "gf3-gf3-app-1"
 NGINX = "gf3-nginx-1"
+# Docker inspect uses missingkey=error. Nginx without a healthcheck omits State.Health;
+# only absent/null health is optional. A present object still requires its typed Status.
 FMT = ('{{.Id}}|{{.Name}}|{{.State.Status}}|{{.HostConfig.RestartPolicy.Name}}|'
-       '{{.RestartCount}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|'
+       '{{.RestartCount}}|{{$health := index .State "Health"}}'
+       '{{if eq $health nil}}none{{else}}{{$health.Status}}{{end}}|'
        '{{range .Mounts}}{{if eq .Destination "/data"}}'
        '{{.Type}},{{.Name}},{{.Source}},{{.RW}};{{end}}{{end}}')
 STATES = {"running","exited","created","paused","restarting","dead","removing"}

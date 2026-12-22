@@ -56,6 +56,8 @@ class WorkloadTests(unittest.TestCase):
             self.assertEqual(s.read(now=NOW+1,machine=MACHINE,boot=BOOT),{})
 
     def test_docker_exec_is_fixed_read_only_and_foreign_mount_refuses(self):
+        self.assertIn('{{$health := index .State "Health"}}{{if eq $health nil}}none{{else}}{{$health.Status}}{{end}}',s.FMT)
+        self.assertNotIn('{{if .State.Health}}',s.FMT)
         fixed=f"volume,gf3-data,{s.DATA},true;"
         good="|".join(row(s.APP,media=fixed))+"\n"+"|".join(row(s.NGINX))+"\n"
         with patch.object(s,"run",return_value=good) as command:
