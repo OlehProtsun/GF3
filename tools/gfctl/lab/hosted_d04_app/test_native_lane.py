@@ -1,6 +1,7 @@
 from copy import deepcopy
 from pathlib import Path
 import subprocess
+import re
 import sqlite3
 import unittest
 
@@ -21,14 +22,17 @@ RID = "native-d04-full-" + RUN
 class Contracts(unittest.TestCase):
     def test_only_bounded_stage_and_status_escape_the_ssh_readback(self):
         prefix = "gfctl-lab fixed lab request failed (rc=3): "
-        tag = "GFCTL_ENROLL_D04_HEALTH_VERIFICATION:503"
+        tag = "GFCTL_ENROLL_DATA_HEALTH_VERIFICATION:503"
+        ssh_allowlist = rb"^GFCTL_ENROLL_[A-Z_]{1,48}(?::[0-9]{1,3})?$"
+        self.assertIsNotNone(re.fullmatch(ssh_allowlist, tag.encode("ascii")))
+        self.assertIsNone(re.fullmatch(ssh_allowlist, tag.replace("DATA", "D04").encode("ascii")))
         self.assertEqual(lane.guest_refusal(ValueError(prefix + tag)), tag)
         for noisy in (tag + " unexpected text", tag + "\nextra", tag.replace("HEALTH", "UNREVIEWED"),
                       tag.replace("503", "600"), "another host failure"):
             self.assertIsNone(lane.guest_refusal(ValueError(prefix + noisy)))
         self.addCleanup(guest.phase, "GRANT")
         guest.phase("READY")
-        self.assertEqual(guest.refusal(ValueError("unapproved private material")), "GFCTL_ENROLL_D04_READY_VERIFICATION")
+        self.assertEqual(guest.refusal(ValueError("unapproved private material")), "GFCTL_ENROLL_DATA_READY_VERIFICATION")
 
     def test_exact_native_harness_has_narrow_hooks_and_no_source_edit(self):
         path = Path("harness") / lane.CONTROLLER

@@ -38,7 +38,7 @@ def refusal(fault):
     kind = ("PERMISSION" if isinstance(fault, PermissionError) else
             "SUBPROCESS" if isinstance(fault, subprocess.SubprocessError) else
             "IO" if isinstance(fault, OSError) else "VERIFICATION")
-    tag = "GFCTL_ENROLL_D04_" + _current_phase + "_" + kind
+    tag = "GFCTL_ENROLL_DATA_" + _current_phase + "_" + kind
     status = getattr(fault, "http_status", None)
     if type(status) is int and 100 <= status <= 599:
         tag += ":" + str(status)

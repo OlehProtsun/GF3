@@ -27,7 +27,7 @@ BACKUP = "gf-" + ID
 _host_stage = "LAUNCH"
 _GUEST_PHASES = ("GRANT|SEALED|SIGNATURE|MODE|SOURCE_BINDING|READY|FIXTURE|"
                  "HEALTH|AUTH|SEED|CLAIM|POST|APP_READBACK|COPY_READ")
-_GUEST_REFUSAL = re.compile(r"gfctl-lab fixed lab request failed [(]rc=3[)]: (GFCTL_ENROLL_D04_(?:"
+_GUEST_REFUSAL = re.compile(r"gfctl-lab fixed lab request failed [(]rc=3[)]: (GFCTL_ENROLL_DATA_(?:"
     + _GUEST_PHASES + r")_(?:PERMISSION|SUBPROCESS|IO|VERIFICATION)(?::[1-5][0-9]{2})?)")
 
 
