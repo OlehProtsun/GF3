@@ -32,6 +32,9 @@ class One(unittest.TestCase):
         ctrl.control.ingress=lambda:"b"*64
         ctrl.now=int(time.time())
         ctrl.enter_v2(); self.control=ctrl.control; self.ctx=ctrl
+        # The real cache worker uses the live wall clock; avoid a frozen outer clock
+        # disagreeing with a fresh inner issue second after slow fixture setup.
+        self.control.now=time.time
         self.root=Path(self.enterContext(tempfile.TemporaryDirectory(dir="/dev/shm",prefix="gfctl-cache-fixture-")))
         locks=self.root/"locks"; locks.mkdir(0o700)
         for k in ORDER:(locks/(k+".lock")).touch(mode=0o600)
