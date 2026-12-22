@@ -317,9 +317,10 @@ def _show_dialog_result():
 class ManagedConsole(DeployConsole):
     """Fixed root SSH menu; the observer and the legacy v1 shell never import it."""
     TITLE = "GF3 v2 · Односерверне керування"
-    CSS = "#operator-lifecycle-status { margin: 0 2; height: auto; }"
+    CSS = "#operator-lifecycle-status { margin: 0 2; height: auto; } .operator-actions { height: auto; }"
     BINDINGS = [("b", "backup", "Backup"), ("i", "backup_status", "Стан копії"),
-                ("r", "deploy_receipt", "Квитанція Deploy"), ("s", "storage", "Storage")]
+                ("r", "deploy_receipt", "Квитанція Deploy"), ("s", "storage", "Storage"),
+                ("x", "rollback", "Rollback"), ("v", "rollback_status", "Стан Rollback")]
 
     def __init__(self, first, admit):
         super().__init__(first)
@@ -333,11 +334,16 @@ class ManagedConsole(DeployConsole):
 
     def compose(self):
         yield Static("", id="deploy-body", markup=False)
-        yield Button("[11] Deploy PROD2", id="deploy-11", variant="primary")
-        yield Button("[B] Backup", id="operator-backup")
-        yield Button("[I] Стан / квитанція Backup", id="operator-backup-status")
-        yield Button("[R] Квитанція Deploy", id="operator-deploy-receipt")
-        yield Button("[S] Storage / очищення", id="operator-storage")
+        with Horizontal(classes="operator-actions"):
+            yield Button("[11] Deploy PROD2", id="deploy-11", variant="primary")
+            yield Button("[X] Rollback", id="operator-rollback")
+        with Horizontal(classes="operator-actions"):
+            yield Button("[B] Backup", id="operator-backup")
+            yield Button("[S] Storage / очищення", id="operator-storage")
+        with Horizontal(classes="operator-actions"):
+            yield Button("[R] Квитанція Deploy", id="operator-deploy-receipt")
+            yield Button("[I] Стан Backup", id="operator-backup-status")
+            yield Button("[V] Стан Rollback", id="operator-rollback-status")
         yield Static("Start / Stop / Restart: вимкнено без перевірки схеми БД та процесів запису.",
                      id="operator-lifecycle-status", markup=False)
         yield Footer()
@@ -348,6 +354,8 @@ class ManagedConsole(DeployConsole):
         self.query_one("#operator-backup-status", Button).disabled = self.busy or self.ownership["owner"] != "v2"
         self.query_one("#operator-deploy-receipt", Button).disabled = self.busy or self.ownership["owner"] != "v2"
         self.query_one("#operator-storage", Button).disabled = self.busy or self.ownership["owner"] != "v2"
+        self.query_one("#operator-rollback", Button).disabled = self.busy or not self._eligible()
+        self.query_one("#operator-rollback-status", Button).disabled = self.busy or self.ownership["owner"] != "v2"
 
     def on_button_pressed(self, event: Button.Pressed):
         if event.button.id == "operator-backup":
@@ -358,6 +366,10 @@ class ManagedConsole(DeployConsole):
             self.action_deploy_receipt()
         elif event.button.id == "operator-storage":
             self.action_storage()
+        elif event.button.id == "operator-rollback":
+            self.action_rollback()
+        elif event.button.id == "operator-rollback-status":
+            self.action_rollback_status()
         else:
             super().on_button_pressed(event)
 
@@ -377,9 +389,15 @@ class ManagedConsole(DeployConsole):
         # An outstanding request leaves only readback in the fixed Storage dialog.
         self._operator_dialog("Storage", inspect=True)
 
+    def action_rollback(self):
+        self._operator_dialog("Rollback", inspect=False)
+
+    def action_rollback_status(self):
+        self._operator_dialog("Rollback", inspect=True)
+
     def _operator_dialog(self, kind, *, inspect):
         self.menu_prefix = False
-        if kind not in ("Backup","Storage"):
+        if kind not in ("Backup", "Storage", "Rollback"):
             return  # No Lifecycle bridge, fallback backup or more privileged dispatch.
         if self.busy or isinstance(self.screen, ModalScreen) or self.ownership["owner"] != "v2" or (not inspect and not self._eligible()):
             return
@@ -394,6 +412,11 @@ class ManagedConsole(DeployConsole):
             # readback. A return code is not evidence that a backup exists.
             if kind == "Storage":
                 from gfctl.tui.single_host_ops import run_storage as dialog
+            elif kind == "Rollback":
+                if inspect:
+                    from gfctl.tui.single_host_ops import run_rollback_status as dialog
+                else:
+                    from gfctl.tui.single_host_ops import run_rollback as dialog
             elif inspect:
                 from gfctl.tui.single_host_ops import run_backup_status as dialog
             else:

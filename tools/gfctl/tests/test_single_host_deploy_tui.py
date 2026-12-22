@@ -247,7 +247,7 @@ class TextualDeploy(unittest.IsolatedAsyncioTestCase):
                 review=stock.reviewed_plan(document(),REQUEST,NOW)
                 with patch.object(stock,"plan",return_value=review) as plan, patch.object(stock,"apply") as apply:
                     async with app.run_test(size=size) as pilot:
-                        await pilot.press("1","x","1")
+                        await pilot.press("1","z","1")
                         plan.assert_not_called()
                         await pilot.press("1")
                         await self.wait_for_review(app,pilot)
@@ -444,6 +444,25 @@ class TextualDeploy(unittest.IsolatedAsyncioTestCase):
                     lifecycle.assert_not_called()
                     plan.assert_not_called()
                     apply.assert_not_called()
+
+    async def test_rollback_menu_reserves_new_action_for_idle_owner(self):
+        for size in ((80, 24), (120, 36)):
+            for active in (None, REQUEST):
+                current = {**IDLE, "active": active}
+                app = ManagedConsole(current, lambda: None)
+                with patch.object(DeployConsole, "suspend", new=TextualDeploy.suspended), \
+                        patch.object(stock, "status", return_value=current), \
+                        patch("gfctl.tui.single_host_ops.run_rollback") as rollback, \
+                        patch("gfctl.tui.single_host_ops.run_rollback_status") as receipt:
+                    async with app.run_test(size=size) as pilot:
+                        for name in ("deploy-11", "operator-rollback", "operator-storage", "operator-rollback-status"):
+                            region = app.query_one("#"+name, Button).region
+                            self.assertLessEqual(region.bottom, size[1])
+                            self.assertLessEqual(region.right, size[0])
+                        await pilot.press("x")
+                        self.assertEqual(rollback.call_count, int(active is None))
+                        await pilot.press("v")
+                        receipt.assert_called_once_with()
 
 
 if __name__=="__main__":
