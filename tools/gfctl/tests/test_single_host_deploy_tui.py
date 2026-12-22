@@ -91,7 +91,7 @@ class Gateway(unittest.TestCase):
     def test_cli_deploy_has_no_unprivileged_facade_or_options(self):
         with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()), \
                 patch("sys.stdin.isatty",return_value=True), patch("sys.stdout.isatty",return_value=True), \
-                patch("os.geteuid",return_value=1000), patch("os.getuid",return_value=1000), \
+                patch("sys.platform","linux"), patch("os.geteuid",return_value=1000,create=True), patch("os.getuid",return_value=1000,create=True), \
                 patch("gfctl.tui.single_host_deploy.run") as launched:
             self.assertEqual(main(["production","deploy"]),3)
             for args in (["--json"],["--service"],["--lab","/fake"],["--confirm","a"*64]):
@@ -100,7 +100,7 @@ class Gateway(unittest.TestCase):
 
     def test_exact_root_cli_entry_and_distinct_read_only_dashboard(self):
         with patch("sys.stdin.isatty",return_value=True), patch("sys.stdout.isatty",return_value=True), \
-                patch("os.geteuid",return_value=0), patch("os.getuid",return_value=0), \
+                patch("sys.platform","linux"), patch("os.geteuid",return_value=0,create=True), patch("os.getuid",return_value=0,create=True), \
                 patch("gfctl.tui.single_host_deploy.run",return_value=0) as writer, \
                 patch("gfctl.tui.single_host.run",return_value=7) as reader:
             self.assertEqual(main(["production","dashboard"]),7)
