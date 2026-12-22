@@ -53,7 +53,7 @@ def boot_adapter(raw,pinned_home):
     preserved=src[start:stop]
     q.need("qemu-system-x86_64" in preserved and "b1=waitssh();pr=proof(b1)" in preserved and
            "guest_install_debs.py" in preserved and "side_by_side.py" not in preserved and "kvm_installed_qualification.py" not in preserved,"wrong-boot-prefix-only")
-    extra='''            callback(ssh, proof, b1, nonce, name, q, d)
+    extra='''            callback(ssh, proof, b1, nonce, name, q, d, waitssh)
         finally:
             if vm.poll() is None:
                 vm.terminate()
@@ -117,6 +117,8 @@ def prepare_media(a,state):
     if getattr(a,"dashboard",False):
         import hosted_dashboard
         hosted_dashboard.media(a.tree,state,checked,save)
+    if getattr(a,"same_vm_reboot",False):
+        shutil.copyfile(DIR/"hosted_reboot_guest.py",x/"hosted_reboot_guest.py")
     checked("/usr/bin/genisoimage","-quiet","-R","-J","-uid","0","-gid","0","-file-mode","0444","-dir-mode","0555","-V","GF3_R4_V1","-o",a.iso,a.tree)
 
 
@@ -183,7 +185,7 @@ def witness_clock_ready(ssh,issued,expires):
         time.sleep(.15)
     raise ValueError("lab-witness-clock-not-ready")
 
-def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d):
+def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None):
     pf=proof(boot);slot=a.tree/"qualification";inv=a.tree/"inventory.json"
     digest=q.sha(inv.read_bytes());identity={"vm_uuid":pf["vm_uuid"],"hostname":name,"boot_id":boot,"inventory_sha256":digest}
     qmp=read_blob(a.history,OLD,"tools/gfctl-install/lab/side_by_side.py",512<<10)
@@ -253,7 +255,7 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d):
         "expires":now+270,"backup_created":first["restore_time"],"schema":first["schema"],"backup_id":"labcopy-"+nonce+"-"+point[:16],
         "backup_manifest_sha256":point,"restore_verified":True,"https_db_verified":True}
     guest("records",stock_record("observation.json","observation",proof_row))
-    receipt=[];dashboard_error=None
+    receipt=[];dashboard_error=None;reboot_done=False
     for action,term in (("place","LIVE_TOOL_PLACED"),("withdraw","LIVE_TOOL_WITHDRAWN")):
         rid=secrets.token_hex(16);expires=int(time.time())+88
         p=native("plan",action,rid,expires);plan=p["plan"];digest_p=p["plan_sha256"]
@@ -291,9 +293,26 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d):
                 # Withdraw the passive tool even if this separate viewer exercise refuses.
                 dashboard_error=str(fault) if q.match(r"[a-z0-9-]{1,90}",str(fault)) else "unavailable-read-only-lab-dashboard"
                 save(a.out/"lab-dashboard-blocked.json",q.canon({"kind":"LAB_DASHBOARD_BLOCKED","stage":dashboard_error,"production_authorized":False}))
+        if action=="place" and getattr(a,"same_vm_reboot",False):
+            import hosted_reboot
+            q.need(callable(waitssh),"missing-pinned-same-vm-ssh-wait")
+            def rebind(identity_proof):
+                nonlocal boot,pf,identity
+                pf=identity_proof;boot=pf["boot_id"]
+                identity={**identity,"boot_id":boot}
+            def postboot_observe(verb,required):
+                result=baseline(verb,required)
+                if result.returncode:return None
+                q.need(len(result.stdout)<=65536,"unbounded-postboot-incumbent-evidence")
+                return json.loads(result.stdout)
+            result,prelock=hosted_reboot.cycle(ssh=ssh,waitssh=waitssh,proof=proof,pf=pf,
+                attest=lambda p:qw.attest_hypervisor(qmp,p,p["port"]),rebind=rebind,status=lambda:native("status"),
+                placed=after,baseline=postboot_observe,row=lambda:guest("row"),prelock=prelock,incumbent=first,
+                incumbent_row=base_row,probe_sha=q.sha(qw.bounded(slot/"hosted_reboot_guest.py",65536)))
+            save(a.out/"lab-passive-reboot-terminal.json",q.canon(result));reboot_done=True
     save(a.out/"passive-terminal.json",q.canon({"kind":"gfctl-synthetic-passive-existing-v1/1","source":q.SOURCE,
          "passive_operations":receipt,"real_v1_health":True,"guard_normal_completion":True,"stock_prod_placement_denied":True,
-         "backup_scope":"local-distinct-volume-only","virtual_reboot":False,"actual_tui":False,"ownership_transferred":False,
+         "backup_scope":"local-distinct-volume-only","virtual_reboot":reboot_done,"actual_tui":False,"ownership_transferred":False,
          "production_authorized":False,"writer_authorized":False,"worker_activated":False}))
     if dashboard_error is not None:raise ValueError(dashboard_error)
 
@@ -302,6 +321,7 @@ def main():
     ap=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     for v in ("history","prepared","bundle","out"):ap.add_argument("--"+v,type=Path,required=True)
     ap.add_argument("--dashboard",action="store_true",help="separately qualify the synthetic read-only SSH dashboard")
+    ap.add_argument("--same-vm-reboot",action="store_true",help="qualify one reboot of the admitted LAB VM after passive place")
     a=ap.parse_args();os.umask(0o077)
     temp=require_hosted();q.need(a.out.parent==temp and
          a.prepared.is_relative_to(temp) and a.bundle.is_relative_to(temp) and a.prepared.resolve()==a.prepared and a.bundle.resolve()==a.bundle,
