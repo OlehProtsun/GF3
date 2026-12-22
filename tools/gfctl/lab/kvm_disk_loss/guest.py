@@ -118,6 +118,18 @@ def deliver():
     with socket.create_connection(('192.0.2.13',19055),timeout=3) as c:
         c.sendall(b'gfctl-lab');need(c.recv(8)==b'ok','wrong test receipt')
 
+def sink_result():
+    need(INFO['role']=='storage' and run('systemctl','is-active','gfctl-dr-sink').stdout.strip()==b'active',
+         'independent sink is inactive')
+    receipts=Path('/run/gfctl-test-receipts')
+    return {'deliveries':receipts.read_text().splitlines() if receipts.exists() else []}
+
+def target_delivery_held():
+    need(INFO['role']=='b' and INFO['planned'],'planned target only')
+    try:deliver()
+    except TimeoutError:return {'delivery_denied':True}
+    raise RuntimeError('private B can deliver before the lab test boundary')
+
 def cold_final():
     i=INFO;need(i['role']=='a' and i['planned'],'not old A')
     need(run('blockdev','--getro','/dev/vdb').stdout.strip()==b'1','source disk is writable')
@@ -201,7 +213,11 @@ def read_target():
 if __name__=='__main__':
     os.umask(0o077)
     try:
-        g=guard();ops={'cold-final':cold_final,'sink-start':sink_start,'sink-result':lambda:{'deliveries':Path('/run/gfctl-test-receipts').read_text().splitlines()},'postboot-backup':postboot_backup,'storage-followup':storage_followup,'source':source,'storage':storage_init,'storage-read':read_storage,'target-files':read_target,'target-prepare':expose_target_observations,'probe':lambda:g}
+        g=guard();ops={'cold-final':cold_final,'sink-start':sink_start,'sink-result':sink_result,
+                      'target-delivery-held':target_delivery_held,'postboot-backup':postboot_backup,
+                      'storage-followup':storage_followup,'source':source,'storage':storage_init,
+                      'storage-read':read_storage,'target-files':read_target,
+                      'target-prepare':expose_target_observations,'probe':lambda:g}
         need(len(sys.argv)==2 and sys.argv[1] in ops,'unknown guest step')
         print(json.dumps(ops[sys.argv[1]](),sort_keys=True),flush=True)
     except Exception as e:

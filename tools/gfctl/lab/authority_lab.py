@@ -1,6 +1,7 @@
 """Disposable Linux authority transport evidence with synthetic physical observations."""
 from base64 import b64encode
 from contextlib import ExitStack
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
@@ -15,8 +16,9 @@ from uuid import UUID
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gfctl.adapters import cutover_authority as authority, host_dispatch as jobs
 from gfctl.adapters import host_fence_channel as fence, host_operations as driver, qualified_hosts as hosts
-from gfctl.cli.host_flow import review_digest
+from gfctl.cli.host_flow import check_approval, review_digest
 from gfctl.contracts import canonical, digest, record
+from gfctl.core.hosts import plan_move
 from gfctl.core.lab import Blocked, Recovery
 
 UID = 23171
@@ -29,7 +31,18 @@ FINAL = "b" * 64
 FINAL_COPY = "gf-" + "8" * 32
 IDENTITY = ("request_id", "plan_digest", "source_uuid", "destination_uuid",
             "source_volume", "destination_volume", "fence_authority")
-CASES = ("complete", "wrong-key", "stale-stage", "wrong-chain", "expired-admission")
+ADMISSION_FAILURES = {
+    "expired-admission": "admission is stale",
+    "foreign-admission": "not for these exact guests, disks and releases",
+    "wrong-admission-key": "independent signature was not verified",
+}
+STAGE_FAILURES = {
+    "wrong-key": "independent signature was not verified",
+    "stale-stage": "stale, future or out-of-order independent witness",
+    "wrong-chain": "unrelated independent stage",
+    "foreign-stage": "unrelated independent stage",
+}
+CASES = ("complete", *STAGE_FAILURES, *ADMISSION_FAILURES)
 ROWS = [
     dict(host=f"lab-{name}", uuid=str(UUID(int=n)), run="lab-authority",
          installation_id=name * 32, volume_id=str(UUID(int=n + 2)),
@@ -60,18 +73,21 @@ def sign(raw, key):
     return openssl("pkeyutl", "-sign", "-rawin", "-inkey", str(key), "-in", str(message))
 
 
-def install_grant(case, key):
+def install_grant(case, key, wrong_key):
     for path in (authority.ADMISSION, authority.SIGNATURE):
         path.unlink(missing_ok=True)
     issued = now() - timedelta(seconds=120 if case == "expired-admission" else 0)
+    endpoints = {name: {k: row[k] for k in authority.ROW}
+                 for name, row in zip(("source", "destination"), ROWS)}
+    if case == "foreign-admission":
+        endpoints["destination"]["volume_id"] = str(UUID(int=999))
     raw = canonical(dict(kind="gfctl-disposable-cutover-admission-v1", epoch=EPOCH,
                          scope="dispatch-only-no-writer-rights", driver_sha256=DRIVER,
                          authority=FENCE_ID, controls=list(authority.GATES),
                          issued_at=issued.isoformat(), expires_at=(issued + timedelta(seconds=90)).isoformat(),
-                         **{name: {k: row[k] for k in authority.ROW}
-                            for name, row in zip(("source", "destination"), ROWS)}))
+                         **endpoints))
     put(authority.ADMISSION, raw, 0o644)
-    put(authority.SIGNATURE, sign(raw, key), 0o644)
+    put(authority.SIGNATURE, sign(raw, wrong_key if case == "wrong-admission-key" else key), 0o644)
 
 
 def attest(request, index, mode, key, wrong_key):
@@ -104,6 +120,8 @@ def attest(request, index, mode, key, wrong_key):
         stamp -= timedelta(seconds=45)
     if index == 5 and mode == "wrong-chain":
         doc["previous_evidence_sha256"] = "0" * 64
+    if index == 5 and mode == "foreign-stage":
+        doc["destination_volume"] = str(UUID(int=999))
     raw = canonical(dict(doc, observations=obs, observed_at=stamp.isoformat()))
     sig = sign(raw, wrong_key if index == 5 and mode == "wrong-key" else key)
     return raw, dict(record=b64encode(raw).decode(), signature=b64encode(sig).decode())
@@ -163,10 +181,7 @@ def worker(case):
     try:
         result = driver.drive(ROOT, case, plan, FixtureRestore(), folder=folder)
     except (Blocked, Recovery) as exc:
-        expected = {"wrong-key": "independent signature was not verified",
-                    "stale-stage": "stale, future or out-of-order independent witness",
-                    "wrong-chain": "unrelated independent stage"}
-        assert expected[case] in str(exc)
+        assert STAGE_FAILURES[case] in str(exc)
         fence.exclusive(folder / "failure.json", canonical(dict(request_id=case, plan_digest=pin,
                         state="RECOVERY_REQUIRED", unlocked=False, replayed=False)))
     else:
@@ -174,15 +189,42 @@ def worker(case):
         jobs.finish(ROOT, plan, case, result)
 
 
+def approval_cases(admission):
+    fresh = plan_move("lab-a", "lab-b")
+    fresh["current"]["vms"] = ROWS
+    fresh["target"].update(source="lab-a", destination="lab-b",
+                           controller=dict(admission=admission, driver_sha256=DRIVER))
+    fresh["expires_at"] = admission["expires_at"]
+    for rejected in ("wrong-digest", "expired-plan", "foreign-plan"):
+        plan = deepcopy(fresh)
+        if rejected == "expired-plan":
+            plan["timestamp"] = (now() - timedelta(seconds=30)).isoformat()
+            plan["expires_at"] = (now() - timedelta(seconds=1)).isoformat()
+        if rejected == "foreign-plan":
+            plan["current"]["vms"][1]["volume_id"] = str(UUID(int=999))
+        pin = plan["consent"]["review_digest"] = review_digest(plan)
+        try:
+            check_approval(plan, fresh, "0" * 64 if rejected == "wrong-digest" else pin)
+        except Blocked as exc:
+            assert "approval does not match" in str(exc)
+        else:
+            raise AssertionError("unexpected approval success: " + rejected)
+    fresh["consent"]["review_digest"] = review_digest(fresh)
+    check_approval(fresh, fresh, fresh["consent"]["review_digest"])
+    assert not (ROOT / "host-requests.sqlite").exists()
+
+
 def operator(case):
     assert os.geteuid() == UID
     try:
         adm = authority.read_admission(ROWS, DRIVER)
     except Blocked as exc:
-        assert case == "expired-admission" and "admission is stale" in str(exc)
+        assert ADMISSION_FAILURES[case] in str(exc)
         assert not (ROOT / "host-requests.sqlite").exists()
         return
-    assert case != "expired-admission"
+    assert case not in ADMISSION_FAILURES
+    if case == "complete":
+        approval_cases(adm)
     plan = dict(action="migrate", timestamp=now().isoformat(), current=dict(vms=ROWS), consent={},
                 target=dict(source="lab-a", destination="lab-b",
                             controller=dict(admission=adm, driver_sha256=DRIVER)))
@@ -235,7 +277,7 @@ def listen(path, stack):
 def run_case(case, sel, key, wrong_key):
     ROOT.mkdir(mode=0o700)
     os.chown(ROOT, UID, UID)
-    install_grant(case, key)
+    install_grant(case, key, wrong_key)
     child = process("operator", case)
     job = None
     actions = []
@@ -249,7 +291,7 @@ def run_case(case, sel, key, wrong_key):
                 with conn:
                     assert jobs.peer_uid(conn) == UID
                     if entry.data == "jobs":
-                        assert job is None and case != "expired-admission"
+                        assert job is None and case not in ADMISSION_FAILURES
                         job = process("worker", case, conn)
                     else:
                         index = len(actions)
@@ -264,7 +306,7 @@ def run_case(case, sel, key, wrong_key):
                         actions.append(request["action"])
                         hashes.append(authority.sha(raw))
         assert child.returncode == 0
-        count = 8 if case == "complete" else 0 if case == "expired-admission" else 6
+        count = 8 if case == "complete" else 0 if case in ADMISSION_FAILURES else 6
         assert actions == list(fence.ACTIONS[:count])
         assert job is None if count == 0 else job.wait(timeout=5) == 0
         return dict(case=case, outcome="verified-completed" if count == 8 else "refused",
@@ -297,7 +339,8 @@ def lab(candidate):
     print(canonical(dict(candidate=candidate, evidence="linux-protected-signed-authority",
                          scope="synthetic restore, storage, network delivery and writer effects",
                          separate_root_authority=True, protected_policy=True, unix_peercred=True,
-                         sealed_memfd_verification=True, cases=checks)).decode())
+                         sealed_memfd_verification=True, approval_refusals=["wrong-digest","expired-plan","foreign-plan"],
+                         cases=checks)).decode())
 
 
 if __name__ == "__main__":

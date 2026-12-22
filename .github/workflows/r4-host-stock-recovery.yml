@@ -6,6 +6,9 @@ on:
 permissions:
   contents: read
   actions: read
+env:
+  CANDIDATE_SHA: 56ebfa8e89cf6629f45553594a26c04beb709271
+  CANDIDATE_WHEEL_SHA256: 85959d94c4737c7cf77d001cf4e41880ce4fca518a43530eade9d1bac500f15e
 jobs:
   qualification:
     if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-1221-a7'
@@ -19,11 +22,19 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Require exact candidate wheel from isolated lab sources
-        working-directory: tools/gfctl
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: candidate
+          persist-credentials: false
+      - name: Build the exact candidate wheel
         run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          cd candidate/tools/gfctl
           python3 -B -c 'import os,wheel_backend; print(wheel_backend.build_wheel(os.environ["RUNNER_TEMP"]))'
-          echo "bf7f618ae288a9250504b75430708b4e4da502fe6e348e47acbdc315b600a60f  $RUNNER_TEMP/gfctl-2.0.0-py3-none-any.whl" | sha256sum --check -
+          echo "$CANDIDATE_WHEEL_SHA256  $RUNNER_TEMP/gfctl-2.0.0-py3-none-any.whl" | sha256sum --check -
       - name: Fetch two strictly pinned prior synthetic fixture objects
         env:
           GH_TOKEN: ${{ github.token }}

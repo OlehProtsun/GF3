@@ -83,6 +83,45 @@ def provision_signing():
     return fpr,base64.b64encode(pub).decode()
 def sign(p):
     run('gpg','--no-options','--homedir',T/'issuer','--batch','--pinentry-mode','loopback','--passphrase','','--detach-sign','--output',str(p)+'.sig',p)
+
+class PhysicalEvidence:
+    """Signed readback of lab component effects, with no migration admission or writer lease."""
+    def __init__(self,a,b,storage,pub,fpr):
+        self.dir=T/'physical-evidence';fresh(self.dir)
+        self.public=self.dir/'observer.gpg';write(self.public,base64.b64decode(pub,validate=True))
+        self.fingerprint=fpr
+        candidate=run('git','-C',REPO/'candidate' if os.environ.get('GITHUB_REF')==STOCK_BRANCH else REPO,
+                      'rev-parse','HEAD').stdout.decode().strip()
+        self.binding=dict(run=a.runid,candidate=candidate,source_vm=a.vm,source_disk=a.disk,destination_vm=b.vm,
+                          destination_disk=b.disk,storage_vm=storage.vm,storage_disk=storage.disk)
+        self.digests=[]
+
+    def append(self,stage,facts):
+        from datetime import datetime,timezone
+        path=self.dir/(stage+'.json')
+        value=dict(kind='gfctl-hosted-physical-component-v1',stage=stage,**self.binding,
+                   previous_evidence_sha256=self.digests[-1] if self.digests else None,
+                   observed_at=datetime.now(timezone.utc).isoformat(),observations=facts)
+        with path.open('xb') as handle:
+            handle.write(packed(value));handle.flush();os.fsync(handle.fileno())
+        sign(path)
+        signature=Path(str(path)+'.sig')
+        status=run('gpgv','--homedir',self.dir,'--keyring',self.public,'--status-fd','1',signature,path).stdout
+        require(('[GNUPG:] VALIDSIG '+self.fingerprint+' ').encode() in status,'physical component signature does not match enrolled observer')
+        require(json.loads(path.read_bytes())==value,'signed component bytes changed')
+        for material in (signature,self.dir):
+            fd=os.open(material,os.O_RDONLY)
+            try:os.fsync(fd)
+            finally:os.close(fd)
+        self.digests.append(sha(path))
+
+def delivery_fence(vm,enable):
+    operation='add' if enable else 'delete'
+    sudo('ip','netns','exec',NS,'tc','qdisc',operation,'dev',vm.tap,'clsact')
+    if enable:
+        sudo('ip','netns','exec',NS,'tc','filter','add','dev',vm.tap,'ingress','protocol','ip',
+             'flower','ip_proto','tcp','dst_port','19055','action','drop')
+
 def tls(dest,ip):
     run('openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=GF3 ephemeral private storage','-addext','subjectAltName=IP:'+ip,'-keyout',dest/'tls.key','-out',dest/'tls.crt')
 class VM:
@@ -256,6 +295,7 @@ def main():
     b=VM('b',runid,dict(user=user,http_password=hp,repo_password=rp,ca=ca,gpg_public=pub,restore_ssh_pub=public,**b_opts))
     s=VM('storage',runid,dict(user=user,htpasswd=ht,repo_password=rp,ca=ca,tls_key=(T/'tls.key').read_text()))
     require(len({x.vm for x in (a,b,s)})==len({x.disk for x in (a,b,s)})==3,'distinct guests and data disks required')
+    physical=PhysicalEvidence(a,b,s,pub,fpr) if PLANNED else None
     started=time.monotonic()
     try:
         # Prepare C and accept a real GF bundle from A before B is able to obtain a restore plan.
@@ -263,8 +303,8 @@ def main():
         if PLANNED:s.guest('sink-start')
         if PLANNED:
             # The hypervisor blocks test delivery before freezing the disk, independent of the guest.
-            sudo('ip','netns','exec',NS,'tc','qdisc','add','dev',a.tap,'clsact')
-            sudo('ip','netns','exec',NS,'tc','filter','add','dev',a.tap,'ingress','protocol','ip','flower','ip_proto','tcp','dst_port','19055','action','drop')
+            delivery_fence(a,True)
+            delivery_fence(b,True)
             a.guest('source');a.shutdown();a.readonly=True;a.start();after=a.wait()
             require(before['machine']==after['machine'] and before['boot']!=after['boot'],'old route did not reboot')
             a.hardware();src=a.guest('cold-final')
@@ -279,13 +319,19 @@ def main():
         rpo=(datetime.now(timezone.utc)-datetime.fromisoformat(point['captured_at'])).total_seconds()
         require(point['backup_type']=='full-dr' and 0<=rpo<=7200,'unexpected capture type or capture age')
         custody=a.forced_off();print('Source VM, route and both original disk inodes externally fenced',flush=True)
+        if PLANNED:
+            require(s.guest('sink-result')=={'deliveries':[]},'old sender reached the independent sink')
+            physical.append('source-fenced',dict(**custody,source_rebooted=True,
+                                                 source_write_denied=src['write_denied'],
+                                                 source_delivery_denied=src['delivery_denied']))
+            physical.append('cold-point',point)
         b.start();obs1=b.wait();obs=b.guest('target-prepare');b.shutdown()
         wheels=list((T/'media').glob('gfctl-*-py3-none-any.whl'));require(len(wheels)==1,'wrong wheel')
         console=signed_b(b,a,s,issued,obs,point,fpr,wheels[0])
         b.start(auth=True);obs2=b.wait();require(obs1['boot']!=obs2['boot'] and obs1['machine']==obs2['machine'],'not the same B after reboot')
         setup=json.loads(b.ssh('sudo -n python3 -IB /mnt/gfctl-dr-input/target.py',blob=packed(console),timeout=200).stdout);require(setup['actual_b_worker'] and setup['signed'],'no signed private B worker')
         if PLANNED:
-            sys.path.insert(0,str(H.parent.parent))
+            sys.path.insert(0,str(REPO/'candidate/tools/gfctl' if stock else H.parent.parent))
             from gfctl.adapters import host_restore_peer as peer
             from gfctl.contracts import digest
             class Guest:
@@ -312,7 +358,12 @@ def main():
             link=json.loads(sudo('ip','-n',NS,'-j','link','show',a.tap).stdout)
             require(len(link)==1 and 'UP' not in link[0]['flags'] and not a.data.exists() and not a.root.exists()
                 and a.ssh('true',check=False,timeout=6).returncode!=0 and s.guest('storage-read')==point,'ambiguous source fence')
-            write(T/'WRITES_MAY_RESUME',packed({'destination':b.vm,'operation':op,'manifest':point['manifest']}))
+            require(b.guest('target-delivery-held')=={'delivery_denied':True} and s.guest('sink-result')=={'deliveries':[]},
+                    'a sender escaped before the lab test boundary')
+            physical.append('private-restore-and-old-route',dict(operation=op,manifest=point['manifest'],files=out['files'],
+                            source_route_denied=True,target_delivery_denied=True,delivery_count=0))
+            physical.append('allow-clone-smoke',dict(operation=op,manifest=point['manifest']))
+            delivery_fence(b,False)
         app={}
         if stock:
             require(out.get('marker_sha256')==src.get('marker_sha256') and out.get('ef_entries')==90 and point['release']=='3da3c9d10177e75ceeb9508dcecfe7fd06049492','did not restore the genuine A-specific stock state')
@@ -322,6 +373,12 @@ def main():
             print('GFCTL_KVM_STOCK_APPLICATION '+json.dumps(app,sort_keys=True),flush=True)
         if PLANNED:
             require(app.get('business_write_read_back') and s.guest('sink-result')=={'deliveries':['192.0.2.12']},'exclusive test delivery absent')
+            require(a.ssh('true',check=False,timeout=6).returncode!=0 and not a.data.exists() and not a.root.exists(),
+                    'source route or disk returned after B smoke')
+            physical.append('clone-commit-and-delivery',dict(commit_read_back=app['business_write_read_back'],
+                            delivery_count=1,sender_vm=b.vm,source_route_denied=True,primary_unchanged=app['unchanged_primary']))
+            print('GFCTL_SIGNED_PHYSICAL_COMPONENT '+json.dumps(dict(chain=physical.digests,
+                  writer_lease=False,D05_writer_cutover=False),sort_keys=True),flush=True)
             print('GFCTL_PLANNED_COMPONENT_VERIFIED source cold and fenced, old reboot and route denied, controller intent recovered, B-only GF write and test delivery; external migration authority not exercised',flush=True)
             return
         rto=time.monotonic()-lost

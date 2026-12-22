@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 env:
-  CANDIDATE_SHA: 11df5916ce31f2bb30568c5d8634a571f5566311
+  CANDIDATE_SHA: 56ebfa8e89cf6629f45553594a26c04beb709271
 jobs:
   authority:
     if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-r4-lab-1221-a7'

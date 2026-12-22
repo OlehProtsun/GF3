@@ -47,6 +47,10 @@ with tarfile.open(t/'rest-server.tar.gz') as z:
     with (t/'media/rest-server').open('xb') as f:f.write(z.extractfile(m).read())
 PY
 D="$GITHUB_WORKSPACE/deploy/bootstrap/roles"
+if [[ "$GITHUB_REF" == refs/heads/codex/gf3-r4-lab-1221-a7 ]]; then
+  test "$(git -C "$GITHUB_WORKSPACE/candidate" rev-parse HEAD)" = "$CANDIDATE_SHA"
+  D="$GITHUB_WORKSPACE/candidate/deploy/bootstrap/roles"
+fi
 cp "$D/gfctl_installed/files/"{offsite_network.py,installed_host.py,gfctl-installed,gfctl-lab-offsite.socket,gfctl-lab-offsite@.service} "$T/media/"
 cp "$D/gfctl/files/"{gfctl-lab.service,gfctl-lab.socket} "$T/media/"
 cp "$H"/{target.py,guest.py} "$T/media/"
@@ -56,7 +60,11 @@ if [[ "$GITHUB_REF" == refs/heads/codex/gf3-r4-lab-1221-a7 ]]; then
   genisoimage -quiet -R -J -uid 0 -gid 0 -file-mode 0400 -dir-mode 0555 -V GF3_R3_A -o "$S/a-only.iso" "$S/a-seed"
   genisoimage -quiet -R -J -uid 0 -gid 0 -file-mode 0400 -dir-mode 0555 -V GF3_R3_B -o "$S/b-only.iso" "$S/b-runtime"
   cp "$H/stock_smoke.py" "$T/media/"
+  wheel="$RUNNER_TEMP/gfctl-2.0.0-py3-none-any.whl"
+  echo "$CANDIDATE_WHEEL_SHA256  $wheel" | sha256sum --check -
+  install -m 0400 "$wheel" "$T/media/"
+else
+  (cd "$GITHUB_WORKSPACE/tools/gfctl"; python3 -B -c 'import sys,wheel_backend; print(wheel_backend.build_wheel(sys.argv[1]))' "$T/media")
 fi
-(cd "$GITHUB_WORKSPACE/tools/gfctl"; python3 -B -c 'import sys,wheel_backend; print(wheel_backend.build_wheel(sys.argv[1]))' "$T/media")
 genisoimage -quiet -R -J -uid 0 -gid 0 -file-mode 0555 -dir-mode 0555 -V GF3_DR_MEDIA -o "$T/tools.iso" "$T/media"
 python3 -IBu "$H/controller.py"
