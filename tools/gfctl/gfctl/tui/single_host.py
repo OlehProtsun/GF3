@@ -8,6 +8,7 @@ from textual.widgets import Footer, Static
 
 from gfctl.adapters.production_observer import observe
 from gfctl.contracts.production_observation import LABEL, SCOPE
+from gfctl.core.guard_telemetry import MAX_RUNS
 from gfctl.core.lab import Blocked
 from gfctl.monitor_signals import SPECS, epoch, sample
 import time
@@ -67,6 +68,84 @@ def backup_history(text, signals, now):
     text.append("Ручний Backup недоступний у режимі читання; штатний розклад v1 не змінено.\n",style="dim")
 
 
+GUARD_OUTCOMES = {"completed":"Завершено","failed":"Помилка","skipped":"Пропущено"}
+GUARD_FEED_STATES = {"fresh":"актуальне","stale":"застаріле","unknown":"невідомо","inactive":"неактивне"}
+GUARD_ERROR_LABELS = {
+    "unclassified":"Невідома причина", "invalid-cache":"Некоректний кеш",
+    "feed-refresh-failed":"Не оновлено список", "nginx-command":"Помилка команди Nginx",
+    "nginx-reload":"Nginx не перечитав правила", "docker-unavailable":"Docker недоступний",
+    "lock-contended":"Блокування зайняте", "guard-error":"Помилка Guard",
+    "exit-code":"Неуспішний код виходу", "signal":"Зупинено сигналом",
+    "timeout":"Час очікування вичерпано", "watchdog":"Тайм-аут watchdog",
+    "start-limit-hit":"Досягнуто ліміту запусків", "resources":"Бракує ресурсів",
+    "protocol":"Неочікуваний протокол служби", "oom-kill":"Зупинено через брак пам’яті",
+    "core-dump":"Аварійне завершення", "exec-condition":"Умову запуску не виконано",
+    "dependency":"Невдала залежність", "failure":"Невдала робота служби",
+}
+
+
+def _guard_error(code):
+    # Static labels only. The independently bounded typed receipt rejects raw
+    # errors, feed URLs, or unknown error codes before anything reaches here.
+    return GUARD_ERROR_LABELS.get(code, "Причину не підтверджено")
+
+
+def _guard_run(text, run):
+    outcome = run["outcome"]
+    color = {"completed":"green","failed":"red","skipped":"yellow"}[outcome]
+    text.append(run["at"]+"  ·  ")
+    text.append(GUARD_OUTCOMES[outcome],style=color)
+    if run["error"] is not None:
+        text.append("  ·  "+_guard_error(run["error"]),style=color)
+    elif outcome == "completed":
+        text.append("  ·  "+("правила перечитано" if run["reloaded"] else "правила без змін"),style="dim")
+    else:
+        text.append("  ·  Причину не підтверджено",style="dim")
+    text.append("\n")
+
+
+def guard_history(text, signals, now):
+    details = sample("guard_details",signals.get("guard_details"),now)
+    text.append("\nGuard: перевірені сканування й запуски · UTC\n",style="bold cyan")
+    if details["quality"] != "fresh":
+        text.append("Історія запусків недоступна або застаріла.\n",style="yellow")
+        return
+    value = details["value"]
+    rows = value["runs"][:MAX_RUNS]
+    if value["journal"] == "available" and rows:
+        text.append("Останній запис\n",style="bold")
+        _guard_run(text,rows[0])
+    elif value["journal"] == "available":
+        text.append("У доступній вибірці цього завантаження немає підтверджених запусків.\n",style="dim")
+    else:
+        text.append("Історія запусків цього завантаження недоступна.\n",style="yellow")
+    status = value["systemd_result"]
+    if status is not None:
+        text.append("Результат unit: "+("успіх (не доказ сканування)" if status == "success"
+                                        else _guard_error(status))+"\n",style="dim")
+    if (scan:=value["scan"]) is not None:
+        text.append("Останнє успішне сканування  ·  "+scan["at"]+"\n",style="dim")
+        for key,caption in (("blocked","Заблоковано"),("auto","Автоматично"),("events","Події")):
+            number=scan["totals"].get(key)
+            text.append(caption+"  "+(str(number) if number is not None else "невідомо")+"\n")
+        for name,feed in scan["feeds"].items():
+            state=feed["state_at_scan"]
+            color={"fresh":"green","stale":"yellow","unknown":"yellow","inactive":"dim"}[state]
+            text.append(name+"  ",style="bold")
+            text.append(GUARD_FEED_STATES[state],style=color)
+            age=feed["age_at_scan_s"]
+            rest=f"  ·  мереж: {feed['active_at_scan']}"
+            rest+=f" · вік: {age//60} хв" if age is not None else " · вік невідомий"
+            text.append(rest+"\n",style="dim")
+            if feed["error"] is not None:
+                text.append("  "+_guard_error(feed["error"])+"\n",style="yellow")
+    if value["journal"] == "available" and len(rows)>1:
+        text.append(f"\nІсторія цього завантаження: {len(rows)-1} попередніх (межа {MAX_RUNS}) · PgDn\n",
+                    style="bold cyan")
+        for run in rows[1:]:
+            _guard_run(text,run)
+
+
 def display(panel, result, *, now=None):
     now=time.time() if now is None else now
     result=clean(result,now)
@@ -100,14 +179,7 @@ def display(panel, result, *, now=None):
         text.append(label+"  ",style="bold")
         text.append(txt+"\n",style=style)
     if panel=="Служби та Guard":
-        details=sample("guard_details",result["signals"].get("guard_details"),now)
-        if details["quality"]=="fresh" and (scan:=details["value"]["scan"]) is not None:
-            text.append("Останній перевірений звіт · "+scan["at"]+"\n",style="dim")
-            for key,caption in (("blocked","Блокування"),("auto","Автоматичні"),("events","Події")):
-                number=scan["totals"].get(key)
-                text.append(caption+"  "+(str(number) if number is not None else "Невідомо")+"\n")
-            for name,feed in scan["feeds"].items():
-                text.append(name+"  "+feed["state_at_scan"]+"\n")
+        guard_history(text,result["signals"],now)
     if panel=="Локальні копії":
         backup_history(text,result["signals"],now)
     return text
