@@ -9,7 +9,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from gfctl.adapters.release_runtime import Runtime, prepare_readonly_verification
 from gfctl.adapters.release_broker import Controller
@@ -65,6 +65,9 @@ class ReleaseData(unittest.TestCase):
             with p.open("x",encoding="utf-8") as f:json.dump(data,f)
         h.creation=create;h.publish=put;h.doc=lambda p:json.loads(p.read_bytes())
         h.ETC=self.dir
+        # The portable SQLite test has no installed host authority. Substitute only that OS
+        # boundary; keep controller phase order, real bytes, release consent and journal checks.
+        self.peer=self.enterContext(patch("gfctl.adapters.release_broker.prove_peer_policy",autospec=True,return_value=None))
         self.ctrl=Controller(self.rt);self.starts=[]
         self.ctrl.exchange_container=lambda *args:None
         self.ctrl.start=lambda *args:self.starts.append(args) or self.t["from_container"]
@@ -115,6 +118,7 @@ class ReleaseData(unittest.TestCase):
     def test_nonempty_reference_plus_orphan_pass_private_and_final_projection(self):
         p=self.plan();result=self.apply_in_synthetic_volume(p)
         self.assertEqual(len(self.starts),1)
+        self.peer.assert_called_once_with("f"*32,digest(p),self.rt.boot,"preflight") # start is stubbed here
         self.assertTrue(result["writes_may_resume_recorded"])
         self.assertFalse(result["rollback_database_restored"])
         bundle=self.vault/result["pre_release"]["backup_id"]
@@ -189,6 +193,8 @@ class ReleaseData(unittest.TestCase):
         p=self.plan();op="f"*32;target=p["target"]
         with patch("gfctl.adapters.release_broker.time",paused_clock):
             with self.assertRaisesRegex(Recovery,"writer may have run"):self.apply_in_synthetic_volume(p)
+        self.assertEqual(self.peer.call_args_list,[call(op,digest(p),self.rt.boot,"preflight"),
+                                                  call(op,digest(p),self.rt.boot,"grant")])
         self.assertEqual(self.ctrl.status(op)["phase"],"WRITES_MAY_RESUME")
         self.assertTrue(self.rt.inflight.exists())
         self.assertFalse((self.jobs/op/"complete.json").exists())
