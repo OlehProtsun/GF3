@@ -246,7 +246,7 @@ class ControlTest(unittest.TestCase):
         plan = self.plan("deploy", 2, TARGET)
         with c.locked(self.legacy_prepare, self.uid) as pfd, c.locked(self.legacy_deploy, self.uid) as dfd:
             self.begin(plan, pfd, dfd)
-            self.control.effect(plan["request"], dfd, TARGET)
+            self.control.effect(plan["request"], dfd, TARGET, prepare_fd=pfd)
             self.control.finish(plan["request"], dfd, success=False)
         self.assertEqual(self.receipt(plan)["status"], "live-intent")
         with self.assertRaisesRegex(c.Refused, "running/unresolved"):

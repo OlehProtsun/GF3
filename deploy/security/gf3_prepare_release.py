@@ -614,8 +614,8 @@ def maintenance_rehearse(target, deploy=False, *, expected_ci=None):
 
 def control_write_intent(held, target):
     if _CONTROL_SESSION is not None:
-        control, _, request, _ = _CONTROL_SESSION
-        control.effect(request, held.fileno(), target)
+        control, _, request, prepare_fd = _CONTROL_SESSION
+        control.effect(request, held.fileno(), target, prepare_fd=prepare_fd)
 
 
 def run_preparer(options, *, expected_ci=None):

@@ -97,6 +97,36 @@ class FenceTests(unittest.TestCase):
         with self.assertRaisesRegex(c.Refused,"uncertain"):self.h.plan("activate-v2",206)
         self.assertEqual((self.ctl.load()["owner"],self.ctl.load()["generation"]),("v1",0))
 
+    def test_revocation_after_transfer_refuses_new_plan_and_pre_effect_but_never_hides_exact_receipt(self):
+        self.h.enter_v2(207)
+        plan=self.h.plan("deploy",208,prior.TARGET)
+        def revoked():raise c.Refused("reviewed scheduler inventory revoked")
+        old=self.ctl.ingress;self.ctl.ingress=revoked
+        with self.assertRaisesRegex(c.Refused,"revoked"):self.h.plan("deploy",209,prior.TARGET)
+        with self.assertRaisesRegex(c.Refused,"revoked"),self.ctl.app_locks() as fds:
+            self.ctl.app_plan(self.ctl.load(),"app-restart","e"*32,"a"*64,"b"*64,self.h.now,self.h.now+90,fds=fds)
+        self.ctl.ingress=old
+        with self.ctl.app_locks() as (p,d):
+            self.h.begin(plan,p,d)
+            self.ctl.ingress=revoked
+            with self.assertRaisesRegex(c.Refused,"revoked"):
+                self.ctl.effect(plan["request"],d,prior.TARGET,prepare_fd=p)
+            self.assertEqual(self.ctl.load()["requests"][plan["request"]]["status"],"running")
+            self.assertFalse(self.h.begin(plan,p,d)[0])
+            self.ctl.finish(plan["request"],d,success=False)
+            self.assertEqual(self.ctl.load()["requests"][plan["request"]]["status"],"refused-before-live-intent")
+
+    def test_previously_approved_app_effect_with_changed_nonmissing_grant_is_refused(self):
+        self.h.enter_v2(212)
+        with self.ctl.app_locks() as fds:
+            req="e"*32
+            plan=self.ctl.app_plan(self.ctl.load(),"app-restart",req,"a"*64,"b"*64,self.h.now,self.h.now+90,fds=fds)
+            approval=c.digest(plan);self.ctl.app_begin(plan,approval,fds=fds)
+            self.ctl.ingress=lambda:"f"*64
+            with self.assertRaisesRegex(c.Refused,"ingress changed"):
+                self.ctl.app_effect(req,"app-restart","a"*64,approval,fds=fds)
+            self.assertEqual(self.ctl.app_receipt(req,"app-restart","a"*64,self.h.now,approval,fds=fds)["status"],"running")
+
     def test_inventory_must_detect_pending_jobs_unknown_at_script_and_changed_script_target(self):
         root=self.h.root/"system";at=self.h.root/"queue";root.mkdir();at.mkdir()
         (root/"timer.service").write_text("[Service]\nExecStart=/bin/true\n")
@@ -138,6 +168,51 @@ class FenceTests(unittest.TestCase):
             os.close(master)
             if slave>=0:os.close(slave)
 
+    def test_installed_native_helpers_reject_delayed_jobs_before_even_waiting_on_stock_locks(self):
+        chk=subprocess.run(("/usr/bin/unshare","--user","--map-root-user","--mount","--net","/bin/true"),capture_output=True)
+        if chk.returncode:self.skipTest("disposable UID/mount/network namespace unavailable")
+        cmd=("/usr/bin/unshare","--user","--map-root-user","--mount","--net","/bin/sh","-eu","-c",
+             'mount --make-rprivate /; for p in /var /etc /opt /run; do mount -t tmpfs -o nosuid,nodev tmpfs "$p"; done; '
+             'mkdir -p /var/test-usr; mount -t tmpfs -o nodev,nosuid tmpfs /var/test-usr; '
+             'for d in bin lib lib64 sbin share; do if test -d /usr/$d; then mkdir /var/test-usr/$d; '
+             'mount --bind /usr/$d /var/test-usr/$d; fi; done; mkdir /var/test-usr/local; mount --rbind /var/test-usr /usr; '
+             'exec /usr/bin/python3 -B "$1" --stock-child "$2"', "stock-ingress-test",str(Path(__file__).resolve()),
+             str(os.readlink("/proc/self/ns/net")))
+        r=subprocess.run(cmd,stdin=subprocess.DEVNULL,timeout=12,capture_output=True)
+        self.assertEqual(r.returncode,0,r.stderr.decode(errors="replace")[-1400:])
+        self.assertIn(b"INSTALLED_TWO_NATIVE_ENTRYPOINTS_REFUSED_BEFORE_LOCK",r.stdout)
+
+
+def stock_child(oldnet):
+    import fcntl
+    import shutil
+    assert os.geteuid()==0 and os.readlink("/proc/self/ns/net")!=oldnet
+    mounts=Path("/proc/self/mountinfo").read_text().splitlines()
+    for path in ("/var","/etc","/opt","/run","/usr"):
+        assert any((" "+path+" ") in row and " - tmpfs " in row for row in mounts)
+        os.chmod(path,0o755)
+    root=Path("/opt/gf");lib=Path("/usr/local/libexec/gf3")
+    for path in (root/"deploy/security/runtime/state",lib,Path("/var/lib/gf3-deploy"),Path("/run/lock"),Path("/etc/gfctl")):
+        path.mkdir(mode=0o700,parents=True,exist_ok=True)
+    (root/"deploy/security/runtime/state/guard.lock").touch(mode=0o600)
+    for name in ("gf3_prepare_release.py","gf3_release.py","gf3_same_host_control.py","gf3_maintenance.py"):
+        shutil.copyfile(HERE.parent/name,lib/name)
+    review=Path("/etc/gfctl/same-host-release-review.json")
+    c.write_state(review,{"engine":c.ENGINE,"sha256":{"control":hashlib.sha256((lib/"gf3_same_host_control.py").read_bytes()).hexdigest()}})
+    state=Path("/var/lib/gf3-deploy")
+    paths=(state/"gfctl-prepare.lock",Path("/run/lock/gf3-prod-deploy.lock"))
+    with contextlib.ExitStack() as stack:
+        for path in paths:
+            fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_RDWR,0o600);stack.callback(os.close,fd);fcntl.flock(fd,fcntl.LOCK_EX)
+        for args in (("gf3_prepare_release.py",),("gf3_release.py","rollback",str(state/"rollback-fixture"))):
+            route=("/usr/bin/python3","-I","-S","-B",str(lib/args[0]),*args[1:])
+            r=subprocess.run(route,cwd="/",env={"PATH":"/usr/bin:/bin","HOME":"/root","LC_ALL":"C"},
+                             stdin=subprocess.DEVNULL,capture_output=True,timeout=3)
+            assert r.returncode==1 and b"scheduled/non-interactive legacy entry has no admitted operator lease" in r.stderr, r.stderr.decode()
+    assert not (state/"gfctl-same-host-control.json").exists()
+    print("INSTALLED_TWO_NATIVE_ENTRYPOINTS_REFUSED_BEFORE_LOCK",flush=True)
+
+
 def pty_child(oldnet):
     # Never run the original menu against host /var or on the host network, even on an accidental invocation.
     assert os.readlink("/proc/self/ns/net")!=oldnet
@@ -163,4 +238,5 @@ def pty_child(oldnet):
 
 if __name__=="__main__":
     if len(sys.argv)==3 and sys.argv[1]=="--pty-child":pty_child(sys.argv[2])
+    elif len(sys.argv)==3 and sys.argv[1]=="--stock-child":stock_child(sys.argv[2])
     else:unittest.main()

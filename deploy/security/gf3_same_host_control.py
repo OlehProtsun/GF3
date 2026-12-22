@@ -402,6 +402,13 @@ class Control:
                 and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",d["boot"])
                 and d["result"]=="terminal-exit", "an interrupted v1 menu has an uncertain outcome; inspect without replay")
 
+    def current_v2_ingress(self):
+        # Only admission/effect calls use this; read-only status and terminal receipt recovery do not.
+        self.menu_idle()
+        value = self.ingress()
+        require(matches(value,64), "no current reviewed cold admission for a v2 operation")
+        return value
+
     def verify_v1_fd(self, fd, ticket):
         verify_held(self.entry, fd, self.uid)
         data = self.load()
@@ -540,6 +547,10 @@ class Control:
                         all(type(n) is int and 0 <= n < 2**64 for n in site)
                         and site[1] > 0 and site[3] > 0 and site[0] == site[2],
                         "unknown local backup destination identity")
+            # Older rows remain inspectable but never authorize a new effect without a bound ingress.
+            if action in {*APPS,"deploy"} and "ingress_sha256" in row:
+                fields.add("ingress_sha256")
+                require(matches(row["ingress_sha256"],64), "invalid private v2 ingress receipt")
             require(set(row) == fields and row["status"] in PHASES
                     and type(row["generation"]) is int and 0 <= row["generation"] <= data["generation"]
                     and type(row["boot"]) is str and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", row["boot"]),
@@ -595,7 +606,7 @@ class Control:
             raise
         return stack
 
-    def plan(self, data, action, request, target=None, issued=None):
+    def plan(self, data, action, request, target=None, issued=None, *, required_ingress=None):
         require(action in {*SWITCH, "deploy"} and matches(request, 32), "invalid same-host request")
         expected = SWITCH[action][0] if action in SWITCH else "v2"
         require(data["owner"] == expected and data["active"] is None,
@@ -619,6 +630,10 @@ class Control:
             plan["ingress_sha256"] = self.ingress()
             require(matches(plan["ingress_sha256"], 64), "cold entry and queue baseline not confirmed")
         if action == "deploy":
+            # Preserve the strict [11] wire schema while binding both the stock workload and current ingress.
+            fresh = self.current_v2_ingress()
+            require(required_ingress is None or required_ingress == fresh,"v2 ingress changed during plan")
+            plan["workload_sha256"] = digest({"stock":current,"ingress":fresh})
             sha, run, attempt = self.candidate(target)
             require(matches(sha, 40) and (target is None or sha == target)
                     and all(type(i) is int and 0 < i < 2**63 for i in (run, attempt)),
@@ -645,12 +660,17 @@ class Control:
             require((previous["action"], previous["target"], previous["issued"], previous["approval"]) ==
                     (action, target, issued, approval), "request ID was used for a different plan")
             return False, previous
-        plan = self.plan(state, action, request, target=target, issued=issued)
+        # Re-check before and after the possibly slow canonical CI and workload review.
+        ingress = self.current_v2_ingress() if action=="deploy" else None
+        plan = self.plan(state, action, request, target=target, issued=issued, required_ingress=ingress)
         require(digest(plan) == approval, "exact same-host plan approval required")
         require(int(self.now()) < plan["expires"] and self.boot_id() == plan["boot"],
                 "same-host plan expired during final workload verification")
         row = {key: plan[key] for key in ("action", "target", "generation", "boot", "issued")}
         row.update(approval=approval, status="applied" if action in SWITCH else "running")
+        if action=="deploy":
+            require(ingress == self.current_v2_ingress(), "v2 ingress changed before release admission")
+            row["ingress_sha256"] = ingress
         state["requests"][request] = row
         if action in SWITCH:
             state["owner"] = SWITCH[action][1]
@@ -688,12 +708,17 @@ class Control:
         require(row["boot"] == self.boot_id(), "request belongs to another boot; inspect without replay")
         return state, row
 
-    def effect(self, request, deploy_fd, target):
+    def effect(self, request, deploy_fd, target, *, prepare_fd=None):
         verify_held(self.deploy, deploy_fd, self.uid)
         state, row = self._owned(request)
         require(row["action"] in {"deploy", "legacy-prepare", "legacy-engine"} and
                 (row["action"] != "deploy" or row["target"] == target),
                 "stock target or action differs from the reviewed release request")
+        if row["action"]=="deploy":
+            require(prepare_fd is not None, "both inherited stock locks required for a v2 release effect")
+            verify_held(self.prepare,prepare_fd,self.uid)
+            require(self.current_v2_ingress() == row.get("ingress_sha256"),
+                    "release ingress changed; no new native effect")
         if row["status"] == "running":
             row["status"] = "live-intent"
             write_state(self.state, state)
@@ -802,6 +827,7 @@ class Control:
         return {"kind": SCHEMA + "-app-plan", "owner": "v2", "action": action, "request": request,
                 "generation": data["generation"], "review": data["review"], "boot": self.boot_id(),
                 "ledger_sha256": digest(data), "target": native_sha, "workload_sha256": workload_sha,
+                "ingress_sha256": self.current_v2_ingress(),
                 "issued": issued, "expires": expires}
 
     def app_receipt(self, request, action, native_sha, issued, approval, *, fds):
@@ -820,7 +846,8 @@ class Control:
                                 plan["issued"], plan["expires"], fds=fds)
         require(current == plan and digest(plan) == approval, "exact signed lifecycle admission changed")
         row = {key: plan[key] for key in ("action", "target", "generation", "boot", "issued")}
-        row.update(approval=approval, status="running", result_sha256=None)
+        require(plan["ingress_sha256"]==self.current_v2_ingress(), "lifecycle ingress changed before admission")
+        row.update(approval=approval, status="running", result_sha256=None, ingress_sha256=plan["ingress_sha256"])
         state["active"] = plan["request"]
         state["requests"][plan["request"]] = row
         write_state(self.state, state)
@@ -831,6 +858,7 @@ class Control:
         state, row = self._owned(request)
         require(action in APPS and (row["action"], row["target"], row["approval"], row["status"]) ==
                 (action, native_sha, approval, "running"), "lifecycle lease or one-shot effect differs from review")
+        require(self.current_v2_ingress()==row.get("ingress_sha256"),"lifecycle ingress changed; no new native effect")
         row["status"] = "live-intent"
         write_state(self.state, state)
 
@@ -863,7 +891,9 @@ class Control:
                     (row["action"] != "deploy" or (action != "rollback" and row["target"] == target)),
                     "wrong stock child operation for this lease")
             if action in MUTATIONS:
-                self.effect(request, deploy_fd, target)
+                self.effect(request, deploy_fd, target, prepare_fd=fd)
+            elif row["action"]=="deploy":
+                require(self.current_v2_ingress()==row.get("ingress_sha256"),"release ingress changed before rehearsal")
             yield
         elif action == "preflight":
             state = self.load()
@@ -904,7 +934,8 @@ def cli():
             result = {k: state[k] for k in ("kind", "owner", "generation", "active")}
             result["operation_state"] = "running-or-unresolved" if state["active"] is not None else "idle"
             if args.request is not None:
-                result["request"] = state["requests"][args.request]
+                receipt = state["requests"][args.request]
+                result["request"] = {k:v for k,v in receipt.items() if not (receipt["action"]=="deploy" and k=="ingress_sha256")}
         elif args.verb == "plan":
             with control.both_locks(switching=args.action in SWITCH):
                 result = control.plan(control.load(), args.action, args.request, args.target)
