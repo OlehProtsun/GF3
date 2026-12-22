@@ -4,7 +4,7 @@ import hashlib
 import re
 
 CANDIDATE="71632ff4605445c23cda551acc5f5c0351d82587"
-WHEEL="7bae78442aef4d009432eea3139f379e8622bbd36c7f1be562d788d8bc4263a3"
+WHEEL="db29de56c90b7b844b85e7a203a4f017d12bc057bfa62dcf3983453e566f2755"
 BRANCH="refs/heads/codex/gf3-r4-d05-native-stage-1222"
 BORROWED_BRANCH=b"refs/heads/codex/gf3-r4-lab-1221-a7"
 BORROWED_MEDIA_GUARD=b"refs/heads/codex/gf3-r4-host-kvm-qualification|"+BORROWED_BRANCH
