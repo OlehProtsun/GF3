@@ -33,6 +33,7 @@ def rescue():
     # A rescue isolation request in a running normal boot is insufficient: old processes may survive isolate.
     # An isolated target on this boot alone is also insufficient: an interrupted disk publication must remain closed.
     target=Path(BOOT_TARGET)
+    s.safe_dir(target.parent)
     s.need(target.is_symlink() and target.resolve(strict=True) in
            {Path("/usr/lib/systemd/system/rescue.target"),Path("/usr/lib/systemd/system/emergency.target")},
            "persistently-closed-rescue-default-required")
@@ -128,9 +129,7 @@ def material(request,issued):
     source_menu=saved if live_menu==c.MENU_WRAPPER else live_menu
     s.need(source_menu is not None and s.sha(source_menu)==menu_hash and (saved is None or saved==source_menu),
            "unknown-live-menu-or-lost-original")
-    a=ALIAS.is_symlink()
-    s.need((a and ALIAS.resolve(strict=True)==s.LEGACY["menu"].resolve(strict=True)) or
-           (not a and slot(ALIAS) in (source_menu,c.MENU_WRAPPER)), "unknown-alternate-v1-command")
+    a=c.checked_alias(ALIAS,s.LEGACY["menu"],0,(source_menu,c.MENU_WRAPPER))
     for role,(_,pin) in s.PRESERVED.items():
         s.need(s.sha(s.read(s.LEGACY[role],s.MAX_SOURCE))==pin,"protected-incumbent-component-changed")
     for role,(name,pin) in s.PAYLOAD.items():
@@ -207,7 +206,7 @@ def apply(request,confirm,*,clock=time.time,checkpoint=lambda phase:None):
         stable();rescue()
         s.need(slot(ctl.incomplete)==s.canonical(intent) and s.sha(slot(ctl.state))==s.sha(s.canonical(initial))
            and all(slot(s.LEGACY[k])==v for k,v in code.items()) and slot(ctl.original_menu)==original
-           and slot(s.LEGACY["menu"])==c.MENU_WRAPPER and (is_alias or slot(ALIAS)==c.MENU_WRAPPER)
+           and slot(s.LEGACY["menu"])==c.MENU_WRAPPER and c.checked_alias(ALIAS,s.LEGACY["menu"],0,(c.MENU_WRAPPER,))==is_alias
            and c.scheduler_inventory(rescue=True)==d["scheduler_sha256"] and ctl.boot_id()==d["publishing_boot"]
            and d["issued"]<=int(clock())<d["expires"],"publication-readback-no-longer-stable")
         ctl.incomplete.unlink();s.syncdir(ctl.incomplete.parent)

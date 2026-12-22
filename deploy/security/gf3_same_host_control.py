@@ -345,16 +345,28 @@ def scheduler_inventory(*, uid=0, roots=SCHED_DIRS, at_spools=AT_SPOOLS, jobs=EM
     return digest(rows)
 
 
+def checked_alias(alias, menu_path, uid, allowed_bytes):
+    # A writable parent or an indirect symlink permits enrollment now and an ungated launcher later.
+    trusted_directory(alias.parent,uid)
+    info=alias.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        link=os.readlink(alias)
+        dest=Path(os.path.normpath(os.path.join(alias.parent,link)))
+        require(info.st_uid==uid and info.st_nlink==1 and dest==menu_path and
+                alias.resolve(strict=True)==menu_path and stamp(alias.lstat())==stamp(info),
+                "unsupported or alternate v1 operator command")
+        return True
+    require(sealed_read(alias,uid,256<<10) in allowed_bytes,"unsupported or alternate v1 operator command")
+    return False
+
+
 def qualified_ingress(control):
     review,files=control.reviewed_tools()
     require(files["menu"] == MENU_WRAPPER, "stock menu does not use the protected operator entry")
     original=sealed_read(control.original_menu,control.uid,256<<10,private=True)
     original_hash=hashlib.sha256(original).hexdigest()
     require(original_hash in MENU_PINS, "unrecognized original v1 menu identity")
-    alias=LEGACY_ALIAS
-    require((alias.is_symlink() and alias.resolve(strict=True)==control.files["menu"].resolve(strict=True))
-            or (not alias.is_symlink() and sealed_read(alias,control.uid,1024)==MENU_WRAPPER),
-            "unsupported or alternate v1 operator command")
+    checked_alias(LEGACY_ALIAS,control.files["menu"],control.uid,(MENU_WRAPPER,))
     p=control.state.parent/"gfctl-operator-enrollment.json"
     raw=sealed_read(p,control.uid,8192,private=True)
     sig=sealed_read(p.with_suffix(".json.sig"),control.uid,2048,private=True)

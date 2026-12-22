@@ -9,6 +9,9 @@ import gzip
 import fcntl
 import pty
 import select
+import shutil
+import shlex
+import sqlite3
 import signal
 import termios
 import time
@@ -198,6 +201,87 @@ class CommissionTest(unittest.TestCase):
         with self.assertRaisesRegex(c.Refused,"uncertain"):ctl.menu_idle()
         self.verify_unchanged()
 
+    @unittest.skipUnless(os.environ.get("GFCTL_TEST_NOBLE_SQLITE_ROOT"),"optional signed Ubuntu Noble SQLite fixture")
+    def test_returned_v1_real_sqlite_backup_reopens_same_wal_rows_and_media_stays_untouched(self):
+        # This opt-in selects only the two EXACT approved binaries, not a command, address, or host path to mutate.
+        pkg=Path(os.environ["GFCTL_TEST_NOBLE_SQLITE_ROOT"])
+        exe=pkg/"usr/bin/sqlite3";library=pkg/"usr/lib/x86_64-linux-gnu/libsqlite3.so.0.8.6"
+        pins=("9df15b6603ac0b6a7255ee89424ca6379b5e89d78ba8a8b2090a8f7bf3f05eff",
+              "e28687d6bcda2a6075718526349f902dbafacc14d71d0724f15979fd1509c973")
+        bins=(exe.read_bytes(),library.read_bytes())
+        self.assertEqual(tuple(s.sha(raw) for raw in bins),pins)
+        confirm=self.issue();publish.apply(RID,confirm,clock=lambda:self.t);c=self.c;ctl=c.Control()
+        self.boot.write_text(BOOT2+"\n")
+        for action,rid in (("activate-v2","6"*32),("return-v1","7"*32)):
+            with ctl.both_locks(switching=True):p=ctl.plan(ctl.load(),action,rid)
+            ctl.apply(action,rid,p["issued"],c.digest(p))
+        self.assertEqual((ctl.load()["owner"],ctl.load()["generation"]),("v1",2))
+        area=self.fx.runtime/"test-volume";area.mkdir();db=area/"SQLite.db"
+        gif=area/"communication-gifs";gif.mkdir();g=gif/"retained.gif";g.write_bytes(b"GIF89a-qualification")
+        cn=sqlite3.connect(db);self.addCleanup(cn.close)
+        cn.execute("CREATE TABLE history(id INTEGER PRIMARY KEY, label TEXT NOT NULL)")
+        cn.execute("INSERT INTO history(label) VALUES ('before-wal')");cn.commit()
+        self.assertEqual(cn.execute("PRAGMA journal_mode=WAL").fetchone()[0],"wal")
+        cn.execute("PRAGMA wal_autocheckpoint=0")
+        cn.executemany("INSERT INTO history(label) VALUES (?)",[("wal-two",),("wal-three",)]);cn.commit()
+        rows=cn.execute("select id,label from history order by id").fetchall()
+        before={p:(p.stat().st_ino,s.sha(p.read_bytes())) for p in (db,area/"SQLite.db-wal",g)}
+        result=self.fx.p/"reopened-v1-backup.sqlite"
+        master,slave=pty.openpty();pid=os.fork()
+        if pid==0:
+            try:
+                os.setsid();fcntl.ioctl(slave,termios.TIOCSCTTY,0)
+                for n in (0,1,2):os.dup2(slave,n)
+                os.close(master);os.close(slave);os.unshare(os.CLONE_NEWNS|os.CLONE_NEWNET)
+                subprocess.run(("/usr/bin/mount","--make-rprivate","/"),check=True)
+                for path in ("/var","/usr/local"):
+                    subprocess.run(("/usr/bin/mount","-t","tmpfs","-o","nosuid,nodev,mode=755","tmpfs",path),check=True)
+                mountinfo=Path("/proc/self/mountinfo").read_text().splitlines()
+                assert all(any((" "+p+" ") in row and " - tmpfs " in row for row in mountinfo) for p in ("/var","/usr/local"))
+                cmd=Path("/usr/local/bin");cmd.mkdir();bl=Path("/usr/local/lib/fixture");bl.mkdir(parents=True)
+                for dest,raw,pin in zip((bl/"sqlite3",bl/"libsqlite3.so.0"),bins,pins):
+                    dest.write_bytes(raw);dest.chmod(0o755);assert s.sha(dest.read_bytes())==pin
+                sql=cmd/"sqlite3";sql.write_text('#!/bin/sh\nLD_LIBRARY_PATH=/usr/local/lib/fixture exec /usr/local/lib/fixture/sqlite3 "$@"\n')
+                sql.chmod(0o755)
+                # The sole mocked read is the native Docker mount lookup; unknown argv and mutations fail.
+                docker=cmd/"docker";docker.write_text('#!/bin/sh\n[ "$#" = 4 ] && [ "$1" = inspect ] && '
+                     '[ "$2" = gf3-gf3-app-1 ] && [ "$3" = --format ] && [ "$4" = '+shlex.quote(
+                     '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}')+' ] || exit 97\n'
+                     +'printf "%s\\n" '+shlex.quote(str(area))+'\n');docker.chmod(0o755)
+                assert ctl.legacy_menu(["backup"])==0
+                copies=list(Path("/var/backups/gf3").glob("gf3-*.sqlite"));assert len(copies)==1
+                shutil.copyfile(copies[0],result);os._exit(0)
+            except BaseException:
+                import traceback
+                traceback.print_exc();os._exit(9)
+        os.close(slave);out=b""
+        try:
+            until=time.monotonic()+15
+            while time.monotonic()<until:
+                if select.select([master],[],[],.3)[0]:
+                    try:out+=os.read(master,65536)
+                    except OSError:break
+            _,st=os.waitpid(pid,0);self.assertEqual(os.waitstatus_to_exitcode(st),0,out[-1200:])
+        finally:os.close(master)
+        self.assertIn(b"Backup created and verified",out)
+        with sqlite3.connect("file:"+str(result)+"?mode=ro",uri=True) as restored:
+            self.assertEqual(restored.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+            self.assertEqual(restored.execute("select id,label from history order by id").fetchall(),rows)
+        restored.close()
+        self.assertGreater(result.stat().st_size,0)
+        # The historic v1 sqlite3 CLI opens its source normally; SQLite may checkpoint the WAL on close.
+        # Compare *committed contents* on independent reopen, not an invalid promise of a fixed WAL inode/size.
+        with sqlite3.connect("file:"+str(db)+"?mode=ro",uri=True) as reopened:
+            self.assertEqual(reopened.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+            self.assertEqual(reopened.execute("select id,label from history order by id").fetchall(),rows)
+        reopened.close()
+        self.assertEqual(db.stat().st_ino,before[db][0])
+        self.assertEqual((g.stat().st_ino,s.sha(g.read_bytes())),before[g])
+        print("V1_RETURN_SQLITE_BACKUP bytes=%d reopened_rows=%d integrity=ok source_rows=%d media_hash_equal=true wal_present_after=%s" %
+              (result.stat().st_size,len(rows),len(rows),(area/"SQLite.db-wal").exists()),flush=True)
+        self.assertEqual(ctl.menu_record()["result"],"terminal-exit")
+        self.verify_unchanged()
+
     def test_interrupted_publication_in_rescue_refuses_both_and_recovers_requiring_new_boot(self):
         confirm=self.issue()
         def interrupted(phase):
@@ -233,6 +317,8 @@ class CommissionTest(unittest.TestCase):
         with self.assertRaisesRegex(c.Refused,"inventory differs"):ctl.ingress()
         (self.scheduler/"unknown.timer").unlink()
         self.alias.unlink();self.alias.write_bytes(b"#!/bin/false\n")
+        with self.assertRaisesRegex(c.Refused,"alternate"):ctl.ingress()
+        self.alias.unlink();middle=self.fx.p/"mutable-route";middle.symlink_to(self.fx.leg["menu"]);self.alias.symlink_to(middle)
         with self.assertRaisesRegex(c.Refused,"alternate"):ctl.ingress()
         self.alias.unlink();self.alias.symlink_to(self.fx.leg["menu"])
         (self.var/"gfctl-operator-publication.json").unlink()
