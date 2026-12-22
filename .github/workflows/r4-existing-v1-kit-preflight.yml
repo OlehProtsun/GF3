@@ -37,7 +37,7 @@ jobs:
           gh run download 51192466148 -R OlehProtsun/GF3 -n r4-gfctl-unsigned-kit-9fcc6c3-51192466148-1 -D "$kit"
           printf '%s  %s\n' c3e15f1dbc731c27e877e559e0a2670c41e5ba30a4c304d596ca0933b0165470 "$kit/gfctl-live-r4.pyz" | sha256sum --check
           fixture="$(sudo mktemp -d /root/gfctl-kit-fixture.XXXXXXXX)"
-          git -C product archive "$TOOL_SOURCE" -- tools/gfctl-existing-v1 \
+          git -C product -c tar.umask=0022 archive "$TOOL_SOURCE" -- tools/gfctl-existing-v1 \
             deploy/security/tests/fixtures/gfctl-v1-menu-582200f6.gz | sudo tar --no-same-owner -xf - -C "$fixture"
           sudo install -d -m 0700 "$fixture/kit"
           for member in "$kit"/*; do
