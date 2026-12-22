@@ -1,0 +1,75 @@
+#!/usr/bin/python3 -ISB
+"""Independent executable trust bootstrap; verify this wrapper out of band first."""
+import fcntl
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+
+INBOX=Path('/var/lib/gfctl-v2-live-placement/inbox')
+PAYLOAD=INBOX/'gfctl-live-r4.pyz'
+TRUST=Path('/etc/gfctl-v2-live-placement/trust/release')
+SIGN=Path(str(PAYLOAD)+'.sig')
+ENV={'PATH':'/usr/bin:/bin','LC_ALL':'C','HOME':'/nonexistent'}
+
+
+def need(ok):
+    if not ok: raise ValueError('live bootstrap blocked')
+
+
+def safe(s, directory):
+    return s.st_uid==0 and not s.st_mode&0o022 and (stat.S_ISDIR(s.st_mode) if directory else stat.S_ISREG(s.st_mode) and s.st_nlink==1)
+
+
+def read(p, maximum):
+    for node in p.parents: need(safe(node.lstat(),True))
+    fd=os.open(p,os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC|os.O_RDONLY)
+    with os.fdopen(fd,'rb') as f:
+        a=os.fstat(fd)
+        need(safe(a,False) and 0<a.st_size<=maximum and os.path.samestat(a,p.lstat())
+             and not {'system.posix_acl_access','system.posix_acl_default'}.intersection(os.listxattr(fd)))
+        data=f.read(maximum+1);b=os.fstat(fd)
+        need(len(data)==a.st_size==b.st_size and a.st_mtime_ns==b.st_mtime_ns and a.st_ctime_ns==b.st_ctime_ns and os.path.samestat(b,p.lstat()))
+    return data
+
+
+def frozen(data):
+    fd=os.memfd_create('gfctl-live-bootstrap',os.MFD_ALLOW_SEALING|os.MFD_CLOEXEC)
+    try:
+        need(os.write(fd,data)==len(data));os.lseek(fd,0,os.SEEK_SET)
+        flags=fcntl.F_SEAL_WRITE|fcntl.F_SEAL_GROW|fcntl.F_SEAL_SHRINK|fcntl.F_SEAL_SEAL
+        fcntl.fcntl(fd,fcntl.F_ADD_SEALS,flags);need(fcntl.fcntl(fd,fcntl.F_GET_SEALS)&flags==flags)
+        return fd
+    except BaseException:
+        os.close(fd);raise
+
+
+def main():
+    need(sys.platform=='linux' and os.geteuid()==0 and sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode)
+    authority=read(TRUST,512)
+    need(re.fullmatch(rb'gfctl-live-release namespaces="gfctl-live-placement-release-v1" ssh-ed25519 [A-Za-z0-9+/]{68}\n',authority) is not None)
+    raw=read(PAYLOAD,20<<20);sig=read(SIGN,2048)
+    need(sig.startswith(b'-----BEGIN SSH SIGNATURE-----\n'))
+    fds=[]
+    try:
+        for data in (authority,sig,raw):fds.append(frozen(data))
+        key,proof,payload=fds
+        q=subprocess.run(['/usr/bin/ssh-keygen','-Y','verify','-I','gfctl-live-release','-n','gfctl-live-placement-release-v1',
+           '-f',f'/proc/self/fd/{key}','-s',f'/proc/self/fd/{proof}'],input=raw,pass_fds=(key,proof),env=ENV,cwd='/',
+           stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10,check=False)
+        need(q.returncode==0)
+        # Execute the same signed immutable bytes, not a reopened inbox pathname.
+        for fd in (payload,proof):os.set_inheritable(fd,True)
+        os.execve('/usr/bin/python3',['/usr/bin/python3','-I','-S','-B',f'/proc/self/fd/{payload}',*sys.argv[1:]],
+                   {**ENV,'GFCTL_LIVE_ARCHIVE_FD':str(payload),'GFCTL_LIVE_SIGNATURE_FD':str(proof)})
+    finally:
+        for fd in fds:os.close(fd)
+
+
+if __name__=='__main__':
+    try:main()
+    except (OSError,ValueError,TypeError,AttributeError,subprocess.SubprocessError):
+        print('{"activation_authorized":false,"result":"LIVE_BOOTSTRAP_BLOCKED","writer_authorized":false}',flush=True)
+        raise SystemExit(3)

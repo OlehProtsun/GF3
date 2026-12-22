@@ -1,0 +1,10 @@
+#!/bin/sh
+# Only the versioned coexisting tool. Existing /usr/local/bin/gfctl remains v1.
+set -eu
+# Pass a fixed allowlist of terminal types, never TERMINFO/PYTHON*/XDG paths.
+case "${TERM-}" in
+  dumb|linux|xterm|xterm-256color|screen|screen-256color|tmux|tmux-256color|vt100|rxvt|rxvt-unicode|rxvt-unicode-256color) terminal=$TERM ;;
+  *) terminal=xterm-256color ;;
+esac
+exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 HOME=/nonexistent TERM="$terminal" \
+  /usr/bin/python3 -I -S -B /opt/gfctl-v2-live-tool/current/client.py "$@"
