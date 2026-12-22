@@ -15,7 +15,8 @@ from gfctl.core.lab import Blocked, Recovery, Dependency
 from gfctl.core.locks import acquire, conflicts
 
 ROLE={"app-start":"operate","app-stop":"operate","app-restart":"operate",
-      "backup":"backup","restore":"restore","offsite-upload":"backup","offsite-verify":"backup","offsite-restore":"restore"}
+      "backup":"backup","restore":"restore","offsite-upload":"backup","offsite-verify":"backup","offsite-restore":"restore",
+      "private-move-restore":"restore"}
 # The verification action intentionally holds no capability to mutate application data.
 ROLE["observe-health"]="operate"
 ROLE["cleanup"]="storage-cleanup"
@@ -106,6 +107,7 @@ class DurableService:
     @staticmethod
     def selection(doc):
         t=doc["target"]
+        if doc.get("action")=="private-move-restore":return t.get("private_claim")
         return {"scan_id":t.get("scan_id"),"ids":t.get("ids")} if doc.get("action")=="cleanup" else t.get("backup_id")
 
     def log_checkpoints(self,uid):

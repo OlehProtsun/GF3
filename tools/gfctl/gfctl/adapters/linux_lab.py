@@ -26,6 +26,9 @@ def make_service():
     from gfctl.adapters.storage_cleanup import Cleanup
     storage=Storage(root,identity,lambda:cached_snapshot(conf,enrolled_boot),enrolled_boot)
     def factory(action,selection):
+        if action=="private-move-restore":
+            from gfctl.adapters.private_move_restore import PrivateMoveRestore
+            return PrivateMoveRestore(root,selection)
         if action=="cleanup":return Cleanup(storage,selection)
         from gfctl.adapters.installed_release import ACTIONS,InstalledRelease
         if action in ACTIONS and selection is None:return InstalledRelease(action)
