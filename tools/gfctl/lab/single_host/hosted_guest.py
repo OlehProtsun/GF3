@@ -49,7 +49,7 @@ def write(path,raw):
 def staging(a):
     q.need(not any(os.path.lexists(p) for p in (q.ROOT,q.MARKER.parent,q.SLOT)),"guest-stage-is-one-shot")
     m=q.MEDIA/"qualification"
-    payload=q.read(m/"inputs/gfctl-live-r4.pyz",20<<20);q.need(q.sha(payload)==q.BUNDLE,"wrong-disposable-stock-payload")
+    payload=q.read(m/"inputs/gfctl-live-r4.pyz",20<<20);q.need(len(payload)==q.BUNDLE_BYTES and q.sha(payload)==q.BUNDLE,"wrong-disposable-stock-payload")
     q.MARKER.parent.mkdir(mode=0o700);q.ROOT.mkdir(mode=0o700)
     for n in ("inbox","lab-authority","stock-records","stock-trust"):(q.ROOT/n).mkdir(mode=0o700)
     write(q.ROOT/"inbox/gfctl-live-r4.pyz",payload)

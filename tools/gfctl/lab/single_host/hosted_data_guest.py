@@ -16,7 +16,7 @@ import managed_backup_witness as independent
 import hosted_data_effects as eff
 
 SELF=q.MEDIA/'qualification/hosted_data_guest.py';MD=entry.META;KEY=MD/'data-rehearsal.pem'
-PROGRAMS=('qualification.py','managed_target_fixtures.py','managed_target_entry.py','managed_backup_witness.py','hosted_data_effects.py','hosted_data_guest.py')
+PROGRAMS=('qualification.py','managed_target_fixtures.py','managed_target_entry.py','managed_backup_witness.py','hosted_data_effects.py','hosted_data_guest.py','hosted_compose_probe.py')
 
 
 def material(where):
@@ -52,8 +52,12 @@ def data_core(sha):
 def run():
     q.need(len(sys.argv)==1 and Path(__file__)==SELF and sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode,'immutable-data-rehearsal-only')
     raw=sys.stdin.buffer.read(16385);q.need(0<len(raw)<=16384,'bounded-guest-data-envelope-required');args=q.record(raw)
-    q.need(q.shape(args,'verb grant signature binding console_signature') and args['verb'] in ('basis','capture-and-stage-cache','clean-one-created-cache'),'unknown-data-rehearsal-request')
+    q.need(q.shape(args,'verb grant signature binding console_signature') and args['verb'] in ('basis','compose-config','capture-and-stage-cache','clean-one-created-cache'),'unknown-data-rehearsal-request')
     where,w,p,keys=q.admission();q.need(p['verb']=='facts','fresh-passive-facts-required')
+    if args['verb']=='compose-config':
+        q.need(args['grant'] is args['signature'] is args['binding'] is args['console_signature'] is None,'read-only-parser-has-no-grant')
+        import hosted_compose_probe
+        return hosted_compose_probe.run()
     live,before,slots,projection=material(where)
     if args['verb']=='basis':
         q.need(args['grant'] is args['signature'] is args['binding'] is args['console_signature'] is None,'read-only-basis-has-no-grant')

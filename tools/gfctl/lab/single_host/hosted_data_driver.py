@@ -35,7 +35,7 @@ def archive(checked,repo):
 def media(a,state,checked,save):
     root=require_hosted();q.need(a.tree==root/'gf3-r4-v1-qualification-kvm/second-media' and state==a.tree.parent/'test-authority','not-native-isolated-v1-data-job')
     qual=a.tree/'qualification';target=qual/'managed-fixtures';q.need(target.is_dir() and len(list((qual/'keys').glob('*.pem')))>=2,'missing-disposable-inputs')
-    for name in ('hosted_data_guest.py','hosted_data_effects.py'):save(qual/name,(Path(__file__).parent/name).read_bytes())
+    for name in ('hosted_data_guest.py','hosted_data_effects.py','hosted_compose_probe.py'):save(qual/name,(Path(__file__).parent/name).read_bytes())
     raw,index=archive(checked,Path.cwd()/'product');save(target/'fixed-data-core.zip',raw);save(target/'data-core-inventory.json',q.canon(index))
     key=state/'data-rehearsal';q.need(not os.path.lexists(key),'do-not-reuse-data-role');checked('/usr/bin/openssl','genpkey','-algorithm','ED25519','-out',key)
     public=checked('/usr/bin/openssl','pkey','-in',key,'-pubout')
@@ -82,5 +82,6 @@ def exercise(a,keys,ssh,refresh,prove,first,basis,logs,sign):
       result['all_data_unchanged'] is result['copy_reopened_before_and_after'] is True and
       all(result[k] is False for k in ('existing_v1_ownership_transferred','installed_managed_operator_tested','application_deployed','independent_restore_tested','production_authorized')),
       'unverified-native-data-terminal')
-    return {**result,'source':q.SOURCE,'vm_uuid':projection['vm_uuid'],'incumbent_v1_release':projection['release'],'data_basis_sha256':projection['source_basis_sha256'],
+    refresh();compose=send('compose-config');q.need(compose['kind']=='LAB_NATIVE_DAEMONLESS_COMPOSE_NORMALIZATION/1' and compose['release_qualified'] is False,'unexpected-compose-rehearsal-scope')
+    return {**result,'daemonless_compose':compose,'source':q.SOURCE,'vm_uuid':projection['vm_uuid'],'incumbent_v1_release':projection['release'],'data_basis_sha256':projection['source_basis_sha256'],
        'kernel_sha256':projection['core_zip_sha256'],'immutable_lab_target':projection['target_ref'],'canonical_production_ci_claimed':False}

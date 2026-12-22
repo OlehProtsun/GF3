@@ -36,7 +36,7 @@ LIVE_DOCKER_SOCKET=Path("/run/docker.sock")
 OLD_HEALTH='{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}'
 HEALTH='{{$health := index .State "Health"}}{{if eq $health nil}}none{{else}}{{$health.Status}}{{end}}'
 # Exact byte hash from both reviewed c7a and 3fe; refresh with the final product pin.
-MANAGED_CONTROL_SHA="6618bdf906adb4e160afee79eafca71c4bf0f960bae1f2e7f63bf0f945f58a1b"
+MANAGED_CONTROL_SHA="c7c9f718c47c78df6b9658bf7d4897ea4596a3d8830b16c19f81a6e50ca97cba"
 MANAGED_CONTROL=q.MEDIA/"qualification"/"inputs"/"gf3_same_host_control.py"
 MANAGED_DENIED=b"GF3 same-host control: disposable LAB cannot enroll the same-host adapter\n"
 MANAGED_ABSENT=tuple(Path(p) for p in ("/etc/gfctl/same-host-release-review.json",

@@ -20,8 +20,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 SCOPE="single-host-v1-qualification"
-SOURCE="e048fb16a8e732cc5396cdec5bab2af4a62968f0"
-BUNDLE="78c3227b7d2356592ec98d54935bfdce1ed098f122e0a60a230b012a58f80469"
+SOURCE="9fcc6c3cbaa862e8464126b38e9344a8d594d4f5"
+BUNDLE="c3e15f1dbc731c27e877e559e0a2670c41e5ba30a4c304d596ca0933b0165470"
+BUNDLE_BYTES=2968743
 MEDIA=Path("/run/gfctl-v1-fixture")
 FIRST=Path("/run/gf3-evening-media")
 SELF=MEDIA/"qualification/qualification.py"
@@ -179,7 +180,7 @@ def admission():
 def run():
     identity,witness,a,lab_keys=admission()
     raw=read(ROOT/"inbox/gfctl-live-r4.pyz",20<<20);sig=read(ROOT/"inbox/gfctl-live-r4.pyz.sig",2048)
-    need(sha(raw)==BUNDLE,"different-exact-placement-artifact")
+    need(len(raw)==BUNDLE_BYTES and sha(raw)==BUNDLE,"different-exact-placement-artifact")
     # Import the exact bound bytes from memory only. Restore sys.path after the process-local exercise.
     with sealed(raw,sig) as (bundle_fd,sig_fd):
         p=f"/proc/self/fd/{bundle_fd}";sys.path.insert(0,p)

@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from prepare import OLD, read_blob
-from qualification import BUNDLE, SOURCE, SCOPE, SLOT, UUID, H32, canon, local_binding, match, need, record, sha
+from qualification import BUNDLE, BUNDLE_BYTES, SOURCE, SCOPE, SLOT, UUID, H32, canon, local_binding, match, need, record, sha
 
 QMP_CHECK="6d83b1699948fe19e92dd904cececb4bfb0f6e9713d7540181cc13f608165797"
 
@@ -55,7 +55,7 @@ def prepare(a):
     need(d.get("kind")=="gfctl-native-v1-baseline-kit/1" and d.get("status")=="MEDIA_CONTENTS_READY_NOT_BOOTED" and
          d.get("test_authority_only") is True and d.get("writer_authorized") is False,"not-confirmed-baseline-media")
     bundle=bounded(a.bundle,20<<20);runner=bounded(a.runner,65536)
-    need(sha(bundle)==BUNDLE,"different-exact-placement-artifact")
+    need(len(bundle)==BUNDLE_BYTES and sha(bundle)==BUNDLE,"different-exact-placement-artifact")
     raw=read_blob(a.history,OLD,"tools/gfctl-install/lab/side_by_side.py",512<<10)
     attest_hypervisor(raw,pf,a.port)
     now=int(time.time())

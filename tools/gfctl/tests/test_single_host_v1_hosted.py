@@ -30,6 +30,26 @@ class HostedOnly(unittest.TestCase):
         self.assertEqual(res.returncode,3)
         self.assertIn(b"HOSTED_R3_INPUT_PROJECTION_BLOCKED",res.stdout)
 
+    def test_pins_match_active_workflow_examples_current_exact_product_and_expected_receipt_name(self):
+        import hosted_dashboard_guest as view
+        import managed_target_entry as entry
+        active=R.parents[3]/'.github/workflows/r4-single-host-v1-qualification.yml'
+        self.assertEqual(active.read_bytes(),(R/'hosted-native.workflow.example').read_bytes())
+        for draft in (active,R/'hosted-native.workflow.example',R/'hosted-prep.workflow.example'):
+            raw=draft.read_text()
+            self.assertEqual(raw.count(f'TOOL_SOURCE: {q.SOURCE}\n'),1)
+            self.assertEqual(raw.count(f'ref: {q.SOURCE}\n'),1)
+            self.assertIn(f' = {q.BUNDLE_BYTES}\n',raw)
+            self.assertIn(f" {q.BUNDLE} ",raw)
+        self.assertIn(f'name: r4-gfctl-existing-v1-lab-data-{q.SOURCE[:7]}-',active.read_text())
+        if os.getenv('GFCTL_TEST_BACKUP_PRODUCT'):
+            base=Path(os.environ['GFCTL_TEST_BACKUP_PRODUCT'])
+            self.assertEqual(q.sha((base/'deploy/security/gf3_same_host_control.py').read_bytes()),view.MANAGED_CONTROL_SHA)
+            self.assertEqual(q.sha((base/'tools/gfctl/gfctl/core/migrations.py').read_bytes()),entry.PINNED_SCHEMA_READER)
+        if os.getenv('GFCTL_TEST_EXACT_PLACEMENT'):
+            raw=Path(os.environ['GFCTL_TEST_EXACT_PLACEMENT']).read_bytes()
+            self.assertEqual((len(raw),q.sha(raw)),(q.BUNDLE_BYTES,q.BUNDLE))
+
     def test_failed_ssh_readback_emits_only_fixed_stage_and_status(self):
         def result(doc, rc=3):
             return subprocess.CompletedProcess("private test argv",rc,q.canon(doc),b"private stderr")

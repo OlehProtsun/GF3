@@ -57,6 +57,13 @@ class RealData(unittest.TestCase):
         out=subprocess.run([*py,'-c',script],capture_output=True,env=q.ENV,timeout=10);self.assertEqual(out.returncode,0,out.stderr[:350]);self.assertEqual(out.stdout,b'capture verify remove_one\n')
         bad=subprocess.run([*py,base+'/hosted_data_guest.py'],input=q.canon({'verb':'basis','grant':None,'signature':None,'binding':None,'console_signature':None}),capture_output=True,env=q.ENV,timeout=10)
         self.assertEqual(bad.returncode,3);self.assertEqual(json.loads(bad.stdout)['kind'],'LAB_DATA_REFUSED')
+    def test_compose_telemetry_never_admits_a_release_or_assumes_missing_options_are_false(self):
+        import hosted_compose_probe as probe
+        d=probe.sample();v=d['services']['gf3-app']['volumes'];v[1].pop('bind');v[2]['bind']={}
+        r=probe.summarize('v2.39.4',q.canon(d));self.assertFalse(r['release_qualified']);self.assertEqual({i['normalization'] for i in r['binds']},{'bind-omitted','bind-empty'})
+        v[1]['bind']={'create_host_path':True};v[2]['bind']={'create_host_path':False};r=probe.summarize('5.0.0',q.canon(d));self.assertFalse(r['release_qualified']);self.assertEqual({i['normalization'] for i in r['binds']},{'unsafe-explicit-true','explicit-false'})
+        v[1]['source']='/nonexistent/foreign'
+        with self.assertRaises(ValueError):probe.summarize('5.0.0',q.canon(d))
     def test_exact_capture_and_single_unlink_reopen_all_rows_and_protected_unknown_objects(self):
         c=self.stage();self.assertEqual(c['source_basis'],independent.digest(self.before));self.assertFalse(c['ownership_transferred'])
         d=self.clean(c);self.assertEqual((d['ef_count'],d['media_count'],d['referenced']),(90,2,1));self.assertGreaterEqual(d['statvfs_delta'],8<<20)

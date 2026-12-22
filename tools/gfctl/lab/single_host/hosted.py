@@ -104,7 +104,7 @@ def prepare_media(a,state):
     for n,raw in copied.items():save(a.tree/"fixture"/n,raw)
     x=a.tree/"qualification";x.mkdir();(x/"keys").mkdir();(x/"inputs").mkdir()
     for name in ("qualification.py","hosted_guest.py","managed_backup_witness.py"):shutil.copyfile(DIR/name,x/name)
-    raw=qw.bounded(a.bundle,20<<20);q.need(q.sha(raw)==q.BUNDLE,"wrong-exact-native-placement-bytes")
+    raw=qw.bounded(a.bundle,20<<20);q.need(len(raw)==q.BUNDLE_BYTES and q.sha(raw)==q.BUNDLE,"wrong-exact-native-placement-bytes")
     save(x/"inputs/gfctl-live-r4.pyz",raw)
     for role in ROLES:
         checked("/usr/bin/ssh-keygen","-q","-t","ed25519","-N","","-f",state/role)
