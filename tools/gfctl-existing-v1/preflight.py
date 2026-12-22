@@ -26,6 +26,11 @@ SETUP = Path("/usr/local/libexec/gfctl-v2-setup")
 LEGACY_ALIAS = Path("/usr/local/bin/gfctl")
 MARKERS = tuple(Path(p) for p in ("/etc/gfctl-disposable.json","/etc/gfctl-v2/disposable-lab.json",
                                 "/etc/gfctl-r4/disposable-v1.json"))
+STARTUP = Path("/etc/gfctl-v2-managed-hooks/startup")
+STARTUP_VOLUME = Path("/var/lib/docker/volumes/gf3-data/_data/.gfctl-volume-id")
+STARTUP_NAMES = ("enrolled-generation","enrolled-volume","profile.json","profile.json.sig",
+                 "qualification.json","qualification.json.sig")
+
 KIT_NS = "gfctl-existing-v1-kit-manifest-v1"
 WHO = "gfctl-live-release"
 RELEASE_NS = "gfctl-live-placement-release-v1"
@@ -159,6 +164,10 @@ def captured_kit():
         type(kit[k]) is type(v) and kit[k]==v for k,v in FIXED.items())
         and hexval(kit["source"],40) and hexval(kit["tree"],40)
         and type(kit["members"]) is dict and kit["members"].keys()==PARTS.keys(),"unknown-kit-manifest")
+    allowed={v[0] for v in PARTS.values()}|{"kit.json","kit.json.sig","gfctl-live-r4.pyz.sig","hooks-manifest.json.sig"}
+    with os.scandir(INBOX) as entries:
+        for i,e in enumerate(entries):
+            need(i<len(allowed) and e.name in allowed,"foreign-kit-inbox-member")
     parts={}
     for role,(name,_,bound) in PARTS.items():
         row=kit["members"][role]
@@ -192,6 +201,11 @@ def reason_of(fault):
     if isinstance(fault,FileNotFoundError):
         return "missing"
     reason=str(fault)
+    recognized={"cold boot after closing old operator ingress not yet observed":"cold-boot-not-observed",
+                "operator commissioning is incomplete; both writers are closed":"incomplete-cold-publication",
+                "an interrupted v1 menu has an uncertain outcome; inspect without replay":"previous-v1-session-uncertain"}
+    if reason in recognized:
+        return recognized[reason]
     return reason if re.fullmatch(r"[a-z0-9-]{1,90}",reason) else "unverified"
 
 
@@ -302,13 +316,17 @@ def steps(slot,inc,console,stage_state,passive_enrollment):
     state=inc.get("state");runtime=slot.get("state");owner=inc.get("owner")
     if state=="known-untouched-v1":
         if runtime in ("absent","withdrawn"):
-            return {"next":"passive-placement-plan-separate-v1-observation-and-approval",
+            return {"next":"passive-placement-plan-separate-v1-observation-and-approval" if passive_enrollment=="verified"
+                    else "separate-passive-site-enrollment-required",
                     "handover":"not-commissioned","withdrawal":"no-selected-runtime"}
         if runtime=="exact-runtime-verified":
             return {"next":"review-closed-cold-console-then-exact-commission-challenge" if stage_state=="exact-signed-stage-found"
                     else "separate-managed-hooks-stage-plan",
                     "handover":"not-commissioned","withdrawal":"separate-passive-withdrawal-only-before-commission"}
         return {"next":"inspect-foreign-or-unverified-passive-slot","handover":"blocked","withdrawal":"not-proposed"}
+    if inc.get("reason")=="managed-publisher-proof-required":
+        return {"next":"managed-publisher-proof-required-for-controller-separate-passive-scope-unchanged",
+                "handover":"blocked","withdrawal":"not-proposed"}
     if state=="incomplete-cold-publication":
         return {"next":"resume-same-stage-request-in-closed-rescue-after-exact-review",
                 "handover":"blocked","withdrawal":"blocked"}
@@ -328,6 +346,16 @@ def steps(slot,inc,console,stage_state,passive_enrollment):
     return {"next":proposed,"handover":"separate-assessed-exact-control-plan-only",
             "withdrawal":"not-proposed-for-managed-layout",
             "tool_rebind":"not-supported-by-this-transaction"}
+
+
+def startup_dependencies():
+    # A legitimate end-to-end admission is only defined inside the separately authorized exact native Deploy.
+    # An idle preflight must not fabricate a request nor read the live SQLite / trust content to calculate readiness.
+    present={name:os.path.lexists(STARTUP/name) for name in STARTUP_NAMES}
+    present["root_volume_marker"]=os.path.lexists(STARTUP_VOLUME)
+    return {"state":"requires-independent-startup-enrollment" if not all(present.values())
+                    else "present-unverified-until-exact-native-deploy",
+            "presence_only":present,"qualification_verified":False}
 
 
 def inspect(request=None,*,now=time.time):
@@ -388,7 +416,12 @@ def inspect(request=None,*,now=time.time):
             "passive":{"public_roles":roles,"enrollment":enrol,"runtime":slot,
                        "v1_restore_witness":"verify-separately-with-native-passive-plan"},
             "hooks":{"public_roles":managed,"publisher_signature":native_hooks,"stage":stage_state,"cold":cold,"installed":inc},
-            "operator":console,"sequence":steps(slot,inc,console,stage_state,enrol),"d04_d05":"not-in-scope",
+            "operator":console,"sequence":steps(slot,inc,console,stage_state,enrol),
+            "daily_management":{"startup":startup_dependencies(),
+               "observation":"separate-signed-monitoring-reader-and-local-producer-required",
+               "rollback_storage":"exact-per-operation-witnesses-remain-separate",
+               "first_deploy":"exact-native-prod2-ci-and-installed-tooling-compatibility-required"},
+            "d04_d05":"not-in-scope",
             "end_to_end_qualification":"not-attested-by-this-read-only-proposal"}
 
 

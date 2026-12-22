@@ -1,0 +1,322 @@
+"""Use the exact built directory and actual OpenSSH/local slots in a private mapped-root fixture."""
+from contextlib import contextmanager, ExitStack
+import gzip
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+HERE=Path(__file__).resolve().parents[1]
+REPO=HERE.parents[1]
+sys.path.insert(0,str(HERE))
+import preflight as kit
+
+MATERIAL=os.environ.get("GFCTL_TEST_KIT_DIRECTORY")
+STOCK=os.environ.get("GFCTL_TEST_STOCK_REPO",str(REPO))
+REV="8d0bb090a0275b424115034d98c6fbdf98572b46"
+H={"machine_sha256":"a"*64,"firmware_sha256":"b"*64,"boot_sha256":"c"*64}
+HOST="existing-single-fixture"
+NOW=2_000_000_000
+REQUEST="1"*32
+
+
+@unittest.skipUnless(sys.platform=="linux" and os.geteuid()==0 and MATERIAL,"needs mapped-root Linux and exact built kit directory")
+class KitPreflightTest(unittest.TestCase):
+    def setUp(self):
+        self.inside=self.enterContext(tempfile.TemporaryDirectory(dir=HERE/"tests"))
+        self.home=Path(self.inside);p=self.home
+        self.inbox=p/"inbox";shutil.copytree(MATERIAL,self.inbox)
+        self.setup=p/"gfctl-v2-setup";shutil.copyfile(self.inbox/"gfctl-v2-setup",self.setup)
+        self.live=p/"live";self.slots=p/"selected";self.hook=p/"hooks";self.legacy=p/"legacy"
+        self.owner=p/"owner";self.keys=p/"keys";self.staged=p/"staged";self.owner.mkdir()
+        self.startup=p/"startup";self.startup.mkdir()
+        self.hooks_inbox=p/"native-stage-inbox";self.hooks_inbox.mkdir()
+        self.locks=(self.owner/"prepare.lock",self.owner/"deploy.lock")
+        for f in self.locks:f.touch(mode=0o600)
+        for d in (self.live/"trust",self.hook/"trust",self.keys,self.legacy,self.staged):d.mkdir(parents=True)
+        self.operator=p/"operator";self.opkit=p/"operator-kit"
+        self.etc=p/"etc";self.etc.mkdir()
+        self.machine=p/"machine";self.machine.write_text("b"*32+"\n")
+        self.boot=p/"boot";self.boot.write_text("11111111-2222-3333-4444-555555555555\n")
+        self.marker=(self.etc/"signed-disposable-marker",)
+        self.files={r:self.legacy/r for r in ("menu","prepare","engine","control","maintenance","guard","guard_service","guard_timer")}
+        self.files["menu"].write_bytes(gzip.decompress((REPO/"deploy/security/tests/fixtures/gfctl-v1-menu-582200f6.gz").read_bytes()))
+        self.alias=p/"gfctl";self.alias.symlink_to(self.files["menu"])
+        self.index=kit.document((self.inbox/"kit.json").read_bytes())
+        self.material=kit.document((self.inbox/"hooks-manifest.json").read_bytes())
+        for role,n in {"prepare":"gf3_prepare_release.py","engine":"gf3_release.py","maintenance":"gf3_maintenance.py",
+                       "guard":"gf3_guard.py","guard_service":"gf3-guard.service","guard_timer":"gf3-guard.timer"}.items():
+            b=subprocess.check_output(("/usr/bin/git","-C",STOCK,"show",REV+":deploy/security/"+n),stderr=subprocess.DEVNULL)
+            self.files[role].write_bytes(b)
+        for group,variants in ((self.live,("release","site","observation","operation")),
+                               (self.hook,("publisher","site","approval"))):
+            for role in variants:
+                id=("gfctl-live-" if group==self.live else "gf3-hook-")+role
+                ns=("gfctl-live-placement-"+role+"-v1" if group==self.live else
+                    "gf3-same-host-managed-hooks-"+{"publisher":"publisher","site":"site","approval":"stage-approval"}[role]+"-v1")
+                self.key(group,role,id,ns)
+        self.sign(self.inbox/"kit.json","live-release",kit.KIT_NS)
+        self.sign(self.inbox/"gfctl-live-r4.pyz","live-release",kit.RELEASE_NS)
+        self.sign(self.inbox/"hooks-manifest.json","hooks-publisher","gf3-same-host-managed-hooks-publisher-v1")
+        self.parts={r:(self.inbox/name).read_bytes() for r,(name,_,_) in kit.PARTS.items()}
+        for k,v in {"INBOX":self.inbox,"RELEASE":self.live/"trust/release","HOOK_TRUST":self.hook/"trust",
+                    "SETUP":self.setup,"LEGACY_ALIAS":self.alias,"MARKERS":self.marker,
+                    "OP_DEST":self.operator,"OP_KIT":self.opkit,"STARTUP":self.startup,
+                    "STARTUP_VOLUME":self.owner/"fixture-volume-marker"}.items():
+            self.enterContext(patch.object(kit,k,v))
+        self.native=kit.captured_modules
+        self.enterContext(patch.object(kit,"captured_modules",side_effect=self.captured))
+        self.enroll()
+
+    def key(self,group,role,whom,ns):
+        p=self.keys/(group.name+"-"+role)
+        subprocess.run(("/usr/bin/ssh-keygen","-q","-t","ed25519","-N","","-f",str(p)),check=True,capture_output=True,timeout=10)
+        pair=p.with_suffix(".pub").read_bytes().split()[:2]
+        (group/"trust"/role).write_bytes((whom+' namespaces="'+ns+'" ').encode()+b" ".join(pair)+b"\n")
+
+    def sign(self,p,role,ns):
+        r=subprocess.check_output(("/usr/bin/ssh-keygen","-Y","sign","-n",ns,"-f",str(self.keys/role),"-"),
+                                  input=p.read_bytes(),stderr=subprocess.DEVNULL,timeout=10)
+        Path(str(p)+".sig").write_bytes(r)
+
+    def enroll(self):
+        self.site={"kind":"gfctl-live-placement-enrollment/1","scope":"existing-v1-tool-placement-only",
+                   "host_id":HOST,"machine_sha256":H["machine_sha256"],"firmware_sha256":H["firmware_sha256"],
+                   "bundle_sha256":kit.sha(self.parts["passive-package"]),"source_sha":self.index["source"],
+                   "v1_profile":kit.PROFILE,"issued":NOW-10,"expires":NOW+600}
+        e=self.live/"enrollment.json";e.write_bytes(kit.canonical(self.site));self.sign(e,"live-site","gfctl-live-placement-site-v1")
+
+    @contextmanager
+    def captured(self,items):
+        with self.native(items) as modules:
+            for n,m in zip((x[0] for x in items),modules):
+                if n=="live_wire":m.TRUST=self.live/"trust"
+                if n=="live_policy":
+                    # Local fixture supplies host facts only, never production labels/facts.
+                    m.host_facts=lambda:H.copy()
+                    m.ENROLLMENT=self.live/"enrollment.json"
+                if n=="live_slots":m.HOME=self.slots
+                if n=="stage":
+                    m.TRUST=self.hook/"trust";m.LEGACY=self.files;m.STAGING=self.staged
+                    m.INBOX=self.hooks_inbox;m.LOCKS=self.locks
+                    m.site_facts=lambda:{"machine_sha256":kit.sha(("gf3-same-host-release-v1:"+"b"*32).encode()),
+                                        "firmware_sha256":"a"*64,"boot_sha256":"b"*64}
+                    m.STOCK_GATE=(self.files["control"],self.owner/"review",self.owner/"state",self.owner/"maintenance-active.json")
+                if n=="gfctl_inspected_control":
+                    original=m.Control
+                    m.Control=lambda original=original:original(policy=self.owner/"review",state=self.owner/"state",
+                        prepare=self.owner/"prepare.lock",deploy=self.owner/"deploy.lock",
+                        files={r:self.files[r] for r in ("menu","control","prepare","engine","maintenance")},
+                        labs=self.marker,machine=self.machine,boot=self.boot,workload=lambda:"d"*64,ingress=lambda:self.ingress())
+                if n=="gfctl_inspected_operator":
+                    m.LIVE=self.slots;m.SITE=self.hook/"trust/site";m.REVIEW=self.owner/"review";m.MACHINE=self.machine
+                    m.stock_binding=lambda:{
+                        "machine_sha256":kit.sha(("gf3-same-host-release-v1:"+"b"*32).encode()),
+                        "stock_review_sha256":kit.sha(kit.read(self.owner/"review",8192))}
+            yield modules
+
+    @staticmethod
+    def ingress():
+        return "e"*64
+
+    def inspect(self,request=None):
+        return kit.inspect(request,now=lambda:NOW)
+
+    def seed_slot(self):
+        with zipfile.ZipFile(io.BytesIO(self.parts["passive-package"])) as archive:
+            inputs=[(n,archive.read(n+".py")) for n in ("live_wire","live_bundle","live_policy","live_slots")]
+        with self.captured(inputs) as (wire,bundle,policy,slots):
+            keys,pins=wire.authorities();body=self.parts["passive-package"];m,_=bundle.unpack(body)
+            sig=(self.inbox/"gfctl-live-r4.pyz.sig").read_bytes()
+            ctx={"host":H.copy(),"site":self.site,"site_sha256":kit.sha(kit.canonical(self.site)),
+                 "keys":keys,"key_pins":pins,"observation":{"expires":NOW+100},"bundle_sha256":kit.sha(body),
+                 "bundle":m,"package":body,"package_signature":sig}
+            plan=slots.plan(ctx,"place",REQUEST,NOW+60,NOW)
+            proof={"kind":"gfctl-live-placement-approval/1","scope":wire.SCOPE,"host_id":HOST,
+                   "machine_sha256":H["machine_sha256"],"boot_sha256":H["boot_sha256"],"request_id":REQUEST,
+                   "action":"place","plan_sha256":kit.sha(wire.canonical(plan)),"bundle_sha256":kit.sha(body),
+                   "before":None,"target":kit.sha(body),"expires":NOW+60,"issued":NOW-1,
+                   "writer_authorized":False,"activation_authorized":False}
+            a=self.live/"fixture-action.json";a.write_bytes(wire.canonical(proof));self.sign(a,"live-operation","gfctl-live-placement-operation-v1")
+            raw=a.read_bytes();s=Path(str(a)+".sig").read_bytes()
+            r=slots.apply((plan,ctx),raw,s,proof["plan_sha256"],lambda:(plan,ctx,raw,s),lambda:NOW)
+            self.assertEqual(slots.inspect_current()[0],"gen-"+proof["plan_sha256"])
+            return self.slots/("slot-"+kit.sha(body))
+
+    def seed_stage(self):
+        with self.captured((("manifest",self.parts["hooks-builder"]),("stage",self.parts["hooks-stage"]))) as (m,s):
+            base=s.stock()
+            site={"schema":1,"engine":"gf3-stock-same-host-release-v1","machine_sha256":s.site_facts()["machine_sha256"],
+                  "source":self.index["source"],"sha256":{"menu":base["menu"],"maintenance":base["maintenance"],
+                     **{r:kit.sha(self.parts["hooks-"+r]) for r in m.PAYLOAD}}}
+            for r,(name,_) in m.PAYLOAD.items():(self.hooks_inbox/name).write_bytes(self.parts["hooks-"+r])
+            mpath=self.hooks_inbox/"manifest.json";mpath.write_bytes(self.parts["hooks-material"])
+            q=self.hooks_inbox/"review.json";q.write_bytes(s.canonical(site))
+            ap={"kind":"gf3-same-host-hook-stage-approval/1","scope":s.SCOPE,**s.site_facts(),"source":self.index["source"],
+               "package_sha256":kit.sha(mpath.read_bytes()),"review_sha256":kit.sha(q.read_bytes()),
+               "legacy_sha256":kit.sha(s.canonical(base)),"writer_authorized":False,"install_authorized":False,
+               "service_start":False,"request":REQUEST,"issued":NOW-1,"expires":NOW+60}
+            a=self.hooks_inbox/"approval.json";a.write_bytes(s.canonical(ap))
+            for p,r in ((mpath,"publisher"),(q,"site"),(a,"approval")):self.sign(p,"hooks-"+r,s.ROLES[r])
+            s.stage(kit.sha(a.read_bytes()),clock=lambda:NOW)
+
+    def seed_control(self,owner="v1",active=False):
+        with self.native((("gfctl_fixture_exact_control",self.parts["hooks-control"]),)) as (c,):
+            for r in ("prepare","engine","control"):self.files[r].write_bytes(self.parts["hooks-"+r])
+            self.files["menu"].write_bytes(c.MENU_WRAPPER)
+            review={"engine":c.ENGINE,"machine_sha256":kit.sha(("gf3-same-host-release-v1:"+"b"*32).encode()),
+                    "schema":1,"source":self.index["source"],"sha256":{r:kit.sha(self.files[r].read_bytes()) for r in c.FILES}}
+            c.write_state(self.owner/"review",review)
+            ledger={"kind":c.SCHEMA,"review":c.digest(review),"owner":owner,"generation":int(owner=="v2"),"active":None,"requests":{}}
+            if owner=="v2":
+                ledger["requests"]["a"*32]={"action":"activate-v2","target":None,"generation":0,
+                    "boot":self.boot.read_text().strip(),"issued":NOW-1,"approval":"b"*64,"status":"applied"}
+            if active:
+                ledger["active"]="c"*32
+                ledger["requests"]["c"*32]={"action":"deploy","target":"e"*40,"generation":int(owner=="v2"),
+                    "boot":self.boot.read_text().strip(),"issued":NOW-1,"approval":"b"*64,"status":"live-intent"}
+            c.write_state(self.owner/"state",ledger)
+
+    def snapshot(self):
+        return {p.relative_to(self.home).as_posix():(p.lstat().st_ino,p.lstat().st_mtime_ns,
+                  kit.sha(p.read_bytes()) if p.is_file() and not p.is_symlink() else None)
+                for p in self.home.rglob("*") if not self.keys in p.parents}
+
+    def test_exact_signed_material_untouched_legacy_and_no_writes(self):
+        a=self.snapshot();r=self.inspect();self.assertEqual(a,self.snapshot())
+        self.assertEqual(r["source"],self.index["source"])
+        self.assertEqual(r["hooks"]["installed"]["state"],"known-untouched-v1")
+        self.assertEqual(r["hooks"]["publisher_signature"],"verified")
+        self.assertEqual(r["passive"]["enrollment"],"verified")
+        self.assertEqual(r["passive"]["runtime"]["state"],"absent")
+        self.assertEqual(r["sequence"]["next"],"passive-placement-plan-separate-v1-observation-and-approval")
+        self.assertFalse(any(r[k] for k in kit.READ_ONLY))
+
+    def test_missing_native_passive_or_wrong_outer_scope_is_not_swallowed(self):
+        (self.inbox/"gfctl-live-r4.pyz.sig").unlink()
+        with self.assertRaises(FileNotFoundError):self.inspect()
+        self.sign(self.inbox/"gfctl-live-r4.pyz","live-release",kit.RELEASE_NS)
+        self.sign(self.inbox/"kit.json","live-release",kit.RELEASE_NS)
+        with self.assertRaisesRegex(kit.Stop,"signature-refused"):self.inspect()
+
+    def test_matching_outer_signature_still_refuses_wrong_source_lineage(self):
+        i={**self.index,"source":"f"*40}
+        (self.inbox/"kit.json").write_bytes(kit.canonical(i));self.sign(self.inbox/"kit.json","live-release",kit.KIT_NS)
+        with self.assertRaisesRegex(kit.Stop,"mixed-passive-source"):self.inspect()
+
+    def test_detached_hook_authority_and_unknown_menu_are_separate_blockers(self):
+        (self.inbox/"hooks-manifest.json.sig").unlink()
+        r=self.inspect()
+        self.assertEqual(r["hooks"]["stage"],"managed-publisher-proof-required")
+        self.assertEqual(r["hooks"]["installed"]["reason"],"managed-publisher-proof-required")
+        self.sign(self.inbox/"hooks-manifest.json","hooks-publisher","gf3-same-host-managed-hooks-publisher-v1")
+        self.files["menu"].write_text("#!/bin/sh\nexit 0\n")
+        r=self.inspect();self.assertEqual(r["hooks"]["installed"]["reason"],"unrecognized-existing-v1-tooling")
+
+    def test_changing_one_runtime_byte_refuses_operator_or_withdrawal_plan(self):
+        slot=self.seed_slot()
+        t=self.inspect()
+        self.assertEqual(t["passive"]["runtime"]["state"],"exact-runtime-verified")
+        self.assertEqual(t["sequence"]["next"],"separate-managed-hooks-stage-plan")
+        f=slot/"lib/gfctl/__init__.py"
+        f.chmod(0o644);f.write_bytes(f.read_bytes()+b"# unexpected bytes")
+        t=self.inspect();self.assertEqual(t["passive"]["runtime"]["state"],"blocked")
+        self.assertEqual(t["sequence"]["next"],"inspect-foreign-or-unverified-passive-slot")
+
+    def test_existing_owner_and_unresolved_request_never_authorize_activation_withdrawal_or_rebind(self):
+        self.seed_slot();self.seed_control("v2")
+        a=self.snapshot();r=self.inspect(REQUEST);self.assertEqual(a,self.snapshot())
+        self.assertEqual(r["hooks"]["installed"]["owner"],"v2")
+        self.assertEqual(r["operator"]["state"],"verified-operator-kit-bytes-not-placed")
+        self.assertEqual(r["sequence"]["next"],"separate-return-v1-plan-first")
+        self.assertEqual(r["sequence"]["withdrawal"],"not-proposed-for-managed-layout")
+        self.operator.mkdir()
+        r=self.inspect();self.assertEqual(r["operator"]["state"],"operator-existing-foreign-or-rebind-not-available")
+        self.seed_control("v2",active=True)
+        r=self.inspect();self.assertEqual(r["sequence"]["next"],"read-exact-existing-receipt-no-replay")
+        self.assertEqual(r["sequence"]["withdrawal"],"blocked")
+
+    def test_exact_native_staged_receipt_then_reports_real_closed_rescue_not_proven(self):
+        self.seed_slot();self.seed_stage()
+        a=self.snapshot();r=self.inspect(REQUEST);self.assertEqual(a,self.snapshot())
+        self.assertEqual(r["hooks"]["stage"],"exact-signed-stage-found")
+        self.assertEqual(r["hooks"]["cold"]["state"],"blocked")
+        self.assertEqual(r["sequence"]["next"],"review-closed-cold-console-then-exact-commission-challenge")
+        self.assertFalse(r["activation_authorized"])
+        wrong=self.inspect("2"*32)
+        self.assertEqual(wrong["hooks"]["stage"],"matching-signed-stage-not-found")
+
+    def test_startup_artifact_presence_is_not_a_qualification(self):
+        before=self.inspect()["daily_management"]["startup"]
+        self.assertEqual(before["state"],"requires-independent-startup-enrollment")
+        for p in (self.startup,):
+            for name in kit.STARTUP_NAMES:(p/name).write_text("no trust\n")
+        kit.STARTUP_VOLUME.symlink_to(self.owner/"does-not-exist")
+        result=self.inspect()["daily_management"]["startup"]
+        self.assertEqual(result["state"],"present-unverified-until-exact-native-deploy")
+        self.assertFalse(result["qualification_verified"])
+
+    def test_no_private_keys_database_media_or_host_scope_in_built_kit(self):
+        names={p.name for p in self.inbox.iterdir()}
+        self.assertEqual(names, {row[0] for row in kit.PARTS.values()}|{"kit.json","kit.json.sig",
+            "gfctl-live-r4.pyz.sig","hooks-manifest.json.sig"})
+        allowed_policy=("kit.json","hooks-manifest.json")
+        for name in allowed_policy:
+            self.assertFalse(any(k in (self.inbox/name).read_bytes() for k in (b'"approval":',b'"enrollment":',
+                        b'"machine_sha256":',b'"payload_signature":',b'"private_key":')))
+        for p in self.inbox.iterdir():
+            if p.is_file():self.assertFalse(p.read_bytes().startswith(b"-----BEGIN OPENSSH PRIVATE KEY-----"))
+        with zipfile.ZipFile(io.BytesIO(self.parts["passive-package"])) as body:
+            for n in body.namelist():
+                if n.endswith(".whl"):
+                    with zipfile.ZipFile(io.BytesIO(body.read(n))) as bundle:
+                        self.assertFalse(any(x.lower().endswith((".sqlite",".sqlite3",".db",".gif",".pem",".pfx",".key",".env"))
+                                             for x in bundle.namelist()))
+        (self.inbox/"unexpected.env").write_text("fixture, never loaded")
+        with self.assertRaisesRegex(kit.Stop,"foreign-kit-inbox-member"):self.inspect()
+
+    def test_kit_tampering_symlink_and_lingering_lab_marker_fail_closed(self):
+        p=self.inbox/"gfctl";p.write_bytes((p.read_bytes()+b"# drift"))
+        with self.assertRaisesRegex(kit.Stop,"kit-member-byte-mismatch"):self.inspect()
+        p.unlink();p.symlink_to(self.setup)
+        with self.assertRaises(OSError):self.inspect()
+        self.marker[0].symlink_to(self.etc/"disabled-path")
+        with self.assertRaisesRegex(kit.Stop,"disposable-identity-refused"):self.inspect()
+
+
+@unittest.skipUnless(sys.platform=="linux" and os.geteuid()==0,"needs isolated mapped-root Linux")
+class FixedEntryTest(unittest.TestCase):
+    def test_real_fixed_cli_disposable_refusal_and_no_apply_verb(self):
+        # Actual installed path in new private mounts; never mask the live /etc or /usr/local.
+        script=r'''
+mount --make-rprivate /
+for p in /etc /var /usr/local; do mount -t tmpfs -o nosuid,nodev,mode=755 tmpfs "$p"; done
+grep -q ' /etc .* - tmpfs ' /proc/self/mountinfo
+grep -q ' /usr/local .* - tmpfs ' /proc/self/mountinfo
+mkdir -p /usr/local/libexec /etc/gfctl-r4
+cp "$1" /usr/local/libexec/gfctl-v2-setup; chmod 755 /usr/local/libexec/gfctl-v2-setup
+printf '%s\n' fixture >/etc/gfctl-r4/disposable-v1.json
+set +e
+/usr/local/libexec/gfctl-v2-setup inspect
+rc=$?
+/usr/local/libexec/gfctl-v2-setup apply >/dev/null 2>/dev/null
+invalid=$?
+set -e
+[ "$rc" = 3 ] && [ "$invalid" = 2 ] && [ ! -e /var/lib/gfctl-v2-existing-v1-kit ]
+'''
+        q=subprocess.run(("/usr/bin/unshare","--mount","--net","/bin/sh","-eu","-c",script,"fixed-path",
+                          str(HERE/"preflight.py")),capture_output=True,timeout=10)
+        self.assertEqual(q.returncode,0,q.stderr.decode(errors="replace")[-1400:])
+        r=json.loads(q.stdout);self.assertEqual(r["reason"],"disposable-identity-refused")
+        self.assertFalse(r["writes"]);self.assertFalse(r["activation_authorized"])
+
+
+if __name__=="__main__":
+    unittest.main()
