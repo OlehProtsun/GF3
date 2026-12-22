@@ -13,13 +13,13 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 11df5916ce31f2bb30568c5d8634a571f5566311
+          ref: 56ebfa8e89cf6629f45553594a26c04beb709271
           persist-credentials: false
       - name: Require pinned controller, offline software and real Textual
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$(git rev-parse HEAD)" = "11df5916ce31f2bb30568c5d8634a571f5566311"
+          test "$(git rev-parse HEAD)" = "56ebfa8e89cf6629f45553594a26c04beb709271"
           python3 -m venv "$RUNNER_TEMP/test"
           "$RUNNER_TEMP/test/bin/python" -m pip --isolated install --only-binary=:all: --require-hashes --no-deps -r tools/gfctl/requirements-tui.lock
       - name: Discover and execute gfctl suites with sealed Linux signature tests
@@ -45,7 +45,7 @@ jobs:
               cases[t.id()]='FAIL'
               print('FAILED',t.id(),[x.strip()[:210] for x in why.splitlines() if 'File "' in x][-3:],why.splitlines()[-1].split(':')[0][:70])
           signed=[v for k,v in cases.items() if k.startswith('test_signed_handover.')]
-          proof=dict(source='11df5916ce31f2bb30568c5d8634a571f5566311',seconds=round(time.monotonic()-start,3),tests=r.testsRun,passed=r.wasSuccessful(),skipped=[(t.id(),reason[:160]) for t,reason in r.skipped],cases=cases,python=sys.version,textual=textual.__version__)
+          proof=dict(source='56ebfa8e89cf6629f45553594a26c04beb709271',seconds=round(time.monotonic()-start,3),tests=r.testsRun,passed=r.wasSuccessful(),skipped=[(t.id(),reason[:160]) for t,reason in r.skipped],cases=cases,python=sys.version,textual=textual.__version__)
           Path(os.environ['RUNNER_TEMP'],'python-qualification.json').write_text(json.dumps(proof,indent=2))
           print('Tests',r.testsRun,'skipped',len(r.skipped),'signed',signed)
           assert r.wasSuccessful() and len(signed)>=4 and set(signed)=={'PASS'} and r.testsRun>=445
