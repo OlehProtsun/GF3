@@ -83,8 +83,35 @@ def native_observation(w,nonce,inv):
 # Only the already hash-checked synthetic helpers can enter this wrapper. Never
 # export exception messages, subprocess arguments/output, traceback text or data.
 HELPER_PROBE=r"""
-import os, runpy, sys
+import os, re, runpy, subprocess, sys, time
 from pathlib import Path
+
+class LabHttpsFailure(RuntimeError):
+    def __init__(self,code):
+        super().__init__("isolated HTTPS health did not pass")
+        self.code=code
+
+def loopback_health(ca):
+    # The original pinned request/certificate/authentication and total 7s budget
+    # are unchanged. Only a not-yet-listening socket may be retried.
+    deadline=time.monotonic()+7
+    while (left:=deadline-time.monotonic()) > .05:
+        r=subprocess.run(["/usr/bin/curl","--noproxy","*","--fail","--silent",
+            "--max-time",f"{left:.3f}","--cacert",str(ca),"--resolve",
+            "gf3-v1-lab.invalid:18443:127.0.0.1","--write-out","\n%{http_code}",
+            "https://gf3-v1-lab.invalid:18443/api/health"],stdin=subprocess.DEVNULL,
+            capture_output=True,timeout=left+.1)
+        body,_,status=r.stdout.rpartition(b"\n")
+        if r.returncode==0 and status==b"200":
+            import json
+            return json.loads(body)
+        if r.returncode!=7:
+            if r.returncode==22 and re.fullmatch(rb"[45][0-9]{2}",status):
+                raise LabHttpsFailure("http-"+status.decode("ascii"))
+            raise LabHttpsFailure("curl-"+str(r.returncode))
+        time.sleep(min(.2,max(0,deadline-time.monotonic())))
+    raise LabHttpsFailure("curl-7")
+
 name=sys.argv[1]
 files={"assemble_stack.py":"stack","verify_restore.py":"restore",
        "verified_local_mirror.py":"mirror"}
@@ -93,7 +120,22 @@ path=Path("/run/gfctl-v1-fixture/fixture")/name
 mirror=Path.cwd()/"verified_local_mirror.py"
 try:
     sys.argv=[str(path)]
-    runpy.run_path(str(path),run_name="__main__")
+    if name=="assemble_stack.py":
+        from hashlib import sha256
+        original=path.read_bytes()
+        assert sha256(original).hexdigest()=="84b7e4fea2a15fed145a3cf93fb410f5d6b9d4fa3ca256f9bf517f07c1f91977"
+        code=original.decode("utf-8")
+        old=next(line for line in code.splitlines() if line.startswith("health=j('curl',"))
+        assert code.count(old)==1 and "https://gf3-v1-lab.invalid:18443/api/health" in old
+        # Run the complete pinned fixture with exactly one startup-probe substitution.
+        # Same immutable filename keeps diagnostic source lines exact.
+        exec(compile(code.replace(old,"health=loopback_health(tls/'lab-ca.pem')"),str(path),"exec"),
+             {"__name__":"__main__","__file__":str(path),"loopback_health":loopback_health})
+    else:
+        runpy.run_path(str(path),run_name="__main__")
+except LabHttpsFailure as failure:
+    print("GF3_LAB_HTTPS_FAULT="+failure.code,flush=True)
+    raise SystemExit(3)
 except Exception as failure:
     frames=[]
     raw_error=b""
@@ -135,6 +177,9 @@ def run_baseline_helper(name,nonce):
     if p.returncode:
         last=p.stdout.splitlines()[-1:] if len(p.stdout)<=65536 else []
         if last:
+            https=re.fullmatch(rb"GF3_LAB_HTTPS_FAULT=((?:http-[45][0-9]{2}|curl-[0-9]{1,2}))",last[0])
+            if https:
+                BASELINE_PHASE="fixture-https-"+https[1].decode("ascii")
             m=re.fullmatch(rb"GF3_LAB_HELPER_FAULT=((?:stack|restore|mirror)-[1-9][0-9]{0,2}-(?:assert|missing|timeout|runtime|key|value|other)-(?:stack|restore|mirror)-[1-9][0-9]{0,2}-(?:bridge-overlap|address-in-use|unhealthy|isolated-route|no-space|permission|missing-image|prohibited-operation|unknown))",last[0])
             if m:
                 BASELINE_PHASE="fixture-"+m[1].decode("ascii")

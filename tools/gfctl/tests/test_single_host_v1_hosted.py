@@ -1,4 +1,5 @@
 """Hosted adapter component checks; no apt, VM, fixture server or workflow is started."""
+import ast
 import inspect
 import os
 import subprocess
@@ -6,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 R=Path(__file__).resolve().parents[1]/"lab/single_host";sys.path.insert(0,str(R))
 import hosted
@@ -38,6 +40,8 @@ class HostedOnly(unittest.TestCase):
         detail={**valid,"phase":"fixture-mirror-43-assert-stack-23-unknown"}
         with self.assertRaisesRegex(ValueError,r"^guest-baseline-setup-rc-3-fixture-mirror-43-assert-stack-23-unknown$"):
             hosted.guest_result("baseline-setup",result(detail))
+        with self.assertRaisesRegex(ValueError,r"^guest-baseline-setup-rc-3-fixture-https-http-502$"):
+            hosted.guest_result("baseline-setup",result({**valid,"phase":"fixture-https-http-502"}))
         for bad in ({**valid,"phase":"private-guest-value"},{**valid,"foreign":"private"},
                     {**valid,"detail":"odd"}):
             with self.assertRaisesRegex(ValueError,r"^guest-baseline-setup-rc-3$"):
@@ -48,6 +52,26 @@ class HostedOnly(unittest.TestCase):
             hosted.guest_result("private-argv",result(valid))
         ok=result({},0)
         self.assertIs(hosted.guest_result("baseline-setup",ok),ok)
+
+    def test_pinned_https_probe_retries_only_startup_connection_refusal(self):
+        tree=ast.parse((R/"guest_tail.py").read_text())
+        literal=next(n.value.value for n in tree.body if isinstance(n,ast.Assign)
+                     and isinstance(n.targets[0],ast.Name) and n.targets[0].id=="HELPER_PROBE")
+        helpers=ast.parse(literal).body
+        ns={};exec(compile(ast.Module(body=helpers[:4],type_ignores=[]),"https-fixture-test","exec"),ns)
+        ok=subprocess.CompletedProcess([],0,b'{"status":"ok","canConnect":true}\n200',b"")
+        conn=subprocess.CompletedProcess([],7,b'',b"")
+        with patch("subprocess.run",side_effect=[conn,ok]) as run,patch("time.sleep"):
+            self.assertTrue(ns["loopback_health"]("/fixture-ca")["canConnect"])
+            self.assertEqual(run.call_count,2)
+            self.assertIn("--cacert",run.call_args.args[0])
+            self.assertNotIn("--insecure",run.call_args.args[0])
+        for rc, stdout, result in [(22,b"\n502","http-502"),(60,b"","curl-60")]:
+            with patch("subprocess.run",return_value=subprocess.CompletedProcess([],rc,stdout,b"")) as run:
+                with self.assertRaises(ns["LabHttpsFailure"]) as exc:
+                    ns["loopback_health"]("/fixture-ca")
+                self.assertEqual(exc.exception.code,result)
+                self.assertEqual(run.call_count,1)
 
     def test_explicit_non_hosted_refusal_before_any_artifact_or_vm_operation(self):
         with tempfile.TemporaryDirectory() as td:
