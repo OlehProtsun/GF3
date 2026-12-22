@@ -36,8 +36,10 @@ BOOT = Path("/proc/sys/kernel/random/boot_id")
 ENGINE = "gf3-stock-same-host-release-v1"
 SCHEMA = "gf3-same-host-control-v1"
 SWITCH = {"activate-v2": ("v1", "v2"), "return-v1": ("v2", "v1")}
-REQUESTS = {*SWITCH, "deploy", "legacy-prepare", "legacy-engine"}
-PHASES = {"running", "live-intent", "applied", "release-completed", "no-live-intent", "refused-before-live-intent"}
+APPS = {"app-start": "start", "app-stop": "stop", "app-restart": "restart"}
+REQUESTS = {*SWITCH, *APPS, "deploy", "legacy-prepare", "legacy-engine"}
+PHASES = {"running", "live-intent", "applied", "release-completed", "lifecycle-completed",
+          "no-live-intent", "refused-before-live-intent"}
 RUNTIME = {"running", "live-intent"}
 MUTATIONS = {"deploy", "maintenance-deploy", "rollback"}
 MAX_RECEIPTS = 4096
@@ -260,15 +262,25 @@ class Control:
         # The state is written atomically, each owner change carries exactly the preceding generation.
         changes = {}
         for request, row in data["requests"].items():
-            require(matches(request, 32) and type(row) is dict and set(row) ==
-                    {"action", "target", "generation", "boot", "issued", "approval", "status"}
-                    and row["action"] in REQUESTS and row["status"] in PHASES
+            require(matches(request, 32) and type(row) is dict and row.get("action") in REQUESTS,
+                    "invalid same-host request type")
+            action = row["action"]
+            fields = {"action", "target", "generation", "boot", "issued", "approval", "status"}
+            if action in APPS:
+                fields.add("result_sha256")
+            require(set(row) == fields and row["status"] in PHASES
                     and type(row["generation"]) is int and 0 <= row["generation"] <= data["generation"]
                     and type(row["boot"]) is str and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", row["boot"]),
                     "invalid same-host request receipt")
-            action = row["action"]
             require((action == "deploy" and matches(row["target"], 40)) or
-                    (action != "deploy" and row["target"] is None), "invalid same-host operation target")
+                    (action in APPS and matches(row["target"], 64)) or
+                    (action not in {*APPS, "deploy"} and row["target"] is None), "invalid same-host operation target")
+            if action in APPS:
+                require(row["status"] not in {"applied", "release-completed"} and
+                        (matches(row["result_sha256"], 64) if row["status"] == "lifecycle-completed"
+                         else row["result_sha256"] is None), "invalid lifecycle receipt")
+            else:
+                require(row["status"] != "lifecycle-completed", "lifecycle result does not belong to this operation")
             require((action.startswith("legacy-") and row["issued"] is row["approval"] is None) or
                     (not action.startswith("legacy-") and type(row["issued"]) is int
                      and row["issued"] >= 0 and matches(row["approval"], 64)), "invalid same-host receipt approval")
@@ -281,7 +293,7 @@ class Control:
                 if row["status"] in RUNTIME:
                     ongoing.append(request)
                     require(row["generation"] == data["generation"] and
-                            (action == "deploy") == (data["owner"] == "v2"), "active request has wrong owner")
+                            (action in {*APPS, "deploy"}) == (data["owner"] == "v2"), "active request has wrong owner")
         for idx in sorted(changes):
             require(idx == generation and owner == changes[idx][0], "same-host ownership history is discontinuous")
             owner, generation = changes[idx][1], generation + 1
@@ -386,7 +398,9 @@ class Control:
     def effect(self, request, deploy_fd, target):
         verify_held(self.deploy, deploy_fd, self.uid)
         state, row = self._owned(request)
-        require(row["action"] != "deploy" or row["target"] == target, "stock target differs from the reviewed request")
+        require(row["action"] in {"deploy", "legacy-prepare", "legacy-engine"} and
+                (row["action"] != "deploy" or row["target"] == target),
+                "stock target or action differs from the reviewed release request")
         if row["status"] == "running":
             row["status"] = "live-intent"
             write_state(self.state, state)
@@ -394,10 +408,80 @@ class Control:
     def finish(self, request, deploy_fd, *, success):
         verify_held(self.deploy, deploy_fd, self.uid)
         state, row = self._owned(request)
+        require(row["action"] not in APPS, "a stock release result cannot finish an application lifecycle request")
         if not success and row["status"] == "live-intent":
             return row   # Fail closed. A released kernel lock is not evidence that the effect was rolled back.
         row["status"] = ("release-completed" if row["status"] == "live-intent" else "no-live-intent") if success \
             else "refused-before-live-intent"
+        state["active"] = None
+        write_state(self.state, state)
+        return row
+
+    @contextmanager
+    def app_locks(self):
+        with locked(self.prepare, self.uid) as prepare_fd, locked(self.deploy, self.uid) as deploy_fd:
+            yield prepare_fd, deploy_fd
+
+    def _app_locks_held(self, fds):
+        verify_held(self.prepare, fds[0], self.uid)
+        verify_held(self.deploy, fds[1], self.uid)
+
+    def app_plan(self, data, action, request, native_sha, workload_sha, issued, expires, *, fds):
+        # No CLI or wire route calls this. The enrolled application bridge validates both typed inputs.
+        self._app_locks_held(fds)
+        now = int(self.now())
+        self.maintenance_idle()
+        require(action in APPS and matches(request, 32) and matches(native_sha, 64) and matches(workload_sha, 64),
+                "invalid same-host lifecycle plan")
+        require(data["owner"] == "v2" and data["active"] is None and request not in data["requests"]
+                and len(data["requests"]) < MAX_RECEIPTS, "v2 does not have idle lifecycle authority")
+        require(type(issued) is type(expires) is int and 0 < issued <= now < expires
+                and expires - issued == 90, "expired or invalid application lifecycle approval")
+        return {"kind": SCHEMA + "-app-plan", "owner": "v2", "action": action, "request": request,
+                "generation": data["generation"], "review": data["review"], "boot": self.boot_id(),
+                "ledger_sha256": digest(data), "target": native_sha, "workload_sha256": workload_sha,
+                "issued": issued, "expires": expires}
+
+    def app_receipt(self, request, action, native_sha, issued, approval, *, fds):
+        self._app_locks_held(fds)
+        state = self.load()
+        previous = state["requests"].get(request)
+        if previous is not None:
+            require((previous["action"], previous["target"], previous["issued"], previous["approval"]) ==
+                    (action, native_sha, issued, approval), "request ID was used for a different operation")
+        return previous
+
+    def app_begin(self, plan, approval, *, fds):
+        self._app_locks_held(fds)
+        state = self.load()
+        current = self.app_plan(state, plan["action"], plan["request"], plan["target"], plan["workload_sha256"],
+                                plan["issued"], plan["expires"], fds=fds)
+        require(current == plan and digest(plan) == approval, "exact signed lifecycle admission changed")
+        row = {key: plan[key] for key in ("action", "target", "generation", "boot", "issued")}
+        row.update(approval=approval, status="running", result_sha256=None)
+        state["active"] = plan["request"]
+        state["requests"][plan["request"]] = row
+        write_state(self.state, state)
+
+    def app_effect(self, request, action, native_sha, approval, *, fds):
+        self._app_locks_held(fds)
+        self.maintenance_idle()
+        state, row = self._owned(request)
+        require(action in APPS and (row["action"], row["target"], row["approval"], row["status"]) ==
+                (action, native_sha, approval, "running"), "lifecycle lease or one-shot effect differs from review")
+        row["status"] = "live-intent"
+        write_state(self.state, state)
+
+    def app_finish(self, request, result_sha, *, fds):
+        self._app_locks_held(fds)
+        state, row = self._owned(request)
+        require(row["action"] in APPS, "lifecycle result cannot finish a stock release request")
+        if result_sha is None and row["status"] == "live-intent":
+            return row
+        require(result_sha is None or (matches(result_sha, 64) and row["status"] == "live-intent"),
+                "lifecycle result has no durable effect")
+        row["status"] = "refused-before-live-intent" if result_sha is None else "lifecycle-completed"
+        row["result_sha256"] = result_sha
         state["active"] = None
         write_state(self.state, state)
         return row
