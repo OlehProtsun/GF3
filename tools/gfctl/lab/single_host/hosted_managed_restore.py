@@ -28,6 +28,72 @@ def docker(*args, stdin=None, timeout=30, limit=1<<20):
     return r.stdout
 
 
+# Only finite diagnostics from a real materialized test clone. Never export raw container output,
+# exception messages, deserialized Docker environment, DB rows, source paths or credentials.
+_PHASES={'image-config','created-config','start','wait-health','loopback-http-db','authenticate-and-read-gif','served'}
+LOG_CLASSES={
+ 'filesystem-readonly':(b'read-only file system',b'readonly filesystem'),
+ 'filesystem-permission':(b'permission denied',b'unauthorizedaccessexception'),
+ 'database-readonly':(b'attempt to write a readonly database',),
+ 'database-open':(b'unable to open database file',),
+ 'dotnet-jit-memory':(b'failed to create coreclr',b'failed to allocate executable memory'),
+ 'dotnet-icu':(b'icu package installed',),
+ 'database-config':(b'missing protected sqlite database',b'maintenance requires the protected production sqlite configuration'),
+ 'native-volume-enrollment':(b'gfctl_v2_refused',),
+ 'sqlite-io':(b'disk i/o error',), 'sqlite-lock':(b'database is locked',),
+ 'managed-memory':(b'outofmemoryexception',b'out of memory'),
+ 'dotnet-unhandled':(b'unhandled exception',),'graceful-lifetime':(b'application is shutting down',),
+ 'kestrel-listening':(b'now listening on:',b'application started.'),
+ 'dotnet-dataprotection':(b'microsoft.aspnetcore.dataprotection',),
+ 'native-loader':(b'dllnotfoundexception',b'cannot open shared object file'),
+ 'oci-create':(b'oci runtime create failed',b'failed to create task',b'runc create failed'),
+ 'cgroup':(b'cgroup',b'failed to write'),
+ 'namespace-or-mount':(b'failed to create namespace',b'error mounting',b'failed to mount',b'mount propagation'),
+ 'operation-denied':(b'operation not permitted',),
+ 'seccomp':(b'seccomp',),'apparmor':(b'apparmor',),'disk-full':(b'no space left',),
+ 'memory-policy':(b'cannot allocate memory',b'memory limit',b'cannot set memory'),
+}
+def classified(raw):
+    q.need(type(raw) is bytes and len(raw)<=3<<20,'unbounded-clone-log-input')
+    raw=raw.lower()
+    return sorted(k for k,phrases in LOG_CLASSES.items() if any(s in raw for s in phrases))
+def safe_state(raw):
+    health=raw.get('Health',{});h=health.get('Status') if isinstance(health,dict) else None
+    status=raw.get('Status');exit_=raw.get('ExitCode');pid=raw.get('Pid')
+    def stamp(key):
+        value=raw.get(key);return value if type(value) is str and re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z',value) else None
+    def boolean(key):
+        a=raw.get(key);return a if type(a) is bool else None
+    error=raw.get('Error');error_classes=classified(error.encode('utf-8','replace')) if isinstance(error,str) and len(error)<=16000 else None
+    return {'status':status if status in ('created','running','paused','restarting','removing','exited','dead') else None,
+      'health':h if h in ('none','starting','healthy','unhealthy') else None,'exit':exit_ if type(exit_) is int and -1<=exit_<=255 else None,
+      'pid_zero':(pid==0) if type(pid) is int and pid>=0 else None,'oom':boolean('OOMKilled'),'running':boolean('Running'),
+      'restarting':boolean('Restarting'),'paused':boolean('Paused'),'dead':boolean('Dead'),'has_error':bool(raw.get('Error')),
+      'started':stamp('StartedAt'),'finished':stamp('FinishedAt'),'error_classes':error_classes}
+def failure_kind(e):
+    if e is None:return None
+    if isinstance(e,(TimeoutError,subprocess.TimeoutExpired)):return 'timeout'
+    if isinstance(e,sqlite3.Error):return 'sqlite'
+    if isinstance(e,OSError):return 'filesystem-or-process'
+    if isinstance(e,(KeyError,TypeError,json.JSONDecodeError)):return 'schema'
+    if isinstance(e,(ValueError,RuntimeError)):return 'refused'
+    return 'unknown'
+def attempt(phase_effect,finish,diagnose):
+    phase='image-config';primary=cleanup=None
+    def step(v):
+        nonlocal phase
+        q.need(v in _PHASES,'unknown-clone-phase');phase=v
+    try: readback=phase_effect(step)
+    except BaseException as fault:primary=fault
+    try: finish()
+    except BaseException as fault:cleanup=fault
+    if primary is not None or cleanup is not None:
+        try:diagnose(phase,failure_kind(primary),failure_kind(cleanup))
+        except Exception:pass # Never replace the primary/cleanup exception with a reporting failure.
+        if primary is not None:raise primary
+        raise cleanup
+    return readback
+
 def app_content(name,root):
     q.need(q.match(r'gf3-v2-verify-[a-f0-9]{32}',name),'unexpected-GF3-recovery-name')
     # Authenticate against this new clone only. Also read the real message and its GF3-authenticated media bytes.
@@ -136,7 +202,14 @@ def run(ct,g,where,observed,w,p,keys):
                   '--log-driver','local','--log-opt','max-size=2m','--log-opt','max-file=1',observed['app_image'])
                 r=subprocess.run(cmd,pass_fds=(efd,),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=45,env=q.ENV)
                 created=r.stdout.decode().strip();q.need(r.returncode==0 and q.match(q.H64,created),'failed-to-create-dedicated-disconnected-GF3')
+            samples={};profile={};t0=time.monotonic()
+            start_report={'attempted':False,'acknowledged':False,'cli_status':None,'message_classes':None}
+            def envmap(entries):
+                q.need(type(entries) is list and all(type(v) is str and '=' in v for v in entries),'invalid-independent-environment-list')
+                parsed=dict(e.split('=',1) for e in entries);q.need(len(parsed)==len(entries),'duplicate-independent-environment-setting')
+                return parsed
             def inspect():
+                # A non-changing, separately-created clone must be established before reading more details or sending SIGTERM.
                 [a]=json.loads(docker('container','inspect',created));hc=a['HostConfig']
                 q.need(a['Id']==created and a['Name']=='/'+clone and a['Image']==observed['app_image'] and
                        a['Config']['Labels']['gfctl.request']==rid and hc['NetworkMode']=='none' and
@@ -146,26 +219,59 @@ def run(ct,g,where,observed,w,p,keys):
                       {'Type':'volume','Name':volume,'Source':str(permitted),'Destination':'/data','RW':True}.items()),
                        'GF3-clone-is-not-private-independent-and-off-network')
                 return a
-            q.need(inspect()['State']['Status']=='created','clone-unexpectedly-running')
-            try:
-                # The intent encloses one exact already-created immutable ID, never the active app.
-                q.need(docker('start',created).decode().strip()==created,'GF3-copy-not-started')
-                deadline=time.monotonic()+120
+            def observe(label):
+                q.need(label in ('before-cleanup','after-cleanup'),'unknown-clone-cleanup-observation')
+                s=inspect()['State'];samples[label]=safe_state(s);return s
+            def serve(step):
+                # The one-use intent is already bound to this exact private immutable container.
+                step('image-config');[image]=json.loads(docker('image','inspect',observed['app_image']));cfg=image['Config']
+                profile['official_workload']=cfg['Entrypoint']==['dotnet','WebApi.dll'] and cfg.get('Cmd') in (None,[]) and cfg['User']=='app' and cfg['WorkingDir']=='/app'
+                q.need(profile['official_workload'],'different-immutable-clone-process')
+                expected_env={**envmap(cfg['Env']),**env}
+                step('created-config');a=inspect();hc=a['HostConfig'];actual=a['Config']
+                profile.update(memory_limit=hc['Memory']==hc['MemorySwap']==1<<30,pids=hc['PidsLimit']==192,
+                    no_new_privileges=hc['SecurityOpt'] in (['no-new-privileges:true'],['no-new-privileges=true'],['no-new-privileges']),
+                    same_process=actual['Entrypoint']==cfg['Entrypoint'] and actual.get('Cmd') in (None,[]) and actual['WorkingDir']=='/app' and actual['User']=='app',
+                    exact_private_env=envmap(actual['Env'])==expected_env,initially_created=a['State']['Status']=='created')
+                q.need(all(x is True for x in profile.values()),'nonmatching-private-clone-configuration')
+                step('start');start_report['attempted']=True
+                proc=subprocess.run((*DOCKER,'start',created),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30,env=q.ENV,cwd='/')
+                start_report['cli_status']=proc.returncode if 0<=proc.returncode<=255 else -1
+                start_report['message_classes']=classified(proc.stderr) if len(proc.stderr)<=65536 else None
+                start_report['acknowledged']=proc.returncode==0 and proc.stdout==created.encode('ascii')+b'\n'
+                q.need(start_report['acknowledged'],'GF3-copy-not-started')
+                step('wait-health');deadline=time.monotonic()+120
                 while time.monotonic()<deadline:
                     state=inspect()['State'];q.need(state['Status']=='running','restored-GF3-exited')
                     if state.get('Health',{}).get('Status')=='healthy':break
                     time.sleep(2)
                 else:raise ValueError('restored-GF3-did-not-become-healthy')
+                step('loopback-http-db')
                 health=json.loads(docker('exec',created,'/usr/bin/curl','--noproxy','*','--fail','--silent','--max-time','8','http://127.0.0.1:8080/api/health'))
                 q.need(health['status']=='ok' and health['canConnect'] is True,'restored-GF3-HTTP-DB-unhealthy')
-                readback=app_content(clone,copy)
-            finally:
+                step('authenticate-and-read-gif');items=app_content(clone,copy);step('served');return items
+            def finish():
                 # This distinct restore copy is also shut down gracefully. No implicit hard kill.
-                old=inspect();started=old['State']['StartedAt']
-                if old['State']['Running'] is True:
+                if not start_report['attempted']:return  # The attestation refused before any start. No service is stopped.
+                old=observe('before-cleanup');started=old['StartedAt']
+                if old['Running'] is True:
                     docker('container','stop','--signal=SIGTERM','--timeout=-1','--',created,timeout=65)
                 from gfctl.adapters.single_host_rollback import _clean_exit
-                _clean_exit(inspect()['State'],started)
+                _clean_exit(observe('after-cleanup'),started)
+            def diagnose(phase,primary,cleanup):
+                logs=None
+                try:
+                    c=inspect();samples['latest']=safe_state(c['State']);q.need(start_report['attempted'] and c['HostConfig']['LogConfig']=={'Type':'local','Config':{'max-size':'2m','max-file':'1'}},'unexpected-private-log-bound')
+                    r=subprocess.run((*DOCKER,'logs','--tail','48',created),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+                                     env=q.ENV,cwd='/',timeout=8,check=False)
+                    if r.returncode==0:logs=classified(r.stdout)
+                except (KeyError,TypeError,ValueError,RuntimeError,OSError,subprocess.SubprocessError):pass
+                record={'kind':'LAB_NATIVE_RESTORE_REFUSED_DIAGNOSTIC/1','request':rid,'backup':request,'phase':phase,'primary_class':primary,
+                        'cleanup_class':cleanup,'static_profile':profile,'docker_start':start_report,'samples':samples,'log_classes':logs,'elapsed_ms':min(2000000,max(0,int((time.monotonic()-t0)*1000))),
+                        'contains_raw_output':False,'complete':False,'verified_separate_files':True,'verified_manifest_sha256':row['result_sha256'],
+                        'ef_rows':len(src['content']['ef']),'production_authorized':False}
+                owner.exclusive(site/'refusal.json',q.canon(record))
+            readback=attempt(serve,finish,diagnose)
             q.need(inspect()['State']['Running'] is False and witness.basis(copy,sealed=True)==physical and witness.basis(point,sealed=True)==src
                    and owner.side(where)==observed,'incumbent-or-source-point-not-preserved')
             evidence={'kind':'LAB_INSTALLED_V2_SAME_HOST_RESTORE_TO_NEW_GF3/1','backup_request':request,'restore_request':rid,

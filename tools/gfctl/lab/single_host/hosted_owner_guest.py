@@ -719,7 +719,7 @@ def backup_found(where):
 
 def run():
     q.need(Path(__file__)==SELF and sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode
-           and len(sys.argv)==2 and sys.argv[1] in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','storage-readback','mirror-readback','release-readback','stage-readback','canary-readback','rollback-readback','refused-readback','terminal','operation'),'fixed-guest-owner-command-only')
+           and len(sys.argv)==2 and sys.argv[1] in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','storage-readback','mirror-readback','release-readback','stage-readback','canary-readback','rollback-readback','refused-readback','terminal','operation'),'fixed-guest-owner-command-only')
     stock=control_code()
     where,w,p,keys=q.admission()
     q.need(p['verb']=='facts','fresh-independent-hypervisor-facts-required')
@@ -745,6 +745,12 @@ def run():
            'stage-readback':STORE/'immutable-stage.json','refused-readback':STORE/('refused-'+rid+'.json')}[verb]
         result=q.record(q.read(f,32768));q.need(result.get('arm',result.get('request'))==rid,'mismatching-immutable-LAB-receipt')
         return {**result,**perm.DENIAL}
+    if verb=='restore-diagnostic':
+        rid=sys.stdin.buffer.read(33).decode('ascii');q.need(q.match(q.H32,rid),'foreign-LAB-diagnostic')
+        d=ct.state.parent/('recovery-drill-'+rid);intent=q.record(q.read(d/'intent.json',2048));c=q.record(q.read(d/'refusal.json',8192))
+        q.need(c['kind']=='LAB_NATIVE_RESTORE_REFUSED_DIAGNOSTIC/1' and c['request']==rid==intent['request'] and c['backup']==intent['point']
+               and c['contains_raw_output'] is c['complete'] is False,'not-an-independent-refusal-receipt')
+        return {**c,**perm.DENIAL}
     if verb=='restore-readback':
         rid=sys.stdin.buffer.read(33).decode('ascii')
         return {**read_restore(ct,rid,where),**perm.DENIAL}

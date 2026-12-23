@@ -158,7 +158,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
     current=pf
     prg=program_digest(a.tree/'qualification')
     def ask(verb,wire=None,expect=None,*,pre_cold=False):
-        q.need(verb in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','operation','storage-readback','mirror-readback','release-readback','stage-readback','canary-readback','refused-readback','rollback-readback'),'unexpected-managed-LAB-command')
+        q.need(verb in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','operation','storage-readback','mirror-readback','release-readback','stage-readback','canary-readback','refused-readback','rollback-readback'),'unexpected-managed-LAB-command')
         q.need(not pre_cold or (verb=='operation' and wire and set(q.record(wire)) in ({'grant','owner_signature','console_signature','mirror_signature'},{'grant','owner_signature','console_signature','startup_signature'})),'invalid-long-pre-cold-window')
         r=ssh(SCRIPT+verb,stdin=wire,limit=95 if pre_cold else 50,check=False)
         q.need(0<len(r.stdout)<32768,'bounded-native-managed-guest-result-required')
@@ -377,12 +377,21 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
     q.need(preboot2['requests'][backup_request]['result_sha256']==copied['manifest_sha256'],'managed-v2-ledger-backup-mismatch')
     checkpoint('v2-physical-backup',backup=copied)
     restore_request=arm('v2-restore-trial')
-    with Pty(terminal_argv(current,d)) as session:
-        session.wait('LAB_V2_TERMINAL_LEASE_HELD','Власник керування','gfctl v2')
-        session.send(b'i');session.wait('Номер завершеної копії')
-        session.send(backup_request.encode()+b'\n');session.wait('LAB_V2_RESTORE_REVIEW '+backup_request,'Введіть RESTORE')
-        session.send(b'RESTORE\n');session.wait('LAB_V2_RESTORE_HTTP_DB_GIF_VERIFIED','LAB_V2_RESTORE_ENTER_TO_CLOSE',limit=180)
-        session.send(b'\n');session.wait('LAB_V2_RESTORE_FINISHED');session.send(b'q');session.ok()
+    try:
+        with Pty(terminal_argv(current,d)) as session:
+            session.wait('LAB_V2_TERMINAL_LEASE_HELD','Власник керування','gfctl v2')
+            session.send(b'i');session.wait('Номер завершеної копії')
+            session.send(backup_request.encode()+b'\n');session.wait('LAB_V2_RESTORE_REVIEW '+backup_request,'Введіть RESTORE')
+            session.send(b'RESTORE\n');session.wait('LAB_V2_RESTORE_HTTP_DB_GIF_VERIFIED','LAB_V2_RESTORE_ENTER_TO_CLOSE',limit=180)
+            session.send(b'\n');session.wait('LAB_V2_RESTORE_FINISHED');session.send(b'q');session.ok()
+    except Exception:
+        try:
+            refresh();diag=ask('restore-diagnostic',restore_request.encode())
+            q.need(diag['request']==restore_request and diag['backup']==backup_request and diag['complete'] is diag['contains_raw_output'] is False,
+                   'not-this-disposable-restore-refusal')
+            checkpoint('v2-trial-refusal-diagnostic',diagnostic=diag)
+        except Exception:pass # Failure to obtain a separate receipt does not change the original terminal outcome.
+        raise
     refresh();restored=ask('restore-readback',restore_request.encode())
     q.need(restored['kind']=='LAB_INSTALLED_V2_SAME_HOST_RESTORE_TO_NEW_GF3/1' and restored['manifest_sha256']==copied['manifest_sha256']
            and restored['independent_volume'] is restored['restored_http_ok'] is restored['can_connect'] is restored['network_none'] is True
