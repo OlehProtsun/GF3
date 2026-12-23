@@ -34,7 +34,7 @@ def fixed_product_media(repo,target,checked,save):
     q.need(0<len(mirror)<=32768 and q.sha(mirror)=='3a1a733e32f9ca850d116d42058c957845972f6484e61df308ad2efc5380be84','missing-exact-candidate-readonly-boot-helper')
     save(target/'workload-mirror.py',mirror)
     for name,filename,exact in (('startup_enroll.py','startup-enroll.py','73463696b455090a52085fdcd3b811c4a7449120b99f4660b732df31eb2cf866'),
-                                ('transactions.py','setup-transactions.py','e48c229e72f5abcb46aa1dd5b8e8fc1465ed59eede344b2fc307b6a7853d9281')):
+                                ('transactions.py','setup-transactions.py','349a4adbd77c65934fa94127be8eff74bc17c9c41be7c5459a64b7c15b40aa0e')):
         code=checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':tools/gfctl-existing-v1/'+name)
         q.need(500<=len(code)<=128<<10 and q.sha(code)==exact,'missing-exact-pre-cold-commission-helpers');save(target/filename,code)
 

@@ -72,9 +72,14 @@ class Scheduler(unittest.TestCase):
             existing=units/'original.service';existing.write_bytes(b'original local scheduler input\n');existing.chmod(0o644)
             unit=units/mir.SERVICE;link=w/mir.SERVICE
             args={'uid':uid,'roots':(units,),'at_spools':(),'jobs':('/usr/bin/true',)}
-            original=c._scheduler_inventory_rows(**args);h=c.scheduler_inventory(**args)
+            original=c._scheduler_inventory_rows(**args);unfiltered=c.scheduler_raw_observation_rows(**args);h=c.scheduler_inventory(**args)
+            self.assertEqual(c.COLD_KIND,'gf3-same-host-cold-commission/2')
+            self.assertEqual(h,c.scheduler_profile_digest(original));self.assertNotEqual(h,c.digest(unfiltered))
             unit.write_bytes(mir.UNIT);unit.chmod(0o644);link.symlink_to(unit)
-            new=c._scheduler_inventory_rows(**args);self.assertEqual(c.scheduler_inventory(**args),c.digest(new))
+            new=c._scheduler_inventory_rows(**args);full_new=c.scheduler_raw_observation_rows(**args)
+            self.assertEqual(c.scheduler_inventory(**args),c.scheduler_profile_digest(new))
+            self.assertNotEqual(c.scheduler_inventory(**args),c.digest(full_new))
+            self.assertTrue(prep.exact_addition(unfiltered,full_new,unit,link,mir.UNIT,tx.mirror_scheduler_after))
             self.assertNotEqual(c.scheduler_inventory(**args),h)
             self.assertTrue(prep.exact_addition(original,new,unit,link,mir.UNIT,tx.mirror_scheduler_after))
             extra=w/'unexpected.service';extra.write_bytes(b'not approved\n')
@@ -120,22 +125,23 @@ class ExactStockMedia(unittest.TestCase):
         self.assertFalse(all(driver.cold_view_checks(recorded,proof,old).values()))
     def test_queue_must_return_to_whole_post_placement_inventory_never_pre_placement(self):
         import hosted_owner_driver as driver
-        old='62b7c16c02a7b3bc1cba41711a597f226e49ce63ab251ad39f23bc2497e50143'
-        fresh='2ca4711ce0762688002f4777a2451d7f5d909f5d5d0258632e7ce21644e06adc'
-        mirror={'scheduler_before':old,'scheduler_after':fresh,'exact_two_scheduler_entries_added':True}
-        signed={'scheduler_sha256':fresh}
+        raw_old='62b7c16c02a7b3bc1cba41711a597f226e49ce63ab251ad39f23bc2497e50143'
+        raw_after='2ca4711ce0762688002f4777a2451d7f5d909f5d5d0258632e7ce21644e06adc'
+        old,fresh=(q.sha(q.canon({'unit_test_only':s,'domain':'gf3-same-host-scheduler/2'})) for s in ('pre','post'))
+        mirror={'scheduler_before':old,'scheduler_after':fresh,'exact_two_scheduler_entries_added':True,'scheduler_domain':'gf3-same-host-scheduler/2','raw_scheduler_before':raw_old,'raw_scheduler_after':raw_after}
+        signed={'scheduler_sha256':fresh,'scheduler_domain':'gf3-same-host-scheduler/2'}
         self.assertTrue(driver.restored_scheduler(fresh,signed,mirror))
-        for bad in (old,None,'7'*64):self.assertFalse(driver.restored_scheduler(bad,signed,mirror))
-        for bad in ({'scheduler_before':fresh},{'scheduler_after':old},{'exact_two_scheduler_entries_added':False}):
+        for bad in (old,raw_after,raw_old,None,'7'*64):self.assertFalse(driver.restored_scheduler(bad,signed,mirror))
+        for bad in ({'scheduler_before':fresh},{'scheduler_after':old},{'exact_two_scheduler_entries_added':False},{'scheduler_domain':'v1'},{'raw_scheduler_after':fresh}):
             with self.assertRaises(ValueError):driver.restored_scheduler(fresh,signed,{**mirror,**bad})
-        with self.assertRaises(ValueError):driver.restored_scheduler(old,{'scheduler_sha256':old},mirror)
+        with self.assertRaises(ValueError):driver.restored_scheduler(old,{**signed,'scheduler_sha256':old},mirror)
     def test_dashboard_and_managed_readers_accept_only_identical_exact_built_bytes(self):
         import hosted_dashboard as dashboard,hosted_dashboard_guest as viewer,hosted_managed_release_media as releases
         import managed_target_entry as native,hosted_owner_contract as contract
         repo=Path(os.environ['GFCTL_TEST_BACKUP_PRODUCT']).resolve();kit=Path(os.environ['GFCTL_NATIVE_MEDIA_KIT']).resolve()
         source=lambda p:hosted.checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':'+p)
         self.assertEqual(hosted.checked('/usr/bin/git','-C',repo,'rev-parse','HEAD').decode().strip(),q.SOURCE)
-        idx=(kit/'kit.json').read_bytes();self.assertEqual(q.sha(idx),'7351e607fd520fd2e455191138cdaf4cb8670f7c90fb3b13ab7a759354a8460e')
+        idx=(kit/'kit.json').read_bytes();self.assertEqual(q.sha(idx),'9e8bcb5efb68f79816693723ff5fd5ec91d2450ebf7026b0940ee72a3a95000c')
         record=json.loads(idx);self.assertEqual(record['source'],q.SOURCE)
         self.assertEqual(record['tree'],hosted.checked('/usr/bin/git','-C',repo,'rev-parse',q.SOURCE+'^{tree}').decode().strip())
         files={i['name']:i for i in record['members'].values()}

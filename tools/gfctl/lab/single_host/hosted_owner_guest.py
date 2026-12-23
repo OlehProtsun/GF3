@@ -160,7 +160,8 @@ def stable_hash(path):
 
 def scheduler(stock):
     # Stock implementation reads the real systemd job queue and exact scheduler files.
-    return stock.scheduler_inventory()
+    import hosted_managed_ingress_trace as trace
+    return trace.authority(stock)
 
 
 def dashboard_marker(stock, where):
@@ -193,7 +194,7 @@ def inspect(where, witness, stock):
     return {'kind':'LAB_EXISTING_V1_OWNER_BASIS/1','source':q.SOURCE,'console':verified_console(witness,stock),
             'programs_sha256':dependency_digest(), 'layout_sha256':q.sha(q.canon(layout)),
             'dashboard_marker_sha256':dashboard_marker(stock,where),'storage_challenge_sha256':storage.staged_digest(),
-            'scheduler_sha256':sched,'startup_identity_sha256':stable_hash(pre.AREA/'identity-verified.json'),'workload':live, 'ledger_sha256':stable_hash(STORE/'control.json'),
+            'scheduler_sha256':sched,'scheduler_domain':'gf3-same-host-scheduler/2','startup_identity_sha256':stable_hash(pre.AREA/'identity-verified.json'),'workload':live, 'ledger_sha256':stable_hash(STORE/'control.json'),
             'publication_sha256':stable_hash(PUB), 'menu_journal_sha256':stable_hash(STORE/'gfctl-v1-session.json'),
             'stock_production_entry_denied':fixed_denial(), **perm.DENIAL}
 
@@ -275,10 +276,10 @@ def trusted_publication(stock):
     q.need(q.verify(raw,q.read(STORE/'install-console.sig',128),hyper)==g and g['verb']=='publish'
            and g['programs_sha256']==dependency_digest() and refs()==INSTALLED
            and all(q.sha(q.read(STORE/('legacy-'+k),2<<20))==ORIGINAL[k] for k in ('menu','prepare','engine'))
-           and pub=={'kind':'gfctl-existing-v1-lab-only-owner-published/1','grant_sha256':q.sha(raw),
-                    'publishing_boot':w['console']['kernel_boot'],'scheduler_sha256':w['scheduler_sha256'],
+           and pub=={'kind':'gfctl-existing-v1-lab-only-owner-published/2','grant_sha256':q.sha(raw),
+                    'publishing_boot':w['console']['kernel_boot'],'scheduler_sha256':w['scheduler_sha256'],'scheduler_domain':w['scheduler_domain'],
                     'review_sha256':q.sha(q.canon(w)),'programs_sha256':dependency_digest()}
-           and pub['review_sha256']==g['basis_sha256'] and pub['publishing_boot'] is not None
+           and pub['scheduler_domain']=='gf3-same-host-scheduler/2' and pub['review_sha256']==g['basis_sha256'] and pub['publishing_boot'] is not None
            and w['console']==perm.console(w['console']['host_key_sha256'],pub['publishing_boot'])
            and g['boot_sha256']==q.local_binding('boot',pub['publishing_boot'])
            and g['console_sha256']==q.sha(q.canon(w['console']))
@@ -336,8 +337,8 @@ def publish(stock,g,raw,sig,con,basis,where,w):
         for n,b in (('install-console.json',q.canon(basis)),('install-grant.json',raw),
                     ('install-grant.sig',sig),('install-console.sig',con)):
             exclusive(STORE/n,b)
-        pub={'kind':'gfctl-existing-v1-lab-only-owner-published/1','grant_sha256':q.sha(raw),
-             'publishing_boot':basis['console']['kernel_boot'],'scheduler_sha256':basis['scheduler_sha256'],
+        pub={'kind':'gfctl-existing-v1-lab-only-owner-published/2','grant_sha256':q.sha(raw),
+             'publishing_boot':basis['console']['kernel_boot'],'scheduler_sha256':basis['scheduler_sha256'],'scheduler_domain':basis['scheduler_domain'],
              'review_sha256':g['basis_sha256'],'programs_sha256':g['programs_sha256']}
         exclusive(PUB,q.canon(pub))
         stock.write_state(STORE/'control.json',{'kind':stock.SCHEMA,'review':pub['review_sha256'],
@@ -741,9 +742,12 @@ def run():
         # It is valid to read a refusal with the original writer stopped; do not call a healthy-workload shortcut.
         try:published=trusted_publication(stock)[0]
         except Exception as fault:
-            return {'kind':'LAB_OBSERVATION_WITHOUT_TRUSTED_PUBLICATION/1','request':rid,'reason':trace.code(fault),
-                    'admission_authorized':False,'production_authorized':False,'deployed':False}
-        return trace.readback(STORE/('release-'+rid),rid,stock,published)
+            return trace.result_wire({'kind':'LAB_OBSERVATION_WITHOUT_TRUSTED_PUBLICATION/1','request':rid,'reason':trace.code(fault),
+                    'admission_authorized':False,'deployed':False})
+        job=STORE/('release-'+rid)
+        if not os.path.lexists(job/'review.json'):
+            return trace.result_wire({'kind':'LAB_REVIEW_NOT_OBSERVED/1','request':rid,'admission_authorized':False,'deployed':False})
+        return trace.result_wire(trace.readback(job,rid,stock,published))
     if verb=='mirror-readback':
         import hosted_managed_release as rel
         return {**rel.mirror_view(where),**perm.DENIAL}

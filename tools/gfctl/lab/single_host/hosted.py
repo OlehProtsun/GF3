@@ -409,7 +409,7 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None):
             save(a.out/"lab-existing-v1-owner-terminal.json",q.canon(owner))
             if a.physical_rescue:
                 import hosted_rescue
-                post,report=hosted_rescue.run(a,d,ssh=ssh,waitssh=waitssh,proof=proof,pf=pf,attest=lambda p:qw.attest_hypervisor(qmp,p,p["port"]))
+                post,report=hosted_rescue.run(a,d,ssh=ssh,waitssh=waitssh,proof=proof,pf=pf,attest=lambda p:qw.attest_hypervisor(qmp,p,p["port"]),save=save)
                 rebind_owner(post);save(a.out/"lab-physical-rescue-terminal.json",q.canon(report))
             break  # Keeps the installed passive runtime selected; its old withdrawal review no longer applies.
     save(a.out/"passive-terminal.json",q.canon({"kind":"gfctl-synthetic-passive-existing-v1/1","source":q.SOURCE,
@@ -427,7 +427,7 @@ def main():
     ap.add_argument("--managed-target-media",action="store_true",help="stage five signed, test-only OCI inputs for read-only exact-target previews; never grants an operator")
     ap.add_argument("--same-guest-data",action="store_true",help="qualify separate QMP-signed copy/cache effects in their own test shelf; does not transfer v1 control")
     ap.add_argument("--same-guest-owner",action="store_true",help="separate disposable owner-transfer rehearsal; no canonical release authority")
-    ap.add_argument("--physical-rescue",action="store_true",help="isolated second serial for a private physical qualification shelf; not stock enrollment")
+    ap.add_argument("--physical-rescue",action="store_true",help="original COM1 with private local transport for the isolated physical qualification shelf; not stock enrollment")
     a=ap.parse_args();os.umask(0o077)
     q.need(not a.physical_rescue or a.same_guest_owner,"rescue-only-with-isolated-owner-test")
     if a.same_guest_owner:

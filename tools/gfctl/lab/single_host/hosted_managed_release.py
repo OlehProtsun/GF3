@@ -421,7 +421,7 @@ def deploy(ct,g,where,w,p,keys,observed,view):
         owner.exclusive(LATCH,raw);started=time.monotonic();state=ct.load();enroll=ct.current_v2_ingress()
         stock=owner.control_code();publication,_=owner.trusted_publication(stock)
         q.need(q.sha(q.canon(publication))==enroll==view['ingress'],'release-trace-baseline-not-the-signed-scheduler')
-        owner.exclusive(job/'observer-baseline-binding.json',q.canon({'scheduler_sha256':publication['scheduler_sha256'],'request':rid,'ingress':enroll}))
+        owner.exclusive(job/'observer-baseline-binding.json',q.canon({'scheduler_sha256':publication['scheduler_sha256'],'scheduler_domain':publication['scheduler_domain'],'request':rid,'ingress':enroll}))
         phase='accepted'
         def mark(name,expected=None):
             nonlocal phase

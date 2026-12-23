@@ -98,9 +98,12 @@ def cold_view_checks(mirror,view,boot):
 
 
 def restored_scheduler(observed,approved,mirror):
-    # These are complete original stock inventories, not a filter or a freshly accepted on-the-fly basis.
+    # Require the *signed* live authority, never a fallback to raw observation or a freshly accepted basis.
     pin=approved['scheduler_sha256']
-    q.need(q.match(q.H64,pin) and pin==mirror['scheduler_after'] and pin!=mirror['scheduler_before'] and
+    q.need(approved['scheduler_domain']==mirror['scheduler_domain']=='gf3-same-host-scheduler/2' and
+           all(q.match(q.H64,mirror[k]) for k in ('raw_scheduler_before','raw_scheduler_after')) and
+           mirror['raw_scheduler_before']!=mirror['raw_scheduler_after'] and pin!=mirror['raw_scheduler_after']
+           and q.match(q.H64,pin) and pin==mirror['scheduler_after'] and pin!=mirror['scheduler_before'] and
            mirror['exact_two_scheduler_entries_added'] is True,'lost-independent-full-post-placement-scheduler-pin')
     return observed==pin
 
@@ -172,6 +175,14 @@ class Pty:
         q.need(self.proc.returncode==0,'lab-owner-terminal-not-closed-cleanly')
 
 
+def bounded_guest_doc(verb,response):
+    # A full fixed-schema, per-phase read-only release trace may be larger than an action receipt.
+    maximum=196608 if verb=='release-diagnostic' else 32768
+    q.need(0<len(response)<maximum,'bounded-native-managed-guest-result-required')
+    v=q.record(response.strip())
+    q.need(all(v.get(k) is flag for k,flag in perm.DENIAL.items()),'untrusted-guest-managed-scope')
+    return v
+
 def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,sign,save):
     current=pf
     prg=program_digest(a.tree/'qualification')
@@ -179,9 +190,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
         q.need(verb in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','operation','storage-readback','mirror-readback','release-readback','release-diagnostic','stage-readback','canary-readback','refused-readback','rollback-readback'),'unexpected-managed-LAB-command')
         q.need(not pre_cold or (verb=='operation' and wire and set(q.record(wire)) in ({'grant','owner_signature','console_signature','mirror_signature'},{'grant','owner_signature','console_signature','startup_signature'})),'invalid-long-pre-cold-window')
         r=ssh(SCRIPT+verb,stdin=wire,limit=95 if pre_cold else 50,check=False)
-        q.need(0<len(r.stdout)<32768,'bounded-native-managed-guest-result-required')
-        v=q.record(r.stdout.strip())
-        q.need(all(v[k] is flag for k,flag in perm.DENIAL.items()),'untrusted-guest-managed-scope')
+        v=bounded_guest_doc(verb,r.stdout)
         if expect is not None:
             q.need(r.returncode==3 and v['kind']=='LAB_OWNER_REFUSED' and v['reason']==expect,
                    'expected-lab-owner-refusal-missing-'+expect)
@@ -304,7 +313,8 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
        'exact-shared-stock-volume-enrollment-not-confirmed')
     checkpoint('independent-pre-cold-volume-identity',evidence=identity)
     mirror=op('prepare-readonly-view')
-    q.need(mirror['kind']=='LAB_BEFORE_COLD_MIRROR/1' and mirror['owner']=='untouched-v1' and mirror['scheduler_before']==initial['scheduler_sha256']
+    q.need(mirror['kind']=='LAB_BEFORE_COLD_MIRROR/2' and mirror['scheduler_domain']==initial['scheduler_domain']=='gf3-same-host-scheduler/2' and
+        all(q.match(q.H64,mirror[k]) for k in ('raw_scheduler_before','raw_scheduler_after')) and mirror['raw_scheduler_before']!=mirror['raw_scheduler_after'] and mirror['owner']=='untouched-v1' and mirror['scheduler_before']==initial['scheduler_sha256']
         and mirror['scheduler_after']!=mirror['scheduler_before'] and mirror['exact_two_scheduler_entries_added'] is True and
         mirror['startup_identity_sha256']==q.sha(q.canon(identity)) and mirror['request']!=identity['request']
         and mirror['files']['activated_by_setup'] is False and mirror['prepared_boot']==current['boot_id'] and mirror['files']['installed_source_bytes'] is True,

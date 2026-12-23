@@ -30,7 +30,11 @@ def exercise(arm,current,d,Pty,argv,checkpoint,refresh,ask,advance):
         except Exception:
             # One fresh independent read only: never retry a release, consume a new action grant, nor emit raw PTY data.
             try:diagnostic=second('release-diagnostic',rid)
-            except Exception:diagnostic={'available':False,'admission_authorized':False}
+            except Exception as fault:
+                text=str(fault)
+                reason=(text if text in {'bounded-native-managed-guest-result-required','untrusted-guest-managed-scope','noncanonical-lab-authority'}
+                        else text if q.match(r'lab-owner-guest-[a-z-]{2,28}-[0-9]{1,4}',text) else 'readback-or-independent-admission-unavailable')
+                diagnostic={'available':False,'reason_class':reason,'admission_authorized':False}
             checkpoint(role+'-refused',diagnostic=diagnostic)
             raise
         proof=second('release-readback',rid)

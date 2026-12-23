@@ -27,21 +27,59 @@ class LabShape(unittest.TestCase):
     def test_only_known_grub_entries_changed_with_normal_bytes_kept_independently(self):
         old=b"# sample\nmenuentry 'old' {\n linux /boot/vmlinuz-1 root=LABEL=test console=tty0 console=ttyS0,9600 ro\n initrd /boot/initrd-a\n}\nmenuentry 'other' {\n  linuxefi /vmlinuz root=UUID=a-b quiet\n}\n"
         new=guest.rescue_config(old)
-        self.assertEqual(new.count(b'console=ttyS1,115200n8 systemd.unit=rescue.target'),2)
+        self.assertEqual(new.count(b' systemd.unit=rescue.target'),2)
+        self.assertEqual(new.replace(b' systemd.unit=rescue.target',b''),old)
         self.assertEqual(new.count(b'console='),2)
         self.assertIn(b'initrd /boot/initrd-a\n',new)
         self.assertNotEqual(drv.h(old),drv.h(new))
         self.assertNotIn(b'rescue.target',old)
+    def test_raw_rescue_comparison_needs_same_real_workload_and_separate_version_two_authority(self):
+        o={'scheduler_domain':'gf3-same-host-scheduler/2','normal_scheduler_sha256':'2'*64,
+           'normal_raw_scheduler_sha256':'1'*64,'normal_workload_sha256':'3'*64}
+        self.assertEqual(guest.compare_scheduler_observations(o,dict(o)),o)
+        for modify in ({'scheduler_domain':'v1'},{'normal_scheduler_sha256':o['normal_raw_scheduler_sha256']},
+                       {'normal_raw_scheduler_sha256':'f'*64},{'normal_workload_sha256':'b'*64}):
+            with self.assertRaises(guest.Refused):guest.compare_scheduler_observations(o,{**o,**modify})
+        self.assertEqual(guest.LabCold.COLD_KIND,'gf3-cold-private-probe/2')
+        self.assertNotEqual(guest.LabCold.COLD_KIND,'gf3-same-host-cold-commission/2')
+    def test_real_kernel_arguments_and_console_order_need_to_survive_all_three_boots(self):
+        normal=b'BOOT_IMAGE=/vmlinuz root=UUID=fixture ro console=tty0 console=ttyS0,115200n8 quiet'
+        with patch.object(guest.Path,'read_bytes',return_value=normal):original=guest.kernel_lineage()
+        for value,same in ((normal+b' systemd.unit=rescue.target',True),(normal.replace(b'quiet',b'debug')+b' systemd.unit=rescue.target',False)):
+            with patch.object(guest.Path,'read_bytes',return_value=value):
+                self.assertEqual(guest.kernel_lineage(rescue=True)==original,same)
+        with patch.object(guest.Path,'read_bytes',return_value=normal.replace(b'ttyS0',b'ttyS1')+b' systemd.unit=rescue.target'),self.assertRaises(guest.Refused):
+            guest.kernel_lineage(rescue=True)
+        with patch.object(guest.Path,'read_bytes',return_value=normal+b' systemd.unit=rescue.target'),self.assertRaises(guest.Refused):guest.kernel_lineage()
+    def test_actual_signed_rescue_must_equal_normal_not_merely_two_matching_normal_boots(self):
+        class Stock:
+            def __init__(s,r):s.r=r
+            def _scheduler_inventory_rows(s,*,rescue):return s.r
+            scheduler_profile_digest=staticmethod(lambda rows: guest.h(guest.canon(['gf3-same-host-scheduler/2',rows])))
+        base=[['/run/systemd/generator/serial-getty@ttyS0.service','file',420,'1'*64]]
+        alt=[['/run/systemd/generator/serial-getty@ttyS1.service','file',420,'2'*64]]
+        a=guest.profile_notes(Stock(base),rescue=True);b=guest.profile_notes(Stock(alt))
+        self.assertIsNone(guest.differing_profile(a['digest'],a,dict(a)))
+        with self.assertRaises(guest.Refused):guest.differing_profile('f'*64,a,b)
+        diff=guest.differing_profile(a['digest'],a,b)
+        self.assertEqual((diff['removed']['count'],diff['added']['count']),(1,1))
+        self.assertNotIn('ttyS',str(diff));self.assertNotIn('/run',str(diff))
+        doc={'result':'LAB_ONLY_SIGNED_RESCUE_NORMAL_DIFFER','reason':'signed-rescue-profile-differs-on-normal','production_authorized':False,'difference':diff}
+        f=lambda obj:SimpleNamespace(returncode=3,stdout=drv.TAG+drv.sigbytes(obj))
+        self.assertEqual(drv.safe_profile_refusal(f(doc),a['digest']),doc)
+        self.assertIsNone(drv.safe_profile_refusal(f({**doc,'arbitrary':'must-not-emit'}),a['digest']))
+        self.assertIsNone(drv.safe_profile_refusal(f(doc),'e'*64))
+        diff['added']['samples'][0]['category']='/private-name';self.assertIsNone(drv.safe_profile_refusal(f(doc),a['digest']))
     def test_unknown_bootloader_not_touched(self):
         for bad in (b'',b'GRUB_DEFAULT=0\n',b'linux /vmlinuz console=ttyS0\n',
                     b'linux /v root=a systemd.unit=multi-user.target\n',
                     b'linux /v root=a \\\n',b'linux /v root=a\x00\n',b'linux /v root=a\n'*17):
             with self.subTest(bad=bad[:50]),self.assertRaises(guest.Refused):guest.rescue_config(bad)
-    def test_private_second_uart_keeps_stdout_serial_and_qmp(self):
+    def test_original_com_one_keeps_file_capture_private_duplex_and_qmp(self):
         orig="    x=['-serial','file:'+str(d/'guest.serial'),'-qmp','unix:'+str(q)]\n    cmd+=['-netdev',netdev,'-device','virtio-net-pci']"
         result=drv.serial_args(orig)
-        self.assertEqual(result.count("'-qmp'"),1);self.assertEqual(result.count("'-serial'"),2)
-        self.assertIn("socket,id=gfrescue,path=",result);self.assertNotIn("logfile=",result);self.assertNotIn("tcp:",result)
+        self.assertEqual(result.count("'-qmp'"),1);self.assertEqual(result.count("'-serial'"),1)
+        self.assertIn("socket,id=gfrescue,path=",result);self.assertIn("',server=on,wait=off,logfile='+str(d/'guest.serial')+',logappend=off'",result);self.assertNotIn("tcp:",result)
         for bad in (orig.replace('guest.serial','remote'),orig.replace("'-netdev'","'-nic'"),orig+orig):
             with self.assertRaises(ValueError):drv.serial_args(bad)
     def test_typed_serial_only_sends_ephemeral_password_to_real_shaped_sulogin_prompt(self):

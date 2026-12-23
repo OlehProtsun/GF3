@@ -20,11 +20,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 SCOPE="single-host-v1-qualification"
-SOURCE="7042a12d75dce734ba9f74f0d08c5b24975687b7"
-BUNDLE="78236fb99d1bce9ecad8141fbd579e917e1e89ec83fa47bb88d8dc37cafec40e"
-BUNDLE_BYTES=2995851
+SOURCE="021a59b193c2851d50a280b49a7ef640b6ce407a"
+BUNDLE="eb8f0cf30e7e1bdd68878d8da1a66b89913646367f89325575544df806e90b70"
+BUNDLE_BYTES=2995850
 # One shared exact immutable product Control pin for both read-only dashboard and owner media.
-CONTROL_SHA="54b6035f24bb6021f87b1744b53110f154514e07d43fbcd23446cda5ef2d3df1"
+CONTROL_SHA="62d499bd21ff8c757f7979ddf54b08fd1de55a7351c080b22d6e7cc2a1b552da"
 MEDIA=Path("/run/gfctl-v1-fixture")
 FIRST=Path("/run/gf3-evening-media")
 SELF=MEDIA/"qualification/qualification.py"

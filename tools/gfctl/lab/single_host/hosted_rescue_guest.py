@@ -48,6 +48,61 @@ def match(r,s):return isinstance(s,str) and re.fullmatch(r,s) is not None
 def verify_normal_scheduler(before,after):
     need(match(r'[a-f0-9]{64}',before) and after==before,'normal-scheduler-inventory-differs')
     return after
+def kernel_lineage(*,rescue=False):
+    # Only the digest leaves the guest. The full boot args (which can carry private values) never do.
+    raw=Path('/proc/cmdline').read_bytes().strip()
+    need(0<len(raw)<16384 and b'\x00' not in raw and b'\n' not in raw,'unknown-physical-kernel-command-line')
+    tokens=raw.split();unit=b'systemd.unit=rescue.target'
+    need([v for v in tokens if v.startswith(b'systemd.unit=')]==([unit] if rescue else []),'unexpected-kernel-boot-target')
+    # Preserve console order: last console is relevant for a duplex sulogin prompt.
+    consoles=[v for v in tokens if v.startswith(b'console=')]
+    need(consoles and consoles[-1].split(b',')[0]==b'console=ttyS0','original-primary-console-not-COM-one')
+    return {'cmdline_sha256':h(b' '.join(v for v in tokens if v!=unit)),
+            'console_sha256':h(b' '.join(consoles))}
+def profile_notes(stock,*,rescue=False):
+    rows=stock._scheduler_inventory_rows(rescue=rescue);digest=stock.scheduler_profile_digest(rows)
+    need(match(r'[a-f0-9]{64}',digest) and len(rows)<=12000,'unknown-versioned-profile-on-physical-boot')
+    tags=[]
+    for row in rows:
+        need(type(row) is list and len(row)>=2 and type(row[0]) is str and type(row[1]) is str,'unknown-versioned-profile-row')
+        path=row[0]
+        area=('generator' if path.startswith('/run/systemd/generator') else 'transient' if path.startswith('/run/systemd/transient')
+              else 'systemd' if '/systemd/' in path else 'scheduler')
+        tags.append([h(path.encode()),area,h(canon(row))])
+    return {'digest':digest,'tags':tags}
+def differing_profile(signed,before,after):
+    need(match(r'[a-f0-9]{64}',signed) and signed==before['digest'] and match(r'[a-f0-9]{64}',after['digest']),
+         'cold-profile-report-is-not-the-signed-rescue-view')
+    if after['digest']==signed:return None
+    # Paths and contents never leave this guest. Each category is fixed; counts include all rows, even if details are capped.
+    from collections import Counter
+    b,a=(Counter(tuple(x) for x in t['tags']) for t in (before,after))
+    minus,plus=b-a,a-b
+    def safe(c):
+        return {'count':sum(c.values()),'samples':[{'path_sha256':k[0],'category':k[1],'row_sha256':k[2]}
+                       for k in sorted(c)[:12]]}
+    return {'signed_rescue_sha256':signed,'normal_sha256':after['digest'],'removed':safe(minus),'added':safe(plus),
+            'row_order_only':not(minus or plus)}
+class ProfileMismatch(Refused):
+    def __init__(self,report):super().__init__('signed-rescue-profile-differs-on-normal');self.report=report
+def scheduler_observation(stock):
+    need(stock.COLD_KIND=='gf3-same-host-cold-commission/2' and callable(stock.scheduler_profile_digest)
+        and callable(stock.scheduler_raw_observation_rows),'versioned-stock-cold-scanner-required')
+    args=('/usr/bin/docker','--host','unix:///var/run/docker.sock','container','inspect','--format','{{.Id}}|{{.State.Running}}','--','gf3-gf3-app-1','gf3-nginx-1')
+    lines=run(*args).decode('ascii').splitlines()
+    need(len(lines)==2 and len(set(lines))==2 and all(match(r'[a-f0-9]{64}\|true',line) for line in lines),'same-two-running-physical-containers-required')
+    raw=stock.digest(stock.scheduler_raw_observation_rows());auth=stock.scheduler_inventory()
+    need(match(r'[a-f0-9]{64}',raw) and match(r'[a-f0-9]{64}',auth) and raw!=auth,'raw-inventory-is-not-a-versioned-authority')
+    return {'scheduler_domain':'gf3-same-host-scheduler/2','normal_scheduler_sha256':auth,
+            'normal_raw_scheduler_sha256':raw,'normal_workload_sha256':h(canon(lines))}
+def compare_scheduler_observations(before,after):
+    keys={'scheduler_domain','normal_scheduler_sha256','normal_raw_scheduler_sha256','normal_workload_sha256'}
+    need(type(before) is type(after) is dict and set(before)==set(after)==keys and before['scheduler_domain']==after['scheduler_domain']=='gf3-same-host-scheduler/2',
+         'invalid-physical-scheduler-evidence')
+    # Only the very same originally enrolled workload gets a raw before/after comparison.
+    for field in ('normal_workload_sha256','normal_scheduler_sha256','normal_raw_scheduler_sha256'):
+        verify_normal_scheduler(before[field],after[field])
+    return after
 def run(*a,body=None):
     v=subprocess.run(a,input=body,capture_output=True,timeout=10,cwd='/',env={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','LC_ALL':'C'})
     need(v.returncode==0,'fixed-guest-read-or-action-refused')
@@ -83,8 +138,8 @@ def rescue_config(raw):
     for line in raw.splitlines(keepends=True):
         if re.match(rb'^\s*linux(?:efi)?[ \t]',line):
             need(b'root=' in line and line.endswith(b'\n') and not line.rstrip().endswith(b'\\'),'unreviewed-kernel-boot-line')
-            body=re.sub(rb'(?<=[ \t])(?:console|systemd.unit)=[^ \t\n]+',b'',line.rstrip())
-            line=body+b' console=ttyS1,115200n8 systemd.unit=rescue.target\n';n+=1
+            # Preserve every byte of the original console options and all other original kernel input.
+            line=line[:-1]+b' systemd.unit=rescue.target\n';n+=1
         out.append(line)
     need(1<=n<=16,'unreviewed-lab-kernel-entry-count')
     return b''.join(out)
@@ -162,8 +217,7 @@ def arm(d):
          and columns.get('permitrootlogin') in ('prohibit-password','without-password','no') and
          columns.get('permitemptypasswords')=='no','disposable-SSH-password-must-remain-disabled')
     pk,stock=init_product(MEDIA,d['hashes']);need(tuple(pk.INACTIVE)==INACTIVE,'stock-cold-ingress-set-differs')
-    initial_sched=stock.scheduler_inventory()
-    need(match(r'[a-f0-9]{64}',initial_sched),'unknown-disposable-normal-schedulers')
+    original_scheduler=scheduler_observation(stock)
     default=get_default();need(default in ('multi-user.target','graphical.target'),'unknown-normal-default')
     link=None
     if os.path.lexists(DEFAULT):
@@ -173,7 +227,7 @@ def arm(d):
     locked,day=account()
     need(locked in ('!','!!','*','!*') and match(r'[0-9]{0,6}',day),'disposable-test-requires-originally-locked-root')
     private={'vm':d['vm'],'machine':d['machine'],'normal_boot':boot,'hashes':d['hashes'],'source':d['source'],'request':d['request'],
-             'default':default,'link':link,'root_lock':locked,'root_day':day,'mode':mode,'before':h(old),'rescue':h(new),'initial_sched':initial_sched}
+             'default':default,'link':link,'root_lock':locked,'root_day':day,'mode':mode,'before':h(old),'rescue':h(new),'original_scheduler':original_scheduler,'original_kernel':kernel_lineage()}
     WORK.mkdir(mode=0o700);(WORK/'shelf').mkdir(mode=0o700)
     for n in FILES:initial(WORK/n,read(MEDIA/n,256<<10))
     need(not os.path.lexists(SETUP) and not os.path.lexists(STOCK_KIT),'foreign-standard-kit-or-setup')
@@ -199,7 +253,7 @@ def arm(d):
     run('/usr/bin/systemctl','set-default','rescue.target')
     need(DEFAULT.is_symlink() and DEFAULT.resolve(strict=True)==Path(TARGET),'persistent-rescue-default-did-not-set')
     replace_grub(new,old,mode)
-    send({'result':'LAB_ONLY_NORMAL_CHECKPOINT','boot':boot,'source':d['source'],'vm':d['vm'],'grub_sha256':h(old),'normal_scheduler_sha256':initial_sched,
+    send({'result':'LAB_ONLY_NORMAL_CHECKPOINT','boot':boot,'source':d['source'],'vm':d['vm'],'grub_sha256':h(old),**original_scheduler,**private['original_kernel'],
           'isolated_root_console_only':True,'production_authorized':False})
 
 def lab_sig(raw,sig,key,ns):
@@ -233,7 +287,7 @@ def held(stock):
         stable();yield stable;stable()
 
 class LabCold:
-    COLD_KIND='gf3-cold-private-probe/1'
+    COLD_KIND='gf3-cold-private-probe/2'
     COLD_SCOPE=SCOPE
     COLD_KEY=WORK/'test-key'
     @staticmethod
@@ -270,6 +324,7 @@ def guest(cmd,params):
     raw=read(WORK/'state.json',8192);d=json.loads(raw);need(canon(d)==raw,'foreign-test-latch-state')
     boot=attested(d['vm'],d['machine']);m,stock=init_product(WORK,d['hashes'])
     if cmd=='check-normal':
+        need(kernel_lineage()==d['original_kernel'],'original-normal-kernel-arguments-not-restored')
         need(get_default()==d['default'] and (os.readlink(DEFAULT) if os.path.lexists(DEFAULT) else None)==d['link']
              and h(read(GRUB,2<<20))==d['before'] and account()==(d['root_lock'],d['root_day'])
              and 'systemd.unit=' not in Path('/proc/cmdline').read_text('ascii') and boot!=d['normal_boot']
@@ -279,18 +334,32 @@ def guest(cmd,params):
         else:raise Refused('normal-boot-incorrectly-passed-stock-cold-gate')
         denied=native_setup_denials(d['hashes']['gfctl-v2-setup'],d['request'])
         need(h(read(SETUP,256<<10))==d['hashes']['gfctl-v2-setup'],'private-standard-bootstrap-changed')
-        current_sched=verify_normal_scheduler(d['initial_sched'],stock.scheduler_inventory())
+        cold_raw=read(WORK/'shelf'/m.BINDINGS[0],8192);cold_sig=read(WORK/'shelf'/m.BINDINGS[1],2048)
+        LabCold.verify_cold_signature(cold_raw,cold_sig,LabCold.COLD_KEY,0)
+        final=m.s.decode(cold_raw)
+        need(final['kind']==LabCold.COLD_KIND and final['scope']==LabCold.COLD_SCOPE and final['request']==d['request'] and
+             final['publishing_boot']==read(WORK/'boot-2',80).decode() and m.s.canonical(final)==cold_raw and
+             read(WORK/'shelf'/m.BINDINGS[2],8192)==m.bound_files(cold_raw,cold_sig)[2],'signed-rescue-grant-not-restored')
+        raw_notes=read(WORK/'signed-rescue-profile.json',4<<20);notes=json.loads(raw_notes)
+        need(canon(notes)==raw_notes,'changed-physical-rescue-profile-record')
+        observed=scheduler_observation(stock);live_profile=profile_notes(stock)
+        need(live_profile['digest']==observed['normal_scheduler_sha256'],'normal-profile-changed-during-physical-read')
+        mismatch=differing_profile(final['scheduler_sha256'],notes,live_profile)
+        if mismatch is not None:raise ProfileMismatch(mismatch)
+        current_sched=compare_scheduler_observations(d['original_scheduler'],observed)
         SETUP.unlink();sync(SETUP.parent)
-        send({'result':'LAB_ONLY_NORMAL_RETURN','fixed_setup_denied':denied,'boot':boot,'grub_sha256':d['before'],'original_normal_default':d['default'],'scheduler_rechecked':True,'normal_scheduler_sha256':current_sched,
+        send({'result':'LAB_ONLY_NORMAL_RETURN','fixed_setup_denied':denied,'boot':boot,'grub_sha256':d['before'],'original_normal_default':d['default'],'scheduler_rechecked':True,'signed_rescue_scheduler_sha256':final['scheduler_sha256'],**current_sched,**d['original_kernel'],
               'root_locked_again':True,'production_authorized':False});return
     m.rescue()
-    need(os.isatty(0) and os.ttyname(0) in ('/dev/console','/dev/ttyS1') and
+    need(kernel_lineage(rescue=True)==d['original_kernel'],'rescue-original-kernel-and-console-differ')
+    need(os.isatty(0) and os.ttyname(0) in ('/dev/console','/dev/ttyS0') and
          boot!=d['normal_boot'] and h(read(GRUB,2<<20))==d['rescue'],'not-the-firmware-local-rescue-console')
     # The kernel already confirmed one rescue override, PID1, closed sessions, and actual inactive services.
+    need(stock.COLD_KIND=='gf3-same-host-cold-commission/2','different-stock-cold-policy')
     native_scheduler=stock.scheduler_inventory(rescue=True)
     need(match(r'[a-f0-9]{64}',native_scheduler),'physical-scheduler-inventory-unavailable')
     facts={'boot':boot,'vm':d['vm'],'machine':d['machine'],'source':d['source'],
-           'inactive_stock_services':len(m.INACTIVE),'persistent_default':'rescue.target'}
+           'inactive_stock_services':len(m.INACTIVE),'persistent_default':'rescue.target','scheduler_domain':'gf3-same-host-scheduler/2',**d['original_kernel']}
     shelf=WORK/'shelf';code=staged_inputs(m,d)
     ledger=SimpleNamespace(incomplete=shelf/'hold',state=shelf/'state',policy=shelf/'policy',original_menu=shelf/'original-menu',
                            entry=shelf/'entry.lock',boot_id=boot_id)
@@ -341,7 +410,9 @@ def guest(cmd,params):
         need(not first and not os.path.lexists(ledger.incomplete) and all(m.slot(shelf/n,8192)==v for n,v in zip(m.BINDINGS,vals))
              and m.slot(ledger.original_menu)==original and all(m.slot(legacy[k])==v for k,v in code.items()),
              'common-product-hooks-and-slots-not-complete')
-        initial(WORK/'boot-2',boot.encode())
+        sealed_profile=profile_notes(stock,rescue=True)
+        need(sealed_profile['digest']==record['scheduler_sha256'],'persisted-cold-profile-does-not-match-signed-grant')
+        initial(WORK/'signed-rescue-profile.json',canon(sealed_profile));initial(WORK/'boot-2',boot.encode())
         send({'result':'LAB_ONLY_RECOVERED_WITH_NEW_SIGNED_GRANT','facts':facts,'sealed_slots':3,'distinct_grants':2});return
     need(cmd=='normal' and not params and read(WORK/'boot-2',80).decode()==boot and
          not os.path.lexists(ledger.incomplete),'new-signed-lab-recovery-not-confirmed')
@@ -368,6 +439,9 @@ def main():
             b=sys.stdin.buffer.read(16385);need(0<len(b)<=16384,'unknown-arm-payload');arm(json.loads(b))
         else:guest(sys.argv[1],sys.argv[2:])
         return 0
+    except ProfileMismatch as e:
+        send({'result':'LAB_ONLY_SIGNED_RESCUE_NORMAL_DIFFER','reason':'signed-rescue-profile-differs-on-normal',
+              'production_authorized':False,'difference':e.report});return 3
     except Exception as e:
         # Never publish exception details, remote stdout, bootstrap inputs, account facts, or credentials.
         code=str(e) if isinstance(e,(Refused,)) and match(r'[a-z-]{1,90}',str(e)) else 'stock-gate-or-local-operation-refused'

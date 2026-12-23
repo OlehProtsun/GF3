@@ -40,11 +40,12 @@ def sigbytes(doc):return json.dumps(doc,sort_keys=True,separators=(',',':'),ensu
 def h(b):return hashlib.sha256(b).hexdigest()
 
 def serial_args(prefix):
-    """Add one private second UART before the fixed user-mode NIC. Original serial *and* QMP stay intact."""
-    marker="    cmd+=['-netdev',netdev,'-device'"
-    need(prefix.count(marker)==1 and prefix.count("'-serial','file:'+str(d/'guest.serial')")==1,'unknown-reviewed-QEMU-prefix')
-    return prefix.replace(marker,
-        "    cmd+=['-chardev','socket,id=gfrescue,path='+str(d/'rescue.serial')+',server=on,wait=off','-serial','chardev:gfrescue']\n"+marker)
+    """Keep the original COM1 and its logfile; add private duplex to that same UART, never another console."""
+    old="'-serial','file:'+str(d/'guest.serial')"
+    need(prefix.count(old)==1 and prefix.count("    cmd+=['-netdev',netdev,'-device'")==1
+         and prefix.count("'-serial'")==1,'unknown-reviewed-QEMU-prefix')
+    new="'-chardev','socket,id=gfrescue,path='+str(d/'rescue.serial')+',server=on,wait=off,logfile='+str(d/'guest.serial')+',logappend=off','-serial','chardev:gfrescue'"
+    return prefix.replace(old,new)
 
 def media(a,checked,save):
     # This optional module is on the test-only branch, not in the distributed installer.
@@ -71,11 +72,11 @@ def process_sock(d,p):
         sock.connect(str(p))
         pid,uid,_=struct.unpack('3i',sock.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
         args=Path('/proc',str(pid),'cmdline').read_bytes().split(b'\0')
-        ch=b'socket,id=gfrescue,path='+os.fsencode(str(d/'rescue.serial'))+b',server=on,wait=off'
+        ch=b'socket,id=gfrescue,path='+os.fsencode(str(d/'rescue.serial'))+b',server=on,wait=off,logfile='+os.fsencode(str(d/'guest.serial'))+b',logappend=off'
         pairs=list(zip(args,args[1:]))
         need(uid==os.getuid() and Path(os.readlink(f'/proc/{pid}/exe')).name.startswith('qemu-system-')
              and (b'-chardev',ch) in pairs and pairs.count((b'-serial',b'chardev:gfrescue'))==1
-             and pairs.count((b'-serial',b'file:'+os.fsencode(str(d/'guest.serial'))))==1,'unknown-qemu-serial-peer')
+             and args.count(b'-serial')==1 and args.count(b'-chardev')==1,'unknown-qemu-serial-peer')
     except BaseException:
         sock.close();raise
     return sock,pid
@@ -134,7 +135,23 @@ def ssh_result(result):
     need(result.returncode==0 and len(result.stdout)<=16384 and result.stdout.startswith(TAG),'native-SSH-cold-step-refused')
     return json.loads(result.stdout[len(TAG):])
 
-def run(a,d,*,ssh,waitssh,proof,pf,attest):
+def safe_profile_refusal(result,expected):
+    if result.returncode!=3 or not 1<=len(result.stdout)<=16384 or not result.stdout.startswith(TAG):return None
+    try:
+        o=json.loads(result.stdout[len(TAG):]);d=o['difference']
+        need(set(o)=={'result','reason','production_authorized','difference'} and o['production_authorized'] is False
+             and o['result']=='LAB_ONLY_SIGNED_RESCUE_NORMAL_DIFFER' and o['reason']=='signed-rescue-profile-differs-on-normal'
+             and set(d)=={'signed_rescue_sha256','normal_sha256','removed','added','row_order_only'} and type(d['row_order_only']) is bool
+             and d['signed_rescue_sha256']==expected and re.fullmatch(r'[0-9a-f]{64}',d['normal_sha256']) and expected!=d['normal_sha256'],'wrong-cross-boot-shape')
+        for side in ('removed','added'):
+            v=d[side];samples=v['samples']
+            need(set(v)=={'count','samples'} and type(v['count']) is int and 0<=v['count']<=12000 and type(samples) is list
+                 and len(samples)<=min(12,v['count']) and all(type(e) is dict and set(e)=={'path_sha256','category','row_sha256'}
+                     and e['category'] in ('generator','systemd','transient','scheduler') and
+                     all(re.fullmatch(r'[0-9a-f]{64}',e[k]) for k in ('path_sha256','row_sha256')) for e in samples),'unrecognized-cross-boot-diagnostic')
+        return o
+    except (ValueError,TypeError,KeyError):return None
+def run(a,d,*,ssh,waitssh,proof,pf,attest,save):
     temp=require_owner_hosted()
     need(d==temp/'gf3-r4-v1-qualification-kvm' and getattr(a,'same_guest_owner',False) and
          str(pf.get('qmp_path'))==str(d/'qmp') and q.match('[a-f0-9]{40}',q.SOURCE)
@@ -161,11 +178,12 @@ def run(a,d,*,ssh,waitssh,proof,pf,attest):
     ds=ssh(SSH_CHECK,check=False);need(ds.returncode==0 and ds.stdout.decode().strip()==pf['boot_id'],'normal-boot-id-unavailable')
     armed=ssh_result(ssh(START+READ_IN+'/hosted_rescue_guest.py arm',limit=30,check=False,stdin=sigbytes(arm)))
     need(armed.get('result')=='LAB_ONLY_NORMAL_CHECKPOINT' and armed['source']==q.SOURCE and armed['boot']==pf['boot_id']
-         and armed['vm']==pf['vm_uuid'] and isinstance(armed.get('normal_scheduler_sha256'),str) and re.fullmatch(r'[a-f0-9]{64}',armed['normal_scheduler_sha256'])
+         and armed['vm']==pf['vm_uuid'] and armed['scheduler_domain']=='gf3-same-host-scheduler/2' and all(isinstance(armed.get(k),str) and re.fullmatch(r'[a-f0-9]{64}',armed[k])
+               for k in ('normal_scheduler_sha256','normal_raw_scheduler_sha256','normal_workload_sha256','cmdline_sha256','console_sha256'))
          and armed['isolated_root_console_only'] is True and armed['production_authorized'] is False,
          'disposable-rescue-not-armed')
     sock,pid=process_sock(d,d/'rescue.serial')
-    grants=[];boots=[];slots=[]
+    grants=[];signed_schedulers=[];boots=[];slots=[]
     with sock:
         wire=Wire(sock);attest(pf)
         reboot=ssh('sudo -n /usr/bin/systemctl reboot',limit=15,check=False);need(reboot.returncode in (0,255),'first-disposable-reboot-refused')
@@ -175,12 +193,14 @@ def run(a,d,*,ssh,waitssh,proof,pf,attest):
             need(remote.returncode==255 and not remote.stdout,'SSH-must-be-unavailable-in-rescue')
             wire.send((PROBE+'challenge').encode());reply=wire.row()
             g=reply['grant'];facts=reply['facts'];b=facts['boot']
-            expected={'kind':'gf3-cold-private-probe/1','scope':SCOPE,'request':rid,'review':h(sigbytes({k:arm[k] for k in ('hashes','source','vm','machine')})),
+            need(facts['scheduler_domain']=='gf3-same-host-scheduler/2','wrong-signed-test-cold-domain')
+            expected={'kind':'gf3-cold-private-probe/2','scope':SCOPE,'request':rid,'review':h(sigbytes({k:arm[k] for k in ('hashes','source','vm','machine')})),
                   'menu_sha256':BASE_MENU,'publishing_boot':b,
                   'scheduler_sha256':g.get('scheduler_sha256'),'issued':g['issued'],'expires':g['expires']}
             need(reply['result']=='LAB_ONLY_COLD_CHALLENGE' and g==expected and re.fullmatch(UUID,b)
                  and b not in [*boots,pf['boot_id']] and facts=={'boot':b,'vm':pf['vm_uuid'],'machine':pf['machine_id'],
-                    'source':q.SOURCE,'inactive_stock_services':13,'persistent_default':'rescue.target'}
+                    'source':q.SOURCE,'inactive_stock_services':13,'persistent_default':'rescue.target','scheduler_domain':'gf3-same-host-scheduler/2',
+                    'cmdline_sha256':armed['cmdline_sha256'],'console_sha256':armed['console_sha256']}
                  and re.fullmatch(r'[a-f0-9]{64}',g['scheduler_sha256']) and type(g['issued']) is type(g['expires']) is int
                  and abs(time.time()-g['issued'])<60 and g['expires']==g['issued']+300,'unbound-disposable-rescue-challenge')
             raw=sigbytes(g)
@@ -189,7 +209,7 @@ def run(a,d,*,ssh,waitssh,proof,pf,attest):
             need(sig.startswith(b'-----BEGIN SSH SIGNATURE-----') and len(sig)<2048,'failed-disposable-cold-signature')
             wire.send((PROBE+action+' '+str(g['issued'])+' ').encode()+base64.b64encode(sig));record=wire.row()
             need(record['result']==outcome and record['facts']==facts,'wrong-test-slot-outcome')
-            grants.append(h(raw));boots.append(b)
+            grants.append(h(raw));signed_schedulers.append(g['scheduler_sha256']);boots.append(b)
             if action=='cut':
                 need(record.get('partial_on_disk') is True and record.get('signed_slots')==2,'cut-did-not-leave-two-real-slots')
                 slots.append(2);reset_same_vm(d,pf,attest,pid)
@@ -202,12 +222,23 @@ def run(a,d,*,ssh,waitssh,proof,pf,attest):
     end=waitssh(pf['boot_id']);need(end not in [pf['boot_id'],*boots],'normal-boot-not-distinct')
     after=proof(end);attest(after)
     need(pf.keys()==after.keys() and all(pf[k]==after[k] for k in pf if k!='boot_id'),'native-after-rescue-topology-drift')
-    returned=ssh_result(ssh(START+HOME+'/hosted_rescue_guest.py check-normal',check=False,limit=15))
+    normal=ssh(START+HOME+'/hosted_rescue_guest.py check-normal',check=False,limit=90)
+    refusal=safe_profile_refusal(normal,signed_schedulers[-1])
+    if refusal is not None:
+        save(a.out/'lab-physical-rescue-scheduler-diagnostic.json',q.canon(refusal))
+        raise ValueError('signed-rescue-profile-differs-on-normal')
+    returned=ssh_result(normal)
     need(returned.get('result')=='LAB_ONLY_NORMAL_RETURN' and returned['boot']==end and returned['root_locked_again'] is True
-         and returned['fixed_setup_denied']==15 and returned['scheduler_rechecked'] is True and returned['normal_scheduler_sha256']==armed['normal_scheduler_sha256']
+         and returned['signed_rescue_scheduler_sha256']==returned['normal_scheduler_sha256']==signed_schedulers[-1]
+         and returned['fixed_setup_denied']==15 and returned['scheduler_rechecked'] is True and all(returned[k]==armed[k] for k in
+                 ('scheduler_domain','normal_scheduler_sha256','normal_raw_scheduler_sha256','normal_workload_sha256','cmdline_sha256','console_sha256'))
          and returned['grub_sha256']==armed['grub_sha256'] and returned['production_authorized'] is False,'original-normal-boot-not-confirmed')
     return after,{'kind':'GFCTL_PHYSICAL_KVM_COLD_RESUME_AND_NORMAL_RETURN_LAB_ONLY/1','source_sha':q.SOURCE,
-            'exact_product_module_sha256':hashes['commission.py'],'restored_boot_config_sha256':armed['grub_sha256'],'restored_complete_scheduler_sha256':returned['normal_scheduler_sha256'],
+            'exact_product_module_sha256':hashes['commission.py'],'restored_boot_config_sha256':armed['grub_sha256'],'restored_complete_scheduler_sha256':returned['normal_raw_scheduler_sha256'],
+            'restored_scheduler_authority_sha256':returned['normal_scheduler_sha256'],'scheduler_domain':returned['scheduler_domain'],
+            'signed_rescue_schedulers':signed_schedulers,'final_signed_rescue_equals_normal_authority':True,
+            'same_workload_during_normal_return_sha256':returned['normal_workload_sha256'],
+            'unchanged_original_console_and_kernel':{'cmdline_sha256':returned['cmdline_sha256'],'console_sha256':returned['console_sha256']},
             'boots':[pf['boot_id'],*boots,end],'QMP_forced_reset_during_process':True,'fresh_private_cold_grant_shas':grants,
             'original_stock_rescue_gate_passed_twice':True,'actual_fixed_standard_bootstrap_all_15_verbs_refused_on_LAB':True,'stock_production_admission_still_denied':True,
             'exact_candidate_product_helpers_exercised':['_publish_stage_locked','_publish_hooks_locked','rescue','bound_files','pending','write_slot','scheduler_inventory'],

@@ -11,9 +11,25 @@ class Trace(unittest.TestCase):
     def setUp(self):
         self.src='e'*64;self.rid='a'*32;self.raw=[['/etc/cron.d/secret-project-name','file',420,'8'*64],
             ['/run/systemd/transient/docker-'+self.src+'.scope','file',420,'9'*64]]
-        self.stock=SimpleNamespace(_scheduler_inventory_rows=lambda:self.raw,digest=lambda x:hashlib.sha256(json.dumps(x).encode()).hexdigest(),EMPTY_JOBS=['/usr/bin/systemctl'])
+        self.structural=[['/etc/cron.d/secret-project-name','file',420,'8'*64]]
+        hd=lambda x:hashlib.sha256(json.dumps(x).encode()).hexdigest()
+        self.stock=SimpleNamespace(COLD_KIND=tr.COLD,scheduler_raw_observation_rows=lambda:self.raw,
+            _scheduler_inventory_rows=lambda:self.structural,digest=hd,scheduler_profile_digest=lambda x:hd([tr.DOMAIN,x]),EMPTY_JOBS=['/usr/bin/systemctl'])
+        self.stock.scheduler_inventory=lambda:self.stock.scheduler_profile_digest(self.stock._scheduler_inventory_rows())
+    def test_read_only_result_passes_the_real_host_protocol_and_rejects_a_missing_or_granted_boundary(self):
+        import hosted_owner_driver as driver,hosted_owner_contract as perm
+        d={'kind':'LAB_OBSERVATION_WITHOUT_TRUSTED_PUBLICATION/1','request':'0'*32,'admission_authorized':False,'deployed':False}
+        final=tr.result_wire(d)
+        self.assertEqual(driver.bounded_guest_doc('release-diagnostic',q.canon(final)),{**d,**perm.DENIAL})
+        for name,val in perm.DENIAL.items():
+            with self.assertRaises(ValueError):driver.bounded_guest_doc('release-diagnostic',q.canon({k:v for k,v in final.items() if k!=name}))
+            with self.assertRaises(ValueError):tr.result_wire({**d,name:not val})
+        bigger=q.canon({**final,'test_only':'a'*35000})
+        self.assertEqual(driver.bounded_guest_doc('release-diagnostic',bigger)['kind'],d['kind'])
+        with self.assertRaises(ValueError):driver.bounded_guest_doc('operation',bigger)
+        with self.assertRaises(ValueError):driver.bounded_guest_doc('release-diagnostic',b'x'*196608)
     def test_hash_of_all_rows_and_per_category_correlates_only_allowed_runtime_evidence(self):
-        before=tr.rows(self.stock,self.src);self.assertEqual(self.stock.digest(self.raw),before['sha256'])
+        before=tr.rows(self.stock,self.src);self.assertEqual(self.stock.digest(self.raw),before['raw_sha256'])
         self.assertTrue(before['source_writer_scope'])
         self.raw.pop();self.raw.append(['/run/systemd/transient/docker-'+'f'*64+'.scope','file',420,'9'*64])
         now=tr.rows(self.stock,self.src);self.assertFalse(now['source_writer_scope'])
@@ -24,7 +40,7 @@ class Trace(unittest.TestCase):
         secret='user-secrets-nightly-do-not-export.service'
         jobs=b'11 '+secret.encode()+b' start waiting\n12 gf3-guard.service start running\n'
         problem=ValueError('system scheduler transaction active or unknown; no ownership change')
-        self.stock._scheduler_inventory_rows=lambda:(_ for _ in ()).throw(problem)
+        self.stock.scheduler_raw_observation_rows=self.stock._scheduler_inventory_rows=lambda:(_ for _ in ()).throw(problem)
         with patch.object(tr.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout=jobs)) as real:
             s=tr.exact_snapshot(tr.snapshot(self.stock,self.src));self.assertEqual(s['inventory'],{'state':'scheduler-queue-not-provably-empty'})
             self.assertEqual((s['observed_job_classes']['other'],s['observed_job_classes']['guard']),(1,1))
@@ -35,10 +51,10 @@ class Trace(unittest.TestCase):
             root=Path(td)
             def write(path,data):
                 with path.open('xb') as f:f.write(data)
-            expected=tr.rows(self.stock,self.src)['sha256'];pub={'scheduler_sha256':expected}
+            expected=tr.authority(self.stock);pub={'scheduler_domain':tr.DOMAIN,'scheduler_sha256':expected}
             review={'effect':'deploy','request':self.rid,'source_container':self.src,'ingress':q.sha(q.canon(pub)),'production_authorized':False}
             fs.write_json(root/'review.json',review)
-            write(root/'observer-baseline-binding.json',q.canon({'request':self.rid,'ingress':review['ingress'],'scheduler_sha256':expected}))
+            write(root/'observer-baseline-binding.json',q.canon({'request':self.rid,'ingress':review['ingress'],'scheduler_sha256':expected,'scheduler_domain':tr.DOMAIN}))
             tr.mark(root,'accepted',self.stock,self.src,write,expected=expected)
             tr.mark(root,'before-original-catalog',self.stock,self.src,write)
             self.raw.append(['/etc/cron.d/not-for-display','file',420,'f'*64])
@@ -48,7 +64,7 @@ class Trace(unittest.TestCase):
                 self.assertEqual(r['refusal']['reason'],'stable-scheduler-hash-differs')
                 self.assertEqual(r['signed_scheduler_sha256'],expected);self.assertFalse(r['deployed']);self.assertFalse(r['admission_authorized'])
                 self.assertNotIn('not-for-display',str(r))
-                with self.assertRaises(ValueError):tr.readback(root,self.rid,self.stock,{'scheduler_sha256':'5'*64})
+                with self.assertRaises(ValueError):tr.readback(root,self.rid,self.stock,{'scheduler_domain':tr.DOMAIN,'scheduler_sha256':'5'*64})
                 with self.assertRaises(ValueError):tr.readback(root,'b'*32,self.stock,pub)
                 for bad in (b'\n',b'\n\n'):
                     b=(root/'review.json').read_bytes();(root/'review.json').write_bytes(b+bad)
@@ -60,9 +76,26 @@ class Trace(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'not-the-signed-scheduler'):tr.mark(p,'accepted',self.stock,self.src,write,expected='0'*64)
             with self.assertRaisesRegex(ValueError,'unknown-fixed-phase'):tr.mark(p,'sensitive-args',self.stock,self.src,write)
             raw=tr.snapshot(self.stock,self.src)
-            for key in ('inventory','observed_job_classes'):
+            for key in ('inventory','authority','observed_job_classes'):
                 val=copy.deepcopy(raw);val[key]={'unknown':'do not send'}
                 with self.assertRaises(ValueError):tr.exact_snapshot(val)
+    def test_raw_scope_and_sidecars_remain_observable_but_are_never_an_authority_fallback(self):
+        with tempfile.TemporaryDirectory() as td,patch.object(tr,'queue',return_value=None):
+            p=Path(td);write=lambda path,raw:path.write_bytes(raw)
+            original=tr.snapshot(self.stock,self.src);auth=original['authority']['sha256']
+            self.raw.append(['/run/systemd/transient/docker-'+self.src+'.scope.d/50-probe.conf','file',420,'0'*64])
+            changed=tr.snapshot(self.stock,self.src)
+            self.assertEqual(changed['authority'],original['authority'])
+            self.assertNotEqual(changed['inventory']['raw_sha256'],original['inventory']['raw_sha256'])
+            self.assertEqual(changed['inventory']['groups']['docker-scope-sidecar'][0],1)
+            raw=changed['inventory']['raw_sha256']
+            with self.assertRaisesRegex(ValueError,'not-the-signed-scheduler'):tr.mark(p,'accepted',self.stock,self.src,write,expected=raw)
+            self.stock.scheduler_inventory=lambda:(_ for _ in ()).throw(ValueError('unknown Docker descriptor'))
+            denied=tr.snapshot(self.stock,self.src)
+            self.assertEqual(denied['inventory']['state'],'ok');self.assertNotEqual(denied['authority']['state'],'ok')
+            with self.assertRaisesRegex(ValueError,'not-the-signed-scheduler'):tr.mark(p,'accepted',self.stock,self.src,write,expected=auth)
+            self.stock.COLD_KIND='gf3-same-host-cold-commission/1'
+            with self.assertRaisesRegex(ValueError,'domain-two'):tr.authority(self.stock)
     def test_nested_cause_keeps_only_literal_fixed_site_and_never_values(self):
         for fn,scope,desired in (('control.py','_scheduler_inventory_rows','stock-scheduler-2'),('hosted_owner_guest.py','verified_ingress','owner-ingress-2')):
             try:exec(compile("def "+scope+"():\n raise ValueError('sensitive input will never be logged')\n"+scope+"()",fn,'exec'),{})
