@@ -120,6 +120,13 @@ class KitPreflightTest(unittest.TestCase):
                     def load(raw,origin):
                         c=orig(raw,origin);self.map_control(c);return c
                     m.load_reviewed_control=load
+                if n=="gfctl_fixed_mirror" and hasattr(self,"mirror_system"):
+                    base=self.home/"mirror-lab";m.MACHINE=self.machine;m.VOLUMES=base/"volumes"
+                    m.ENROLLED=self.startup/"enrolled-volume";m.ROOT=base/"private";m.TARGET=m.ROOT/"data";m.RECEIPT=m.ROOT/"boot.json"
+                    m.SYSTEM=self.mirror_system;m.UNITFILE=m.SYSTEM/m.SERVICE;m.LINK=m.SYSTEM/"multi-user.target.wants"/m.SERVICE
+                    m.HELPER=base/"helpers"/"mirror";m.CONFIG=self.hook/"workload-mirror"
+                    m.systemctl=lambda *args: (_ for _ in ()).throw(AssertionError("rescue must never reload/start/stop"))
+                    m._attach=lambda *args: (_ for _ in ()).throw(AssertionError("no mount during rescue"))
                 if n=="gfctl_inspected_entry_install":
                     m.TARGET=self.operator;m.INBOX=self.hooks_inbox/"operator-console-v1"
                 if n=="gfctl_inspected_operator":
@@ -135,6 +142,12 @@ class KitPreflightTest(unittest.TestCase):
         m.LEGACY_ALIAS=self.alias
         m.COLD_KEY=self.hook/"trust/operator-cold"
         m.scheduler_inventory=lambda **kw:"e"*64  # explicit scheduler fixture; only boot/role/receipt use actual core
+        if hasattr(self,"mirror_system"):
+            # Physical scheduler tree, real stock DFS/bytes, only the empty systemd jobs response is projected.
+            scanner=m._scheduler_inventory_rows
+            m._scheduler_inventory_rows=lambda **kw:scanner(roots=(self.mirror_system,),at_spools=(self.home/"at-spool",),
+                                                          jobs=("/usr/bin/true",),**kw)
+            m.scheduler_inventory=lambda **kw:m.digest(m._scheduler_inventory_rows(**kw))
         m.Control=lambda:original(policy=self.owner/"review",state=self.owner/"state", prepare=self.locks[0],deploy=self.locks[1],
               files={r:self.files[r] for r in ("menu","control","prepare","engine","maintenance")},
               labs=self.marker,machine=self.machine,boot=self.boot,workload=lambda:"d"*64,
@@ -214,6 +227,58 @@ class KitPreflightTest(unittest.TestCase):
         with self.native((("gfctl_setup_transactions",raw),)) as (tx,):
             return tx.perform(kit,SimpleNamespace(action=action,**kw),kit.sha((self.inbox/"kit.json").read_bytes()),
                               clock=lambda:NOW)
+
+    def test_precold_mirror_exact_scheduler_delta_and_no_postcommission_reseal(self):
+        import fcntl
+        self.seed_slot();self.cold_fixture=True;self.fixture_rescue=True
+        base=self.home/"mirror-lab";self.mirror_system=base/"system";wants=self.mirror_system/"multi-user.target.wants"
+        wants.mkdir(parents=True);(base/"helpers").mkdir();root=base/"volumes/gf3-data/_data";root.mkdir(parents=True)
+        for f in (self.startup/"enrolled-volume",root/".gfctl-volume-id"):f.write_bytes(b"a"*32+b"\n")
+        db=root/"SQLite.db";db.write_bytes(b"synthetic untouched SQLite canary");saved=(db.stat().st_ino,db.stat().st_ctime_ns,db.read_bytes())
+        tracker=self.mirror_system/"zz-foreign.service";tracker.write_bytes(b"original");tracker.chmod(0o644)
+        # Its sort position tests real insertion before the z unit and beneath the earlier wants directory.
+        proposal=self.phase("mirror-plan",request=REQUEST);self.assertNotEqual(proposal["scheduler_before"],proposal["scheduler_after"])
+        with self.native((("ctrl_baseline",self.parts["hooks-control"]),)) as (c,):
+            before_rows=[[str(self.mirror_system),"directory",0o755],[str(wants),"directory",0o755],
+                         [str(tracker),"file",0o644,kit.sha(b"original")]]
+            # Use explicit modes to make invariant independent of the test process umask.
+            before_rows[0][2]=self.mirror_system.stat().st_mode&0o777;before_rows[1][2]=wants.stat().st_mode&0o777
+            self.assertEqual(proposal["scheduler_before"],c.digest(before_rows))
+            self.assertEqual(c.scheduler_inventory(roots=(self.mirror_system,),at_spools=(),jobs=("/usr/bin/true",)),c.digest(before_rows))
+        inbox=self.hook/"inbox/workload-mirror";inbox.mkdir(parents=True);action=inbox/"action.json"
+        def sign(plan,namespace="gfctl-v2-existing-v1-precommission-mirror-v1"):
+            payload=kit.canonical(plan);action.write_bytes(payload);self.sign(action,"hooks-site",namespace);return kit.sha(payload)
+        def apply(phase,payload):
+            return self.phase(phase,request=REQUEST,confirm=payload)
+        h=sign(proposal,"gfctl-v2-existing-v1-mirror-change-v1")
+        with self.assertRaises(ValueError):apply("mirror-place",h)
+        h=sign(proposal);self.assertFalse((base/"helpers/mirror").exists())
+        self.fixture_rescue=False
+        with self.assertRaises(ValueError):apply("mirror-place",h)
+        self.fixture_rescue=True;tracker.write_bytes(b"changed")
+        with self.assertRaises(ValueError):apply("mirror-place",h)
+        tracker.write_bytes(b"original")
+        with self.locks[0].open("rb") as f:
+            fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            with self.assertRaises(ValueError):apply("mirror-place",h)
+        queue=self.home/"at-spool";queue.mkdir();(queue/"queued-job").write_text("pending")
+        with self.assertRaises(ValueError):apply("mirror-place",h)
+        (queue/"queued-job").unlink();queue.rmdir()
+        # Missing /run lock is permissible only in the signed closed rescue execution, never in the proposal.
+        self.locks[1].unlink();self.assertEqual(self.phase("mirror-plan",request=REQUEST),proposal);self.assertFalse(self.locks[1].exists())
+        rc=apply("mirror-place",h);self.assertTrue(self.locks[1].exists())
+        self.assertEqual(rc["result"],"FIXED_READONLY_MIRROR_FILES_PLACED");self.assertFalse(rc["service_started"])
+        self.assertFalse(rc["normal_boot_mount_verified"]);self.assertEqual(rc["scheduler_sha256"],proposal["scheduler_after"])
+        wd=self.phase("mirror-withdraw-plan",request=REQUEST)
+        self.assertEqual((wd["scheduler_before"],wd["scheduler_after"]),(proposal["scheduler_after"],proposal["scheduler_before"]))
+        with self.assertRaises(ValueError):apply("mirror-withdraw",h)
+        self.assertEqual(apply("mirror-withdraw",sign(wd))["scheduler_sha256"],proposal["scheduler_before"])
+        self.assertEqual(apply("mirror-place",sign(proposal))["scheduler_sha256"],proposal["scheduler_after"])
+        # Retained valid unit/link/volume do not grant any filesystem action after real Control is present, even owner=v1.
+        self.seed_control(owner="v1")
+        h=sign(wd)
+        with self.assertRaisesRegex(ValueError,"only-before-first-cold"):self.phase("mirror-withdraw",request=REQUEST,confirm=h)
+        self.assertTrue((base/"helpers/mirror").exists());self.assertEqual(saved,(db.stat().st_ino,db.stat().st_ctime_ns,db.read_bytes()))
 
     def test_signed_phase_chain_without_duplicate_payloads_or_owner_change(self):
         # The native passive slot and original operation receipt are placed by real live_slots.apply under test keys.

@@ -276,6 +276,11 @@ def verify_cold_signature(raw, sig, key, *, uid):
 
 
 def scheduler_inventory(*, uid=0, roots=SCHED_DIRS, at_spools=AT_SPOOLS, jobs=EMPTY_JOBS, rescue=False):
+    """Fingerprint every reviewed row, in its original order, including the read-only mirror unit and link."""
+    return digest(_scheduler_inventory_rows(uid=uid,roots=roots,at_spools=at_spools,jobs=jobs,rescue=rescue))
+
+
+def _scheduler_inventory_rows(*, uid=0, roots=SCHED_DIRS, at_spools=AT_SPOOLS, jobs=EMPTY_JOBS, rescue=False):
     """Fingerprint reviewed local scheduling configuration; never execute/read out its commands.
 
     Full operator-authority scope is established by independent site review of this inventory,
@@ -350,7 +355,7 @@ def scheduler_inventory(*, uid=0, roots=SCHED_DIRS, at_spools=AT_SPOOLS, jobs=EM
         require(total<=96<<20,"scheduler inventory exceeds byte limit")
         require(stamp(path.lstat()) == stamp(a), "scheduler path changed during inspection")
     for root in roots: visit(root)
-    return digest(rows)
+    return rows
 
 
 def checked_alias(alias, menu_path, uid, allowed_bytes):

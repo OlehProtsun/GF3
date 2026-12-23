@@ -422,7 +422,7 @@ def inspect(request=None,*,now=time.time):
             "operator":console,"sequence":steps(slot,inc,console,stage_state,enrol),
             "daily_management":{"startup":startup_dependencies(),
                "observation":"separate-signed-monitoring-reader-and-local-producer-required",
-               "lifecycle_readonly_mirror":"separate-host-signed-mirror-place-required-before-handover",
+               "lifecycle_readonly_mirror":"separate-closed-rescue-mirror-place-before-first-cold-scheduler-approval",
                "rollback_storage":"exact-per-operation-witnesses-remain-separate",
                "first_deploy":"exact-native-prod2-ci-and-installed-tooling-compatibility-required"},
             "d04_d05":"not-in-scope",
