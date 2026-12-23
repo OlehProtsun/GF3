@@ -2,6 +2,10 @@
 import ast,base64,io,json,os,subprocess,sys,tempfile,unittest,zipfile
 from pathlib import Path
 from unittest.mock import patch
+from types import SimpleNamespace
+from itertools import permutations
+from copy import deepcopy
+from contextlib import ExitStack
 ROOT=Path(__file__).resolve().parents[3];D=ROOT/'tools/gfctl/lab/single_host'
 sys.path.insert(0,str(D))
 import qualification as q,hosted,hosted_owner_guest as owner,hosted_managed_release_inputs as src, hosted_managed_release as rel
@@ -36,6 +40,59 @@ class Programs(unittest.TestCase):
         for fn,expected in (('not-our-unknown-secret-file.py',None),('/private/not-logged/hosted_managed_release.py','release-1')):
             try:exec(compile("raise ValueError('never-print-untrusted-args')",fn,'exec'),{})
             except ValueError as fault:self.assertEqual(owner.fault_site(fault),expected)
+
+    def test_moby_destination_reordering_only_is_stable_across_all_five_real_nginx_bind_destinations(self):
+        rows=[{'Type':'bind','Source':'/synthetic/'+str(i),'Destination':dst,'RW':rw,
+               'Mode':'rw' if rw else 'ro','Propagation':'rprivate','future':{'v':i}}
+              for i,(dst,rw) in enumerate(rel.NGINX_BIND_MODES.items())]
+        ng={'State':{'Running':True,'StartedAt':'steady'},'Id':'nginx','Image':'img',
+            'HostConfig':{'RestartPolicy':{'Name':'unless-stopped'},'ordered':['one','two']},'Mounts':rows}
+        e=SimpleNamespace(container=lambda _:ng,NETWORK='net',timer_state=lambda:(True,True),
+                    docker_json=lambda *_:[{'Name':'net','Id':'id','Internal':True,'Driver':'bridge'}])
+        with patch.object(rel,'engine',return_value=e):
+            guard=rel.protection();original=set();canonical=set()
+            for order in permutations(rows):
+                ng['Mounts']=list(order)
+                original.add(q.sha(q.canon([ng['Mounts'],ng['HostConfig']])))
+                canonical.add(q.sha(q.canon(rel.protection())))
+            self.assertEqual((len(original),len(canonical)),(120,1))
+            for key,changed in (('Source','/foreign/source'),('Propagation','shared'),('Mode','unexpected'),('future',{'v':999})):
+                ng['Mounts']=deepcopy(rows);ng['Mounts'][0][key]=changed
+                self.assertNotEqual(guard,rel.protection())
+            ng['Mounts']=deepcopy(rows);ng['HostConfig']['ordered'].reverse()
+            self.assertNotEqual(guard,rel.protection())
+            for wrong in (rows[:-1],rows+[rows[0]],rows[:-1]+[{**rows[-1],'Destination':'/unexpected'}],
+                          [{**rows[0],'RW':True},*rows[1:]],[{**rows[0],'Type':'volume'},*rows[1:]]):
+                ng['Mounts']=wrong
+                with self.assertRaises((ValueError, rb.Blocked)):rel.protection()
+        lifecycle=ast.parse((D/'hosted_managed_lifecycle.py').read_text())
+        self.assertIn('protected_nginx_mounts(ng[\'Mounts\'])',[ast.unparse(i) for i in ast.walk(lifecycle) if isinstance(i,ast.Call)])
+
+    def test_every_accepted_release_guard_remains_fail_closed_at_a_distinct_sanitized_site(self):
+        sites=set();protected={'nginx_fingerprint':'b'*64};view={'boot':'boot','protected':protected}
+        for change in (None,'locks','latch','boot','state','ingress','window','protections','marker','isolation','incumbent'):
+            def locked(fds):
+                self.assertEqual(fds,('a','b'));q.need(change!='locks','generic-test-refusal')
+            ct=SimpleNamespace(_app_locks_held=locked,boot_id=lambda:'wrong' if change=='boot' else 'boot',
+                               load=lambda:{'owner':'wrong' if change=='state' else 'v2'},
+                               ingress=lambda:'bad' if change=='ingress' else 'accepted')
+            def fixed_read(path,size):
+                if path == rel.LATCH:
+                    self.assertEqual(size,2048);return b'wrong' if change=='latch' else b'bound'
+                self.assertEqual((path,size),(q.MARKER,8192));return b'' if change=='marker' else b'marked'
+            with ExitStack() as stack:
+                for obj,attr,options in ((q,'read',{'side_effect':fixed_read}),(rel,'protection',{'return_value':{} if change=='protections' else protected}),
+                       (rel,'fixed_origin',{'return_value':{} if change=='isolation' else {'machine':'same'}}),
+                       (owner,'refs',{'return_value':{} if change=='incumbent' else owner.INSTALLED}),
+                       (rel.time,'monotonic',{'return_value':1200 if change=='window' else 1})):
+                    stack.enter_context(patch.object(obj,attr,**options))
+                call=lambda:rel.accepted_release_custody(ct,('a','b'),b'bound',view,{'owner':'v2'},'accepted',0,{'machine':'same'})
+                if change is None:self.assertIs(call(),True);continue
+                try:call()
+                except ValueError as fault:
+                    site=owner.fault_site(fault);self.assertRegex(site,r'^release-[0-9]{1,4}$');sites.add(site)
+                else:self.fail('required guard allowed '+change)
+        self.assertEqual(len(sites),10)
 
     def test_incomplete_or_expired_host_effect_cannot_be_a_durable_pass(self):
         self.assertIn("observed['release']==src.R3", (D/'hosted_managed_release.py').read_text())

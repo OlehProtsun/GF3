@@ -173,6 +173,7 @@ class Lab:
     def runtime(self,cur):
         """Exact release, Compose next-start, both live networks, local Docker and Guard. Never write."""
         import hosted_owner_guest as owner
+        from hosted_managed_release import protected_nginx_mounts
         from gfctl.adapters import single_host_lifecycle_admission as a
         app=docker("container",APP);ng=docker("container",NGINX);s=app["State"]
         run=cur["state"]=="running";active=RELEASE/"active";directory=active.resolve(strict=True)
@@ -197,7 +198,7 @@ class Lab:
             check(type(s["Pid"]) is int and s["Pid"]>0 and s.get("Health",{}).get("Status")=="healthy");finished=None
         else:finished=a.exit_stamp(app)
         pinned=q.sha(q.canon([policy,q.sha(rel),q.sha(raw),inside,other,ng["State"]["StartedAt"],
-                              ng["HostConfig"],ng["Mounts"],self.slot.platform,self.slot.config]))
+                              ng["HostConfig"],protected_nginx_mounts(ng["Mounts"]),self.slot.platform,self.slot.config]))
         return {"pid":s["Pid"],"finished":finished,"runtime":pinned,"policy":policy,"network":inside,"guard":real_guard()}
 
     def health(self,now):

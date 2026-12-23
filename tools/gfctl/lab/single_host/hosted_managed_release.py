@@ -84,12 +84,22 @@ def app_marker(path,value):
               and os.path.samestat(stat1,path.lstat()),'enrollment-marker-not-owned-and-readable-to-the-nonroot-app')
     owner.fsync_dir(path.parent)
 
+# These are the five original bind destinations in the immutable v1 HTTPS fixture, not user inputs.
+NGINX_BIND_MODES={'/etc/nginx/conf.d/default.conf':False,'/etc/nginx/gf3-security':False,
+    '/var/log/nginx/gf3-security':True,'/etc/nginx/certs/fullchain.pem':False,'/etc/nginx/certs/privkey.pem':False}
+def protected_nginx_mounts(rows):
+    from gfctl.adapters.single_host_rollback import canonical_mount_rows
+    mounted=canonical_mount_rows(rows)
+    q.need(set(row['Destination'] for row in mounted)==set(NGINX_BIND_MODES) and
+           all(row.get('Type')=='bind' and row.get('RW') is NGINX_BIND_MODES[row['Destination']] for row in mounted),
+           'original-five-Nginx-binds-or-modes-changed')
+    return mounted
 def protection():
     e=engine();n=e.container('nginx');network,=e.docker_json('network','inspect',e.NETWORK)
     q.need(n['State']['Running'] is True and e.timer_state()==(True,True) and n['HostConfig']['RestartPolicy']['Name']=='unless-stopped' and
         network['Name']==e.NETWORK and network['Driver']=='bridge' and network['Internal'] is True,'existing-host-protected-Guard-network-changed')
     return {'nginx':n['Id'],'nginx_image':n['Image'],'nginx_start':n['State']['StartedAt'],
-            'nginx_fingerprint':q.sha(q.canon([n['Mounts'],n['HostConfig']])),'network_id':network['Id'],'guard_timer':list(e.timer_state())}
+            'nginx_fingerprint':q.sha(q.canon([protected_nginx_mounts(n['Mounts']),n['HostConfig']])),'network_id':network['Id'],'guard_timer':list(e.timer_state())}
 def git(*args):
     env={**q.ENV,'GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':'/dev/null','GIT_CONFIG_SYSTEM':'/dev/null','GIT_ALLOW_PROTOCOL':'',
          'GIT_NO_LAZY_FETCH':'1','GIT_NO_REPLACE_OBJECTS':'1','GIT_TERMINAL_PROMPT':'0'}
@@ -370,6 +380,19 @@ def challenge(ct,g,where,w,p,keys,observed):
     with ct.app_locks() as fds:
         ct._app_locks_held(fds);ct.maintenance_idle()
         return input_plan(ct,g,where,observed)
+def accepted_release_custody(ct,fds,raw,view,state,enroll,started,where):
+    # One fixed site per refusal. No values, command output, raw inspect or credentials leave this guest.
+    ct._app_locks_held(fds)
+    q.need(q.read(LATCH,2048)==raw,'accepted-native-release-latch-differs')
+    q.need(ct.boot_id()==view['boot'],'accepted-native-release-boot-differs')
+    q.need(ct.load()==state,'accepted-native-release-owner-state-differs')
+    q.need(ct.ingress()==enroll,'accepted-native-release-ingress-differs')
+    q.need(time.monotonic()-started<1200,'accepted-native-release-window-ended')
+    q.need(protection()==view['protected'],'accepted-native-release-protected-witness-differs')
+    q.need(q.read(q.MARKER,8192),'accepted-native-release-private-marker-missing')
+    q.need(fixed_origin(where)==where,'accepted-native-release-isolated-identity-differs')
+    q.need(owner.refs()==owner.INSTALLED,'accepted-native-release-incumbent-files-differ')
+    return True
 def deploy(ct,g,where,w,p,keys,observed,view):
     from gfctl.adapters import single_host_rollback as rb
     from gfctl.adapters.release_runtime import media_hashes
@@ -396,11 +419,7 @@ def deploy(ct,g,where,w,p,keys,observed,view):
         # FDs, frozen owner generation and the exact durable target; a new action or reconnect cannot replay the grant.
         owner.exclusive(LATCH,raw);started=time.monotonic();state=ct.load();enroll=ct.current_v2_ingress()
         def admitted():
-            ct._app_locks_held(fds)
-            q.need(q.read(LATCH,2048)==raw and ct.boot_id()==view['boot'] and ct.load()==state and ct.ingress()==enroll and
-                   time.monotonic()-started<1200 and protection()==view['protected'] and q.read(q.MARKER,8192) and
-                   fixed_origin(where)==where and owner.refs()==owner.INSTALLED,'same-operation-custody-or-incumbent-drift')
-            return True
+            return accepted_release_custody(ct,fds,raw,view,state,enroll,started,where)
         def step(n,d=None):admitted();owner.exclusive(job/(n+'.json'),q.canon({'request':rid,'phase':n,'data':d or {}}))
         def placed():
             admitted();q.need(iv.node(db.stat())==view['db_node'] and iv.node(root.stat())==[view['volume']['mount_device'],view['volume']['mount_inode']],
