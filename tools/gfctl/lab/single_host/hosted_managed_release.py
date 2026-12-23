@@ -185,7 +185,7 @@ def stage_inputs(ct,g,where,w,p,keys,observed):
                and owner.side(where)==observed,'different-LAB-enrollment-or-source-volume')
         ongoing()
         mirror=mirror_view(where);admission,initial=owner.trusted_publication(owner.control_code())
-        q.need(mirror['enrollment_sha256']==pre.receipt()['files']['enrollment_sha256'] and
+        q.need(pre.identity_read(where)[0]==pre.receipt()['startup_identity_sha256'] and mirror['enrollment_sha256']==pre.receipt()['files']['enrollment_sha256'] and
                owner.scheduler(owner.control_code())==admission['scheduler_sha256']==pre.receipt()['scheduler_after'],
                'published-cold-scheduler-or-existing-readonly-view-changed')
         out={'kind':'LAB_ONE_HOST_IMMUTABLE_INPUTS/1','request':g['request'],'source':old.release,'images':candidates,

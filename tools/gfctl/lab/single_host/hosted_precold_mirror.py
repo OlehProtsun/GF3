@@ -51,6 +51,17 @@ def volume_stamp(root,stamp):
     m,_=rel.mirror_inputs()
     q.need(q.match(q.H32,stamp.decode('ascii').removesuffix('\n')),'invalid-test-only-volume-stamp')
     return m.raw_file(root/'.gfctl-volume-id',64,0o444,data_leaf=True)==stamp and q.read(rel.ANCHOR/'enrolled-volume',64)==stamp
+def same_nodes(enrollment,found,physical):
+    q.need(type(found) is list and len(found)==3 and found==[enrollment['source_inodes'][0],enrollment['marker_inode'],enrollment['source_inodes'][1]]
+           and all(type(x) is list and len(x)==2 and all(type(n) is int and n>0 for n in x) for x in found) and len({tuple(v) for v in found})==3
+           and physical==enrollment['volume_identity'],'same-bytes-replacement-or-volume-move-after-startup-enrollment')
+def identity_read(where):
+    start,_=immutable_helpers();vol,root=rel.volume(where);raw=q.read(AREA/'identity-verified.json',8192);identity=q.record(raw)
+    stamp=q.read(rel.ANCHOR/'enrolled-volume',64);token=stamp.decode('ascii').removesuffix('\n')
+    q.need(identity['kind']=='LAB_FIXED_VOLUME_BEFORE_COLD/1' and stamp==(token+'\n').encode('ascii') and q.match(q.H32,token)
+           and identity['token_sha256']==q.sha(stamp) and volume_stamp(root,stamp),'startup-enrollment-marker-or-source-drift')
+    same_nodes(identity['startup_identity'],start.prefix(rel.ANCHOR,root,token),start.physical(root))
+    return q.sha(raw),identity
 def prepare(stock,ct,g,where,w,p,keys,basis):
     q.need(g['verb'] in PURPOSE and g['action'] is None and basis['workload']['release']==rel.src.R3
          and basis['publication_sha256'] is basis['ledger_sha256'] is None and q.match(q.H64,basis['scheduler_sha256']),
@@ -82,11 +93,9 @@ def prepare(stock,ct,g,where,w,p,keys,basis):
                       'scheduler_unchanged':expected,'startup_identity':enrollment,'token_sha256':q.sha(stamp),**owner.perm.DENIAL}
             owner.exclusive(AREA/'identity-verified.json',q.canon(done));return done
         q.need(not os.path.lexists(AREA/'unit-intent.json') and not os.path.lexists(AREA/'finished.json'),'no-second-or-ambiguous-unit-placement')
-        raw=q.read(AREA/'identity-verified.json',8192);identity=q.record(raw);stamp=q.read(rel.ANCHOR/'enrolled-volume',64)
-        q.need(basis['startup_identity_sha256']==q.sha(raw) and identity['kind']=='LAB_FIXED_VOLUME_BEFORE_COLD/1'
-           and identity['request']!=g['request'] and identity['scheduler_unchanged']==expected and identity['token_sha256']==q.sha(stamp)
-           and q.read(rel.ANCHOR/'enrolled-generation',64)==b'v2\n' and volume_stamp(root,stamp)
-           and identity['startup_identity']['volume_identity']==start.physical(root),'earlier-independent-volume-identity-request-required')
+        identity_sha,identity=identity_read(where)
+        q.need(basis['startup_identity_sha256']==identity_sha and identity['request']!=g['request'] and
+           identity['scheduler_unchanged']==expected,'earlier-independent-volume-identity-request-required')
         old=stock._scheduler_inventory_rows()
         q.need(stock.digest(old)==owner.scheduler(stock)==basis['scheduler_sha256'],'original-queue-changed-during-preparation')
         owner.exclusive(AREA/'unit-intent.json',q.canon(binding(g)));live(fds)
@@ -97,11 +106,11 @@ def prepare(stock,ct,g,where,w,p,keys,basis):
                'new-complete-scheduler-not-distinct-stable-and-current')
         result={'kind':'LAB_BEFORE_COLD_MIRROR/1','owner':'untouched-v1','request':g['request'],'scheduler_before':basis['scheduler_sha256'],
            'scheduler_after':new,'exact_two_scheduler_entries_added':True,'files':physical,'prepared_boot':ct.boot_id(),
-           'startup_identity_sha256':q.sha(raw),'separate_role':True,'existing_cold_grant_changed':False,**owner.perm.DENIAL}
+           'startup_identity_sha256':identity_sha,'separate_role':True,'existing_cold_grant_changed':False,**owner.perm.DENIAL}
         owner.exclusive(AREA/'finished.json',q.canon(result));return result
 def approvable(stock,where,basis):
     saved=receipt();now=installed_files(where)
     q.need(saved['kind']=='LAB_BEFORE_COLD_MIRROR/1' and saved['exact_two_scheduler_entries_added'] is True and not os.path.lexists(owner.STORE)
-           and basis['startup_identity_sha256']==saved['startup_identity_sha256']==q.sha(q.read(AREA/'identity-verified.json',8192))
+           and basis['startup_identity_sha256']==saved['startup_identity_sha256']==identity_read(where)[0]
            and owner.refs()==owner.ORIGINAL and saved['files']==now and saved['scheduler_after']==basis['scheduler_sha256']==owner.scheduler(stock)
            and saved['scheduler_before']!=saved['scheduler_after'],'positive-cold-requires-approved-complete-post-mirror-inventory')

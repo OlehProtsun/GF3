@@ -32,6 +32,16 @@ class Permission(unittest.TestCase):
                    (g,pub['owner'],outer),(g,pub['owner'],{**shape,'storage_signature':'extra'})):
                     with self.assertRaises((ValueError,RuntimeError)):
                         owner.role_signatures(env,grant,q.canon(grant),key,[pub['console'],pub['passive']])
+    def test_same_bytes_three_physical_inodes_cannot_be_substituted(self):
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td);files=[p/n for n in ('enrolled-volume','.gfctl-volume-id','enrolled-generation')]
+            for x in files:x.write_bytes(b'actual immutable marker\n')
+            nodes=lambda:[[x.stat().st_dev,x.stat().st_ino] for x in files];original=nodes()
+            physical={'volume_inode':[p.stat().st_dev,p.stat().st_ino]};entry={'source_inodes':[original[0],original[2]],'marker_inode':original[1],'volume_identity':physical}
+            prep.same_nodes(entry,nodes(),physical)
+            for x in files:
+                replacement=p/'new';replacement.write_bytes(x.read_bytes());replacement.replace(x)
+                with self.assertRaises(ValueError):prep.same_nodes(entry,nodes(),physical)
     def test_no_running_service_or_new_publication_in_precold_and_no_enrollment_in_v2(self):
         def calls(file,name):
             x=ast.parse((D/file).read_text());f=next(n for n in x.body if isinstance(n,ast.FunctionDef) and n.name==name)
