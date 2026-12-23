@@ -41,10 +41,11 @@ def exact_addition(old,now,unit,link,unit_bytes,project):
     return True
 def installed_files(where):
     m,helper=rel.mirror_inputs();volume,root=rel.volume(where)
-    doc=m.record(m.raw_file(m.CONFIG/'approved.json',4096,0o600));m._exact(doc,helper)
+    # Hash the actual approved file, including the stock canonical terminal LF. A LAB grant's wire encoding is different.
+    raw=m.raw_file(m.CONFIG/'approved.json',4096,0o600);doc=m.record(raw);m._exact(doc,helper)
     q.need(doc==m.enrollment(volume,helper) and not os.path.lexists(m.ROOT) and m.mounts_at(m.ROOT)==[],
            'incomplete-or-unexpectedly-running-before-natural-boot')
-    return {'enrollment_sha256':q.sha(q.canon(doc)),'source_dev':doc['source_dev'],'source_ino':doc['source_ino'],
+    return {'enrollment_sha256':q.sha(raw),'source_dev':doc['source_dev'],'source_ino':doc['source_ino'],
             'installed_source_bytes':True,'activated_by_setup':False}
 def receipt():return q.record(q.read(AREA/'finished.json',8192))
 def volume_stamp(root,stamp):

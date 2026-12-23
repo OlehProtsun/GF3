@@ -87,6 +87,24 @@ def validate_context(pf,t,p,b,before,prg):
     return c
 
 
+def cold_view_checks(mirror,view,boot):
+    # Check every independently attested predicate; a refused observation may never transfer ownership.
+    f=mirror['files']
+    return {'active':view['unit_enabled_and_active'] is True,'kernel_readonly':view['kernel_readonly'] is True,
+            'current_boot':q.match(q.UUID,boot) and view['boot']==boot,
+            'new_boot':q.match(q.UUID,mirror['prepared_boot']) and view['boot']!=mirror['prepared_boot'],
+            'enrollment_file_bytes':q.match(q.H64,f['enrollment_sha256']) and view['enrollment_sha256']==f['enrollment_sha256'],
+            'source_inode':all(type(view[k]) is type(f[k]) is int and f[k]>0 and view[k]==f[k] for k in ('source_dev','source_ino'))}
+
+
+def restored_scheduler(observed,approved,mirror):
+    # These are complete original stock inventories, not a filter or a freshly accepted on-the-fly basis.
+    pin=approved['scheduler_sha256']
+    q.need(q.match(q.H64,pin) and pin==mirror['scheduler_after'] and pin!=mirror['scheduler_before'] and
+           mirror['exact_two_scheduler_entries_added'] is True,'lost-independent-full-post-placement-scheduler-pin')
+    return observed==pin
+
+
 def terminal_argv(pf,d):
     q.need(pf['guest_address']=='192.0.2.15' and pf['port']==perm.PORT
            and pf['egress_denied'] is True and pf['shared_mounts']==0,'not-the-bound-owner-SSH-terminal')
@@ -307,10 +325,9 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
     checkpoint('published',stock_gate_unchanged=True,active_owner='v1',same_boot_transfer_refused=True)
     s,guard,boot1=reboot('v1',0,no_old,first['guard_current_boot']['completed']['id'])
     first_boot_view=ask('mirror-readback')
-    q.need(first_boot_view['unit_enabled_and_active'] is first_boot_view['kernel_readonly'] is True and first_boot_view['boot']==current['boot_id']
-           and first_boot_view['boot']!=mirror['prepared_boot'] and first_boot_view['enrollment_sha256']==mirror['files']['enrollment_sha256'] and
-           [first_boot_view[k] for k in ('source_dev','source_ino')]==[mirror['files'][k] for k in ('source_dev','source_ino')],
-           'pre-commissioned-boot-view-not-reopened-before-owner-switch')
+    cold_checks=cold_view_checks(mirror,first_boot_view,current['boot_id'])
+    checkpoint('pre-owner-boot-view-observed',checks=cold_checks,observed=first_boot_view,approved=mirror['files'],prepared_boot=mirror['prepared_boot'])
+    q.need(all(cold_checks.values()),'pre-commissioned-boot-view-not-reopened-before-owner-switch')
     checkpoint('cold-boot',**boot1)
     # A real systemd transaction occupies the queue; the synthetic command never reads/mutates GF3.
     task='sudo -n /usr/bin/systemd-run --quiet --collect --no-block --property=Type=oneshot --unit='+UNIT+' /usr/bin/sleep 120'
@@ -326,7 +343,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
     end=time.monotonic()+60
     while time.monotonic()<end:
         refresh()
-        if ask('basis')['scheduler_sha256']==initial['scheduler_sha256']:break
+        if restored_scheduler(ask('basis')['scheduler_sha256'],fresh_basis,mirror):break
         time.sleep(2)
     else:raise ValueError('scheduler-inventory-did-not-return-to-approved-LAB-baseline')
     rid=arm('v1-menu')

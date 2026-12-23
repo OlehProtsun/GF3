@@ -93,6 +93,42 @@ class Scheduler(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('GFCTL_TEST_BACKUP_PRODUCT') and os.environ.get('GFCTL_NATIVE_MEDIA_KIT'),'needs exact product checkout and independently built kit')
 class ExactStockMedia(unittest.TestCase):
+    def test_prepared_identity_hashes_actual_stock_file_and_every_fresh_boot_field_is_required(self):
+        from types import SimpleNamespace
+        import hosted_owner_driver as driver
+        repo=Path(os.environ['GFCTL_TEST_BACKUP_PRODUCT']).resolve()
+        m=module('_exact_boot_stock_format',repo/'tools/gfctl-existing-v1/mirror.py')
+        old='663359be-e238-4156-83a5-dc8fbf02364a';new='b5c05be9-d327-41a5-9d81-5ab1bc72a245'
+        # Actual numeric values from the earlier signed pre-cold receipt; all remaining payload is synthetic.
+        doc={'kind':'gfctl-fixed-readonly-mirror/1','source_dev':64769,'source_ino':502290};raw=m.canon(doc)
+        self.assertEqual(raw,q.canon(doc)+b'\n')
+        with tempfile.TemporaryDirectory() as td:
+            base=Path(td);path=base/'approved.json';path.write_bytes(raw)
+            # POSIX room ownership is covered separately by the native private kernel test. Use the real stock decoder here.
+            model=SimpleNamespace(CONFIG=base,ROOT=base/'not-mounted',record=m.record,_exact=lambda d,h:self.assertEqual(d,doc),
+                raw_file=lambda p,limit,mode:p.read_bytes(),enrollment=lambda v,h:doc,mounts_at=lambda unused:[])
+            with patch.object(prep.rel,'mirror_inputs',return_value=(model,b'fixture')),patch.object(prep.rel,'volume',return_value=('gf3-data',base)):
+                before=prep.installed_files({});self.assertEqual(before['enrollment_sha256'],m.sha(raw))
+                self.assertNotEqual(before['enrollment_sha256'],q.sha(q.canon(doc)))
+                path.write_bytes(raw[:-1])
+                with self.assertRaises(ValueError):prep.installed_files({})
+        proof={**before,'unit_enabled_and_active':True,'kernel_readonly':True,'boot':new}
+        recorded={'files':before,'prepared_boot':old};self.assertTrue(all(driver.cold_view_checks(recorded,proof,new).values()))
+        for key,bad in (('unit_enabled_and_active',False),('kernel_readonly',False),('boot',old),('enrollment_sha256',q.sha(raw[:-1])),
+                        ('source_dev',None),('source_ino',502291)):
+            with self.subTest(field=key):self.assertFalse(all(driver.cold_view_checks(recorded,{**proof,key:bad},new).values()))
+        self.assertFalse(all(driver.cold_view_checks(recorded,proof,old).values()))
+    def test_queue_must_return_to_whole_post_placement_inventory_never_pre_placement(self):
+        import hosted_owner_driver as driver
+        old='62b7c16c02a7b3bc1cba41711a597f226e49ce63ab251ad39f23bc2497e50143'
+        fresh='2ca4711ce0762688002f4777a2451d7f5d909f5d5d0258632e7ce21644e06adc'
+        mirror={'scheduler_before':old,'scheduler_after':fresh,'exact_two_scheduler_entries_added':True}
+        signed={'scheduler_sha256':fresh}
+        self.assertTrue(driver.restored_scheduler(fresh,signed,mirror))
+        for bad in (old,None,'7'*64):self.assertFalse(driver.restored_scheduler(bad,signed,mirror))
+        for bad in ({'scheduler_before':fresh},{'scheduler_after':old},{'exact_two_scheduler_entries_added':False}):
+            with self.assertRaises(ValueError):driver.restored_scheduler(fresh,signed,{**mirror,**bad})
+        with self.assertRaises(ValueError):driver.restored_scheduler(old,{'scheduler_sha256':old},mirror)
     def test_dashboard_and_managed_readers_accept_only_identical_exact_built_bytes(self):
         import hosted_dashboard as dashboard,hosted_dashboard_guest as viewer,hosted_managed_release_media as releases
         import managed_target_entry as native,hosted_owner_contract as contract
