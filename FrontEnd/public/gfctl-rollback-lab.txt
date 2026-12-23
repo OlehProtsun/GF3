@@ -1,0 +1,1 @@
+GF3 single-host LAB: same-schema rollback fixture, never a production release.
