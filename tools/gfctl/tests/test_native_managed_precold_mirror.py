@@ -141,7 +141,7 @@ class ExactStockMedia(unittest.TestCase):
         repo=Path(os.environ['GFCTL_TEST_BACKUP_PRODUCT']).resolve();kit=Path(os.environ['GFCTL_NATIVE_MEDIA_KIT']).resolve()
         source=lambda p:hosted.checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':'+p)
         self.assertEqual(hosted.checked('/usr/bin/git','-C',repo,'rev-parse','HEAD').decode().strip(),q.SOURCE)
-        idx=(kit/'kit.json').read_bytes();self.assertEqual(q.sha(idx),'9e8bcb5efb68f79816693723ff5fd5ec91d2450ebf7026b0940ee72a3a95000c')
+        idx=(kit/'kit.json').read_bytes();self.assertEqual(q.sha(idx),'14179557d2e0b0108b77404831c8c6d20bbaa3d80fe5bf972f6e21bcc675427a')
         record=json.loads(idx);self.assertEqual(record['source'],q.SOURCE)
         self.assertEqual(record['tree'],hosted.checked('/usr/bin/git','-C',repo,'rev-parse',q.SOURCE+'^{tree}').decode().strip())
         files={i['name']:i for i in record['members'].values()}

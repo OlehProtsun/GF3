@@ -32,18 +32,25 @@ def projection(raw, *, restored=False):
         "GITHUB_REF" not in ast.unparse(ast.Module(body=body,type_ignores=[])),"incompatible-source-projection")
     module=ast.Module(body=head+body,type_ignores=[])
     if restored:
+        originals={17447070793,17376136643}
         calls=[node for node in ast.walk(module) if isinstance(node,ast.Call)
                and isinstance(node.func,ast.Name) and node.func.id=="artifact"
-               and node.args and isinstance(node.args[0],ast.Constant) and node.args[0].value==17447070793]
-        need(len(calls)==1,"missing-exact-original-R3-artifact-call")
-        calls[0].func.id="restored_r3"
+               and node.args and isinstance(node.args[0],ast.Constant) and node.args[0].value in originals]
+        need(len(calls)==len(originals) and {node.args[0].value for node in calls}==originals,
+             "missing-exact-original-R3-artifact-calls")
+        for node in calls:
+            node.func.id="restored_archive"
     return compile(module,"reviewed-synthetic-r3-artifact-projection","exec")
 
 
-def restored_r3(artifact,run,head,name,digest,size,branch):
-    need((artifact,run,head,name,branch)==(
-        17447070793,50821646278,"252a41c029e4d0c72ef9a21bf9b3935e5d5d93d3",
-        "r4-lab-stock-r3-oci-50821646278-1","codex/gf3-r4-lab-oci-r3-pilot"),"wrong-original-R3-artifact-identity")
+def restored_archive(artifact,run,head,name,digest,size,branch):
+    originals={
+        17447070793:(50821646278,"252a41c029e4d0c72ef9a21bf9b3935e5d5d93d3",
+                     "r4-lab-stock-r3-oci-50821646278-1","codex/gf3-r4-lab-oci-r3-pilot"),
+        17376136643:(50646739667,"efcfda06c29f3b934a1769bfab59060b824014e1",
+                     "gf3-reviewed-prod2-baseline-3","codex/gf3-ci-matrix-qualified-source"),
+    }
+    need(originals.get(artifact)==(run,head,name,branch),"wrong-original-R3-artifact-identity")
     path=Path(os.environ["RUNNER_TEMP"])/"gf3-r3-hosted-input"/f"{artifact}.zip"
     copy_original(artifact,size,digest,path)
     return zipfile.ZipFile(path)
@@ -58,7 +65,7 @@ def main():
         data=read_blob(a.history,ORIGIN,name,2<<20);need(sha(data)==pin,"nonexact-synthetic-artifact-dependency")
         out=source/name;out.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
         with out.open("xb") as f:f.write(data)
-    exec(code,{"__name__":"_existing_v1_lab_provider_projection","HERE":source/BASE,"REPO":source,"restored_r3":restored_r3})
+    exec(code,{"__name__":"_existing_v1_lab_provider_projection","HERE":source/BASE,"REPO":source,"restored_archive":restored_archive})
 
 
 if __name__=="__main__":

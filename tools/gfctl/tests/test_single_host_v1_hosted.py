@@ -165,7 +165,7 @@ class HostedOnly(unittest.TestCase):
         code=inputs.projection(raw)
         self.assertIn("artifact",code.co_names)
         restored=inputs.projection(raw,restored=True)
-        self.assertIn("restored_r3",restored.co_names)
+        self.assertIn("restored_archive",restored.co_names)
         self.assertIn("artifact",restored.co_names)
         self.assertNotIn("GITHUB_REF",code.co_consts)
         for name,pin in inputs.PINS.items():

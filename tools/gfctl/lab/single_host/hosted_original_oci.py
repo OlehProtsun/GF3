@@ -1,25 +1,19 @@
-"""Transfer two byte-identical historical LAB archives to a fresh hosted runner."""
+"""Prepare the exact synthetic archives from an unpublished mirror or a verified cache."""
 import hashlib
 import json
 import os
 import shutil
 import subprocess
-import tempfile
-import zipfile
+import sys
 from pathlib import Path
 
-from hosted_scope import HOSTED_REPO, require_owner_hosted
+from hosted_scope import HOSTED_REPO, HOSTED_TEMP, OWNER_REF, require_owner_hosted
 from prepare import need
 
-ORIGINALS = {
-    17447070793: (310364744, "02804ec3fee9eeecd1b5ec2fd2b7cef2ba028e2a0eea9995174ec26c59b48bc8"),
-    17451911723: (310364148, "34660b468e50e9dbdb2737490e1846e69a8ee55dd5accda5b6442d3c6dc6382d"),
-}
-RESTORED = (
-    17710217129, 620729194, "4a11ecad6f017d432080f146d4152b92746738ca3a4bd85b0a559a3357fa79bb",
-    51446685198, "9e70318c5ae042b707f6edc57d8852209b8be34f", 1,
-)
-BRANCH = "codex/gf3-v20-oci-restoration-1223"
+ORIGINALS = {int(key): tuple(pin) for key, pin in
+             json.loads(Path(__file__).with_name("hosted-fixture-archives.json").read_bytes()).items()}
+MIRROR = f"repos/{HOSTED_REPO}/releases/495276429"
+MIRROR_TARGET = "7c821472cf701d36727e6ba4287c6a665e3c0c14"
 STAGED = "r4-pinned-original-oci"
 
 
@@ -33,45 +27,62 @@ def copy_original(artifact, size, digest, destination):
     root = require_owner_hosted()
     need(ORIGINALS.get(artifact) == (size, digest), "not-a-restored-original-archive")
     source = root / STAGED / f"artifact-{artifact}.zip"
-    exact_source(source, size, digest)
+    need(source.is_file() and not source.is_symlink(), "invalid-original-archive-source")
     with source.open("rb") as stream, destination.open("xb") as target:
         shutil.copyfileobj(stream, target, 1 << 20)
     exact_source(destination, size, digest)
 
 
-def stage():
-    root = require_owner_hosted()
-    artifact, size, digest, run, head, attempt = RESTORED
+def gh_api(root, path, *, destination=None):
     gh = shutil.which("gh")
     need(gh in ("/usr/bin/gh", "/usr/local/bin/gh", "/opt/gh/bin/gh") and os.environ.get("GH_TOKEN"),
-         "no-readonly-GitHub-qualification-input")
+         "no-GitHub-qualification-input")
     env = {"PATH": "/usr/bin:/bin", "HOME": str(root), "GH_TOKEN": os.environ["GH_TOKEN"],
            "GH_HOST": "github.com", "GH_PROMPT_DISABLED": "1", "LC_ALL": "C"}
-    api = f"repos/{HOSTED_REPO}/actions/artifacts/{artifact}"
-    meta = json.loads(subprocess.check_output([gh, "api", api], env=env, stdin=subprocess.DEVNULL, timeout=45))
-    origin = meta["workflow_run"]
-    need(meta["id"] == artifact and meta["name"] == f"r4-restored-original-oci-{run}-{attempt}" and
-         meta["size_in_bytes"] == size and meta["digest"] == "sha256:" + digest and meta["expired"] is False and
-         origin["id"] == run and origin["head_sha"] == head and origin["head_branch"] == BRANCH and
-         origin["repository_id"] == origin["head_repository_id"] == 1086715477, "unexpected-OCI-transport-provenance")
-    with tempfile.TemporaryDirectory(prefix="r4-oci-recovery-", dir=root) as temporary:
-        bundle = Path(temporary) / "transport.zip"
-        with bundle.open("xb") as stream:
-            subprocess.run([gh, "api", api + "/zip"], env=env, stdin=subprocess.DEVNULL, stdout=stream,
-                           timeout=1200, check=True)
-        exact_source(bundle, size, digest)
-        dest = root / STAGED
-        dest.mkdir(mode=0o700)
-        with zipfile.ZipFile(bundle) as archive:
-            names = {f"artifact-{i}.zip": pin for i, pin in ORIGINALS.items()}
-            need(len(archive.infolist()) == len(names) and set(archive.namelist()) == set(names),
-                 "unexpected-OCI-transport-members")
-            for name, (original_size, original_digest) in names.items():
-                need(archive.getinfo(name).file_size == original_size, "unexpected-OCI-transport-member-size")
-                with archive.open(name) as stream, (dest / name).open("xb") as target:
-                    shutil.copyfileobj(stream, target, 1 << 20)
-                exact_source(dest / name, original_size, original_digest)
+    command = [gh, "api", path]
+    if destination is None:
+        return json.loads(subprocess.check_output(command, env=env, stdin=subprocess.DEVNULL, timeout=45))
+    with destination.open("xb") as stream:
+        subprocess.run([*command, "-H", "Accept: application/octet-stream"], env=env, stdin=subprocess.DEVNULL,
+                       stdout=stream, timeout=750, check=True)
+
+
+def prepare():
+    need(os.geteuid() != 0 and os.environ.get("GITHUB_ACTIONS") == "true" and
+         os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.environ.get("GITHUB_REPOSITORY") == HOSTED_REPO and
+         os.environ.get("GITHUB_REF") == OWNER_REF and os.environ.get("RUNNER_TEMP") == str(HOSTED_TEMP)
+         and not Path("/opt/gf").exists(), "requires-isolated-hosted-fixture-preparation")
+    destination = HOSTED_TEMP / STAGED
+    names = {f"artifact-{key}.zip": pin for key, pin in ORIGINALS.items()}
+    if not destination.exists():
+        release = gh_api(HOSTED_TEMP, MIRROR)
+        need(release["draft"] is True and release["published_at"] is None and release["target_commitish"] == MIRROR_TARGET,
+             "wrong-unpublished-LAB-mirror")
+        assets = release["assets"]
+        destination.mkdir(mode=0o700)
+        for name, (size, digest) in names.items():
+            matching = [item["id"] for item in assets if item["name"] == name and item["state"] == "uploaded"
+                        and item["size"] == size and item["digest"] == "sha256:" + digest]
+            need(len(matching) == 1 and type(matching[0]) is int, "exact-mirror-asset-unavailable")
+            gh_api(HOSTED_TEMP, f"repos/{HOSTED_REPO}/releases/assets/{matching[0]}", destination=destination / name)
+    verify(destination)
+
+
+def verify(destination):
+    names = {f"artifact-{key}.zip": pin for key, pin in ORIGINALS.items()}
+    need(destination.is_dir() and not destination.is_symlink() and {p.name for p in destination.iterdir()} == set(names),
+         "unexpected-cached-LAB-archive-inventory")
+    for name, (size, digest) in names.items():
+        exact_source(destination / name, size, digest)
+
+
+def stage():
+    verify(require_owner_hosted() / STAGED)
 
 
 if __name__ == "__main__":
-    stage()
+    if sys.argv[1:] == ["prepare"]:
+        prepare()
+    else:
+        need(not sys.argv[1:], "unexpected-fixture-command")
+        stage()

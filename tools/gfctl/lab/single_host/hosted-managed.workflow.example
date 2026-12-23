@@ -3,12 +3,17 @@ name: R4 isolated installed single-host daily operations
 on:
   push:
     branches: [codex/gf3-v20-lab-managed-qualification-1223]
-    paths: [.github/workflows/r4-single-host-v1-owner-rehearsal.yml, tools/gfctl/lab/single_host/**, tools/gfctl/tests/test_native_managed_precold_mirror.py]
+    paths: [.github/workflows/r4-single-host-v1-owner-rehearsal.yml, .github/workflows/r4-single-host-fixtures.yml, tools/gfctl/lab/single_host/**, tools/gfctl/tests/test_native_managed_precold_mirror.py]
 permissions:
   contents: read
   actions: read
 jobs:
+  prepare-fixtures:
+    permissions:
+      contents: write
+    uses: ./.github/workflows/r4-single-host-fixtures.yml
   native-owner-rehearsal:
+    needs: prepare-fixtures
     if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-v20-lab-managed-qualification-1223'
     runs-on: ubuntu-26.04
     timeout-minutes: 100
@@ -62,9 +67,12 @@ jobs:
           path: ${{ runner.temp }}/r4-v1-qualification-prep/unsigned-kit/
           retention-days: 7
           if-no-files-found: error
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/r4-pinned-original-oci
+          key: r4-original-lab-fixtures-${{ hashFiles('tools/gfctl/lab/single_host/hosted-fixture-archives.json') }}
+          fail-on-cache-miss: true
       - name: Stage only the exact synthetic R3 artifacts for the first read-only media
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail; umask 077
           /usr/bin/python3 -B tools/gfctl/lab/single_host/hosted_original_oci.py
