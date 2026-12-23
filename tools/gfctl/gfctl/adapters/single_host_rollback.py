@@ -39,6 +39,21 @@ def need(v):
     if not v: raise Blocked("exact same-host rollback evidence missing, incompatible or changed")
 
 
+def canonical_mount_rows(rows):
+    """Docker derives inspect.Mounts from a map; only its outer ordering is meaningless."""
+    need(type(rows) is list and 0<len(rows)<=256)
+    seen=set()
+    for row in rows:
+        need(type(row) is dict)
+        dest=row.get("Destination")
+        need(type(dest) is str and len(dest)<=4096 and dest.startswith("/") and dest.isprintable()
+             and all(part not in ("",".","..") for part in dest[1:].split("/")) and dest not in seen)
+        seen.add(dest)
+    # Retain every original field/row (including future fields). Do not sort nested lists
+    # or HostConfig, where array order can carry meaning. Do not repair ambiguous paths.
+    return sorted(rows,key=lambda row:row["Destination"])
+
+
 def _hash(raw): return hashlib.sha256(raw).hexdigest()
 
 
@@ -248,7 +263,7 @@ class Installed:
         network,=r.docker_json("network","inspect",r.NETWORK)
         need(network["Name"]==r.NETWORK and network["Driver"]=="bridge" and stock.exact(network["Id"],64))
         return {"nginx_id":n["Id"],"nginx_image":n["Image"],"nginx_started":n["State"]["StartedAt"],
-                "nginx_host_sha256":backup.digest([n["Mounts"],n["HostConfig"]]),"guard_timer":[*timer],"network":network["Id"]}
+                "nginx_host_sha256":backup.digest([canonical_mount_rows(n["Mounts"]),n["HostConfig"]]),"guard_timer":[*timer],"network":network["Id"]}
     def source(self,native):
         n=native["source_bundle"]
         need(type(n) is str and re.fullmatch(r"release-[0-9a-f]{12}-[a-zA-Z0-9_-]{1,72}",n))
