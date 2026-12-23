@@ -89,6 +89,9 @@ def perform(k, a, expected_kit, *, clock=time.time):
                 return cm.challenge(a.request,int(clock()))
             k.need(a.action=="cold-publish","unknown-cold-step")
             return cm.apply(a.request,a.confirm,clock=clock)
+    if a.action in ("startup-enroll-plan","startup-enroll"):
+        with k.captured_modules((("gfctl_onehost_startup_identity",parts["startup-enrollment"]),)) as (enroll,):
+            return enroll.phase(k,a,index,kit_hash,parts,report,clock)
     if a.action.startswith("mirror-"):
         return mirror_phase(k,a,index,kit_hash,parts,report,clock)
     k.need(a.action in {"operator-plan","operator-place"} and inc["state"]=="same-controller-idle"

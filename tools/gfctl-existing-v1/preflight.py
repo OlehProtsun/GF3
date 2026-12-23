@@ -35,7 +35,7 @@ KIT_NS = "gfctl-existing-v1-kit-manifest-v1"
 WHO = "gfctl-live-release"
 RELEASE_NS = "gfctl-live-placement-release-v1"
 PROFILE = "1a8d5da3f2a1e874bba2a8e59232fee01cec880f"
-FIXED = {"kind":"gfctl-existing-v1-kit/3", "scope":"component-identity-only",
+FIXED = {"kind":"gfctl-existing-v1-kit/4", "scope":"component-identity-only",
          "profile":PROFILE, "installation_authorized":False, "activation_authorized":False}
 READ_ONLY = {"writes":False,"service_start":False,"installation_authorized":False,
              "activation_authorized":False,"handover_authorized":False}
@@ -52,6 +52,7 @@ PARTS = {
     "hooks-prepare":("gf3_prepare_release.py","deploy/security/gf3_prepare_release.py",2<<20),
     "hooks-engine":("gf3_release.py","deploy/security/gf3_release.py",2<<20),
     "hooks-control":("gf3_same_host_control.py","deploy/security/gf3_same_host_control.py",2<<20),
+    "startup-enrollment":("startup_enroll.py","tools/gfctl-existing-v1/startup_enroll.py",32768),
     "mirror-worker":("mirror.py","tools/gfctl-existing-v1/mirror.py",32768),
     "operator-entry":("gfctl","tools/gfctl-operator/gfctl",32768),
     "operator-installer":("install.py","tools/gfctl-operator/install.py",32768),
@@ -438,6 +439,9 @@ def main():
         if not verb.startswith("operator-"): x.add_argument("--request",required=True)
         if verb in ("passive-plan","passive-place"): x.add_argument("--expires",type=int,required=verb=="passive-place")
         if verb in ("passive-place","stage","cold-publish","operator-place"): x.add_argument("--confirm",required=True)
+    for verb in ("startup-enroll-plan","startup-enroll"):
+        x=subs.add_parser(verb,allow_abbrev=False);x.add_argument("--request",required=True)
+        if verb=="startup-enroll":x.add_argument("--confirm",required=True)
     for verb in ("mirror-plan","mirror-place","mirror-withdraw-plan","mirror-withdraw"):
         x=subs.add_parser(verb,allow_abbrev=False);x.add_argument("--request",required=True)
         if verb in ("mirror-place","mirror-withdraw"):x.add_argument("--confirm",required=True)
