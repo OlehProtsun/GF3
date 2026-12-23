@@ -3,7 +3,7 @@ name: R4 isolated installed single-host daily operations
 on:
   push:
     branches: [codex/gf3-v20-lab-managed-qualification-1223]
-    paths: [.github/workflows/r4-single-host-v1-owner-rehearsal.yml, tools/gfctl/lab/single_host/**]
+    paths: [.github/workflows/r4-single-host-v1-owner-rehearsal.yml, tools/gfctl/lab/single_host/**, tools/gfctl/tests/test_native_managed_precold_mirror.py]
 permissions:
   contents: read
   actions: read

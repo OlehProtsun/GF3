@@ -63,11 +63,15 @@ class Scheduler(unittest.TestCase):
         c=module('_precold_real_stock',root/'deploy/security/gf3_same_host_control.py')
         tx=module('_precold_real_stock_tx',root/'tools/gfctl-existing-v1/transactions.py')
         mir=module('_precold_real_stock_worker',root/'tools/gfctl-existing-v1/mirror.py')
-        with tempfile.TemporaryDirectory() as td:
+        # Stock sealed_read checks every physical ancestor; on Ubuntu /tmp is 01777.
+        # Keep the positive fixture below its verified real owner HOME, never exempt /tmp.
+        uid=os.geteuid();home=Path.home()
+        c.trusted_directory(home,uid)
+        with tempfile.TemporaryDirectory(dir=home,prefix='.gf3-scheduler-test-') as td:
             units=Path(td)/'units';units.mkdir();w=units/'multi-user.target.wants';w.mkdir()
             existing=units/'original.service';existing.write_bytes(b'original local scheduler input\n');existing.chmod(0o644)
             unit=units/mir.SERVICE;link=w/mir.SERVICE
-            args={'uid':os.getuid(),'roots':(units,),'at_spools':(),'jobs':('/usr/bin/true',)}
+            args={'uid':uid,'roots':(units,),'at_spools':(),'jobs':('/usr/bin/true',)}
             original=c._scheduler_inventory_rows(**args);h=c.scheduler_inventory(**args)
             unit.write_bytes(mir.UNIT);unit.chmod(0o644);link.symlink_to(unit)
             new=c._scheduler_inventory_rows(**args);self.assertEqual(c.scheduler_inventory(**args),c.digest(new))
@@ -78,3 +82,10 @@ class Scheduler(unittest.TestCase):
             extra.unlink();existing.write_bytes(b'other changes\n')
             with self.assertRaises(ValueError):prep.exact_addition(original,c._scheduler_inventory_rows(**args),unit,link,mir.UNIT,tx.mirror_scheduler_after)
             with self.assertRaises(ValueError):prep.exact_addition(original,new[::-1],unit,link,mir.UNIT,tx.mirror_scheduler_after)
+            # Even a sticky, private-grandchild analogue of the runner's /tmp must refuse.
+            unsafe=Path(td)/'public-tmp';unsafe.mkdir();unsafe.chmod(0o1777)
+            subtree=unsafe/'private-0700';subtree.mkdir(mode=0o700)
+            target=subtree/'gf.service';target.write_bytes(mir.UNIT);target.chmod(0o644)
+            (subtree/'alias.service').symlink_to(target)
+            with self.assertRaisesRegex(c.Refused,'untrusted same-host control directory'):
+                c._scheduler_inventory_rows(**{**args,'roots':(subtree,)})
