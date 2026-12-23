@@ -153,7 +153,9 @@ jobs:
       - name: Test host guard
         run: python3 -m unittest discover -s deploy/security/tests -v
       - name: Test browser release evidence validation
-        run: python3 -m unittest discover -s FrontEnd/scripts/ci-browser -v
+        run: |
+          python3 -m unittest discover -s FrontEnd/scripts/ci-browser -v
+          python3 -B -m unittest discover -s .github/scripts -p test_hosted_browser_mirror.py -v
       - name: Qualify single-host GFCTL and unsigned kit
         timeout-minutes: 5
         run: |
@@ -273,8 +275,11 @@ jobs:
       # Keep the same lockfile-pinned engines and libraries. Separate failure domains:
       # package mirrors / dpkg versus the Playwright CDN. Neither phase is optional.
       - name: Install Playwright operating-system dependencies
-        timeout-minutes: 5
-        run: ./node_modules/.bin/playwright install-deps chromium webkit
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          python3 -I -S -B ../.github/scripts/hosted_browser_mirror.py
+          ./node_modules/.bin/playwright install-deps chromium webkit
       - name: Install locked Playwright browser binaries
         timeout-minutes: 5
         run: ./node_modules/.bin/playwright install chromium webkit
@@ -351,8 +356,11 @@ jobs:
       # Both phases use the same lockfile-pinned CLI and engine as the combined install.
       # Do not let an operating-system mirror stall silently consume the shard timeout.
       - name: Install shard operating-system dependencies
-        timeout-minutes: 5
-        run: ./node_modules/.bin/playwright install-deps "$ENGINE"
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          python3 -I -S -B ../.github/scripts/hosted_browser_mirror.py
+          ./node_modules/.bin/playwright install-deps "$ENGINE"
       - name: Install the locked shard browser
         timeout-minutes: 5
         run: ./node_modules/.bin/playwright install "$ENGINE"
