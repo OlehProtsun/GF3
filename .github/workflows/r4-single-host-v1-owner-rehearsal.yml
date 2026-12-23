@@ -97,6 +97,10 @@ jobs:
             printf '%s  %s\n' 0acf2352d42894024134a20f354aa39392ed59467fea11dd47efe527284b964c sqlite3_3.46.1-9ubuntu0.5_amd64.deb | sha256sum --check
             dpkg-deb -x sqlite3_3.46.1-9ubuntu0.5_amd64.deb sqlite
           )
+      - name: Prove the actual read-only ISO login metadata without displaying any fixture value
+        run: |
+          set -euo pipefail; umask 077
+          GFCTL_NATIVE_HISTORY="$PWD/exact-history" /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p test_hosted_restore_auth_media.py
       - name: Prove a signed LAB-only cold ownership round trip on the actual existing-v1 guest
         run: |
           set -euo pipefail; umask 077

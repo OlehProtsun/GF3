@@ -39,7 +39,42 @@ V1_PROFILE="1a8d5da3f2a1e874bba2a8e59232fee01cec880f"
 DIR=Path(__file__).resolve().parent
 
 
-def boot_adapter(raw,pinned_home,*,rescue=False):
+def stage_owner_login_record(source,media,name):
+    # Both folders are fixed, one-run, runner-owned inputs. Preserve the actual fixture values;
+    # Rock Ridge records source st_nlink, including host hardlinks *outside* the tree being imaged.
+    need=q.need;need(name in ('manager-name','manager-password'),'not-a-managed-fixture-login-record')
+    with contextlib.ExitStack() as stack:
+        def directory(folder):
+            fd=os.open(folder,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+            stack.callback(os.close,fd);s=os.fstat(fd)
+            need(folder==folder.resolve(strict=True) and os.path.samestat(s,folder.lstat()) and s.st_uid==os.geteuid()
+                 and stat.S_IMODE(s.st_mode)==0o700,'nonprivate-credential-media-directory')
+            return fd
+        sfd=directory(source);dfd=directory(media)
+        f=stack.enter_context(os.fdopen(os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=sfd),'rb'))
+        a=os.fstat(f.fileno());need(stat.S_ISREG(a.st_mode) and a.st_uid==os.geteuid() and stat.S_IMODE(a.st_mode)==0o600 and a.st_nlink==1
+            and a.st_size==(20 if name=='manager-name' else 6) and os.path.samestat(a,os.stat(name,dir_fd=sfd,follow_symlinks=False)),
+            'foreign-synthetic-login-input')
+        raw=f.read(65);need(re.fullmatch(rb'lab-[0-9a-f]{16}' if name=='manager-name' else rb'[0-9]{6}',raw) is not None
+            and len(raw)==a.st_size and os.fstat(f.fileno()).st_ctime_ns==a.st_ctime_ns,'unexpected-synthetic-login-record')
+        t=stack.enter_context(os.fdopen(os.open(name,os.O_RDWR|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600,dir_fd=dfd),'w+b'))
+        t.write(raw);t.flush();os.fsync(t.fileno());t.seek(0)
+        b=os.fstat(t.fileno())
+        need(t.read(65)==raw and a.st_dev==b.st_dev and a.st_ino!=b.st_ino and b.st_nlink==1 and
+             os.path.samestat(b,os.stat(name,dir_fd=dfd,follow_symlinks=False)) and stat.S_IMODE(b.st_mode)==0o600 and b.st_uid==os.geteuid()
+             and os.fstat(f.fileno()).st_nlink==1 and os.fstat(f.fileno()).st_ctime_ns==a.st_ctime_ns,
+             'copied-login-media-not-private-or-byte-identical')
+        os.fsync(dfd)
+
+def login_media_stat(ssh):
+    # Do not read or print either value here. Check the actual guest kernel's view before slow work.
+    result=ssh("sudo -n /usr/bin/stat -c '%u:%g:%a:%h:%s' -- /run/gf3-evening-media/manager-name /run/gf3-evening-media/manager-password",
+               limit=10,check=False)
+    q.need(result.returncode==0 and not result.stderr and result.stdout==b'0:0:400:1:20\n0:0:400:1:6\n','private-login-media-not-one-kernel-link')
+    return {'scope':'disposable-single-host-fixture','two_regular_fixed_inputs':True,'owner_root':True,
+        'mode_0400':True,'kernel_link_count_one':True,'values_exported':False,'production_authorized':False}
+
+def boot_adapter(raw,pinned_home,*,rescue=False,owner_restore_auth=False):
     """Use only immutable, reviewed setup prefix and real QMP proof; omit every historical mode and main guard."""
     q.need(q.sha(raw)==NATIVE_SECTION,"wrong-tested-hosted-boot-source")
     text=raw.decode("utf8");body=ast.parse(raw).body
@@ -53,6 +88,12 @@ def boot_adapter(raw,pinned_home,*,rescue=False):
     preserved=src[start:stop]
     q.need("qemu-system-x86_64" in preserved and "b1=waitssh();pr=proof(b1)" in preserved and
            "guest_install_debs.py" in preserved and "side_by_side.py" not in preserved and "kvm_installed_qualification.py" not in preserved,"wrong-boot-prefix-only")
+    if owner_restore_auth:
+        old="        if src.is_dir():shutil.copytree(src,i/n)\n        else:os.link(src,i/n)"
+        q.need(preserved.count(old)==1 and preserved.count("before=Path(os.environ['RUNNER_TEMP'])/'gf3-r3-hosted-input'")==1
+               and preserved.count("'manager-name','manager-password'")==1,'pinned-fixture-auth-projection-mismatch')
+        new="        if n in ('manager-name','manager-password'):stage_owner_login_record(before,i,n)\n        elif src.is_dir():shutil.copytree(src,i/n)\n        else:os.link(src,i/n)"
+        preserved=preserved.replace(old,new)
     if rescue:
         import hosted_rescue
         preserved=hosted_rescue.serial_args(preserved)
@@ -214,6 +255,8 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None):
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError) as fault:
         raise ValueError("native-qmp-transcript-refused") from fault
     guest_result("mount", ssh("sudo -n /usr/bin/install -m 0755 -d /run/gfctl-v1-fixture && sudo -n /usr/bin/mount -t iso9660 -o ro,nosuid,nodev,noexec /dev/disk/by-label/GF3_R4_V1 /run/gfctl-v1-fixture",limit=30,check=False))
+    if getattr(a,'same_guest_owner',False):
+        save(a.out/'lab-owner-step-auth-media-metadata.json',q.canon(login_media_stat(ssh)))
     guest_result("enable-services", ssh("sudo -n /usr/bin/systemctl enable docker.service containerd.service",limit=30,check=False))
 
     def baseline(verb,check=True):
@@ -401,7 +444,7 @@ def main():
     a.tree=d/"second-media";a.iso=d/"v1-fixture.iso";state=d/"test-authority";old=d/"old-reviewed-inputs";old.mkdir(mode=0o700)
     for n,h in PINNED.items():
         raw=read_blob(a.history,LEGACY_NATIVE,PILOT+n,1<<20);q.need(q.sha(raw)==h,"old-VM-input-provenance-mismatch");save(old/n,raw)
-    inputs,launch=boot_adapter(read_blob(a.history,LEGACY_NATIVE,PILOT+"controller.py",512<<10),old,rescue=a.physical_rescue)
+    inputs,launch=boot_adapter(read_blob(a.history,LEGACY_NATIVE,PILOT+"controller.py",512<<10),old,rescue=a.physical_rescue,owner_restore_auth=a.same_guest_owner)
     inputs(d);prepare_media(a,state)
     launch(d,a.iso,lambda *args:exercise(a,state,*args))
 
