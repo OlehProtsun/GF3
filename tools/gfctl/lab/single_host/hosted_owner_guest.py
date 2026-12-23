@@ -56,7 +56,7 @@ FENCE = b'#!/usr/bin/python3 -I\nimport sys\nprint("LAB_LEGACY_RELEASE_ENTRY_CLO
 # LAB scope never leaves a known raw release entry executable. Preserve the full legacy bytes separately.
 INSTALLED = {**ORIGINAL, 'menu':q.sha(WRAPPER),'prepare':q.sha(FENCE),'engine':q.sha(FENCE)}
 MODULES = ('qualification.py','hosted_owner_contract.py','hosted_owner_guest.py','hosted_dashboard_guest.py',
-           'managed_backup_witness.py','managed_target_fixtures.py','managed_target_entry.py')
+           'managed_backup_witness.py','managed_target_fixtures.py','managed_target_entry.py','hosted_managed_restore.py')
 
 def control_code():
     path=DATA/'control.py'
@@ -467,11 +467,19 @@ def v2_terminal(stock,ct,g,where,w,p,keys,observed):
             def _draw(self):
                 super()._draw()
                 for b in self.query(Button):
-                    b.disabled=not (b.id=='operator-backup' and g['action']=='v2-backup' and self.result is None
+                    b.disabled=not (((b.id=='operator-backup' and g['action']=='v2-backup') or
+                                    (b.id=='operator-backup-status' and g['action']=='v2-restore-trial')) and self.result is None
                                     and self.ownership['owner']=='v2' and self.ownership['active'] is None)
             def action_review(self): return
             def action_deploy_receipt(self): return
             def _operator_dialog(self,kind,*,inspect):
+                if kind=='Backup' and inspect and g['action']=='v2-restore-trial' and self.result is None:
+                    import hosted_managed_restore
+                    self.result=False
+                    with self.suspend():
+                        self.result=hosted_managed_restore.run(ct,g,where,observed,w,p,keys) is not None
+                        if self.result:input('LAB_V2_RESTORE_ENTER_TO_CLOSE: ')
+                    self.ownership=ct.load();self.note='LAB_V2_RESTORE_FINISHED';self._draw();return
                 if kind!='Backup' or inspect or g['action']!='v2-backup' or self.result is not None:return
                 self.result=False  # Never invite a live or disconnected request to run twice.
                 with self.suspend():
@@ -487,6 +495,8 @@ def v2_terminal(stock,ct,g,where,w,p,keys,observed):
             print('LAB_V2_TERMINAL_LEASE_HELD',flush=True)
             panel=HandoverView(state,ct.ingress);panel.result=None
             panel.run()
+            if g['action']=='v2-restore-trial':
+                q.need(panel.result is True and read_restore(ct,g['request'],where)['source_untouched'] is True,'no-native-restore-to-new-GF3')
             if g['action']=='v2-backup':
                 q.need(panel.result is True and ct.load()['requests'][g['request']]['status']=='backup-completed',
                        'no-terminal-LAB-v2-backup-confirmation')
@@ -504,6 +514,18 @@ def read_terminal_guard(stock,ct,where,w,p,keys):
     # A refused/closed/old PTY is never silently replayed.
     exclusive(STORE/('terminal-used-'+g['request']),q.canon({'grant':q.sha(q.canon(doc))}))
     return v2_terminal(stock,ct,g,where,w,p,keys,basis['workload']) if g['action'].startswith('v2-') else v1_terminal(stock,ct,g)
+
+
+def read_restore(ct,rid,where):
+    q.need(q.match(q.H32,rid),'foreign-native-restore-receipt')
+    folder=ct.state.parent/('recovery-drill-'+rid);intent=q.record(q.read(folder/'intent.json',2048))
+    receipt=q.record(q.read(folder/'complete.json',16384));row=ct.load()['requests'][intent['point']]
+    q.need(intent['vm']==where['vm_uuid'] and intent['request']==rid==receipt['restore_request']
+           and intent['manifest']==receipt['manifest_sha256']==row['result_sha256'] and row['status']=='backup-completed'
+           and receipt['kind']=='LAB_INSTALLED_V2_SAME_HOST_RESTORE_TO_NEW_GF3/1' and receipt['clone_stopped'] is True
+           and receipt['independent_machine'] is receipt['production_authorized'] is False,
+           'different-LAB-restore-receipt')
+    return receipt
 
 
 def state_result(stock,ct,where,w):
@@ -566,7 +588,7 @@ def backup_found(where):
 
 def run():
     q.need(Path(__file__)==SELF and sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode
-           and len(sys.argv)==2 and sys.argv[1] in ('basis','status','guard','backup-readback','v2-backup-readback','terminal','operation'),'fixed-guest-owner-command-only')
+           and len(sys.argv)==2 and sys.argv[1] in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','terminal','operation'),'fixed-guest-owner-command-only')
     stock=control_code()
     where,w,p,keys=q.admission()
     q.need(p['verb']=='facts','fresh-independent-hypervisor-facts-required')
@@ -577,6 +599,9 @@ def run():
     if verb=='guard':return guard_state()
     if verb=='backup-readback':return backup_found(where)
     if verb=='v2-backup-readback':return v2_backup_readback(ct,where)
+    if verb=='restore-readback':
+        rid=sys.stdin.buffer.read(33).decode('ascii')
+        return {**read_restore(ct,rid,where),**perm.DENIAL}
     if verb=='terminal':return read_terminal_guard(stock,ct,where,w,p,keys)
     raw=sys.stdin.buffer.read(16385)
     q.need(0<len(raw)<=16384,'bounded-one-LAB-control-envelope')

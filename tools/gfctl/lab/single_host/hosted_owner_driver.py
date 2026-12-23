@@ -42,7 +42,7 @@ def media(a,state,checked,save):
     reader=checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':tools/gfctl/gfctl/core/migrations.py')
     q.need(q.sha(reader)==guest.native.PINNED_SCHEMA_READER,'owner-test-requires-exact-schema-reader')
     f=folder/'managed-fixtures';f.mkdir(mode=0o700);save(f/'migrations-reader.py',reader)
-    for n in ('managed_target_entry.py','managed_target_fixtures.py','hosted_owner_guest.py','hosted_owner_contract.py'):
+    for n in ('managed_target_entry.py','managed_target_fixtures.py','hosted_owner_guest.py','hosted_owner_contract.py','hosted_managed_restore.py'):
         save(folder/n,(Path(__file__).parent/n).read_bytes())
     key=state/'managed-owner-test'
     q.need(not os.path.lexists(key),'never-reuse-managed-LAB-private-role')
@@ -141,7 +141,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
     current=pf
     prg=program_digest(a.tree/'qualification')
     def ask(verb,wire=None,expect=None):
-        q.need(verb in ('basis','status','guard','backup-readback','v2-backup-readback','operation'),'unexpected-managed-LAB-command')
+        q.need(verb in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','operation'),'unexpected-managed-LAB-command')
         r=ssh(SCRIPT+verb,stdin=wire,limit=50,check=False)
         q.need(0<len(r.stdout)<32768,'bounded-native-managed-guest-result-required')
         v=q.record(r.stdout.strip())
@@ -327,6 +327,20 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
     preboot2=check(now_state(),'v2',1)
     q.need(preboot2['requests'][backup_request]['result_sha256']==copied['manifest_sha256'],'managed-v2-ledger-backup-mismatch')
     checkpoint('v2-physical-backup',backup=copied)
+    restore_request=arm('v2-restore-trial')
+    with Pty(terminal_argv(current,d)) as session:
+        session.wait('LAB_V2_TERMINAL_LEASE_HELD','Власник керування','gfctl v2')
+        session.send(b'i');session.wait('Номер завершеної копії')
+        session.send(backup_request.encode()+b'\n');session.wait('LAB_V2_RESTORE_REVIEW '+backup_request,'Введіть RESTORE')
+        session.send(b'RESTORE\n');session.wait('LAB_V2_RESTORE_HTTP_DB_GIF_VERIFIED','LAB_V2_RESTORE_ENTER_TO_CLOSE',limit=180)
+        session.send(b'\n');session.wait('LAB_V2_RESTORE_FINISHED');session.send(b'q');session.ok()
+    refresh();restored=ask('restore-readback',restore_request.encode())
+    q.need(restored['kind']=='LAB_INSTALLED_V2_SAME_HOST_RESTORE_TO_NEW_GF3/1' and restored['manifest_sha256']==copied['manifest_sha256']
+           and restored['independent_volume'] is restored['restored_http_ok'] is restored['can_connect'] is restored['network_none'] is True
+           and restored['independent_machine'] is False and restored['backup_request']==backup_request and restored['restore_request']==restore_request
+           and restored['source_untouched'] is restored['clone_stopped'] is True and len(restored['managed_messages_authenticated'])>0,
+           'v2-copy-not-booted-and-authenticated-by-real-GF3')
+    checkpoint('v2-physical-restored-GF3',verification=restored)
     _,_,boot2=reboot('v2',1,preboot2,guard)
     refresh();q.need(ask('v2-backup-readback')==copied,'managed-v2-backup-changed-across-reboot')
     checkpoint('managed-reboot',**boot2,backup_reopened_after_reboot=True)
@@ -368,7 +382,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
             'exact_stock_default_refused':True,'incumbent_GF3_unchanged':True,
             'real_systemd_queue_refused':True,'live_stock_entry_lock_blocks_both_transfers':True,'ssh_orphan_refused':True,
             'same_vm_two_kernel_reboots':[boot1,boot2],'old_lease_denied':True,'ownership':[activation,returned],
-            'actual_v2_owner_ssh_TUI':True,'v2_full_backup':copied,'v2_full_backup_reopened_after_reboot':True,'v2_full_backup_unchanged_after_return_to_v1':True,
+            'actual_v2_owner_ssh_TUI':True,'v2_full_backup':copied,'v2_copy_started_by_Genuine_GF3':restored,'v2_full_backup_reopened_after_reboot':True,'v2_full_backup_unchanged_after_return_to_v1':True,
             'legacy_original_backup_after_v1_return':copy,
             'ambiguous_choice_left_blocked':True,'finished_owner':'v1','finished_generation':2,
             'lab_deploy_or_rollback_tested':False,'production_readiness':False}
