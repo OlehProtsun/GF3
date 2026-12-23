@@ -3,7 +3,8 @@
 The public dispatcher does not accept paths, a volume name, a token, a signer or a Docker endpoint.
 No database/wal/SHM, application, release, owner or service operations; only three no-replace markers.
 """
-import hashlib
+import io
+import zipfile
 import os
 from pathlib import Path
 import re
@@ -46,7 +47,7 @@ def physical(data_dir):
     datafd=os.open(data_dir,OD)
     try:
         need(ids(os.fstat(datafd))==ids(d),'existing-volume-replaced')
-        fd=os.open('SQLite.db',OR,dir_fd=datafd)
+        fd=os.open('SQLite.db',OR|os.O_NOATIME,dir_fd=datafd)
         try:
             s=os.fstat(fd)
             need(stat.S_ISREG(s.st_mode) and s.st_nlink==1 and s.st_dev==d.st_dev and s.st_uid in (0,d.st_uid) and
@@ -164,8 +165,13 @@ def phase(k,a,index,kit,parts,report,clock):
            'unknown-startup-enrollment-request')
     k.need(report['hooks']['installed'].get('state')=='known-untouched-v1' and report['passive']['enrollment']=='verified'
            and report['passive']['runtime'].get('state')=='exact-runtime-verified','precommission-signed-passive-v1-required')
-    inputs=(('manifest',parts['hooks-builder']),('stage',parts['hooks-stage']),('gfctl_startup_enrollment_control',parts['hooks-control']))
-    with k.captured_modules(inputs) as (_,s,c):
+    names=('live_wire','live_bundle','live_policy','live_slots')
+    with zipfile.ZipFile(io.BytesIO(parts['passive-package'])) as archive:
+        need(len(archive.infolist())<=64 and all(archive.namelist().count(n+'.py')==1 and 0<archive.getinfo(n+'.py').file_size<=65536 for n in names),
+             'unverified-native-passive-inputs')
+        passive=[(n,archive.read(n+'.py')) for n in names]
+    inputs=(*passive,('manifest',parts['hooks-builder']),('stage',parts['hooks-stage']),('gfctl_startup_enrollment_control',parts['hooks-control']))
+    with k.captured_modules(inputs) as (wire,_,policy,selected,hm,s,c):
         ctl=c.Control();box=k.HOOK_TRUST.parent/'inbox'/'startup-identity'
         def key():return k.public(k.read(k.HOOK_TRUST/'site',512),'gf3-hook-site','gf3-same-host-managed-hooks-site-v1')
         def signed(name):
@@ -176,6 +182,10 @@ def phase(k,a,index,kit,parts,report,clock):
         with s.both_stock_locks() as held:
             def snapshot():
                 held();host=s.site_facts();stock=s.stock();ctl.maintenance_idle()
+                timestamp=int(clock());ph=policy.host_facts();keys,_=wire.authorities();cert,_=wire.envelope(policy.ENROLLMENT,4096,keys['site'],'site')
+                policy.identify_enrollment(cert,ph,k.sha(parts['passive-package']),index['source'],timestamp)
+                active=k.checked_slot(wire,policy,selected,index,parts,ph,timestamp)
+                need(active==report['passive']['runtime'] and active.get('state')=='exact-runtime-verified','selected-passive-runtime-changed')
                 need(not any(os.path.lexists(x) for x in (*k.MARKERS,ctl.entry,ctl.menu_journal,ctl.original_menu,ctl.incomplete,
                      ctl.policy,ctl.state,ctl.files['control'],k.OP_DEST,Path('/usr/local/bin/gfctl-v2'),
                      *(ctl.state.parent/n for n in ('gfctl-operator-enrollment.json','gfctl-operator-enrollment.json.sig','gfctl-operator-publication.json')))),
@@ -185,7 +195,8 @@ def phase(k,a,index,kit,parts,report,clock):
                      s.sha(live_menu)==stock['menu'] and stock['menu'] in c.MENU_PINS,'different-incumbent-entry')
                 base={'kit':kit,'source':index['source'],'machine':host['machine_sha256'],'firmware':host['firmware_sha256'],
                       'volume':'gf3-data','database':'SQLite.db','local':physical(DATA),'stock':k.sha(k.canonical(stock)),
-                      'trusted_parent_inode':ids(START.parent.lstat())}
+                      'trusted_parent_inode':ids(START.parent.lstat()),'passive_generation':active['generation'],
+                      'passive_slot':active['slot_sha256']}
                 live={'boot':host['boot_sha256'],'docker':docker_binding(),'scheduler':c.scheduler_inventory()}
                 held();return base,live
             base,live=snapshot();initial,digest=signed('initial');planning=a.action=='startup-enroll-plan'

@@ -5,7 +5,7 @@ from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
-import socket
+import stat
 import sqlite3
 import tempfile
 import unittest
@@ -26,6 +26,7 @@ class Physical(unittest.TestCase):
         self.data=self.base/'_data';self.data.mkdir();self.start=self.base/'startup'
         self.db=self.data/'SQLite.db'
         with sqlite3.connect(self.db) as c:c.execute('create table evidence(v text)'); c.execute('insert into evidence values (?)',('kept',))
+        c.close()
         self.gif=self.data/'fixture.gif';self.gif.write_bytes(b'GIF89a-local-evidence');self.token='f'*32;self.subject=m.physical(self.data)
     def place(self,**kw):return m._place_locked(self.start,self.data,self.token,self.subject,lambda:None,**kw)
     def test_exact_three_files_atomic_and_idempotent(self):
@@ -60,7 +61,8 @@ class Physical(unittest.TestCase):
             self.assertEqual(sum(bool(x) for x in m.prefix(self.start,self.data,self.token)),idx+1)
         self.assertEqual(self.place()['result'],'STARTUP_IDENTITY_ALREADY_VERIFIED')
     def test_fixed_docker_projection_only_and_no_unhealthy_duplicate_or_foreign_volume(self):
-        sock=socket.socket(socket.AF_UNIX);self.addCleanup(sock.close);path=self.base/'docker.sock';sock.bind(str(path));path.chmod(0o660)
+        # A local socket inode suffices for the projected-CLI test, without opening/listening on any socket.
+        path=self.base/'docker.sock';os.mknod(path,stat.S_IFSOCK|0o660);path.chmod(0o660)
         vr='gf3-data|local|local|'+str(m.DATA)+'|0';cr='a'*64+'|sha256:'+'1'*64+'|/gf3-gf3-app-1|gf3|gf3-app|true|healthy|2026-12-22T21:16:23.123Z|volume:gf3-data:'+str(m.DATA)+':true'
         def run(vr,cr):
             def fake(argv,**kw):
@@ -80,6 +82,7 @@ class SignedExistingV1(unittest.TestCase):
         f.seed_slot();self.when=prior.NOW;self.docker={'container':'a'*64,'image':'sha256:'+'2'*64,'started':'fixture','socket_inode':[99,33]}
         self.data=f.home/'actual-volume';self.data.mkdir();self.db=self.data/'SQLite.db'
         with sqlite3.connect(self.db) as c:c.execute('create table facts(id integer primary key)')
+        c.close()
         self.box=f.hook/'inbox/startup-identity';self.box.mkdir(parents=True)
         self.checkpoint=None
         @contextmanager
