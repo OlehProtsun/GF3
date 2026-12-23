@@ -1,0 +1,74 @@
+"""No diagnostic observation can grant admission or publish command/file contents."""
+import ast,copy,hashlib,json,sys,tempfile,unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+ROOT=Path(__file__).resolve().parents[3];D=ROOT/'tools/gfctl/lab/single_host';sys.path.insert(0,str(D))
+import qualification as q,hosted_managed_ingress_trace as tr,hosted_owner_guest as owner
+from gfctl.core import backup_fs as fs
+
+class Trace(unittest.TestCase):
+    def setUp(self):
+        self.src='e'*64;self.rid='a'*32;self.raw=[['/etc/cron.d/secret-project-name','file',420,'8'*64],
+            ['/run/systemd/transient/docker-'+self.src+'.scope','file',420,'9'*64]]
+        self.stock=SimpleNamespace(_scheduler_inventory_rows=lambda:self.raw,digest=lambda x:hashlib.sha256(json.dumps(x).encode()).hexdigest(),EMPTY_JOBS=['/usr/bin/systemctl'])
+    def test_hash_of_all_rows_and_per_category_correlates_only_allowed_runtime_evidence(self):
+        before=tr.rows(self.stock,self.src);self.assertEqual(self.stock.digest(self.raw),before['sha256'])
+        self.assertTrue(before['source_writer_scope'])
+        self.raw.pop();self.raw.append(['/run/systemd/transient/docker-'+'f'*64+'.scope','file',420,'9'*64])
+        now=tr.rows(self.stock,self.src);self.assertFalse(now['source_writer_scope'])
+        self.assertEqual([k for k in tr.GROUPS if now['groups'][k]!=before['groups'][k]],['docker-scope'])
+        for value in (self.src,'secret-project-name','/run','/etc','9'*64):
+            self.assertNotIn(value,q.canon(now).decode())
+    def test_real_queue_is_observed_separately_and_never_used_as_an_inventory_override(self):
+        secret='user-secrets-nightly-do-not-export.service'
+        jobs=b'11 '+secret.encode()+b' start waiting\n12 gf3-guard.service start running\n'
+        problem=ValueError('system scheduler transaction active or unknown; no ownership change')
+        self.stock._scheduler_inventory_rows=lambda:(_ for _ in ()).throw(problem)
+        with patch.object(tr.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout=jobs)) as real:
+            s=tr.exact_snapshot(tr.snapshot(self.stock,self.src));self.assertEqual(s['inventory'],{'state':'scheduler-queue-not-provably-empty'})
+            self.assertEqual((s['observed_job_classes']['other'],s['observed_job_classes']['guard']),(1,1))
+            self.assertNotIn(secret,str(s));self.assertEqual(real.call_args.args[0],self.stock.EMPTY_JOBS)
+        self.assertEqual(tr.code(ValueError('do-not-export argv and sensitive state')),'other-refusal')
+    def test_publication_bound_baseline_and_stock_format_survive_real_file_roundtrip(self):
+        with tempfile.TemporaryDirectory() as td,patch.object(tr,'queue',return_value=None),patch.object(tr,'engine_profile',return_value='systemd|2'):
+            root=Path(td)
+            def write(path,data):
+                with path.open('xb') as f:f.write(data)
+            expected=tr.rows(self.stock,self.src)['sha256'];pub={'scheduler_sha256':expected}
+            review={'effect':'deploy','request':self.rid,'source_container':self.src,'ingress':q.sha(q.canon(pub)),'production_authorized':False}
+            fs.write_json(root/'review.json',review)
+            write(root/'observer-baseline-binding.json',q.canon({'request':self.rid,'ingress':review['ingress'],'scheduler_sha256':expected}))
+            tr.mark(root,'accepted',self.stock,self.src,write,expected=expected)
+            tr.mark(root,'before-original-catalog',self.stock,self.src,write)
+            self.raw.append(['/etc/cron.d/not-for-display','file',420,'f'*64])
+            tr.fail(root,'before-original-catalog',ValueError('queued-or-changed-LAB-scheduler'),self.stock,self.src,write)
+            with patch.object(q,'read',side_effect=lambda p,_:p.read_bytes()):
+                r=tr.readback(root,self.rid,self.stock,pub)
+                self.assertEqual(r['refusal']['reason'],'stable-scheduler-hash-differs')
+                self.assertEqual(r['signed_scheduler_sha256'],expected);self.assertFalse(r['deployed']);self.assertFalse(r['admission_authorized'])
+                self.assertNotIn('not-for-display',str(r))
+                with self.assertRaises(ValueError):tr.readback(root,self.rid,self.stock,{'scheduler_sha256':'5'*64})
+                with self.assertRaises(ValueError):tr.readback(root,'b'*32,self.stock,pub)
+                for bad in (b'\n',b'\n\n'):
+                    b=(root/'review.json').read_bytes();(root/'review.json').write_bytes(b+bad)
+                    with self.assertRaises(ValueError):tr.readback(root,self.rid,self.stock,pub)
+                    (root/'review.json').write_bytes(b)
+    def test_unrelated_signed_baseline_refused_and_unknown_shapes_cannot_leak_into_diagnostic(self):
+        with tempfile.TemporaryDirectory() as td,patch.object(tr,'queue',return_value=None):
+            p=Path(td);write=lambda path,raw:path.write_bytes(raw)
+            with self.assertRaisesRegex(ValueError,'not-the-signed-scheduler'):tr.mark(p,'accepted',self.stock,self.src,write,expected='0'*64)
+            with self.assertRaisesRegex(ValueError,'unknown-fixed-phase'):tr.mark(p,'sensitive-args',self.stock,self.src,write)
+            raw=tr.snapshot(self.stock,self.src)
+            for key in ('inventory','observed_job_classes'):
+                val=copy.deepcopy(raw);val[key]={'unknown':'do not send'}
+                with self.assertRaises(ValueError):tr.exact_snapshot(val)
+    def test_nested_cause_keeps_only_literal_fixed_site_and_never_values(self):
+        for fn,scope,desired in (('control.py','_scheduler_inventory_rows','stock-scheduler-2'),('hosted_owner_guest.py','verified_ingress','owner-ingress-2')):
+            try:exec(compile("def "+scope+"():\n raise ValueError('sensitive input will never be logged')\n"+scope+"()",fn,'exec'),{})
+            except ValueError as fault:self.assertEqual(owner.fault_site(fault),desired)
+        modes=ast.parse((D/'hosted_managed_release.py').read_text())
+        effect=next(n for n in modes.body if isinstance(n,ast.FunctionDef) and n.name=='deploy')
+        self.assertEqual(set(tr.PHASES),{n.args[0].value for n in ast.walk(effect) if isinstance(n,ast.Call) and
+             isinstance(n.func,ast.Name) and n.func.id=='mark' and isinstance(n.args[0],ast.Constant)})
+        self.assertIn('hosted_managed_ingress_trace.py',owner.MODULES)

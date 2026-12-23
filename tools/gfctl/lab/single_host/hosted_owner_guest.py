@@ -56,7 +56,7 @@ FENCE = b'#!/usr/bin/python3 -I\nimport sys\nprint("LAB_LEGACY_RELEASE_ENTRY_CLO
 # LAB scope never leaves a known raw release entry executable. Preserve the full legacy bytes separately.
 INSTALLED = {**ORIGINAL, 'menu':q.sha(WRAPPER),'prepare':q.sha(FENCE),'engine':q.sha(FENCE)}
 MODULES = ('qualification.py','hosted_owner_contract.py','hosted_owner_guest.py','hosted_dashboard_guest.py',
-           'managed_backup_witness.py','managed_target_fixtures.py','managed_target_entry.py','hosted_managed_restore.py','hosted_managed_release.py',
+           'managed_backup_witness.py','managed_target_fixtures.py','managed_target_entry.py','hosted_managed_restore.py','hosted_managed_release.py','hosted_managed_ingress_trace.py',
            'hosted_managed_release_inputs.py','hosted_precold_mirror.py','hosted_managed_storage.py','hosted_managed_lifecycle.py','hosted_managed_canary.py')
 
 def control_code():
@@ -515,7 +515,12 @@ def fault_site(fault):
     site=None;t=fault.__traceback__
     while t is not None:
         key=Path(t.tb_frame.f_code.co_filename).name;line=t.tb_lineno
-        if key in _FAULT_FILES and type(line) is int and 0<line<10000:site=_FAULT_FILES[key]+'-'+str(line)
+        if type(line) is int and 0<line<10000:
+            if key in _FAULT_FILES:site=_FAULT_FILES[key]+'-'+str(line)
+            if key=='hosted_owner_guest.py' and t.tb_frame.f_code.co_name in ('verified_ingress','trusted_publication','scheduler'):
+                site='owner-ingress-'+str(line)
+            if key=='control.py' and t.tb_frame.f_code.co_name in ('_scheduler_inventory_rows','visit'):
+                site='stock-scheduler-'+str(line)
         t=t.tb_next
     return site
 
@@ -719,7 +724,7 @@ def backup_found(where):
 
 def run():
     q.need(Path(__file__)==SELF and sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode
-           and len(sys.argv)==2 and sys.argv[1] in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','storage-readback','mirror-readback','release-readback','stage-readback','canary-readback','rollback-readback','refused-readback','terminal','operation'),'fixed-guest-owner-command-only')
+           and len(sys.argv)==2 and sys.argv[1] in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','storage-readback','mirror-readback','release-readback','release-diagnostic','stage-readback','canary-readback','rollback-readback','refused-readback','terminal','operation'),'fixed-guest-owner-command-only')
     stock=control_code()
     where,w,p,keys=q.admission()
     q.need(p['verb']=='facts','fresh-independent-hypervisor-facts-required')
@@ -730,6 +735,15 @@ def run():
     if verb=='guard':return guard_state()
     if verb=='backup-readback':return backup_found(where)
     if verb=='v2-backup-readback':return v2_backup_readback(ct,where,sys.stdin.buffer.read(33).decode('ascii'))
+    if verb=='release-diagnostic':
+        import hosted_managed_ingress_trace as trace
+        rid=sys.stdin.buffer.read(33).decode('ascii');q.need(q.match(q.H32,rid),'bad-LAB-readback-id')
+        # It is valid to read a refusal with the original writer stopped; do not call a healthy-workload shortcut.
+        try:published=trusted_publication(stock)[0]
+        except Exception as fault:
+            return {'kind':'LAB_OBSERVATION_WITHOUT_TRUSTED_PUBLICATION/1','request':rid,'reason':trace.code(fault),
+                    'admission_authorized':False,'production_authorized':False,'deployed':False}
+        return trace.readback(STORE/('release-'+rid),rid,stock,published)
     if verb=='mirror-readback':
         import hosted_managed_release as rel
         return {**rel.mirror_view(where),**perm.DENIAL}

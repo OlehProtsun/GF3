@@ -8,6 +8,7 @@ from pathlib import Path
 from types import ModuleType
 import qualification as q
 import managed_backup_witness as iv
+import hosted_managed_ingress_trace as trace
 import hosted_managed_release_inputs as src
 from hosted_managed_restore import DOCKER,docker
 import hosted_owner_guest as owner
@@ -418,22 +419,42 @@ def deploy(ct,g,where,w,p,keys,observed,view):
         # The signed admission is consumed while valid. This one accepted operation may finish only on this boot, both held
         # FDs, frozen owner generation and the exact durable target; a new action or reconnect cannot replay the grant.
         owner.exclusive(LATCH,raw);started=time.monotonic();state=ct.load();enroll=ct.current_v2_ingress()
+        stock=owner.control_code();publication,_=owner.trusted_publication(stock)
+        q.need(q.sha(q.canon(publication))==enroll==view['ingress'],'release-trace-baseline-not-the-signed-scheduler')
+        owner.exclusive(job/'observer-baseline-binding.json',q.canon({'scheduler_sha256':publication['scheduler_sha256'],'request':rid,'ingress':enroll}))
+        phase='accepted'
+        def mark(name,expected=None):
+            nonlocal phase
+            phase=name;trace.mark(job,name,stock,ident,owner.exclusive,expected=expected)
+        mark('accepted',publication['scheduler_sha256'])
         def admitted():
-            return accepted_release_custody(ct,fds,raw,view,state,enroll,started,where)
+            try:return accepted_release_custody(ct,fds,raw,view,state,enroll,started,where)
+            except Exception as fault:
+                # Best-effort sanitized evidence cannot convert an original refusal into an allowed action or replace it.
+                try:trace.fail(job,phase,fault,stock,ident,owner.exclusive)
+                except Exception:pass
+                raise
         def step(n,d=None):admitted();owner.exclusive(job/(n+'.json'),q.canon({'request':rid,'phase':n,'data':d or {}}))
         def placed():
             admitted();q.need(iv.node(db.stat())==view['db_node'] and iv.node(root.stat())==[view['volume']['mount_device'],view['volume']['mount_inode']],
                               'enrolled-volume-drifted');return True
         env=fixed_env(bundle());details={'before_schema':old.schema,'after_schema':new.schema,'before_history':migrations.history_stamp(old.ef_ids)}
-        q.need(actual_catalog(old)==src.catalog(old) and actual_catalog(new)==src.catalog(new),'signed-and-actual-EF-mismatch')
+        mark('before-original-catalog')
+        q.need(actual_catalog(old)==src.catalog(old),'signed-and-actual-original-EF-mismatch');mark('after-original-catalog')
+        q.need(actual_catalog(new)==src.catalog(new),'signed-and-actual-target-EF-mismatch');mark('after-target-catalog')
+        mark('before-online-backup')
         online=backup.capture(shelf,db,release=old.release,image_digest=old.platform,kind='full-dr',source_guard=placed)
+        mark('before-first-clone')
         first=qualify('initial-rehearsal',job,old,new,online,details,env)
         q.need(owner.side(where)==observed,'incumbent-changed-during-private-rehearsal')
+        mark('after-first-clone')
         step('01-private-verified',first)
         current=bundle();dest=prepare_candidate(current,old,new,g,where,details,observed['app_image'])
         step('02-fence-intent');e.docker_data_users(db,vol,{ident})
         # Persist an explicit no-restart policy before stopping. Kernel/SSH loss cannot reopen the old image automatically.
+        mark('before-old-stop')
         docker('container','update','--restart=no',ident);docker('container','stop','--signal=SIGTERM','--timeout=-1','--',ident,timeout=65)
+        mark('after-old-stop')
         def external_fence():
             # A pre-release capture holds its own checked SQLite BEGIN IMMEDIATE; external writers must still be absent.
             placed();fenced(ident,view,db,vol,host_sqlite=False)
@@ -450,22 +471,30 @@ def deploy(ct,g,where,w,p,keys,observed,view):
                 except (FileNotFoundError,ProcessLookupError):continue
             return True
         fenced(ident,view,db,vol);step('03-source-quiesced')
+        mark('before-fenced-backup')
         point=backup.capture(shelf,db,release=old.release,image_digest=old.platform,kind='pre-release',fence=external_fence,source_guard=placed)
+        mark('after-fenced-backup')
         ph=backup.manifest_digest(point);first_protected=iv.sqlite_basis(root,sealed=False)[0]
         step('04-final-point',{'point':point.name,'manifest_sha256':ph})
+        mark('before-final-clone')
         second=qualify('fenced-rehearsal',job,old,new,point,details,env);q.need(first==second,'online-and-final-rehearsals-differ')
         fenced(ident,view,db,vol);placed()
+        mark('after-final-clone')
         if view['pending']:
+            mark('before-live-migrate')
             step('05-schema-write-boundary');runner(base_image(new),root,ANCHOR/'enrolled-volume','migrate',details,env)
+        mark('before-live-verify')
         runner(base_image(new),root,ANCHOR/'enrolled-volume','verify',details,env);fenced(ident,view,db,vol);placed()
         applied=migrations.verify_rehearsal(src.catalog(old),src.catalog(new),point/'SQLite.db',db,baseline_schema=old.schema,
               before_media=media_hashes(point),after_media=media_hashes(root),scratch_root=job,quota_bytes=512<<20,timeout=240)
         q.need(applied['allowed'] is True and all(applied[k]==second[k] for k in ('targetSchema','targetHistory','checkedRows','checkedTables','risk')),
                'actual-EF-migration-differs-from-fenced-rehearsal')
+        mark('before-activate-target')
         step('06-final-rehearsal-matched',second);choose_git(old,new);step('07-detached-tree-selected')
         q.need(not os.path.lexists(e.STATE/'.active-next'),'foreign-active-pointer-transition');e.activate(dest);fs.sync_dir(e.STATE);q.need(bundle()==dest and git('rev-parse','HEAD')==new.release,'release-pointer-did-not-match')
         step('08-writer-may-resume')
         e.backend(dest)  # Actual pinned stock no-build/no-pull app-only actuator, real app health.
+        mark('after-activate-target')
         app=e.container('gf3-app')
         q.need(app['Id']!=ident and app['Image']==base_image(new) and
                rb._app_policy(app,new.schema,vol) and bundle()==dest and protection()==view['protected'],
@@ -478,6 +507,7 @@ def deploy(ct,g,where,w,p,keys,observed,view):
             'health_and_db':True,'nginx_and_guard_unchanged':True,'real_fenced_point':ph,'two_actual_private_rehearsals':True,
             'exact_stock_backend_argv':True,'source_legacy_ref_untouched':True,'protected_ingress':True,'old_content_proof':q.sha(q.canon(first_protected)),
             'two_visible_readonly_inodes_checked':True,'outer_basis_sha256':g['basis_sha256'],'final_observed':r}
+        mark('completed')
         step('09-complete',post);owner.exclusive(job/'receipt.json',q.canon(post))
         q.need(q.read(LATCH,2048)==raw,'competing-operation-latch');LATCH.unlink();owner.fsync_dir(owner.STORE);return post
 def fixed_origin(where):

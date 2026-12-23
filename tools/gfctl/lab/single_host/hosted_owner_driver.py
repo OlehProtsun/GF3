@@ -43,7 +43,7 @@ def media(a,state,checked,save):
     reader=checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':tools/gfctl/gfctl/core/migrations.py')
     q.need(q.sha(reader)==guest.native.PINNED_SCHEMA_READER,'owner-test-requires-exact-schema-reader')
     f=folder/'managed-fixtures';f.mkdir(mode=0o700);save(f/'migrations-reader.py',reader)
-    for n in ('managed_target_entry.py','managed_target_fixtures.py','hosted_owner_guest.py','hosted_owner_contract.py','hosted_managed_restore.py','hosted_managed_release.py',
+    for n in ('managed_target_entry.py','managed_target_fixtures.py','hosted_owner_guest.py','hosted_owner_contract.py','hosted_managed_restore.py','hosted_managed_release.py','hosted_managed_ingress_trace.py',
               'hosted_managed_release_inputs.py','hosted_precold_mirror.py','hosted_managed_lifecycle.py','hosted_managed_canary.py'):
         save(folder/n,(Path(__file__).parent/n).read_bytes())
     key=state/'managed-owner-test'
@@ -176,7 +176,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
     current=pf
     prg=program_digest(a.tree/'qualification')
     def ask(verb,wire=None,expect=None,*,pre_cold=False):
-        q.need(verb in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','operation','storage-readback','mirror-readback','release-readback','stage-readback','canary-readback','refused-readback','rollback-readback'),'unexpected-managed-LAB-command')
+        q.need(verb in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','operation','storage-readback','mirror-readback','release-readback','release-diagnostic','stage-readback','canary-readback','refused-readback','rollback-readback'),'unexpected-managed-LAB-command')
         q.need(not pre_cold or (verb=='operation' and wire and set(q.record(wire)) in ({'grant','owner_signature','console_signature','mirror_signature'},{'grant','owner_signature','console_signature','startup_signature'})),'invalid-long-pre-cold-window')
         r=ssh(SCRIPT+verb,stdin=wire,limit=95 if pre_cold else 50,check=False)
         q.need(0<len(r.stdout)<32768,'bounded-native-managed-guest-result-required')

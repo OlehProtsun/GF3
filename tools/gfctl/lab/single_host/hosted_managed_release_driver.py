@@ -17,15 +17,22 @@ def exercise(arm,current,d,Pty,argv,checkpoint,refresh,ask,advance):
     deployments=[]
     for role,fr,to,from_n in [('v2-deploy-ef92',src.R3,src.TWO,90),('v2-deploy-compatible',src.TWO,src.COMPAT,92)]:
         rid,pt=session(role);started=time.monotonic()
-        with pt as t:
-            t.wait('LAB_V2_TERMINAL_LEASE_HELD','Власник керування','gfctl v2')
-            t.send(b'11');t.wait('Лабораторний Deploy',to,'Продовжити LAB')
-            t.send(b'\t\r');t.wait('LAB_V2_DEPLOY_REVIEW '+rid+' '+to,'Підтвердити лише LAB Deploy')
-            t.send(b'y\n')
-            if from_n==90:
-                t.wait('введіть MIGRATE');t.send(('MIGRATE '+to+'\n').encode())
-            t.wait('LAB_V2_DEPLOY_ENTER_TO_CLOSE',limit=1280);t.send(b'\n')
-            t.wait('LAB_V2_DEPLOY_FINISHED');t.send(b'q');t.ok()
+        try:
+            with pt as t:
+                t.wait('LAB_V2_TERMINAL_LEASE_HELD','Власник керування','gfctl v2')
+                t.send(b'11');t.wait('Лабораторний Deploy',to,'Продовжити LAB')
+                t.send(b'\t\r');t.wait('LAB_V2_DEPLOY_REVIEW '+rid+' '+to,'Підтвердити лише LAB Deploy')
+                t.send(b'y\n')
+                if from_n==90:
+                    t.wait('введіть MIGRATE');t.send(('MIGRATE '+to+'\n').encode())
+                t.wait('LAB_V2_DEPLOY_ENTER_TO_CLOSE',limit=1280);t.send(b'\n')
+                t.wait('LAB_V2_DEPLOY_FINISHED');t.send(b'q');t.ok()
+        except Exception:
+            # One fresh independent read only: never retry a release, consume a new action grant, nor emit raw PTY data.
+            try:diagnostic=second('release-diagnostic',rid)
+            except Exception:diagnostic={'available':False,'admission_authorized':False}
+            checkpoint(role+'-refused',diagnostic=diagnostic)
+            raise
         proof=second('release-readback',rid)
         q.need(proof['kind']=='LAB_INSTALLED_V2_TEST_DEPLOY/1' and proof['from']==fr and proof['to']==to and
                (proof['before_count'],proof['after_count'])==(from_n,92) and len(proof['pending'])==92-from_n and
