@@ -150,13 +150,14 @@ class KitPreflightTest(unittest.TestCase):
         original=m.Control
         m.LEGACY_ALIAS=self.alias
         m.COLD_KEY=self.hook/"trust/operator-cold"
+        stock_scheduler=m.scheduler_inventory
         m.scheduler_inventory=lambda **kw:"e"*64  # explicit scheduler fixture; only boot/role/receipt use actual core
         if hasattr(self,"mirror_system"):
             # Physical scheduler tree, real stock DFS/bytes, only the empty systemd jobs response is projected.
             scanner=m._scheduler_inventory_rows
-            m._scheduler_inventory_rows=lambda **kw:scanner(roots=(self.mirror_system,),at_spools=(self.home/"at-spool",),
-                                                          jobs=("/usr/bin/true",),**kw)
-            m.scheduler_inventory=lambda **kw:m.digest(m._scheduler_inventory_rows(**kw))
+            m._scheduler_inventory_rows=lambda **kw:scanner(**{**kw,"roots":(self.mirror_system,),"at_spools":(self.home/"at-spool",),
+                                                              "jobs":("/usr/bin/true",)})
+            m.scheduler_inventory=stock_scheduler  # use the unmodified stock digest wrapper over the fixture scanner
         m.Control=lambda:original(policy=self.owner/"review",state=self.owner/"state", prepare=self.locks[0],deploy=self.locks[1],
               files={r:self.files[r] for r in ("menu","control","prepare","engine","maintenance")},
               labs=self.marker,machine=self.machine,boot=self.boot,workload=lambda:"d"*64,
@@ -252,13 +253,27 @@ class KitPreflightTest(unittest.TestCase):
                          [str(tracker),"file",0o644,kit.sha(b"original")]]
             # Use explicit modes to make invariant independent of the test process umask.
             before_rows[0][2]=self.mirror_system.stat().st_mode&0o777;before_rows[1][2]=wants.stat().st_mode&0o777
-            self.assertEqual(proposal["scheduler_before"],c.digest(before_rows))
-            self.assertEqual(c.scheduler_inventory(roots=(self.mirror_system,),at_spools=(),jobs=("/usr/bin/true",)),c.digest(before_rows))
+            self.assertEqual(proposal["kind"],"gfctl-existing-v1-precold-mirror-change/3")
+            self.assertEqual(proposal["scheduler_before"],c.scheduler_profile_digest(before_rows))
+            self.assertEqual(c.scheduler_inventory(roots=(self.mirror_system,),at_spools=(),jobs=("/usr/bin/true",)),
+                             proposal["scheduler_before"])
+            old_before=c.digest(before_rows);self.assertNotEqual(proposal["scheduler_before"],old_before)
+        with self.native((("projection",self.parts["transactions"]),("mirror",self.parts["mirror-worker"]))) as (tx,m):
+            after_rows=tx.mirror_scheduler_after(before_rows,self.mirror_system/m.SERVICE,wants/m.SERVICE,m.UNIT,"place")
+        self.assertEqual(proposal["scheduler_after"],c.scheduler_profile_digest(after_rows))
+        old_after=c.digest(after_rows);self.assertNotEqual(proposal["scheduler_after"],old_after)
         inbox=self.hook/"inbox/workload-mirror";inbox.mkdir(parents=True);action=inbox/"action.json"
         def sign(plan,namespace="gfctl-v2-existing-v1-precommission-mirror-v1"):
             payload=kit.canonical(plan);action.write_bytes(payload);self.sign(action,"hooks-site",namespace);return kit.sha(payload)
         def apply(phase,payload):
             return self.phase(phase,request=REQUEST,confirm=payload)
+        for discarded in ({**proposal,"kind":"gfctl-existing-v1-precold-mirror-change/2"},
+                          {**proposal,"scheduler_before":old_before,"scheduler_after":old_after}):
+            with self.subTest(discarded=discarded["kind"]), self.assertRaisesRegex(ValueError,"foreign-precold-mirror-grant"):
+                apply("mirror-place",sign(discarded))
+            self.assertFalse(any(os.path.lexists(p) for p in (base/"helpers/mirror",self.mirror_system/m.SERVICE,
+                                                              wants/m.SERVICE,base/"private")))
+            self.assertEqual(saved,(db.stat().st_ino,db.stat().st_ctime_ns,db.read_bytes()))
         h=sign(proposal,"gfctl-v2-existing-v1-mirror-change-v1")
         with self.assertRaises(ValueError):apply("mirror-place",h)
         h=sign(proposal);self.assertFalse((base/"helpers/mirror").exists())
@@ -341,6 +356,8 @@ class KitPreflightTest(unittest.TestCase):
         with patch.object(os,"open",side_effect=no_db_open):
             self.assertEqual(self.inspect(REQUEST)["daily_management"]["first_cold_inputs"]["state"],"exact-precold-inputs-verified")
             challenge=self.phase("cold-challenge",request=REQUEST)
+        self.assertEqual(challenge["kind"],"gf3-same-host-cold-commission/2")
+        self.assertEqual(challenge["scheduler_sha256"],mplan["scheduler_after"])
         cp=self.hooks_inbox/"operator-cold.json";cp.write_bytes(kit.canonical(challenge))
         self.sign(cp,"hooks-site","gf3-same-host-operator-commission-v1")
         parked=self.home/"saved-generation";gen=self.startup/"enrolled-generation";auth=kit.sha(cp.read_bytes())

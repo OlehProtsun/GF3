@@ -163,6 +163,7 @@ def mirror_phase(k,a,index,kit_hash,parts,report,clock):
     mods=(("manifest",parts["hooks-builder"]),("stage",parts["hooks-stage"]),("gfctl_inspected_commission",parts["hooks-commission"]),
           ("gfctl_inspected_control",parts["hooks-control"]),("gfctl_fixed_mirror",parts["mirror-worker"]))
     with k.captured_modules(mods) as (_,s,cm,c,m):
+        cm.require_stock_scheduler_profile(c)
         ctl=c.Control();helper=parts["mirror-worker"]
         def authority():
             cm.rescue()  # authentic same dedicated rescue boot; no previously queued menu or surviving normal session
@@ -174,17 +175,18 @@ def mirror_phase(k,a,index,kit_hash,parts,report,clock):
             menu=s.read(s.LEGACY["menu"],s.MAX_SOURCE)
             alias=c.checked_alias(cm.ALIAS,s.LEGACY["menu"],0,(menu,))
             k.need(os.path.lexists(s.LOCKS[0]),"existing-persistent-stock-prepare-lock-required")
-            return {"kind":"gfctl-existing-v1-precold-mirror-change/2","scope":"closed-rescue-files-only-"+verb,
+            return {"kind":"gfctl-existing-v1-precold-mirror-change/3","scope":"closed-rescue-files-only-"+verb,
                     "request":a.request,"kit":kit_hash,"source":index["source"],"host":host,"legacy_sha256":s.sha(s.canonical(baseline)),
                     "v1_alias_is_symlink":alias,"enrollment":m.enrollment("gf3-data",helper)}
         def measure():
             rows=c._scheduler_inventory_rows(rescue=True)
-            k.need(c.digest(rows)==c.scheduler_inventory(rescue=True),"full-scheduler-inventory-not-stable")
+            k.need(c.scheduler_profile_digest(rows)==c.scheduler_inventory(rescue=True),"full-scheduler-inventory-not-stable")
             return rows
         def facts(issued):
             b=authority();before=measure();after=mirror_scheduler_after(before,m.UNITFILE,m.LINK,m.UNIT,verb)
             k.need(authority()==b,"legacy-or-volume-drifted-before-scheduler-review")
-            return {**b,"issued":issued,"expires":issued+300,"scheduler_before":c.digest(before),"scheduler_after":c.digest(after)},after
+            return {**b,"issued":issued,"expires":issued+300,"scheduler_before":c.scheduler_profile_digest(before),
+                    "scheduler_after":c.scheduler_profile_digest(after)},after
         if planning: return facts(int(clock()))[0]  # never create even the missing ephemeral rescue lock for a proposal
         inbox=k.HOOK_TRUST.parent/"inbox"/"workload-mirror"
         signed=k.read(inbox/"action.json",8192);sig=k.read(inbox/"action.json.sig",2048);grant=k.document(signed)

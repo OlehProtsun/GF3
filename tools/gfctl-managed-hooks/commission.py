@@ -27,6 +27,14 @@ INACTIVE=("ssh.service","ssh.socket","sshd.service","systemd-user-sessions.servi
           "cron.service","atd.service","gf3-guard.timer","gfctl-offsite-backup.timer",
           "docker.socket","docker.service","containerd.service","multi-user.target","graphical.target")
 SCOPE="full-v1-entry;interactive-operators-only;no-deferred-writers"
+STOCK_COLD_KIND="gf3-same-host-cold-commission/2"
+
+
+def require_stock_scheduler_profile(c):
+    # The standalone publisher may be handed a previously signed, older stage. Never issue or
+    # acknowledge a grant using the old scanner, even on a rescue boot without transient scopes.
+    s.need(getattr(c,"COLD_KIND",None)==STOCK_COLD_KIND and callable(getattr(c,"scheduler_profile_digest",None)),
+           "staged-control-lacks-current-scheduler-profile")
 
 
 def rescue():
@@ -163,7 +171,7 @@ def material(request,issued):
     s.need(all(s.sha(v)==m["payload"][k]["sha256"] for k,v in code.items()) and t["source"]==m["source_commit"]
            and t["machine_sha256"]==host["machine_sha256"],"staged-identity-differs")
     # The exact Control bytes are already verified against the staged publisher/site signatures. No stage grant is used.
-    c=load_reviewed_control(code["control"],names["control"])
+    c=load_reviewed_control(code["control"],names["control"]);require_stock_scheduler_profile(c)
     ctl=c.Control()
     original=s.decode(s.read(d/"review.json",8192))
     menu_hash=original["sha256"]["menu"]
@@ -292,7 +300,8 @@ def cold_status(request):
     s.need(m["source_commit"]==original["source"]==record["source"],"staged-identity-differs")
     code={r:s.read(d/n,s.MAX_SOURCE) for r,(n,_) in s.PAYLOAD.items()}
     s.need(all(s.sha(v)==m["payload"][r]["sha256"] for r,v in code.items()),"staged-identity-differs")
-    c=load_reviewed_control(code["control"],d/s.PAYLOAD["control"][0]);ctl=c.Control()
+    c=load_reviewed_control(code["control"],d/s.PAYLOAD["control"][0]);require_stock_scheduler_profile(c)
+    ctl=c.Control()
     enroll=ctl.state.parent/"gfctl-operator-enrollment.json"
     pub=ctl.state.parent/"gfctl-operator-publication.json"
     def observed():
