@@ -5,6 +5,7 @@ import fcntl
 import os
 from pathlib import Path
 import pty
+import re
 import secrets
 import select
 import struct
@@ -118,6 +119,10 @@ class Pty:
         while time.monotonic()<end:
             screen='\n'.join(self.screen.display)
             raw=self.raw.decode('utf-8','replace')
+            refused=re.search(r'LAB_NATIVE_REFUSED ([a-z-]{2,28}-(?:[0-9]{1,4}|unknown)) END',raw)
+            if refused:raise ValueError('lab-owner-terminal-'+refused[1])
+            early=re.search(r'"effect_site":"([a-z-]{2,28}-[0-9]{1,4})"',raw)
+            if early and '"kind":"LAB_OWNER_REFUSED"' in raw:raise ValueError('lab-owner-terminal-'+early[1])
             if all(x in screen or x in raw for x in labels):return
             if not select.select([self.master],[],[],.3)[0]:
                 if self.proc.poll() is not None:break
@@ -150,7 +155,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
     current=pf
     prg=program_digest(a.tree/'qualification')
     def ask(verb,wire=None,expect=None):
-        q.need(verb in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','operation','storage-readback','release-readback','stage-readback','canary-readback','refused-readback','rollback-readback'),'unexpected-managed-LAB-command')
+        q.need(verb in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','operation','storage-readback','mirror-readback','release-readback','stage-readback','canary-readback','refused-readback','rollback-readback'),'unexpected-managed-LAB-command')
         r=ssh(SCRIPT+verb,stdin=wire,limit=50,check=False)
         q.need(0<len(r.stdout)<32768,'bounded-native-managed-guest-result-required')
         v=q.record(r.stdout.strip())
@@ -159,6 +164,8 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
             q.need(r.returncode==3 and v['kind']=='LAB_OWNER_REFUSED' and v['reason']==expect,
                    'expected-lab-owner-refusal-missing-'+expect)
         elif r.returncode:
+            site=v.get('effect_site')
+            if q.match(r'[a-z-]{2,28}-[0-9]{1,4}',site):raise ValueError('lab-owner-guest-'+site)
             reason=v.get('reason')
             raise ValueError('lab-owner-'+reason if q.match(r'[A-Za-z0-9-]{1,82}',reason) else 'native-LAB-owner-refused')
         return v
@@ -373,9 +380,19 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
     rolled=roll(arm,current,d,Pty,terminal_argv,checkpoint,refresh,ask,advance,canary)
     app=lifecycle_driver.exercise(arm,current,d,Pty,terminal_argv,checkpoint,refresh,ask)
     preboot2=check(now_state(),'v2',1)
+    original_view=ask('mirror-readback')
     _,_,boot2=reboot('v2',1,preboot2,guard)
     refresh();q.need(ask('v2-backup-readback',backup_request.encode())==copied and ask('v2-backup-readback',latest['receipt']['request'].encode())==latest and ask('storage-readback')==storage,'managed-v2-backup-changed-across-reboot')
-    checkpoint('managed-reboot',**boot2,backup_reopened_after_reboot=True)
+    new_view=ask('mirror-readback')
+    q.need(new_view['boot']==current['boot_id'] and original_view['boot']==preboot2['boot'] and new_view['boot']!=original_view['boot']
+           and all(new_view[k]==original_view[k] for k in ('kind','source_dev','source_ino','enrollment_sha256','helper_sha256','unit_sha256'))
+           and new_view['unit_enabled_and_active'] is new_view['kernel_readonly'] is True and
+           [new_view['source_dev'],new_view['source_ino']]==[before['volume']['mount_device'],before['volume']['mount_inode']],
+           'native-readonly-volume-view-did-not-autostart-or-changed-custody')
+    checkpoint('managed-reboot',**boot2,backup_reopened_after_reboot=True,boot_mirror=new_view)
+    fresh_app=lifecycle_driver.exercise(arm,current,d,Pty,terminal_argv,checkpoint,refresh,ask,postboot=True)
+    q.need(fresh_app['postboot'] is True and fresh_app['boot']==new_view['boot'] and set(fresh_app['actions'])=={'app-restart'},
+           'no-fresh-effective-installed-lifecycle-operation-after-reboot')
     old=(s['boot'],s['generation'])
     final,returned=switch('return-v1','v1',2)
     op('test-stale-lease',stale=old,denial='stale-stock-ticket')
@@ -417,4 +434,4 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
             'actual_v2_owner_ssh_TUI':True,'v2_full_backup':copied,'v2_copy_started_by_Genuine_GF3':restored,'v2_full_backup_reopened_after_reboot':True,'v2_full_backup_unchanged_after_return_to_v1':True,
             'legacy_original_backup_after_v1_return':copy,
             'ambiguous_choice_left_blocked':True,'finished_owner':'v1','finished_generation':2,
-            'disposable_deploy_results':deployed,'authenticated_postdeploy_message':canary,'latest_backup':latest,'image_only_rollback':rolled,'lifecycle':app,'real_storage':storage,'lab_deploy_or_rollback_tested':True,'production_readiness':False}
+            'disposable_deploy_results':deployed,'authenticated_postdeploy_message':canary,'latest_backup':latest,'image_only_rollback':rolled,'lifecycle':app,'verified_boot_volume':new_view,'actual_postboot_lifecycle':fresh_app,'real_storage':storage,'lab_deploy_or_rollback_tested':True,'production_readiness':False}

@@ -41,6 +41,24 @@ def validate_role(g,owner_key,passives,extra):
 def volume(where):
     name='gf3-analogue-'+where['hostname'][-8:]
     return name,owner.VOL/name/'_data'
+def mirror_inputs():
+    path=src.ROOT/'workload-mirror.py';raw=q.read(path,32768)
+    obj=ModuleType('_immutable_product_readonly_mirror')
+    obj.__file__=str(path);exec(compile(raw,str(path),'exec'),obj.__dict__)
+    q.need(obj.TARGET==Path('/run/gfctl-v2-workload-mirror/data') and obj.SERVICE=='gfctl-v2-workload-mirror.service' and
+           obj.HELPER==Path('/usr/local/libexec/gfctl-v2-workload-mirror'),'wrong-fixed-readonly-view-product')
+    return obj,raw
+def mirror_view(where):
+    # Independent SSH/status and all invariant checks reconstruct the enrolled volume from the physically attested machine.
+    m,raw=mirror_inputs();vol,root=volume(where);doc=m.record(m.raw_file(m.CONFIG/'approved.json',4096,0o600))
+    q.need(doc==m.enrollment(vol,raw) and m.raw_file(m.HELPER,32768,0o700)==raw,'wrong-fixed-LAB-view-enrollment-or-byte-side')
+    m.systemd_ready();q.need(m.systemctl('is-active',m.SERVICE)==b'active','boot-time-readonly-view-service-inactive')
+    ctl=m.verify_view(doc)
+    q.need(ctl['kind']=='gfctl-fixed-readonly-boot/1' and ctl['kernel_readonly'] is True and ctl['boot']==Path('/proc/sys/kernel/random/boot_id').read_text('ascii').strip()
+        and [ctl['source_dev'],ctl['source_ino']]==iv.node(root.stat()) and os.path.samestat(root.stat(),m.TARGET.stat())
+        and os.statvfs(m.TARGET).f_flag&m.FLAGS==m.FLAGS and m.raw_file(m.UNITFILE,4096,0o644)==m.UNIT,
+        'kernel-mirror-not-the-attested-native-boot-volume')
+    return {**ctl,'unit_enabled_and_active':True,'helper_sha256':q.sha(raw),'unit_sha256':q.sha(m.UNIT)}
 def base_image(slot):
     ids=set(docker('image','ls','--all','--quiet','--no-trunc').decode().splitlines())&{slot.platform,slot.config}
     q.need(len(ids)==1,'missing-or-ambiguous-pinned-OCI');item=next(iter(ids))
@@ -165,17 +183,14 @@ def stage_inputs(ct,g,where,w,p,keys,observed):
         ongoing();ANCHOR.parent.mkdir(mode=0o755);ANCHOR.mkdir(mode=0o755);stamp=secrets.token_hex(16).encode()+b'\n'
         app_marker(ANCHOR/'enrolled-generation',b'v2\n');app_marker(ANCHOR/'enrolled-volume',stamp)
         app_marker(root/'.gfctl-volume-id',stamp)
-        # Read-only native evidence for stop/readback; never install on a real host.
-        mount=Path('/run/gfctl-v2-live/workload-readonly-data')
-        q.need(not os.path.lexists(mount) and not mount.parent.is_symlink(),'preexisting-ambiguous-readonly-workload-view')
-        if not mount.parent.exists():mount.parent.mkdir(mode=0o700)
-        q.need(mount.parent.resolve(strict=True)==mount.parent and not mount.parent.stat().st_mode&0o022,'untrusted-LAB-readonly-view-parent')
-        mount.mkdir(mode=0o700)
-        for args in (('--bind',str(root),str(mount)),('-o','remount,bind,ro,nosuid,nodev,noexec',str(mount))):
-            subprocess.run(('/usr/bin/mount',*args),stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,env=q.ENV,timeout=10)
-        q.need(os.path.samestat(root.stat(),mount.stat()) and os.statvfs(mount).f_flag&os.ST_RDONLY,'readonly-source-view-not-kernel-proven')
+        # Exact product boot producer, installed only by this VM+boot+role-scoped STAGE.
+        # The stock v1 installer still requires its separate site and signer; no stock role is forged.
+        m,helper=mirror_inputs()
+        q.need(not any(os.path.lexists(v) for v in (m.CONFIG,m.ROOT,m.HELPER,m.UNITFILE,m.LINK)),'unexpected-existing-readonly-view-state')
+        ongoing();doc=m.enrollment(vol,helper);m._place_files(doc,helper);m.systemctl('daemon-reload');m.systemd_ready()
+        ongoing();m.systemctl('start',m.SERVICE);mirror=mirror_view(where)
         out={'kind':'LAB_ONE_HOST_IMMUTABLE_INPUTS/1','request':g['request'],'source':old.release,'images':candidates,
-             'source_inode':iv.node(root.stat()),'new_noncreating_compose_proved':True,'old_protected_diff_refused':True,'no_PROD2_ref_changed':True}
+             'source_inode':iv.node(root.stat()),'boot_mirror':mirror,'new_noncreating_compose_proved':True,'old_protected_diff_refused':True,'no_PROD2_ref_changed':True}
         owner.exclusive(INTRO,q.canon(out));q.need(owner.side(where)==observed,'staging-changed-application-or-database')
         return out
 

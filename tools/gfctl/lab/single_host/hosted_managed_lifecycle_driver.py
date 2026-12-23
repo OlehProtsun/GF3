@@ -5,13 +5,14 @@ import hosted_managed_lifecycle as app
 
 KEY={"app-start":b"1","app-stop":b"2","app-restart":b"3"}
 
-def exercise(arm,current,d,Pty,terminal_argv,checkpoint,refresh,ask):
+def exercise(arm,current,d,Pty,terminal_argv,checkpoint,refresh,ask,*,postboot=False):
     refresh();before=ask("status")
     q.need(before["owner"]=="v2" and before["active"] is None and before["boot"]==current["boot_id"]
            and before["workload"]["release"]==app.CLOSED and before["workload"]["https_db_ok"] is True,
            "expected-real-compatible-rollback-before-lifecycle")
     accepted={}
-    for grant,actions in app.RING.items():
+    chosen={'v2-lifecycle-restart':('app-restart',)} if postboot else app.RING
+    for grant,actions in chosen.items():
         rid=arm(grant)
         with Pty(terminal_argv(current,d)) as session:
             session.wait("LAB_V2_TERMINAL_LEASE_HELD","gfctl v2","Власник керування")
@@ -42,7 +43,7 @@ def exercise(arm,current,d,Pty,terminal_argv,checkpoint,refresh,ask):
                    all(q.match(q.H64,row[k]) for k in ("target","approval","result_sha256","ingress_sha256")),
                    "no-durable-matching-LAB-lifecycle-control-receipt")
             details["result_sha256"]=row["result_sha256"]
-            checkpoint(action+"-verified",request=details["request"],result_sha256=row["result_sha256"],
+            checkpoint(("postboot-" if postboot else "")+action+"-verified",request=details["request"],result_sha256=row["result_sha256"],
                        seconds=details["seconds"],release=app.CLOSED,data_sha256=after["workload"]["data_sha256"])
     return {"kind":"LAB_NATIVE_INSTALLED_APP_LIFECYCLE/1","actions":accepted,"verified_on":app.CLOSED,
-            "same_container":True,"protected_data_preserved":True,"production_authorized":False}
+            "postboot":postboot,"boot":current["boot_id"],"same_container":True,"protected_data_preserved":True,"production_authorized":False}

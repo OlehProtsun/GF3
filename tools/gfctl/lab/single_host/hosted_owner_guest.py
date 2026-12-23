@@ -93,7 +93,7 @@ def verified_console(witness, stock):
 
 
 ROLE_FILES={n:512 for n in ('owner-inputs/owner.pem','owner-inputs/storage.pem','keys/managed-release.pem','keys/managed-lifecycle.pem')}
-ROLE_FILES.update({'managed-fixtures/native.zip':2<<20,'managed-fixtures/compatible.zip':2<<20,'managed-fixtures/pack-sha256':64,'managed-fixtures/effect-engine-sha256':64})
+ROLE_FILES.update({'managed-fixtures/native.zip':2<<20,'managed-fixtures/compatible.zip':2<<20,'managed-fixtures/pack-sha256':64,'managed-fixtures/effect-engine-sha256':64,'managed-fixtures/workload-mirror.py':32768})
 
 
 def dependency_digest():
@@ -494,12 +494,37 @@ def v2_backup_readback(ct,where,rid):
             'release':doc['identity']['release'],'owner':ledger['owner'],'generation':ledger['generation'], **perm.DENIAL}
 
 
+# Only fixed source labels and lines may be published. Never include Docker/SSH
+# diagnostics, application output, filesystem names, input values or subprocess argv.
+_FAULT_FILES={'hosted_managed_release.py':'release','hosted_managed_release_inputs.py':'release-inputs',
+    'hosted_managed_canary.py':'message','hosted_managed_storage.py':'storage','hosted_managed_restore.py':'restore',
+    'hosted_managed_lifecycle.py':'lifecycle','single_host_rollback.py':'rollback','single_host_lifecycle_control.py':'app-control',
+    'single_host_lifecycle_admission.py':'app-proof','managed_backup_witness.py':'point','gf3_release.py':'stock-release',
+    'locked-effect-engine.py':'stock-effects','workload-mirror.py':'workload-mirror','mirror.py':'workload-mirror'}
+def fault_site(fault):
+    site=None;t=fault.__traceback__
+    while t is not None:
+        key=Path(t.tb_frame.f_code.co_filename).name;line=t.tb_lineno
+        if key in _FAULT_FILES and type(line) is int and 0<line<10000:site=_FAULT_FILES[key]+'-'+str(line)
+        t=t.tb_next
+    return site
+
 def v2_terminal(stock,ct,g,where,w,p,keys,observed):
     q.need(ct.load()['owner']=='v2' and ct.load()['active'] is None,'wrong-owner-for-LAB-v2-terminal')
     with installed_runtime():
         from gfctl.tui.single_host_deploy import ManagedConsole, Button
         class HandoverView(ManagedConsole):
             TITLE='GF3 v2 · Ізольований LAB'
+            @contextlib.contextmanager
+            def safe_terminal(self):
+                with self.suspend():
+                    try:yield
+                    except Exception as fault:
+                        self.result=False
+                        print('LAB_NATIVE_REFUSED '+(fault_site(fault) or 'terminal-unknown')+' END',flush=True)
+                        # Exit the panel rather than leave a partially executed request available.
+                        self.exit()
+                        raise RuntimeError('failed-native-reviewed-operation') from None
             def _draw(self):
                 super()._draw()
                 selected={'v2-backup':'operator-backup','v2-restore-trial':'operator-backup-status','v2-storage-clean':'operator-storage','v2-storage-stage':'operator-storage',
@@ -518,7 +543,7 @@ def v2_terminal(stock,ct,g,where,w,p,keys,observed):
                 def confirmed(yes):
                     if yes is not True:return
                     self.result=False
-                    with self.suspend():
+                    with self.safe_terminal():
                         print('LAB_V2_DEPLOY_REVIEW '+g['request']+' '+view['target'],flush=True)
                         if input('Підтвердити лише LAB Deploy [y/N]: ').strip()=='y' and (not view['pending'] or
                             input('EF: введіть MIGRATE і повний цільовий SHA: ').strip()=='MIGRATE '+view['target']):
@@ -534,14 +559,14 @@ def v2_terminal(stock,ct,g,where,w,p,keys,observed):
                 if kind=='Storage' and inspect and g['action'] in ('v2-storage-stage','v2-storage-clean') and self.result is None:
                     import hosted_managed_storage as storage
                     self.result=False
-                    with self.suspend():
+                    with self.safe_terminal():
                         self.result=bool(storage.run(ct,g,where,observed))
                         if self.result:input('LAB_V2_STORAGE_ENTER_TO_CLOSE: ')
                     self.ownership=ct.load();self.note='LAB_V2_STORAGE_FINISHED';self._draw();return
                 if kind=='Rollback' and not inspect and g['action'] in ('v2-rollback-compatible','v2-refuse-incompatible') and self.result is None:
                     import hosted_managed_release as rel
                     self.result=False
-                    with self.suspend():
+                    with self.safe_terminal():
                         if g['action']=='v2-refuse-incompatible':
                             # Read-only planning only. A shorter EF history cannot be made positive by this LAB role.
                             r=rel.challenge(ct,g,where,w,p,keys,observed)
@@ -553,13 +578,13 @@ def v2_terminal(stock,ct,g,where,w,p,keys,observed):
                 if kind=='Backup' and inspect and g['action']=='v2-restore-trial' and self.result is None:
                     import hosted_managed_restore
                     self.result=False
-                    with self.suspend():
+                    with self.safe_terminal():
                         self.result=hosted_managed_restore.run(ct,g,where,observed,w,p,keys) is not None
                         if self.result:input('LAB_V2_RESTORE_ENTER_TO_CLOSE: ')
                     self.ownership=ct.load();self.note='LAB_V2_RESTORE_FINISHED';self._draw();return
                 if kind!='Backup' or inspect or g['action']!='v2-backup' or self.result is not None:return
                 self.result=False  # Never invite a live or disconnected request to run twice.
-                with self.suspend():
+                with self.safe_terminal():
                     self.result=backup_at_terminal(ct,g,where,w,p,keys,observed) is not None
                     if self.result:input('LAB_V2_BACKUP_ENTER_TO_CLOSE: ')
                 self.ownership=ct.load()
@@ -684,7 +709,7 @@ def backup_found(where):
 
 def run():
     q.need(Path(__file__)==SELF and sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode
-           and len(sys.argv)==2 and sys.argv[1] in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','storage-readback','release-readback','stage-readback','canary-readback','rollback-readback','refused-readback','terminal','operation'),'fixed-guest-owner-command-only')
+           and len(sys.argv)==2 and sys.argv[1] in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','storage-readback','mirror-readback','release-readback','stage-readback','canary-readback','rollback-readback','refused-readback','terminal','operation'),'fixed-guest-owner-command-only')
     stock=control_code()
     where,w,p,keys=q.admission()
     q.need(p['verb']=='facts','fresh-independent-hypervisor-facts-required')
@@ -695,6 +720,9 @@ def run():
     if verb=='guard':return guard_state()
     if verb=='backup-readback':return backup_found(where)
     if verb=='v2-backup-readback':return v2_backup_readback(ct,where,sys.stdin.buffer.read(33).decode('ascii'))
+    if verb=='mirror-readback':
+        import hosted_managed_release as rel
+        return {**rel.mirror_view(where),**perm.DENIAL}
     if verb=='storage-readback':
         import hosted_managed_storage as storage
         return storage.terminal(ct,where)
@@ -824,6 +852,6 @@ if __name__=='__main__':
         if type(result) is int:sys.exit(result)
         print(q.canon(result).decode('ascii'))
     except (ValueError,TypeError,AttributeError,KeyError,OSError,RuntimeError,ImportError,EOFError,sqlite3.Error,subprocess.SubprocessError) as fault:
-        print(q.canon({'kind':'LAB_OWNER_REFUSED','reason':refusal_reason(fault),
+        print(q.canon({'kind':'LAB_OWNER_REFUSED','reason':refusal_reason(fault),'effect_site':fault_site(fault),
                        **perm.DENIAL}).decode('ascii'))
         sys.exit(3)

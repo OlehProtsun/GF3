@@ -141,6 +141,11 @@ class Lab:
         check(stat.S_ISSOCK(self.sock.st_mode) and self.sock.st_uid==0
               and os.path.samestat(self.sock,Path("/var/run/docker.sock").stat()))
         cur=self.current();check(cur["state"]=="running")
+        import hosted_managed_release as effects
+        # The authenticated installed read-only boot producer is active now on this same kernel,
+        # not a bind manufactured immediately before status or after a reboot.
+        boot=effects.mirror_view(where)
+        check(boot['kernel_readonly'] is True and boot['boot']==ct.boot_id() and boot['unit_enabled_and_active'] is True)
         self.base=self.runtime(cur)
         check(all(x["value"]=="ok" for k,x in self.health(time.time()).items() if k in a.native.HEALTH_FIELDS))
         self.admit()

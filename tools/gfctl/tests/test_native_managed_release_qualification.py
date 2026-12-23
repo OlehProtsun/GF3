@@ -32,6 +32,11 @@ class Programs(unittest.TestCase):
             for call in ast.walk(t):
                 if isinstance(call,ast.Call) and isinstance(call.func,ast.Name) and call.func.id=='checkpoint':
                     self.assertEqual(len(call.args),1);self.assertNotIn('stage',[i.arg for i in call.keywords])
+    def test_failure_diagnostics_are_only_fixed_source_labels_and_lines(self):
+        for fn,expected in (('not-our-unknown-secret-file.py',None),('/private/not-logged/hosted_managed_release.py','release-1')):
+            try:exec(compile("raise ValueError('never-print-untrusted-args')",fn,'exec'),{})
+            except ValueError as fault:self.assertEqual(owner.fault_site(fault),expected)
+
     def test_incomplete_or_expired_host_effect_cannot_be_a_durable_pass(self):
         self.assertIn("observed['release']==src.R3", (D/'hosted_managed_release.py').read_text())
         self.assertNotIn('PROD2',(D/'hosted_managed_canary.py').read_text())
