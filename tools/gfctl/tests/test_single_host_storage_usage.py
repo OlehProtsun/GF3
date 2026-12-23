@@ -53,6 +53,34 @@ class Usage(unittest.TestCase):
         self.assertNotIn(str(self.home),str(r))
         self.assertEqual(self.fingerprint(),self.before)
 
+    def test_restore_shelf_is_measured_separately_and_never_admitted_to_cleanup(self):
+        from gfctl.adapters import single_host_restore as restore
+        root=self.state/restore.ROOT
+        key="v2-restore-checks"
+        cache=self.home/"registered-cache"; cache.mkdir(0o700)
+        catalog=Catalog(cache); eligible=catalog.publish("1"*32,[b"superseded cache"],ttl=0)
+        catalog.publish("2"*32,[b"current cache"],ttl=0)
+        def row(roots):return usage._collect(roots)["categories"][key]
+        self.assertEqual(row(self.roots),dict(coverage="complete",allocated_bytes=0,logical_bytes=0,files=0))
+        point=root/("local-"+"a"*32); media=point/"communication-gifs"; media.mkdir(parents=True)
+        members=[point/"SQLite.db",media/"one.gif",point/"backup-manifest.json",root/("intent-"+"a"*32+".json")]
+        for n,p in enumerate(members,1):p.write_bytes(bytes([n])*4100*n)
+        expected=dict(coverage="complete",allocated_bytes=sum(p.stat().st_blocks*512 for p in members),
+                      logical_bytes=sum(p.stat().st_size for p in members),files=len(members))
+        report=usage._collect(self.roots)
+        self.assertEqual(report["categories"][key],expected)
+        output=io.StringIO()
+        with redirect_stdout(output):dialog._storage_usage(report)
+        self.assertIn(f"Пробні відновлення v2 (захищені): {expected['allocated_bytes']} Б",output.getvalue())
+        # A foreign link is neither traversed nor counted, but verified local bytes remain visible.
+        (root/"external").symlink_to(self.data,target_is_directory=True)
+        self.assertEqual(row(self.roots),{**expected,"coverage":"partial"})
+        self.assertEqual(row({**self.roots,"state":(self.home/"missing",None)}),
+                         dict(coverage="unknown",allocated_bytes=None,logical_bytes=None,files=None))
+        self.assertEqual([o["id"] for o in catalog.inspect() if o["selectable"]],[eligible])
+        self.assertEqual([p.read_bytes() for p in members],[bytes([n])*4100*n for n in range(1,5)])
+        self.assertEqual(self.fingerprint(),self.before)
+
     def test_does_not_follow_links_special_nodes_or_enter_a_nested_mount(self):
         extra=self.home/"other"; extra.mkdir(); (extra/"outside").write_bytes(b"x"*32768)
         (self.media/"link").symlink_to(extra,target_is_directory=True)

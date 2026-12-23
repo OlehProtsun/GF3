@@ -20,6 +20,7 @@ GROUPS = (
     ("v1-auto", "data", ("backups",), True),
     ("v1-manual", "data", ("DatabaseCopyManual",), True),
     ("v2-backups", "state", ("managed-local-backups",), True),
+    ("v2-restore-checks", "state", ("managed-restore-verification",), True),
     ("journal", "logs", ("journal",), True),
 )
 

@@ -92,6 +92,7 @@ def run_backup_status():
 def _storage_usage(report):
     labels={"sqlite":"SQLite","sidecars":"WAL / SHM / журнал SQLite","media":"Медіа GF3",
             "v1-auto":"Автоматичні копії GF3","v1-manual":"Ручні копії GF3","v2-backups":"Локальні копії v2",
+            "v2-restore-checks":"Пробні відновлення v2 (захищені)",
             "journal":"Постійний журнал systemd (/var/log/journal)"}
     roles={"system":"система","data":"дані GF3","docker":"Docker","state":"контролер","logs":"журнали"}
     print("Локальні файлові системи (спільний розділ показано лише один раз):")
