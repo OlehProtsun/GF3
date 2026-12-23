@@ -64,6 +64,16 @@ def bounded_local_log(config):
     # its real logger constructor refuses startup unless compression is explicitly disabled.
     return config=={'Type':'local','Config':{'max-size':'2m','max-file':'1','compress':'false'}}
 
+def extra_isolation(hc):
+    # Same native readbacks already observed by the short KVM probe. No added capability,
+    # automatic published ports or weaker /tmp options even when the kernel normalizes the size.
+    opt=hc.get('Tmpfs')
+    if not (hc.get('CapAdd') in (None,[]) and hc.get('PublishAllPorts') in (None,False) and
+            type(opt) is dict and set(opt)=={'/tmp'} and type(opt['/tmp']) is str):return False
+    flags=opt['/tmp'].split(',')
+    return (len(flags)==len(set(flags))==5 and {'rw','noexec','nosuid','nodev'}<=set(flags) and
+            (set(flags)-{'rw','noexec','nosuid','nodev'}) in ({'size=64m'},{'size=65536k'},{'size=67108864'}))
+
 def safe_state(raw):
     health=raw.get('Health',{});h=health.get('Status') if isinstance(health,dict) else None
     status=raw.get('Status');exit_=raw.get('ExitCode');pid=raw.get('Pid')
@@ -221,7 +231,7 @@ def run(ct,g,where,observed,w,p,keys):
                 q.need(a['Id']==created and a['Name']=='/'+clone and a['Image']==observed['app_image'] and
                        a['Config']['Labels']['gfctl.request']==rid and hc['NetworkMode']=='none' and
                        not hc.get('PortBindings') and hc['RestartPolicy']['Name']=='no' and not hc['Privileged']
-                       and hc['ReadonlyRootfs'] is True and hc['CapDrop']==['ALL'] and
+                       and hc['ReadonlyRootfs'] is True and hc['CapDrop']==['ALL'] and extra_isolation(hc) and
                        len(a['Mounts'])==1 and all(a['Mounts'][0].get(k)==val for k,val in
                       {'Type':'volume','Name':volume,'Source':str(permitted),'Destination':'/data','RW':True}.items()),
                        'GF3-clone-is-not-private-independent-and-off-network')
@@ -269,7 +279,7 @@ def run(ct,g,where,observed,w,p,keys):
             def diagnose(phase,primary,cleanup):
                 logs=None
                 try:
-                    c=inspect();samples['latest']=safe_state(c['State']);q.need(start_report['attempted'] and c['HostConfig']['LogConfig']=={'Type':'local','Config':{'max-size':'2m','max-file':'1'}},'unexpected-private-log-bound')
+                    c=inspect();samples['latest']=safe_state(c['State']);q.need(start_report['attempted'] and bounded_local_log(c['HostConfig'].get('LogConfig')),'unexpected-private-log-bound')
                     r=subprocess.run((*DOCKER,'logs','--tail','48',created),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                                      env=q.ENV,cwd='/',timeout=8,check=False)
                     if r.returncode==0:logs=classified(r.stdout)

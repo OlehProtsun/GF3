@@ -29,6 +29,30 @@ class Refusal(unittest.TestCase):
         self.assertFalse(trial.bounded_local_log({'Type':'json-file','Config':opts}))
         self.assertFalse(trial.bounded_local_log(None))
 
+    def test_same_vm_demonstrated_defaults_require_private_tmp_and_no_added_capability_or_ports(self):
+        opts={'CapAdd':None,'PublishAllPorts':False,'Tmpfs':{'/tmp':'rw,noexec,nosuid,nodev,size=64m'}}
+        self.assertTrue(trial.extra_isolation(opts));self.assertTrue(trial.extra_isolation({**opts,'Tmpfs':{'/tmp':'nodev,nosuid,size=67108864,rw,noexec'}}))
+        for bad in ({'CapAdd':['CHOWN']},{'PublishAllPorts':True},{'Tmpfs':{}},{'Tmpfs':{'/tmp':'rw,nosuid,nodev,size=64m'}},
+                    {'Tmpfs':{'/tmp':'rw,noexec,nosuid,nodev,size=65m'}},{'Tmpfs':{**opts['Tmpfs'],'/run':'rw'}}):
+            self.assertFalse(trial.extra_isolation({**opts,**bad}))
+
+    def test_created_attestation_and_diagnostics_use_one_log_profile_with_no_stale_fallback(self):
+        import ast
+        tree=ast.parse((D/'hosted_managed_restore.py').read_bytes())
+        expected={'serve':"hc.get('LogConfig')",'diagnose':"c['HostConfig'].get('LogConfig')"}
+        for name,argument in expected.items():
+            f=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name==name)
+            checks=[n for n in ast.walk(f) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name)
+                    and n.func.id=='bounded_local_log']
+            self.assertEqual(len(checks),1);self.assertEqual(len(checks[0].args),1)
+            self.assertEqual(ast.unparse(checks[0].args[0]),argument)
+            self.assertFalse(any(isinstance(n,ast.Dict) and any(isinstance(k,ast.Constant) and k.value=='max-file'
+                                 for k in n.keys) for n in ast.walk(f)))
+            if name=='diagnose':
+                logs=[n for n in ast.walk(f) if isinstance(n,ast.Call) and any(isinstance(a,ast.Constant) and
+                      a.value=='logs' for arg in n.args for a in ast.walk(arg))]
+                self.assertEqual(len(logs),1);self.assertLess(checks[0].lineno,logs[0].lineno)
+
     def test_actual_moby_29_single_file_refusal_is_distinguished_from_runc(self):
         # Inputs are the fixed official Moby constructor error; output contains finite, safe labels only.
         message=b'failed to create task for container: failed to initialize logging driver: compression cannot be enabled when max file count is 1'
