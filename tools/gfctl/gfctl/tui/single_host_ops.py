@@ -67,6 +67,17 @@ def run_backup_status():
         print(messages[info["status"]])
         if "manifest_sha256" in info:
             print("SHA-256 маніфесту:", info["manifest_sha256"])
+        if info["status"] == "verified":
+            from gfctl.adapters import single_host_restore as isolated
+            if ctrl.load()["owner"] == "v2" and ctrl.load()["active"] is None:
+                if input("V: переглянути план пробного відновлення в окремий каталог; Enter завершує перегляд: ").strip().upper() == "V":
+                    v = isolated.plan(ctrl, req)
+                    print(f"Копія {req}, реліз {v['release']}, медіа {v['media_count']}. Робочі дані не замінюються.")
+                    if input("Підтвердіть RESTORE або натисніть Enter для скасування: ").strip() == "RESTORE":
+                        with _finish_on_hangup():
+                            out = isolated.materialize(ctrl, v, "RESTORE " + req)
+                        print("Відновлені й перевірені SQLite, медіа та маніфест:", ctrl.state.parent / out["location"])
+                        print("GF3 не перемикався. Запуск із цієї копії та стан зовнішнього сховища не перевірялися.")
         if info["status"] in {"not-published-pending", "verified-pending"}:
             print("RECONCILE закриває тільки цей запит за перевіреним результатом. Копію не запускає й не видаляє.")
             if input("Введіть RECONCILE або Enter, щоб нічого не змінювати: ").strip() == "RECONCILE":
