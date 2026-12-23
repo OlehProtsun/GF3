@@ -1,0 +1,64 @@
+name: Isolated browser host dependency probe
+on:
+  push:
+    branches:
+      - codex/gf3-v20-apt-mirror-probe-1223
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-v20-apt-mirror-probe-1223'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - name: Check out this exact probe
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: probe
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check out the exact candidate independently
+        uses: actions/checkout@v4
+        with:
+          ref: a2a2abbe19677e1abc9740741632450cbf6bbea3
+          path: subject
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: subject/FrontEnd/package-lock.json
+      - name: Verify subject, runner, mirror and signing configuration
+        run: python3 -I -S -B probe/.github/scripts/hosted_mirror_probe.py preflight
+      - name: Install exact npm lockfile
+        timeout-minutes: 5
+        run: python3 -I -S -B probe/.github/scripts/hosted_mirror_probe.py npm
+      - name: Run exact candidate selector and locked Playwright install-deps
+        timeout-minutes: 12
+        run: python3 -I -S -B probe/.github/scripts/hosted_mirror_probe.py os-deps
+      - name: Install locked Playwright browser
+        timeout-minutes: 5
+        run: python3 -I -S -B probe/.github/scripts/hosted_mirror_probe.py binary
+      - name: Launch real browser against offline page
+        timeout-minutes: 2
+        run: python3 -I -S -B probe/.github/scripts/hosted_mirror_probe.py launch
+      - name: Seal completed or partial evidence
+        if: always()
+        run: python3 -I -S -B probe/.github/scripts/hosted_mirror_probe.py seal
+      - name: Upload safe timings and verification results only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-apt-proof-${{ matrix.engine }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence/${{ matrix.engine }}.json
+          if-no-files-found: error
+          retention-days: 7
