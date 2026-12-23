@@ -265,13 +265,36 @@ def runner_failure(result,mode):
         reason='invalid-receipt'
     return reason,status,size,classified(result.stderr) if len(result.stderr)<=3<<20 else []
 
-def runner(image,data,volmarker,mode,target,source_env,report=None):
+def offline_mounts(data,volmarker,readonly,volume_name=None):
+    option=',readonly' if readonly else ''
+    if volume_name is None:
+        db_mount=f'type=bind,source={data},target=/data,bind-propagation=rprivate'+option
+    else:
+        q.need(q.match(r'gf3-analogue-[a-z0-9]{8}',volume_name) and data==owner.VOL/volume_name/'_data',
+               'unexpected-existing-LAB-data-volume')
+        db_mount=f'type=volume,source={volume_name},target=/data,volume-nocopy'+option
+    return ['--mount',db_mount,
+            '--mount',f'type=bind,source={ANCHOR/"enrolled-generation"},target=/run/gfctl/enrolled-generation,bind-propagation=rprivate,readonly',
+            '--mount',f'type=bind,source={volmarker},target=/run/gfctl/enrolled-volume,bind-propagation=rprivate,readonly']
+
+def readonly_mount_probes(image,data,volmarker,volume_name):
+    from gfctl.adapters.release_runtime import Runtime
+    from hosted_managed_restore import classified
+    result={}
+    for kind,name in (('bind',None),('volume',volume_name)):
+        p=subprocess.run((*DOCKER,'run','--rm',*Runtime.run_options(),*offline_mounts(data,volmarker,True,name),
+                          '--entrypoint','/usr/bin/test',image,'-r','/data/SQLite.db'),
+                         stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,env=q.ENV,timeout=35)
+        result[kind]={'exit':p.returncode,'classes':classified(p.stderr) if len(p.stderr)<=3<<20 else []}
+    return trace.exact_mount_probes(result)
+
+def runner(image,data,volmarker,mode,target,source_env,report=None,*,volume_name=None):
     from gfctl.adapters.release_runtime import Runtime,prepare_readonly_verification
     q.need(mode in ('migrate','verify','ordinary'),'unsupported-offline-rehearsal-mode')
+    q.need(mode in ('migrate','verify') or volume_name is None,'ordinary-rehearsal-requires-private-copy')
     args=['run',*([] if mode=='ordinary' else ['--rm']),*Runtime.run_options()]
     if mode=='ordinary':args+=['--label','gfctl.test-only=private-restore-rehearsal','--restart','no']
-    for path,dest,ro in ((data,'/data',mode=='verify'),(ANCHOR/'enrolled-generation','/run/gfctl/enrolled-generation',True),(volmarker,'/run/gfctl/enrolled-volume',True)):
-        args+=['--mount',f'type=bind,source={path},target={dest},bind-propagation=rprivate'+(',readonly' if ro else '')]
+    args+=offline_mounts(data,volmarker,mode=='verify',volume_name)
     if mode=='verify':prepare_readonly_verification(data/'SQLite.db')
     env={**source_env,'DatabaseStartup__Generation':'v2','DatabaseStartup__ExpectedSchemaSha256':target['after_schema'],
          'DatabaseStartup__BeforeSchemaSha256':target['before_schema'],'DatabaseStartup__BeforeHistorySha256':target['before_history']}
@@ -504,6 +527,16 @@ def deploy(ct,g,where,w,p,keys,observed,view):
         second=qualify('fenced-rehearsal',job,old,new,point,details,env);q.need(first==second,'online-and-final-rehearsals-differ')
         fenced(ident,view,db,vol);placed()
         mark('after-final-clone')
+        old_data=[m for m in e.container('gf3-app')['Mounts'] if m['Destination']=='/data']
+        q.need(len(old_data)==1 and old_data[0].get('Type')=='volume' and old_data[0].get('Name')==vol
+               and old_data[0].get('Driver')=='local' and old_data[0].get('Source')==str(root),
+               'stopped-incumbent-does-not-hold-exact-LAB-volume')
+        if view['pending']:mark('before-live-migrate')
+        image=base_image(new)
+        probes=readonly_mount_probes(image,root,ANCHOR/'enrolled-volume',vol)
+        owner.exclusive(trace.phase_path(job,'mount-probes'),q.canon(probes))
+        q.need(probes['volume']['exit']==0,'read-only-live-volume-probe-refused')
+        fenced(ident,view,db,vol);placed()
         def report_runner(reason,status,size,classes):
             import sqlite3
             database='unknown'
@@ -527,10 +560,9 @@ def deploy(ct,g,where,w,p,keys,observed,view):
             except Exception:
                 pass
         if view['pending']:
-            mark('before-live-migrate')
-            step('05-schema-write-boundary');runner(base_image(new),root,ANCHOR/'enrolled-volume','migrate',details,env,report_runner)
+            step('05-schema-write-boundary');runner(image,root,ANCHOR/'enrolled-volume','migrate',details,env,report_runner,volume_name=vol)
         mark('before-live-verify')
-        runner(base_image(new),root,ANCHOR/'enrolled-volume','verify',details,env,report_runner);fenced(ident,view,db,vol);placed()
+        runner(image,root,ANCHOR/'enrolled-volume','verify',details,env,report_runner,volume_name=vol);fenced(ident,view,db,vol);placed()
         applied=migrations.verify_rehearsal(src.catalog(old),src.catalog(new),point/'SQLite.db',db,baseline_schema=old.schema,
               before_media=media_hashes(point),after_media=media_hashes(root),scratch_root=job,quota_bytes=512<<20,timeout=240)
         q.need(applied['allowed'] is True and all(applied[k]==second[k] for k in ('targetSchema','targetHistory','checkedRows','checkedTables','risk')),
@@ -552,7 +584,7 @@ def deploy(ct,g,where,w,p,keys,observed,view):
             'writer':r['app'],'schema':r['schema'],'db_inode':r['db_inode'],'volume':r['volume'],'readiness':'LAB only, not stock release admission',
             'health_and_db':True,'nginx_and_guard_unchanged':True,'real_fenced_point':ph,'two_actual_private_rehearsals':True,
             'exact_stock_backend_argv':True,'source_legacy_ref_untouched':True,'protected_ingress':True,'old_content_proof':q.sha(q.canon(first_protected)),
-            'two_visible_readonly_inodes_checked':True,'outer_basis_sha256':g['basis_sha256'],'final_observed':r}
+            'two_visible_readonly_inodes_checked':True,'mount_probes':probes,'outer_basis_sha256':g['basis_sha256'],'final_observed':r}
         mark('completed')
         step('09-complete',post);owner.exclusive(job/'receipt.json',q.canon(post))
         q.need(q.read(LATCH,2048)==raw,'competing-operation-latch');LATCH.unlink();owner.fsync_dir(owner.STORE);return post

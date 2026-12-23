@@ -8,6 +8,22 @@ import qualification as q,hosted_managed_ingress_trace as tr,hosted_owner_guest 
 from gfctl.core import backup_fs as fs
 
 class Trace(unittest.TestCase):
+    def test_existing_volume_mount_preserves_readonly_when_requested_and_never_copies_files(self):
+        from hosted_managed_release import offline_mounts
+        vol='gf3-analogue-01234567'
+        root=owner.VOL/vol/'_data'
+        marker=Path('/fixed/enrolled-volume')
+        bind=offline_mounts(root,marker,True)
+        read=offline_mounts(root,marker,True,vol)
+        write=offline_mounts(root,marker,False,vol)
+        self.assertIn('type=bind,',bind[1])
+        self.assertEqual(read[1],f'type=volume,source={vol},target=/data,volume-nocopy,readonly')
+        self.assertEqual(write[1],read[1].removesuffix(',readonly'))
+        self.assertEqual(read[2:],bind[2:])
+        self.assertEqual(write[2:],bind[2:])
+        with self.assertRaises(ValueError):
+            offline_mounts(root.parent,marker,False,vol)
+
     def test_runner_separates_process_failure_and_invalid_results_without_raw_output(self):
         from hosted_managed_release import runner_failure
         receipt=b'{"gfctl":"v2","mode":"migrate","schemaVerified":true,"workersStarted":false}'
@@ -77,9 +93,12 @@ class Trace(unittest.TestCase):
             runner={'phase':'before-live-migrate','reason':'gf3-refused','exit':78,'stdout_bytes':0,
                     'classes':['native-volume-enrollment'],'database':'before'}
             write(tr.phase_path(root,'runner-failure'),q.canon(runner))
+            mounts={'bind':{'exit':125,'classes':['mount-config-invalid']},'volume':{'exit':0,'classes':[]}}
+            write(tr.phase_path(root,'mount-probes'),q.canon(mounts))
             with patch.object(q,'read',side_effect=lambda p,_:p.read_bytes()):
                 r=tr.readback(root,self.rid,self.stock,pub)
                 self.assertEqual(r['runner_failure'],runner)
+                self.assertEqual(r['mount_probes'],mounts)
                 with self.assertRaises(ValueError):tr.exact_runner_failure({**runner,'classes':['private value']})
                 self.assertEqual(r['refusal']['reason'],'stable-scheduler-hash-differs')
                 self.assertEqual(r['signed_scheduler_sha256'],expected);self.assertFalse(r['deployed']);self.assertFalse(r['admission_authorized'])

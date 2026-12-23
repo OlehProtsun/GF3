@@ -30,6 +30,16 @@ RUNNER_CODES={'docker-cli-not-started','docker-run-reserved-exit','gf3-refused',
               'stdout-empty','stdout-too-large','invalid-receipt','timeout'}
 DATABASE_STATES={'before','target','other','unknown'}
 
+def exact_mount_probes(record):
+    from hosted_managed_restore import LOG_CLASSES
+    q.need(type(record) is dict and set(record)=={'bind','volume'},'bad-mount-probe-evidence')
+    for row in record.values():
+        q.need(type(row) is dict and set(row)=={'exit','classes'} and type(row['exit']) is int
+               and -255<=row['exit']<=255 and type(row['classes']) is list
+               and all(type(k) is str and k in LOG_CLASSES for k in row['classes'])
+               and row['classes']==sorted(set(row['classes'])),'bad-mount-probe-result')
+    return record
+
 def exact_runner_failure(record):
     from hosted_managed_restore import LOG_CLASSES
     q.need(type(record) is dict and set(record)=={'phase','reason','exit','stdout_bytes','classes','database'}
@@ -153,11 +163,13 @@ def readback(job,rid,stock,published):
              and fault['reason'] in CODES,'bad-refusal-evidence');exact_snapshot(fault['snapshot'])
     runner_file=phase_path(job,'runner-failure')
     runner_fault=exact_runner_failure(q.record(q.read(runner_file,2048))) if os.path.lexists(runner_file) else None
+    mount_file=phase_path(job,'mount-probes')
+    mounts=exact_mount_probes(q.record(q.read(mount_file,2048))) if os.path.lexists(mount_file) else None
     expected=q.record(q.read(job/'observer-baseline-binding.json',512))
     q.need(set(expected)=={'scheduler_sha256','scheduler_domain','request','ingress'} and expected['request']==rid and expected['scheduler_domain']==published['scheduler_domain']==DOMAIN and
        expected['ingress']==review['ingress']==q.sha(q.canon(published)) and expected['scheduler_sha256']==published['scheduler_sha256']
        and q.match(q.H64,expected['scheduler_sha256']),'wrong-published-scheduler-binding')
     return {'kind':'LAB_EXISTING_V1_DIAGNOSTIC_ONLY_RELEASE_PROGRESS/1','request':rid,'signed_scheduler_sha256':expected['scheduler_sha256'],'signed_scheduler_domain':DOMAIN,
-       'engine':engine_profile(),'phases':phases,'refusal':fault,'runner_failure':runner_fault,
+       'engine':engine_profile(),'phases':phases,'refusal':fault,'runner_failure':runner_fault,'mount_probes':mounts,
        'fresh_read_only':exact_snapshot(snapshot(stock,review['source_container'])),
        'production_authorized':False,'admission_authorized':False,'deployed':False}
