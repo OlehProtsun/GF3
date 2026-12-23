@@ -3,9 +3,11 @@
 import argparse
 import ast
 import os
+import zipfile
 from pathlib import Path
 
-from hosted_scope import require_hosted
+from hosted_scope import OWNER_REF, require_hosted
+from hosted_original_oci import copy_original
 from prepare import read_blob, sha, need
 
 ORIGIN="e9673714f685f33d0729e2d9a32725a56c428a5a"
@@ -18,7 +20,7 @@ PINS={BASE+"public-receipts.json":"91e470efd7a84bc7e5e527a3f4e4ddac3e13670b4ca2b
       "deploy/bootstrap/roles/gfctl_installed/files/installed_host.py":"beaed9ebf4e27bc21bda62ba458b257f70e1f4dce14a6d6ed43d1cced4f75cf2"}
 
 
-def projection(raw):
+def projection(raw, *, restored=False):
     """Compile only the old pinned provider/SQLite fixture body, not its old admission/launch surface."""
     need(sha(raw)==SOURCE_SHA,"wrong-pinned-synthetic-artifact-code")
     nodes=ast.parse(raw).body
@@ -28,19 +30,35 @@ def projection(raw):
     body=nodes[start:]
     need(not any(isinstance(n,ast.Assert) for n in head) and isinstance(body[0],ast.FunctionDef) and body[0].name=="sha" and
         "GITHUB_REF" not in ast.unparse(ast.Module(body=body,type_ignores=[])),"incompatible-source-projection")
-    return compile(ast.Module(body=head+body,type_ignores=[]),"reviewed-synthetic-r3-artifact-projection","exec")
+    module=ast.Module(body=head+body,type_ignores=[])
+    if restored:
+        calls=[node for node in ast.walk(module) if isinstance(node,ast.Call)
+               and isinstance(node.func,ast.Name) and node.func.id=="artifact"
+               and node.args and isinstance(node.args[0],ast.Constant) and node.args[0].value==17447070793]
+        need(len(calls)==1,"missing-exact-original-R3-artifact-call")
+        calls[0].func.id="restored_r3"
+    return compile(module,"reviewed-synthetic-r3-artifact-projection","exec")
+
+
+def restored_r3(artifact,run,head,name,digest,size,branch):
+    need((artifact,run,head,name,branch)==(
+        17447070793,50821646278,"252a41c029e4d0c72ef9a21bf9b3935e5d5d93d3",
+        "r4-lab-stock-r3-oci-50821646278-1","codex/gf3-r4-lab-oci-r3-pilot"),"wrong-original-R3-artifact-identity")
+    path=Path(os.environ["RUNNER_TEMP"])/"gf3-r3-hosted-input"/f"{artifact}.zip"
+    copy_original(artifact,size,digest,path)
+    return zipfile.ZipFile(path)
 
 
 def main():
     p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False);p.add_argument("--history",type=Path,required=True);a=p.parse_args()
     t=require_hosted(owner_inputs=True);os.umask(0o077)
-    code=projection(read_blob(a.history,ORIGIN,BASE+"prepare.py",65536))
+    code=projection(read_blob(a.history,ORIGIN,BASE+"prepare.py",65536),restored=os.environ.get("GITHUB_REF")==OWNER_REF)
     source=t/"r4-v1-hashed-projection-inputs";source.mkdir(mode=0o700)
     for name,pin in sorted(PINS.items()):
         data=read_blob(a.history,ORIGIN,name,2<<20);need(sha(data)==pin,"nonexact-synthetic-artifact-dependency")
         out=source/name;out.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
         with out.open("xb") as f:f.write(data)
-    exec(code,{"__name__":"_existing_v1_lab_provider_projection","HERE":source/BASE,"REPO":source})
+    exec(code,{"__name__":"_existing_v1_lab_provider_projection","HERE":source/BASE,"REPO":source,"restored_r3":restored_r3})
 
 
 if __name__=="__main__":

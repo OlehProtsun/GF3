@@ -67,6 +67,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail; umask 077
+          /usr/bin/python3 -B tools/gfctl/lab/single_host/hosted_original_oci.py
           /usr/bin/python3 -B tools/gfctl/lab/single_host/hosted_r3_inputs.py --history exact-history
           /usr/bin/python3 -B tools/gfctl/lab/single_host/hosted_managed_release_media.py
       - name: Prepare the protected second-media tree

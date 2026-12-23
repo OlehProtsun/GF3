@@ -5,6 +5,7 @@ import qualification as q
 import hosted_managed_release_inputs as lit
 import managed_target_fixtures as fx
 from hosted_scope import require_owner_hosted,HOSTED_REPO
+from hosted_original_oci import copy_original
 
 def download(root,item,fn):
     aid,size,sha,rid,head=item
@@ -23,9 +24,10 @@ def inputs():
     root=require_owner_hosted();q.need(lit.NEW_OCI and lit.NEW_RUN and lit.NEW_EVIDENCE,'compatible-OCI-not-yet-proven')
     wr=root/'gfctl-rehearsal-original-OCIs';wr.mkdir(mode=0o700)
     for name,p in [('native',(*fx.NATIVE,50837936791,'bef0070c22598270747fba9e047da90a08d40b93')),
-                   ('compatible',(*lit.NEW_EVIDENCE,lit.NEW_RUN,lit.CONTROL)),(lit.COMPAT,(*lit.NEW_OCI,lit.NEW_RUN,lit.CONTROL)),
-                   (lit.TWO,lit.ORIGINAL[lit.TWO])]:
+                   ('compatible',(*lit.NEW_EVIDENCE,lit.NEW_RUN,lit.CONTROL)),(lit.COMPAT,(*lit.NEW_OCI,lit.NEW_RUN,lit.CONTROL))]:
         download(wr,p,wr/(name+'.zip'))
+    artifact,size,digest,_,_=lit.ORIGINAL[lit.TWO]
+    copy_original(artifact,size,digest,wr/(lit.TWO+'.zip'))
 def fixed_product_media(repo,target,checked,save):
     """Read only the exact immutable product revision; independently exercisable before KVM."""
     engine=checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':deploy/security/gf3_release.py')

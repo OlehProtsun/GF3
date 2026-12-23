@@ -164,6 +164,9 @@ class HostedOnly(unittest.TestCase):
         raw=inputs.read_blob(home,inputs.ORIGIN,inputs.BASE+"prepare.py",65536)
         code=inputs.projection(raw)
         self.assertIn("artifact",code.co_names)
+        restored=inputs.projection(raw,restored=True)
+        self.assertIn("restored_r3",restored.co_names)
+        self.assertIn("artifact",restored.co_names)
         self.assertNotIn("GITHUB_REF",code.co_consts)
         for name,pin in inputs.PINS.items():
             self.assertEqual(q.sha(inputs.read_blob(home,inputs.ORIGIN,name,2<<20)),pin)
