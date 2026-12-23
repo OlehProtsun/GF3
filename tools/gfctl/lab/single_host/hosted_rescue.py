@@ -161,7 +161,8 @@ def run(a,d,*,ssh,waitssh,proof,pf,attest):
     ds=ssh(SSH_CHECK,check=False);need(ds.returncode==0 and ds.stdout.decode().strip()==pf['boot_id'],'normal-boot-id-unavailable')
     armed=ssh_result(ssh(START+READ_IN+'/hosted_rescue_guest.py arm',limit=30,check=False,stdin=sigbytes(arm)))
     need(armed.get('result')=='LAB_ONLY_NORMAL_CHECKPOINT' and armed['source']==q.SOURCE and armed['boot']==pf['boot_id']
-         and armed['vm']==pf['vm_uuid'] and armed['isolated_root_console_only'] is True and armed['production_authorized'] is False,
+         and armed['vm']==pf['vm_uuid'] and isinstance(armed.get('normal_scheduler_sha256'),str) and re.fullmatch(r'[a-f0-9]{64}',armed['normal_scheduler_sha256'])
+         and armed['isolated_root_console_only'] is True and armed['production_authorized'] is False,
          'disposable-rescue-not-armed')
     sock,pid=process_sock(d,d/'rescue.serial')
     grants=[];boots=[];slots=[]
@@ -203,11 +204,12 @@ def run(a,d,*,ssh,waitssh,proof,pf,attest):
     need(pf.keys()==after.keys() and all(pf[k]==after[k] for k in pf if k!='boot_id'),'native-after-rescue-topology-drift')
     returned=ssh_result(ssh(START+HOME+'/hosted_rescue_guest.py check-normal',check=False,limit=15))
     need(returned.get('result')=='LAB_ONLY_NORMAL_RETURN' and returned['boot']==end and returned['root_locked_again'] is True
-         and returned['fixed_setup_denied']==15 and returned['scheduler_rechecked'] is True and returned['grub_sha256']==armed['grub_sha256'] and returned['production_authorized'] is False,'original-normal-boot-not-confirmed')
+         and returned['fixed_setup_denied']==15 and returned['scheduler_rechecked'] is True and returned['normal_scheduler_sha256']==armed['normal_scheduler_sha256']
+         and returned['grub_sha256']==armed['grub_sha256'] and returned['production_authorized'] is False,'original-normal-boot-not-confirmed')
     return after,{'kind':'GFCTL_PHYSICAL_KVM_COLD_RESUME_AND_NORMAL_RETURN_LAB_ONLY/1','source_sha':q.SOURCE,
-            'exact_product_module_sha256':hashes['commission.py'],'restored_boot_config_sha256':armed['grub_sha256'],
+            'exact_product_module_sha256':hashes['commission.py'],'restored_boot_config_sha256':armed['grub_sha256'],'restored_complete_scheduler_sha256':returned['normal_scheduler_sha256'],
             'boots':[pf['boot_id'],*boots,end],'QMP_forced_reset_during_process':True,'fresh_private_cold_grant_shas':grants,
-            'original_stock_rescue_gate_passed_twice':True,'actual_fixed_standard_bootstrap_all_9_verbs_refused_on_LAB':True,'stock_production_admission_still_denied':True,
+            'original_stock_rescue_gate_passed_twice':True,'actual_fixed_standard_bootstrap_all_15_verbs_refused_on_LAB':True,'stock_production_admission_still_denied':True,
             'exact_candidate_product_helpers_exercised':['_publish_stage_locked','_publish_hooks_locked','rescue','bound_files','pending','write_slot','scheduler_inventory'],
             'real_copied_v1_incumbent_menu_sha256':BASE_MENU,'actual_full_candidate_preparer_engine_control_bytes_in_private_target':True,
             'persistent_private_binding_files_before_and_after':slots,'separate_LAB_test_shelf_only':True,

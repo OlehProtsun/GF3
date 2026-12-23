@@ -45,6 +45,9 @@ def need(v,what):
 def h(b):return hashlib.sha256(b).hexdigest()
 def canon(d):return json.dumps(d,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode()+b'\n'
 def match(r,s):return isinstance(s,str) and re.fullmatch(r,s) is not None
+def verify_normal_scheduler(before,after):
+    need(match(r'[a-f0-9]{64}',before) and after==before,'normal-scheduler-inventory-differs')
+    return after
 def run(*a,body=None):
     v=subprocess.run(a,input=body,capture_output=True,timeout=10,cwd='/',env={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','LC_ALL':'C'})
     need(v.returncode==0,'fixed-guest-read-or-action-refused')
@@ -196,7 +199,7 @@ def arm(d):
     run('/usr/bin/systemctl','set-default','rescue.target')
     need(DEFAULT.is_symlink() and DEFAULT.resolve(strict=True)==Path(TARGET),'persistent-rescue-default-did-not-set')
     replace_grub(new,old,mode)
-    send({'result':'LAB_ONLY_NORMAL_CHECKPOINT','boot':boot,'source':d['source'],'vm':d['vm'],'grub_sha256':h(old),
+    send({'result':'LAB_ONLY_NORMAL_CHECKPOINT','boot':boot,'source':d['source'],'vm':d['vm'],'grub_sha256':h(old),'normal_scheduler_sha256':initial_sched,
           'isolated_root_console_only':True,'production_authorized':False})
 
 def lab_sig(raw,sig,key,ns):
@@ -276,8 +279,9 @@ def guest(cmd,params):
         else:raise Refused('normal-boot-incorrectly-passed-stock-cold-gate')
         denied=native_setup_denials(d['hashes']['gfctl-v2-setup'],d['request'])
         need(h(read(SETUP,256<<10))==d['hashes']['gfctl-v2-setup'],'private-standard-bootstrap-changed')
+        current_sched=verify_normal_scheduler(d['initial_sched'],stock.scheduler_inventory())
         SETUP.unlink();sync(SETUP.parent)
-        send({'result':'LAB_ONLY_NORMAL_RETURN','fixed_setup_denied':denied,'boot':boot,'grub_sha256':d['before'],'original_normal_default':d['default'],'scheduler_rechecked':match(r'[a-f0-9]{64}',stock.scheduler_inventory()),
+        send({'result':'LAB_ONLY_NORMAL_RETURN','fixed_setup_denied':denied,'boot':boot,'grub_sha256':d['before'],'original_normal_default':d['default'],'scheduler_rechecked':True,'normal_scheduler_sha256':current_sched,
               'root_locked_again':True,'production_authorized':False});return
     m.rescue()
     need(os.isatty(0) and os.ttyname(0) in ('/dev/console','/dev/ttyS1') and

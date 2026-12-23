@@ -17,6 +17,13 @@ drv=importlib.import_module('hosted_rescue')
 guest=importlib.import_module('hosted_rescue_guest')
 
 class LabShape(unittest.TestCase):
+    def test_return_requires_the_complete_pre_rescue_normal_scheduler(self):
+        before='a'*64
+        self.assertEqual(guest.verify_normal_scheduler(before,before),before)
+        for initial,current in ((before,'b'*64),('bad','bad'),(None,None)):
+            with self.subTest(initial=initial,current=current),self.assertRaisesRegex(guest.Refused,'normal-scheduler-inventory-differs'):
+                guest.verify_normal_scheduler(initial,current)
+
     def test_only_known_grub_entries_changed_with_normal_bytes_kept_independently(self):
         old=b"# sample\nmenuentry 'old' {\n linux /boot/vmlinuz-1 root=LABEL=test console=tty0 console=ttyS0,9600 ro\n initrd /boot/initrd-a\n}\nmenuentry 'other' {\n  linuxefi /vmlinuz root=UUID=a-b quiet\n}\n"
         new=guest.rescue_config(old)
