@@ -16,7 +16,7 @@ def media(a,state,checked,save):
     raw=checked('/usr/bin/openssl','pkey','-in',key,'-pubout')
     other=[private/'owner.pem',folder/'keys/hypervisor.pem',folder/'keys/operator.pem']
     # Any additional enrolled role on the disposable media must also be distinct.
-    other.extend(p for p in (private/'release.pem',folder/'managed-fixtures/data-rehearsal.pem',
+    other.extend(p for p in (folder/'keys/managed-release.pem',folder/'managed-fixtures/data-rehearsal.pem',
                              folder/'managed-fixtures/target.pem') if p.is_file())
     q.need(q.pub_id(raw) not in [q.pub_id(k.read_bytes()) for k in other],'storage-role-must-differ-from-other-LAB-roles')
     save(private/'storage.pem',raw)

@@ -39,7 +39,7 @@ V1_PROFILE="1a8d5da3f2a1e874bba2a8e59232fee01cec880f"
 DIR=Path(__file__).resolve().parent
 
 
-def boot_adapter(raw,pinned_home):
+def boot_adapter(raw,pinned_home,*,rescue=False):
     """Use only immutable, reviewed setup prefix and real QMP proof; omit every historical mode and main guard."""
     q.need(q.sha(raw)==NATIVE_SECTION,"wrong-tested-hosted-boot-source")
     text=raw.decode("utf8");body=ast.parse(raw).body
@@ -53,6 +53,9 @@ def boot_adapter(raw,pinned_home):
     preserved=src[start:stop]
     q.need("qemu-system-x86_64" in preserved and "b1=waitssh();pr=proof(b1)" in preserved and
            "guest_install_debs.py" in preserved and "side_by_side.py" not in preserved and "kvm_installed_qualification.py" not in preserved,"wrong-boot-prefix-only")
+    if rescue:
+        import hosted_rescue
+        preserved=hosted_rescue.serial_args(preserved)
     extra='''            callback(ssh, proof, b1, nonce, name, q, d, waitssh)
         finally:
             if vm.poll() is None:
@@ -134,6 +137,9 @@ def prepare_media(a,state):
     if getattr(a,"same_guest_owner",False):
         import hosted_owner_driver
         hosted_owner_driver.media(a,state,checked,save)
+        if a.physical_rescue:
+            import hosted_rescue
+            hosted_rescue.media(a,checked,save)
     checked("/usr/bin/genisoimage","-quiet","-R","-J","-uid","0","-gid","0","-file-mode","0444","-dir-mode","0555","-V","GF3_R4_V1","-o",a.iso,a.tree)
 
 
@@ -358,6 +364,10 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None):
                  attest=lambda p:qw.attest_hypervisor(qmp,p,p["port"]),refresh=lambda:write_facts("facts"),
                  rebind=rebind_owner,first=first,data_basis=data_basis,sign=lab_sign,save=save)
             save(a.out/"lab-existing-v1-owner-terminal.json",q.canon(owner))
+            if a.physical_rescue:
+                import hosted_rescue
+                post,report=hosted_rescue.run(a,d,ssh=ssh,waitssh=waitssh,proof=proof,pf=pf,attest=lambda p:qw.attest_hypervisor(qmp,p,p["port"]))
+                rebind_owner(post);save(a.out/"lab-physical-rescue-terminal.json",q.canon(report))
             break  # Keeps the installed passive runtime selected; its old withdrawal review no longer applies.
     save(a.out/"passive-terminal.json",q.canon({"kind":"gfctl-synthetic-passive-existing-v1/1","source":q.SOURCE,
          "passive_operations":receipt,"real_v1_health":True,"guard_normal_completion":True,"stock_prod_placement_denied":True,
@@ -374,7 +384,9 @@ def main():
     ap.add_argument("--managed-target-media",action="store_true",help="stage five signed, test-only OCI inputs for read-only exact-target previews; never grants an operator")
     ap.add_argument("--same-guest-data",action="store_true",help="qualify separate QMP-signed copy/cache effects in their own test shelf; does not transfer v1 control")
     ap.add_argument("--same-guest-owner",action="store_true",help="separate disposable owner-transfer rehearsal; no canonical release authority")
+    ap.add_argument("--physical-rescue",action="store_true",help="isolated second serial for a private physical qualification shelf; not stock enrollment")
     a=ap.parse_args();os.umask(0o077)
+    q.need(not a.physical_rescue or a.same_guest_owner,"rescue-only-with-isolated-owner-test")
     if a.same_guest_owner:
         from hosted_scope import require_owner_hosted
         temp=require_owner_hosted()
@@ -389,7 +401,7 @@ def main():
     a.tree=d/"second-media";a.iso=d/"v1-fixture.iso";state=d/"test-authority";old=d/"old-reviewed-inputs";old.mkdir(mode=0o700)
     for n,h in PINNED.items():
         raw=read_blob(a.history,LEGACY_NATIVE,PILOT+n,1<<20);q.need(q.sha(raw)==h,"old-VM-input-provenance-mismatch");save(old/n,raw)
-    inputs,launch=boot_adapter(read_blob(a.history,LEGACY_NATIVE,PILOT+"controller.py",512<<10),old)
+    inputs,launch=boot_adapter(read_blob(a.history,LEGACY_NATIVE,PILOT+"controller.py",512<<10),old,rescue=a.physical_rescue)
     inputs(d);prepare_media(a,state)
     launch(d,a.iso,lambda *args:exercise(a,state,*args))
 

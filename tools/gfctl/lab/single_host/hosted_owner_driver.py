@@ -42,7 +42,8 @@ def media(a,state,checked,save):
     reader=checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':tools/gfctl/gfctl/core/migrations.py')
     q.need(q.sha(reader)==guest.native.PINNED_SCHEMA_READER,'owner-test-requires-exact-schema-reader')
     f=folder/'managed-fixtures';f.mkdir(mode=0o700);save(f/'migrations-reader.py',reader)
-    for n in ('managed_target_entry.py','managed_target_fixtures.py','hosted_owner_guest.py','hosted_owner_contract.py','hosted_managed_restore.py'):
+    for n in ('managed_target_entry.py','managed_target_fixtures.py','hosted_owner_guest.py','hosted_owner_contract.py','hosted_managed_restore.py','hosted_managed_release.py',
+              'hosted_managed_release_inputs.py','hosted_managed_lifecycle.py','hosted_managed_canary.py'):
         save(folder/n,(Path(__file__).parent/n).read_bytes())
     key=state/'managed-owner-test'
     q.need(not os.path.lexists(key),'never-reuse-managed-LAB-private-role')
@@ -51,12 +52,20 @@ def media(a,state,checked,save):
     q.need(len({q.pub_id(public),*(q.pub_id((folder/'keys'/n).read_bytes()) for n in ('hypervisor.pem','operator.pem'))})==3,
            'owner-key-must-differ-from-passive-keys')
     save(private/'owner.pem',public)
+    import hosted_managed_release_media as releases, hosted_managed_storage_driver as storage
+    releases.media(a,state,checked,save);storage.media(a,state,checked,save)
+    role=state/'managed-lifecycle-test';q.need(not os.path.lexists(role),'fresh-LAB-lifecycle-role-required')
+    checked('/usr/bin/openssl','genpkey','-algorithm','ED25519','-out',role)
+    save(folder/'keys/managed-lifecycle.pem',checked('/usr/bin/openssl','pkey','-in',role,'-pubout'))
+    pubs=[folder/n for n,s in guest.ROLE_FILES.items() if n.endswith('.pem')]+[folder/'keys/hypervisor.pem',folder/'keys/operator.pem']
+    q.need(len({q.pub_id(k.read_bytes()) for k in pubs})==len(pubs)==6,'all-ephemeral-effect-roles-must-differ')
 
 
 def program_digest(folder):
     return q.sha(q.canon({**{n:q.sha((folder/n).read_bytes()) for n in guest.MODULES},
              'control.py':perm.CONTROL_SHA,'schema_reader':guest.native.PINNED_SCHEMA_READER,
              'v1-sqlite3':q.sha((folder/'owner-inputs/sqlite3').read_bytes()),
+             **{n:q.sha((folder/n).read_bytes()) for n in guest.ROLE_FILES},
              'terminal_wrapper':q.sha(guest.WRAPPER),'legacy_fence':q.sha(guest.FENCE),'runtime':q.BUNDLE}))
 
 
@@ -141,7 +150,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
     current=pf
     prg=program_digest(a.tree/'qualification')
     def ask(verb,wire=None,expect=None):
-        q.need(verb in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','operation'),'unexpected-managed-LAB-command')
+        q.need(verb in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','operation','storage-readback','release-readback','stage-readback','canary-readback','refused-readback','rollback-readback'),'unexpected-managed-LAB-command')
         r=ssh(SCRIPT+verb,stdin=wire,limit=50,check=False)
         q.need(0<len(r.stdout)<32768,'bounded-native-managed-guest-result-required')
         v=q.record(r.stdout.strip())
@@ -165,8 +174,8 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
     def issue(verb,request=None,action=None,review=None,stale=None):
         t,p=refresh();attest(current);basis=ask('basis')
         c=validate_context(current,t,p,basis,before,prg);now=int(time.time())
-        expiry=min(now+65,t['expires'],p['expires'])
-        q.need(now+27<=expiry,'insufficient-isolated-owner-grant-window')
+        expiry=min(now+(90 if verb=='arm-terminal' else 65),t['expires'],p['expires'])
+        q.need(now+(76 if action in ('v2-lifecycle-pair','v2-lifecycle-restart') else 27)<=expiry,'insufficient-isolated-owner-grant-window')
         from hosted import witness_clock_ready
         witness_clock_ready(ssh,now,expiry)
         g={'kind':perm.KIND,'scope':perm.SCOPE,'product':q.SOURCE,'test_issuer_only':True,**perm.DENIAL,
@@ -178,8 +187,12 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
            'witness_sha256':q.sha(q.canon(t)),'console_sha256':q.sha(q.canon(c)),'programs_sha256':prg,
            'basis_sha256':q.sha(q.canon(basis))}
         raw=q.canon(perm.shape(g))
-        return q.canon({k:base64.b64encode(b).decode('ascii') for k,b in {'grant':raw,
-             'owner_signature':sign(keys,'managed-owner-test',raw),'console_signature':sign(keys,'hypervisor',raw)}.items()})
+        import hosted_managed_release as rel, hosted_managed_storage as storage, hosted_managed_lifecycle as life
+        sigs={'grant':raw,'owner_signature':sign(keys,'managed-owner-test',raw),'console_signature':sign(keys,'hypervisor',raw)}
+        if action in rel.KINDS:sigs['release_signature']=sign(keys,'managed-release-test',q.canon(rel.binding(g,basis)))
+        if action in life.RING:sigs['lifecycle_signature']=sign(keys,'managed-lifecycle-test',q.canon(life.binding(g,basis)))
+        if action in storage.ACTIONS:sigs['storage_signature']=sign(keys,'managed-storage-test',raw)
+        return q.canon({k:base64.b64encode(b).decode('ascii') for k,b in sigs.items()})
     def op(verb,request=None,action=None,review=None,stale=None,*,denial=None):
         return ask('operation',issue(verb,request,action,review,stale),denial)
     def check(state,owner,generation):
@@ -318,7 +331,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
         session.send(b'\n')
         session.wait('Власник керування','gfctl v2','LAB_V2_BACKUP_FINISHED')
         session.send(b'q');session.ok()
-    refresh();copied=ask('v2-backup-readback')
+    refresh();copied=ask('v2-backup-readback',backup_request.encode())
     q.need(copied['kind']=='LAB_INSTALLED_V2_BACKUP_READBACK/1' and copied['owner']=='v2'
            and copied['generation']==1 and copied['data_reopened'] is copied['ledger_reopened'] is True
            and copied['receipt']['request']==backup_request and copied['receipt']['ef_count']==90
@@ -341,8 +354,27 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
            and restored['source_untouched'] is restored['clone_stopped'] is True and len(restored['managed_messages_authenticated'])>0,
            'v2-copy-not-booted-and-authenticated-by-real-GF3')
     checkpoint('v2-physical-restored-GF3',verification=restored)
+    from hosted_managed_release_driver import exercise,roll
+    import hosted_managed_storage_driver as storage_driver, hosted_managed_lifecycle_driver as lifecycle_driver
+    def advance(proved,expected,*,changed_container,same_data=False,new_media=False):
+        nonlocal before
+        # Independently re-open actual Docker/SQLite/Guard/TLS under live QMP witness, not a result-only transition.
+        t,passive=refresh();attest(current);b=ask('basis');new=b['workload']
+        validate_context(current,t,passive,b,new,prg)
+        q.need(new==proved and new['https_db_ok'] is True and new['release']==expected and
+               all(new[k]==before[k] for k in ('nginx','nginx_image','db_inode','volume')) and
+               (new['app']!=before['app'])==changed_container and (new['app_image']!=before['app_image'])==changed_container and
+               new['media_count']==before['media_count']+(1 if new_media else 0) and
+               (not same_data or new['data_sha256']==before['data_sha256']) and (not new_media or new['data_sha256']!=before['data_sha256']),
+               'unreviewed-native-effect-on-real-incumbent')
+        before=new
+    deployed,canary,latest=exercise(arm,current,d,Pty,terminal_argv,checkpoint,refresh,ask,advance)
+    storage=storage_driver.exercise(arm,current,d,Pty,terminal_argv,checkpoint,refresh,ask)
+    rolled=roll(arm,current,d,Pty,terminal_argv,checkpoint,refresh,ask,advance,canary)
+    app=lifecycle_driver.exercise(arm,current,d,Pty,terminal_argv,checkpoint,refresh,ask)
+    preboot2=check(now_state(),'v2',1)
     _,_,boot2=reboot('v2',1,preboot2,guard)
-    refresh();q.need(ask('v2-backup-readback')==copied,'managed-v2-backup-changed-across-reboot')
+    refresh();q.need(ask('v2-backup-readback',backup_request.encode())==copied and ask('v2-backup-readback',latest['receipt']['request'].encode())==latest and ask('storage-readback')==storage,'managed-v2-backup-changed-across-reboot')
     checkpoint('managed-reboot',**boot2,backup_reopened_after_reboot=True)
     old=(s['boot'],s['generation'])
     final,returned=switch('return-v1','v1',2)
@@ -356,10 +388,10 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
         session.wait('LAB_V1_ORIGINAL_BACKUP_EXIT');session.ok()
     refresh();copy=ask('backup-readback')
     q.need(copy['kind']=='LAB_REAL_V1_BACKUP_AFTER_RETURN/1' and copy['logical_data_matches'] is copy['separate_inode'] is True
-           and copy['ef_count']==90,'missing-physical-v1-operation-after-return')
+           and copy['ef_count']==92,'missing-physical-v1-operation-after-return')
     returned_state=check(now_state(),'v1',2)
     q.need(returned_state['requests']==final['requests'] and returned_state['menu']['result']=='terminal-exit','v1-backup-closed-without-stock-menu-readback')
-    refresh();q.need(ask('v2-backup-readback')=={**copied,'owner':'v1','generation':2},
+    refresh();q.need(ask('v2-backup-readback',backup_request.encode())=={**copied,'owner':'v1','generation':2} and ask('storage-readback')==storage,
                      'protected-v2-backup-changed-after-return-to-legacy-v1')
     checkpoint('v1-return-physical-backup',backup=copy,v2_point_still_verified=True)
     # Finish with real ambiguity, not a forged ledger row. A harmless selection
@@ -379,10 +411,10 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
     verify_fences()
     return {'kind':'LAB_NATIVE_EXISTING_V1_OWNER_HANDOVER/1','source':q.SOURCE,'vm_uuid':current['vm_uuid'],**perm.DENIAL,
             'exact_common_control_sha256':perm.CONTROL_SHA,'separate_LAB_commission_not_stock_installer':True,
-            'exact_stock_default_refused':True,'incumbent_GF3_unchanged':True,
+            'exact_stock_default_refused':True,'protected_existing_v1_data_preserved':True,'LAB_GF3_release_intentionally_changed':True,
             'real_systemd_queue_refused':True,'live_stock_entry_lock_blocks_both_transfers':True,'ssh_orphan_refused':True,
             'same_vm_two_kernel_reboots':[boot1,boot2],'old_lease_denied':True,'ownership':[activation,returned],
             'actual_v2_owner_ssh_TUI':True,'v2_full_backup':copied,'v2_copy_started_by_Genuine_GF3':restored,'v2_full_backup_reopened_after_reboot':True,'v2_full_backup_unchanged_after_return_to_v1':True,
             'legacy_original_backup_after_v1_return':copy,
             'ambiguous_choice_left_blocked':True,'finished_owner':'v1','finished_generation':2,
-            'lab_deploy_or_rollback_tested':False,'production_readiness':False}
+            'disposable_deploy_results':deployed,'authenticated_postdeploy_message':canary,'latest_backup':latest,'image_only_rollback':rolled,'lifecycle':app,'real_storage':storage,'lab_deploy_or_rollback_tested':True,'production_readiness':False}

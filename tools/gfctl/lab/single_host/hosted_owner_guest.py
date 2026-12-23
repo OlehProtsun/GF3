@@ -56,7 +56,8 @@ FENCE = b'#!/usr/bin/python3 -I\nimport sys\nprint("LAB_LEGACY_RELEASE_ENTRY_CLO
 # LAB scope never leaves a known raw release entry executable. Preserve the full legacy bytes separately.
 INSTALLED = {**ORIGINAL, 'menu':q.sha(WRAPPER),'prepare':q.sha(FENCE),'engine':q.sha(FENCE)}
 MODULES = ('qualification.py','hosted_owner_contract.py','hosted_owner_guest.py','hosted_dashboard_guest.py',
-           'managed_backup_witness.py','managed_target_fixtures.py','managed_target_entry.py','hosted_managed_restore.py')
+           'managed_backup_witness.py','managed_target_fixtures.py','managed_target_entry.py','hosted_managed_restore.py','hosted_managed_release.py',
+           'hosted_managed_release_inputs.py','hosted_managed_storage.py','hosted_managed_lifecycle.py','hosted_managed_canary.py')
 
 def control_code():
     path=DATA/'control.py'
@@ -91,11 +92,16 @@ def verified_console(witness, stock):
     return perm.console(ssh_public,stock.BOOT.read_text('ascii').strip())
 
 
+ROLE_FILES={n:512 for n in ('owner-inputs/owner.pem','owner-inputs/storage.pem','keys/managed-release.pem','keys/managed-lifecycle.pem')}
+ROLE_FILES.update({'managed-fixtures/native.zip':2<<20,'managed-fixtures/compatible.zip':2<<20,'managed-fixtures/pack-sha256':64,'managed-fixtures/effect-engine-sha256':64})
+
+
 def dependency_digest():
     reader=q.read(native.META/'migrations-reader.py',1<<20)
     q.need(q.sha(reader)==native.PINNED_SCHEMA_READER,'immutable-active-EF-reader-required')
     return q.sha(q.canon({**{n:q.sha(q.read(SELF.parent/n,160<<10)) for n in MODULES},
                         'control.py':perm.CONTROL_SHA, 'schema_reader':q.sha(reader),
+                        **{n:q.sha(q.read(SELF.parent/n,ms)) for n,ms in ROLE_FILES.items()},
                         'v1-sqlite3':q.sha(q.read(DATA/'sqlite3',2<<20)),
                         'terminal_wrapper':q.sha(WRAPPER),'legacy_fence':q.sha(FENCE),'runtime':q.BUNDLE}))
 
@@ -110,7 +116,12 @@ def side(where):
            'real-Nginx-loopback-port-not-healthy')
     viewer.tls_health(TLS/('gf3-v1-qual-'+where['hostname'][-8:])/'tls/lab-ca.pem',time.time(),lambda x,y:x)
     e=independent.basis(root)
-    q.need(len(app['ef'])==90 and app['ef']==[r[0] for r in e['content']['ef']] and e['content']['refs'],
+    import hosted_managed_release_inputs as src
+    if app['release']==src.R3:qualified=len(app['ef'])==90
+    else:
+        q.need(os.path.lexists(STORE/'immutable-stage.json') and app['release'] in (src.TWO,src.COMPAT),'unknown-managed-release')
+        sl=src.slot(app['release']);qualified=(app['ef']==list(sl.ef_ids) and app['image_id'] in (sl.config,sl.platform) and app['schema']==sl.schema)
+    q.need(qualified and app['ef']==[r[0] for r in e['content']['ef']] and e['content']['refs'],
            'actual-EF90-linked-LAB-data-not-proven')
     volume=root.parent.name
     cli=('/usr/bin/docker','--host=unix:///run/docker.sock')
@@ -164,6 +175,7 @@ def dashboard_marker(stock, where):
 
 
 def inspect(where, witness, stock):
+    import hosted_managed_storage as storage
     live=side(where)
     layout=refs(); present=os.path.lexists(STORE)
     q.need((present and layout==INSTALLED) or (not present and layout==ORIGINAL),
@@ -179,19 +191,45 @@ def inspect(where, witness, stock):
         sched=None
     return {'kind':'LAB_EXISTING_V1_OWNER_BASIS/1','source':q.SOURCE,'console':verified_console(witness,stock),
             'programs_sha256':dependency_digest(), 'layout_sha256':q.sha(q.canon(layout)),
-            'dashboard_marker_sha256':dashboard_marker(stock,where),
+            'dashboard_marker_sha256':dashboard_marker(stock,where),'storage_challenge_sha256':storage.staged_digest(),
             'scheduler_sha256':sched, 'workload':live, 'ledger_sha256':stable_hash(STORE/'control.json'),
             'publication_sha256':stable_hash(PUB), 'menu_journal_sha256':stable_hash(STORE/'gfctl-v1-session.json'),
             'stock_production_entry_denied':fixed_denial(), **perm.DENIAL}
 
 
 def get_grant(doc, where, w, p, keys, basis):
-    q.need(q.shape(doc,'grant owner_signature console_signature'),'one-explicit-owner-envelope-required')
+    q.need(type(doc) is dict and {'grant','owner_signature','console_signature'} <= set(doc),'one-explicit-owner-envelope-required')
     raw,sig,console=[base64.b64decode(doc[k],validate=True) for k in ('grant','owner_signature','console_signature')]
     q.need(0<len(raw)<8192 and len(sig)==len(console)==64,'invalid-owner-envelope-length')
     key=q.read(DATA/'owner.pem',512)
     g=perm.bound(raw,sig,console,key,where=where,witness=w,passive=p,passive_keys=keys,facts=basis,now=int(time.time()))
+    role_signatures(doc,g,raw,key,keys)
     return g,raw,sig,console
+
+
+def role_signatures(doc,g,raw,key,keys):
+    import hosted_managed_release as rel, hosted_managed_storage as storage, hosted_managed_lifecycle as life
+    a=g['action'];extra=('release_signature' if a in rel.KINDS else 'storage_signature' if a in storage.ACTIONS else 'lifecycle_signature' if a in life.RING else None)
+    q.need(set(doc)=={'grant','owner_signature','console_signature'}|({extra} if extra else set()),'wrong-fixed-LAB-role-envelope')
+    if extra:
+        signed=base64.b64decode(doc[extra],validate=True)
+        q.need(len(signed)==64 and g['verb']=='arm-terminal','invalid-named-effect-approval')
+        if a in rel.KINDS:rel.validate_role(g,key,keys,signed)
+        elif a in storage.ACTIONS:q.need(storage.verify_storage_grant(raw,signed,key,keys)==g,'different-storage-arm')
+        else:life.validate_role(g,key,keys,signed)
+
+
+def admit_held_operation(ct,g,where,w,p,keys):
+    # A stopped writer cannot supply a healthy status. Reopen original exact accepted signed
+    # basis + one-shot PTY marker, verify current QMP evidence/custody, owner-generation/boot.
+    q.need(q.admission()==(where,w,p,keys) and g['verb']=='arm-terminal' and ct.load()['owner']=='v2' and
+        q.local_binding('boot',ct.boot_id())==where['boot_sha256'] and ct.ingress(),'invalid-held-disposable-lease')
+    accepted=q.record(q.read(STORE/('terminal-basis-'+g['request']),32768))
+    doc=q.record(q.read(ARM,16384).removesuffix(b'\n'))
+    q.need(q.record(q.read(STORE/('terminal-used-'+g['request']),2048))=={'grant':q.sha(q.canon(doc))} and
+        ct.load()['generation']==accepted['generation'] and get_grant(doc,where,w,p,keys,accepted['basis'])[0]==g,
+        'different-consumed-native-lease-or-owner-generation')
+    return True
 
 
 def fsync_dir(path):
@@ -263,6 +301,7 @@ def control(stock, where, w):
             return q.sha(q.canon(p))
         def maintenance_idle(self):
             super().maintenance_idle()
+            q.need(not os.path.lexists(STORE/'release-active.lab'),'unresolved-accepted-LAB-release')
             q.need(not os.path.lexists(PREEXISTING/'maintenance-active.json'),'native-v1-maintenance-is-unresolved')
     ct=Lab(state=STORE/'control.json')
     ct.original_menu=STORE/'legacy-menu'
@@ -399,7 +438,7 @@ def backup_identity(ctrl,where,observed):
         exec(compile(code,helper.__file__,'exec'),helper.__dict__)
         ids=list(helper.migration_ids(lab_git,view['release']))
     finally:sys.modules.pop(name,None)
-    q.need(len(ids)==90 and q.sha(q.canon(ids))==view['ef_sha256'],'current-git-and-actual-EF-history-differ')
+    q.need(len(ids) in (90,92) and q.sha(q.canon(ids))==view['ef_sha256'],'current-git-and-actual-EF-history-differ')
     pst=independent.directory(ctrl.state.parent,private=True)
     identity={'release':view['release'],'workload_sha256':q.sha(q.canon(view)),'app_container':view['app'],
               'volume':view['volume'],'db_inode':view['db_inode'],'shelf_parent':independent.node(pst),
@@ -429,33 +468,30 @@ def backup_at_terminal(ct,g,where,w,p,keys,observed):
     q.need(result['replayed_readback'] is False,'unexpected-replayed-LAB-v2-backup')
     terminal=ct.load()['requests'][rid]
     check=independent.witness(source.parent,ct.state.parent,before=baseline,review=review,ledger=terminal)
-    q.need(check['manifest_sha256']==result['manifest_sha256'] and check['ef_count']==90
+    q.need(check['manifest_sha256']==result['manifest_sha256'] and check['ef_count']==len(baseline['content']['ef'])
            and check['media_count']==observed['media_count'] and side(where)==observed,'LAB-v2-copy-or-incumbent-independent-witness-differs')
     exclusive(STORE/('backup-witness-'+rid+'.json'),q.canon({'plan':review,'basis_sha256':q.sha(q.canon(baseline)),
-             'witness':check,'manifest_sha256':result['manifest_sha256']}))
+             'witness':check,'original':baseline,'manifest_sha256':result['manifest_sha256']}))
     print('LAB_V2_BACKUP_PUBLISHED_AND_REOPENED',flush=True)
     return check
 
 
-def v2_backup_readback(ct,where):
-    ledger=ct.load()
-    rows=[(rid,r) for rid,r in ledger['requests'].items() if r['action']=='backup-local']
-    q.need(len(rows)==1 and ledger['active'] is None and rows[0][1]['status']=='backup-completed',
-           'expected-one-durable-LAB-owned-v2-backup')
-    rid,row=rows[0];saved=q.record(q.read(STORE/('backup-witness-'+rid+'.json'),16384))
-    doc=saved['plan'];observed=side(where);identity,source=backup_identity(ct,where,observed)
-    current=independent.basis(source.parent)
-    q.need(doc['identity']==identity and saved['basis_sha256']==q.sha(q.canon(current)),
-           'persistent-LAB-backup-source-proof-differs')
+def v2_backup_readback(ct,where,rid):
+    q.need(q.match(q.H32,rid),'specific-durable-backup-id-required')
+    ledger=ct.load();row=ledger['requests'][rid]
+    q.need(ledger['active'] is None and row['action']=='backup-local' and row['status']=='backup-completed','not-a-terminal-managed-backup')
+    saved=q.record(q.read(STORE/('backup-witness-'+rid+'.json'),256<<10));doc=saved['plan'];original=saved['original']
+    q.need(q.sha(q.canon(original))==saved['basis_sha256'] and doc['plan']['request']==rid and doc['identity']['db_inode']==original['db_inode'],
+           'different-recorded-inventory-or-source-of-physical-backup')
     with installed_runtime():
         from gfctl.adapters import single_host_backup as backup
         inspected=backup.inspect_request(ct,rid)
-    iv=independent.witness(source.parent,ct.state.parent,before=current,review=doc,ledger=row)
+    iv=independent.point_witness(ct.state.parent,before=original,review=doc,ledger=row)
     q.need(inspected['status']=='verified' and inspected['manifest_sha256']==row['result_sha256']==saved['manifest_sha256']
            ==iv['manifest_sha256'] and saved['witness']==iv,'trusted-v2-SQLite-EF-GIF-ledger-readback-differs')
     return {'kind':'LAB_INSTALLED_V2_BACKUP_READBACK/1','receipt':iv,'manifest_sha256':row['result_sha256'],
             'data_reopened':True,'ledger_reopened':True,'physical_point_sha256':q.sha(q.canon(saved)),
-            'release':observed['release'], 'owner':ledger['owner'],'generation':ledger['generation'], **perm.DENIAL}
+            'release':doc['identity']['release'],'owner':ledger['owner'],'generation':ledger['generation'], **perm.DENIAL}
 
 
 def v2_terminal(stock,ct,g,where,w,p,keys,observed):
@@ -466,13 +502,54 @@ def v2_terminal(stock,ct,g,where,w,p,keys,observed):
             TITLE='GF3 v2 · Ізольований LAB'
             def _draw(self):
                 super()._draw()
+                selected={'v2-backup':'operator-backup','v2-restore-trial':'operator-backup-status','v2-storage-clean':'operator-storage','v2-storage-stage':'operator-storage',
+                    'v2-deploy-ef92':'deploy-11','v2-deploy-compatible':'deploy-11','v2-rollback-compatible':'operator-rollback','v2-refuse-incompatible':'operator-rollback'}
                 for b in self.query(Button):
-                    b.disabled=not (((b.id=='operator-backup' and g['action']=='v2-backup') or
-                                    (b.id=='operator-backup-status' and g['action']=='v2-restore-trial')) and self.result is None
-                                    and self.ownership['owner']=='v2' and self.ownership['active'] is None)
-            def action_review(self): return
-            def action_deploy_receipt(self): return
-            def _operator_dialog(self,kind,*,inspect):
+                    b.disabled=not (b.id==selected.get(g['action']) and self.result is None and self.ownership['owner']=='v2' and self.ownership['active'] is None)
+                from rich.text import Text
+                self.query_one('#deploy-11',Button).label=Text('[11] Deploy: лише ізольований LAB')
+            def action_review(self):
+                self.menu_prefix=False
+                if g['action'] not in ('v2-deploy-ef92','v2-deploy-compatible') or self.result is not None or self.query_one('#deploy-11',Button).disabled:return
+                import hosted_managed_release as rel
+                from gfctl.tui.release_choice import ReleaseChoice
+                from gfctl.tui.single_host_ops import _finish_on_hangup
+                view=rel.challenge(ct,g,where,w,p,keys,observed)
+                def confirmed(yes):
+                    if yes is not True:return
+                    self.result=False
+                    with self.suspend():
+                        print('LAB_V2_DEPLOY_REVIEW '+g['request']+' '+view['target'],flush=True)
+                        if input('Підтвердити лише LAB Deploy [y/N]: ').strip()=='y' and (not view['pending'] or
+                            input('EF: введіть MIGRATE і повний цільовий SHA: ').strip()=='MIGRATE '+view['target']):
+                            with _finish_on_hangup():self.result=bool(rel.deploy(ct,g,where,w,p,keys,observed,view))
+                        if self.result:input('LAB_V2_DEPLOY_ENTER_TO_CLOSE: ')
+                    self.ownership=ct.load();self.note='LAB_V2_DEPLOY_FINISHED';self._draw()
+                self.push_screen(ReleaseChoice(title='Лабораторний Deploy',target=view['target'],request=g['request'],
+                  evidence='Ізольована VM · підписані OCI та EF · це не дозвіл PROD2.',
+                  instruction='Перевірте ціль і запит. Активна збірка зміниться лише після наступного підтвердження.',
+                  continue_label='Продовжити LAB'),confirmed)
+            def action_deploy_receipt(self):return
+            def _operator_dialog(self,kind,*,inspect,action=None):
+                if kind=='Storage' and inspect and g['action'] in ('v2-storage-stage','v2-storage-clean') and self.result is None:
+                    import hosted_managed_storage as storage
+                    self.result=False
+                    with self.suspend():
+                        self.result=bool(storage.run(ct,g,where,observed))
+                        if self.result:input('LAB_V2_STORAGE_ENTER_TO_CLOSE: ')
+                    self.ownership=ct.load();self.note='LAB_V2_STORAGE_FINISHED';self._draw();return
+                if kind=='Rollback' and not inspect and g['action'] in ('v2-rollback-compatible','v2-refuse-incompatible') and self.result is None:
+                    import hosted_managed_release as rel
+                    self.result=False
+                    with self.suspend():
+                        if g['action']=='v2-refuse-incompatible':
+                            # Read-only planning only. A shorter EF history cannot be made positive by this LAB role.
+                            r=rel.challenge(ct,g,where,w,p,keys,observed)
+                            q.need(r['blocked'] is True and side(where)==observed,'wrong-return-not-refused-or-has-effect')
+                            exclusive(STORE/('refused-'+g['request']+'.json'),q.canon(r));self.result=True
+                        else:self.result=rel.rollback_at_terminal(ct,g,where,w,p,keys,observed) is not None
+                        if self.result:input('LAB_V2_ROLLBACK_ENTER_TO_CLOSE: ')
+                    self.ownership=ct.load();self.note='LAB_V2_ROLLBACK_FINISHED';self._draw();return
                 if kind=='Backup' and inspect and g['action']=='v2-restore-trial' and self.result is None:
                     import hosted_managed_restore
                     self.result=False
@@ -493,8 +570,26 @@ def v2_terminal(stock,ct,g,where,w,p,keys,observed):
             state=ct.load()
             q.need(state['owner']=='v2' and state['active'] is None,'changed-LAB-owner-at-SSH-menu')
             print('LAB_V2_TERMINAL_LEASE_HELD',flush=True)
+            if g['action'] in ('v2-lifecycle-restart','v2-lifecycle-pair'):
+                import hosted_managed_lifecycle as life
+                return life.run(ct,g,where,w,p,keys,observed)
+            if g['action']=='v2-stage-release-inputs':
+                import hosted_managed_release as rel
+                q.need(input('Введіть STAGE для ізольованої VM: ').strip()=='STAGE','canceled-LAB-staging')
+                result=rel.stage_inputs(ct,g,where,w,p,keys,observed)
+                q.need(q.record(q.read(rel.INTRO,4096))==result,'LAB-inputs-not-staged');print('LAB_V2_INPUTS_SEALED',flush=True);return 0
+            if g['action']=='v2-write-canary':
+                import hosted_managed_canary as msg
+                q.need(msg.run(ct,g,where,w,p,keys,observed),'LAB-write-not-performed');print('LAB_MESSAGE_READ_BACK',flush=True);return 0
             panel=HandoverView(state,ct.ingress);panel.result=None
             panel.run()
+            if g['action'] in ('v2-storage-stage','v2-storage-clean'):
+                import hosted_managed_storage as storage
+                got=storage.terminal(ct,where);q.need(panel.result is True and
+                    (got['phase']=='staged' and got.get('request')==g['request'] if g['action']=='v2-storage-stage' else
+                     got['phase']=='complete' and got.get('terminal_request')==g['request']),'fixed-storage-request-not-physically-confirmed')
+            if g['action'] in ('v2-deploy-ef92','v2-deploy-compatible','v2-refuse-incompatible','v2-rollback-compatible'):
+                q.need(panel.result is True,'reviewed-native-effect-not-completed')
             if g['action']=='v2-restore-trial':
                 q.need(panel.result is True and read_restore(ct,g['request'],where)['source_untouched'] is True,'no-native-restore-to-new-GF3')
             if g['action']=='v2-backup':
@@ -512,6 +607,7 @@ def read_terminal_guard(stock,ct,where,w,p,keys):
     st=ct.load();ct.ingress()
     q.need(st['owner']==('v2' if g['action'].startswith('v2-') else 'v1') and st['active'] is None,'other-installed-owner-controls-this-host')
     # A refused/closed/old PTY is never silently replayed.
+    exclusive(STORE/('terminal-basis-'+g['request']),q.canon({'basis':basis,'generation':st['generation']}))
     exclusive(STORE/('terminal-used-'+g['request']),q.canon({'grant':q.sha(q.canon(doc))}))
     return v2_terminal(stock,ct,g,where,w,p,keys,basis['workload']) if g['action'].startswith('v2-') else v1_terminal(stock,ct,g)
 
@@ -588,7 +684,7 @@ def backup_found(where):
 
 def run():
     q.need(Path(__file__)==SELF and sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode
-           and len(sys.argv)==2 and sys.argv[1] in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','terminal','operation'),'fixed-guest-owner-command-only')
+           and len(sys.argv)==2 and sys.argv[1] in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','storage-readback','release-readback','stage-readback','canary-readback','rollback-readback','refused-readback','terminal','operation'),'fixed-guest-owner-command-only')
     stock=control_code()
     where,w,p,keys=q.admission()
     q.need(p['verb']=='facts','fresh-independent-hypervisor-facts-required')
@@ -598,7 +694,19 @@ def run():
     if verb=='status':return state_result(stock,ct,where,w)
     if verb=='guard':return guard_state()
     if verb=='backup-readback':return backup_found(where)
-    if verb=='v2-backup-readback':return v2_backup_readback(ct,where)
+    if verb=='v2-backup-readback':return v2_backup_readback(ct,where,sys.stdin.buffer.read(33).decode('ascii'))
+    if verb=='storage-readback':
+        import hosted_managed_storage as storage
+        return storage.terminal(ct,where)
+    if verb in ('release-readback','stage-readback','rollback-readback','refused-readback','canary-readback'):
+        rid=sys.stdin.buffer.read(33).decode('ascii');q.need(q.match(q.H32,rid),'bad-LAB-readback-id')
+        if verb=='canary-readback':
+            import hosted_managed_canary as msg
+            return {**msg.read(ct,where,rid),**perm.DENIAL}
+        f={'release-readback':STORE/('release-'+rid)/'receipt.json','rollback-readback':STORE/('rollback-receipt-'+rid+'.json'),
+           'stage-readback':STORE/'immutable-stage.json','refused-readback':STORE/('refused-'+rid+'.json')}[verb]
+        result=q.record(q.read(f,32768));q.need(result.get('arm',result.get('request'))==rid,'mismatching-immutable-LAB-receipt')
+        return {**result,**perm.DENIAL}
     if verb=='restore-readback':
         rid=sys.stdin.buffer.read(33).decode('ascii')
         return {**read_restore(ct,rid,where),**perm.DENIAL}

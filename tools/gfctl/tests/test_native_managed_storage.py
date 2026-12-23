@@ -71,7 +71,7 @@ class StorageQualification(unittest.TestCase):
     def test_purpose_separation_and_real_storage_signature(self):
         import hosted
         with tempfile.TemporaryDirectory() as td:
-            path=Path(td);names=('storage','owner','passive','hyper','other');pub={}
+            path=Path(td);names=('storage','owner','passive','hyper','release','other');pub={}
             for n in names:
                 hosted.checked('/usr/bin/openssl','genpkey','-algorithm','ED25519','-out',path/n)
                 pub[n]=hosted.checked('/usr/bin/openssl','pkey','-in',path/n,'-pubout')
@@ -84,12 +84,16 @@ class StorageQualification(unittest.TestCase):
             raw=q.canon(g);signature=hosted.lab_sign(path,'storage',raw)
             # This must be an actual registered, separately signed terminal verb on the integrated branch.
             self.assertLessEqual(set(storage.ACTIONS),storage.perm.TTY)
-            with patch.object(q,'read',return_value=pub['storage']):
+            def role(p,maximum):
+                if p==storage.PUB:return pub['storage']
+                self.assertEqual(p,q.KEYS/'managed-release.pem');return pub['release']
+            with patch.object(q,'read',side_effect=role):
                 check=lambda payload,sig,owner:storage.verify_storage_grant(payload,sig,pub[owner],[pub['hyper'],pub['passive']])
                 self.assertEqual(check(raw,signature,'owner'),g)
-                for key in ('owner','passive','hyper','other'):
+                for key in ('owner','passive','hyper','release','other'):
                     with self.subTest(key=key),self.assertRaises(ValueError):check(raw,hosted.lab_sign(path,key,raw),'owner')
                 with self.assertRaises(ValueError):check(raw,signature,'storage')
+                with self.assertRaises(ValueError):check(raw,signature,'release')
                 with self.assertRaises(ValueError):check(q.canon({**g,'action':storage.ACTIONS[0]}),signature,'owner')
                 wrong=q.canon({**g,'action':'v2-backup'})
                 with self.assertRaises(ValueError):check(wrong,hosted.lab_sign(path,'storage',wrong),'owner')

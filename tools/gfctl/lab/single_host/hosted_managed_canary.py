@@ -1,0 +1,59 @@
+"""Single disposable fixture message through genuine GF3; private token never crosses the guest or argv."""
+import contextlib,datetime,hashlib,json,os,sqlite3,uuid,time
+from pathlib import Path
+import qualification as q,hosted_owner_guest as owner,managed_backup_witness as iv
+import hosted_managed_release as rel
+from hosted_managed_restore import MEDIA,docker
+
+def wire(method,path,body=None,token=None,forms=()):
+    q.need(method in ('POST','GET') and path.startswith('/api/') and not any(ch in path for ch in ('"','\\','\n','\r','?','#')),'unexpected-LAB-GF3-route')
+    lines=['url = "http://127.0.0.1:8080'+path+'"','request = "'+method+'"']
+    if token:
+        q.need(q.match(r'[A-Za-z0-9._-]{8,8192}',token),'invalid-ephemeral-manager-token')
+        lines.append('header = "Authorization: Bearer '+token+'"')
+    if body is not None:lines+=['header = "Content-Type: application/json"','data = '+json.dumps(json.dumps(body,separators=(',',':')))]
+    for form in forms:lines.append('form = '+json.dumps(form))
+    return docker('exec','-i','gf3-gf3-app-1','/usr/bin/curl','--noproxy','*','--fail','--silent','--max-time','10','--config','-',
+        stdin=('\n'.join(lines)+'\n').encode(),timeout=15,limit=iv.MAX_GIF)
+def canary_root(rid):
+    q.need(q.match(q.H32,rid),'foreign-fixed-business-check');return owner.STORE/('message-'+rid)
+def run(ct,g,where,w,p,keys,observed):
+    rid=g['request'];root=canary_root(rid);vol,data=rel.volume(where)
+    q.need(g['action']=='v2-write-canary' and observed['release']==rel.src.COMPAT and not os.path.lexists(root),'unclean-or-unsupported-LAB-message')
+    if input('Введіть MESSAGE лише для тестового запису: ').strip()!='MESSAGE':return None
+    with ct.app_locks() as fds:
+        ct._app_locks_held(fds);ct.current_v2_ingress();ct.maintenance_idle();owner.admit_held_operation(ct,g,where,w,p,keys)
+        prior=iv.basis(data);q.need(q.sha(q.canon(prior))==observed['data_sha256'] and owner.side(where)==observed,'warm-fixture-changed')
+        root.mkdir(mode=0o700);owner.exclusive(root/'intent',q.canon({'request':rid,'vm':where['vm_uuid'],'release':observed['release']}))
+        acct=json.loads(wire('POST','/api/auth/login',{'username':q.read(MEDIA/'manager-name',100).decode().strip(),
+              'password':q.read(MEDIA/'manager-password',256).decode().strip()}));q.need(acct['session']['isSystemManager'] is False,'not-ordinary-fixture-manager')
+        mode=json.loads(wire('POST','/api/auth/manager-mode',{'mode':'pc'},acct['accessToken']))
+        q.need(mode['session']['workspaceMode']=='pc','missing-GF3-PC-manager');token=mode['accessToken']
+        media_keys=sorted(prior['content']['refs'])
+        q.need(0<len(media_keys)<=64 and all(q.match(r'[a-f0-9]{32}[.]gif',n) for n in media_keys),'unexpected-real-GIF-source')
+        source=media_keys[0];known=prior['content']['media'][source]
+        now=datetime.datetime.now(datetime.timezone.utc)
+        title='LAB rollback '+rid
+        owner.admit_held_operation(ct,g,where,w,p,keys)
+        msg=json.loads(wire('POST','/api/communications/with-gif',token=token,forms=('Title='+title,'Body=Preserve this independently created business message.',
+             'VisibleFromUtc='+(now-datetime.timedelta(minutes=1)).isoformat(),'DeadlineAtUtc='+(now+datetime.timedelta(days=1)).isoformat(),
+             'File=@/data/communication-gifs/'+source+';type=image/gif')))
+        q.need(type(msg['id']) is int and msg['id']>0 and msg['title']==title and type(msg['gif']) is dict,'genuine-GF3-creation-not-confirmed')
+        key=uuid.UUID(msg['gif']['key']);q.need(key.hex+'.gif' not in media_keys,'returned-existing-instead-of-new-GIF')
+        owner.exclusive(root/'ephemeral-session',token.encode())
+        out={'kind':'LAB_AUTHENTICATED_GF3_BUSINESS_WRITE/1','request':rid,'id':msg['id'],'key':str(key),'title':title,'vm':where['vm_uuid'],
+             'release_at_write':observed['release'],'gif_sha256':known['sha256'],'gif_bytes':known['size'],'data_inode':prior['db_inode'],
+             'new_business_message':True,'production_authorized':False}
+        owner.exclusive(root/'receipt.json',q.canon(out));return read(ct,where,rid)
+def read(ct,where,rid):
+    root=canary_root(rid);out=q.record(q.read(root/'receipt.json',4096));token=q.read(root/'ephemeral-session',12000).decode('ascii')
+    q.need(out['request']==rid and out['vm']==where['vm_uuid'] and out['release_at_write']==rel.src.COMPAT and q.match(q.UUID,out['key'])
+           and type(out['id']) is int and out['id']>0 and out['title']=='LAB rollback '+rid,'unbound-LAB-message')
+    messages=json.loads(wire('GET','/api/communications',token=token))
+    checked=[m for m in messages if m.get('id')==out['id'] and m.get('title')==out['title']]
+    q.need(len(checked)==1 and str(uuid.UUID(checked[0]['gif']['key']))==out['key'],'genuine-GF3-did-not-return-message')
+    body=wire('GET',f"/api/communications/{out['id']}/gif/{out['key']}",token=token)
+    n=uuid.UUID(out['key']).hex+'.gif';v,r=rel.volume(where);f=iv.basis(r)
+    q.need(len(body)==out['gif_bytes']==f['content']['refs'][n] and q.sha(body)==out['gif_sha256']==f['content']['media'][n]['sha256']
+        and f['db_inode']==out['data_inode'],'new-business-row-or-attachment-lost')
+    return out

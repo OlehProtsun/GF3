@@ -13,9 +13,9 @@ from hosted_managed_restore import DOCKER,docker
 import hosted_owner_guest as owner
 
 KINDS={'v2-stage-release-inputs':'stage-inputs','v2-deploy-ef92':'deploy','v2-deploy-compatible':'deploy',
-       'v2-rollback-compatible':'rollback','v2-refuse-incompatible':'reject'}
+       'v2-rollback-compatible':'rollback','v2-refuse-incompatible':'reject','v2-write-canary':'api-only-fixture-row'}
 ARROW={'v2-deploy-ef92':(src.R3,src.TWO),'v2-deploy-compatible':(src.TWO,src.COMPAT),
-       'v2-rollback-compatible':(src.COMPAT,src.TWO),'v2-refuse-incompatible':(src.COMPAT,src.ONE)}
+       'v2-rollback-compatible':(src.COMPAT,src.TWO),'v2-refuse-incompatible':(src.COMPAT,src.ONE),'v2-write-canary':(src.COMPAT,src.COMPAT)}
 ANCHOR=Path('/etc/gfctl-v2-managed-hooks/startup')
 LATCH=owner.STORE/'release-active.lab'
 INTRO=owner.STORE/'immutable-stage.json'
@@ -96,6 +96,15 @@ def stage_inputs(ct,g,where,w,p,keys,observed):
         ct._app_locks_held(fds);ct.current_v2_ingress();ct.maintenance_idle()
         owner.admit_held_operation(ct,g,where,w,p,keys)
         folder=owner.STORE/'source-staging';folder.mkdir(mode=0o700);owner.fsync_dir(folder.parent)
+        state=ct.load();deadline=time.monotonic()+540
+        intent=q.canon({'request':g['request'],'owner_generation':state['generation'],'boot':ct.boot_id(),'basis':g['basis_sha256']})
+        owner.exclusive(folder/'intent.json',intent)
+        def ongoing():
+            ct._app_locks_held(fds)
+            q.need(q.guest()==where and ct.load()==state and ct.ingress() and time.monotonic()<deadline and
+                   q.read(folder/'intent.json',1024)==intent and not os.path.lexists(INTRO) and owner.refs()==owner.INSTALLED,
+                   'accepted-source-staging-lease-or-machine-changed')
+        ongoing()
         old=src.slot(src.R3);q.need(base_image(old)==observed['app_image'],'wrong-initial-existing-v1-image')
         candidates=[]
         for sha in (src.TWO,src.COMPAT):
@@ -117,7 +126,7 @@ def stage_inputs(ct,g,where,w,p,keys,observed):
         # Bind installation is the narrowly signed, immutable, no-production LAB bootstrap.
         # No existing source, enrolled volume stamp, symlink, actual v1 helper or host data is replaced.
         q.need(not os.path.lexists(ANCHOR.parent) and not os.path.lexists(root/'.gfctl-volume-id') and owner.side(where)==observed,'different-LAB-enrollment-or-source-volume')
-        ANCHOR.parent.mkdir(mode=0o755);ANCHOR.mkdir(mode=0o755);stamp=secrets.token_hex(16).encode()+b'\n'
+        ongoing();ANCHOR.parent.mkdir(mode=0o755);ANCHOR.mkdir(mode=0o755);stamp=secrets.token_hex(16).encode()+b'\n'
         owner.exclusive(ANCHOR/'enrolled-generation',b'v2\n',0o444);owner.exclusive(ANCHOR/'enrolled-volume',stamp,0o444)
         owner.exclusive(root/'.gfctl-volume-id',stamp,0o444)
         # Read-only native evidence for stop/readback; never install on a real host.
@@ -134,11 +143,6 @@ def stage_inputs(ct,g,where,w,p,keys,observed):
         owner.exclusive(INTRO,q.canon(out));q.need(owner.side(where)==observed,'staging-changed-application-or-database')
         return out
 
-def snapshot(sl):
-    from gfctl.adapters.release_runtime import current_db
-    def info_image():
-        rid=base_image(sl);[im]=json.loads(docker('image','inspect',rid));return rid,q.sha(q.canon(im['RootFS']))
-    return info_image()
 def input_plan(ct,g,where,observed):
     from gfctl.core import migrations
     from gfctl.adapters import single_host_rollback as rb
@@ -367,7 +371,7 @@ def deploy(ct,g,where,w,p,keys,observed,view):
         q.need(applied['allowed'] is True and all(applied[k]==second[k] for k in ('targetSchema','targetHistory','checkedRows','checkedTables','risk')),
                'actual-EF-migration-differs-from-fenced-rehearsal')
         step('06-final-rehearsal-matched',second);choose_git(old,new);step('07-detached-tree-selected')
-        e.activate(dest);fs.sync_dir(e.STATE);q.need(bundle()==dest and git('rev-parse','HEAD')==new.release,'release-pointer-did-not-match')
+        q.need(not os.path.lexists(e.STATE/'.active-next'),'foreign-active-pointer-transition');e.activate(dest);fs.sync_dir(e.STATE);q.need(bundle()==dest and git('rev-parse','HEAD')==new.release,'release-pointer-did-not-match')
         step('08-writer-may-resume')
         e.backend(dest)  # Actual pinned stock no-build/no-pull app-only actuator, real app health.
         app=e.container('gf3-app')
@@ -463,7 +467,7 @@ def rollback_factory(g,where,w,p,keys):
                     'protected_sha256':rb.backup.digest(n['protected']),'qualification_sha256':n['qualification'],'restored_database':False,'replay_allowed':False}
     return VM
 
-def restore_after_rollback(ct,g,where,w,p,keys,observed):
+def rollback_at_terminal(ct,g,where,w,p,keys,observed):
     from gfctl.adapters import single_host_rollback as rb
     from gfctl.tui.single_host_ops import _finish_on_hangup
     owner.admit_held_operation(ct,g,where,w,p,keys);q.need(owner.side(where)==observed,'return-source-changed')

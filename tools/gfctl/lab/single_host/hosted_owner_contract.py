@@ -7,7 +7,9 @@ PRODUCT = q.SOURCE
 PORT = 54911
 ADDRESS = '192.0.2.15/24'
 SWITCHES = {'activate-v2', 'return-v1'}
-TTY = {'v1-menu', 'v1-backup', 'v2-menu', 'v2-backup', 'v2-restore-trial'}
+TTY = {'v1-menu', 'v1-backup', 'v2-menu', 'v2-backup', 'v2-restore-trial','v2-stage-release-inputs','v2-deploy-ef92','v2-deploy-compatible',
+       'v2-rollback-compatible','v2-refuse-incompatible','v2-write-canary','v2-storage-stage','v2-storage-clean',
+       'v2-lifecycle-restart','v2-lifecycle-pair'}
 OPERATIONS = {'publish', 'plan', 'apply', 'arm-terminal', 'reconcile-no-command', 'test-stale-lease'}
 DENIAL = {'production_authorized': False, 'canonical_ci_authorized': False,
           'release_effect_authorized': False, 'same_host_lab_only': True}

@@ -131,6 +131,12 @@ def witness(live,state_parent,*,before,review,ledger):
     """
     now=basis(live)
     need(now==before,"source-changed-from-qualified-backup-window")
+    return point_witness(state_parent,before=before,review=review,ledger=ledger)
+
+
+def point_witness(state_parent,*,before,review,ledger):
+    """Reopen an archived point against its durable pre-capture evidence, not the current legitimate live database."""
+    now=before
     need(keys(review,"plan identity approval") and keys(review["identity"],"release workload_sha256 app_container volume db_inode shelf_parent ef_ids_sha256"),
          "unknown-reviewed-backup-identity")
     p,identity,approval=review["plan"],review["identity"],review["approval"]

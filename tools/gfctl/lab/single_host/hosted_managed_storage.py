@@ -29,7 +29,8 @@ SCOPE = 'LAB_INSTALLED_EXISTING_V1_MANAGED_STORAGE/1'
 
 def verify_storage_grant(raw, signature, owner_key, passive_keys):
     key=q.read(PUB,512)
-    q.need(len(passive_keys)==2 and len({q.pub_id(k) for k in (key,owner_key,*passive_keys)})==4,
+    release=q.read(q.KEYS/'managed-release.pem',512)
+    q.need(len(passive_keys)==2 and len({q.pub_id(k) for k in (key,release,owner_key,*passive_keys)})==5,
            'independent-single-use-storage-role-required')
     g=perm.shape(q.verify(raw,signature,key))
     q.need(g['verb']=='arm-terminal' and g['action'] in ACTIONS and g['test_issuer_only'] is True and
@@ -172,6 +173,11 @@ def run(ct,g,where,observed):
            all(g[k]==where[k] for k in ('machine_sha256','vm_uuid')) and
            ct.state==SITE/'control.json' and owner.side(where)==observed and observed['release']==RELEASES[0],
            'not-the-admitted-installed-v2-Storage-VM')
+    # Rebind the exact staged object/ledger at the terminal, not only when the owner session opened.
+    # This is read-only. Once Control writes an intent, the immutable plan/lease takes over.
+    basis=owner.inspect(where,w,owner.control_code())
+    q.need(g['basis_sha256']==q.sha(q.canon(basis)) and 'storage_challenge_sha256' in basis and
+           basis['storage_challenge_sha256']==staged_digest(),'reviewed-native-Storage-stage-or-ledger-changed')
     state=ct.load();action=g['action'];req=g['request'];cat=Catalog(CACHE)
     q.need(state['owner']=='v2' and state['active'] is None and not os.path.lexists(ctl.ROOT) and
            (staged_digest() is None if action==ACTIONS[0] else q.match(q.H64,staged_digest())) and
@@ -216,7 +222,8 @@ def run(ct,g,where,observed):
         if input('Введіть STAGE для одного лабораторного кешу: ').strip()!='STAGE':return None
         with ct.app_locks() as fds:
             ct.current_v2_ingress();ct.maintenance_idle();ct._app_locks_held(fds);guard()
-            q.need(not os.path.lexists(ROOT) and _free(SITE)>512<<20 and SITE==SITE.resolve(strict=True),'existing-native-storage-fixture')
+            q.need(ct.load()==state and not os.path.lexists(ROOT) and _free(SITE)>512<<20 and SITE==SITE.resolve(strict=True),
+                   'existing-or-busy-native-storage-fixture')
             ROOT.mkdir(mode=0o700);owner.fsync_dir(SITE)
             for path in (CACHE,VAULT,CACHE/'locks'):path.mkdir(mode=0o700)
             for n in ORDER:owner.exclusive(CACHE/'locks'/(n+'.lock'),b'')
@@ -242,6 +249,7 @@ def run(ct,g,where,observed):
         print('LAB_V2_STORAGE_STAGE_READY',flush=True)
         return signed
     saved=q.record(q.read(STAGE,16384));stage_hash=staged_digest()
+    q.need(stage_hash==basis['storage_challenge_sha256'],'native-storage-challenge-changed-after-terminal-review')
     q.need(saved['kind']==SCOPE and saved['vm']==where['vm_uuid'] and saved['boot']==ct.boot_id() and
            saved['generation']==state['generation'] and req!=saved['request'] and q.match(q.H64,saved['admission']) and
            saved['volume']==vi and saved['vault']==_node(VAULT),'changed-native-storage-stage')

@@ -13,9 +13,9 @@ ASSET='2af37e5aa9041a23d0b8b707b75b6af3a13803d5707941831bc5afb3b9ebd11a'
 R3,BASE,ONE,TWO,PROTECTED=fx.REVS
 # Filled only after re-reading the independently completed source & consumer on GitHub.
 # Without their pinned artifact IDs, sizes, digests and control/run no LAB effect can begin.
-NEW_OCI=None
-NEW_EVIDENCE=None
-NEW_RUN=None
+NEW_OCI=(17645532863,310364445,"9830da939e9bea8ffc46d1b9354d02d25b059c319703ee8150aa89b74fcc1366")
+NEW_EVIDENCE=(17645063085,31725,"369b6cdbf869d569607998fb58e651790306496e234c1e6df302df59f3fcea69")
+NEW_RUN=51292622084
 SOURCE_CTL='a6c305e15cda04aa574b07ea434327a6712d62a0'
 ORIGINAL={
   R3:(17447070793,310364744,'02804ec3fee9eeecd1b5ec2fd2b7cef2ba028e2a0eea9995174ec26c59b48bc8',50821646278,'252a41c029e4d0c72ef9a21bf9b3935e5d5d93d3'),

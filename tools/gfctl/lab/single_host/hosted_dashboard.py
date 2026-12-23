@@ -74,7 +74,9 @@ def foreground(env,base,capture,fresh,first,geometry):
         wait("host","LAB синтетичний",geometry_marker,"Вільний диск","RAM доступно",first["sampled_at"])
         for stage,key,pieces in (("app",b"2",("Docker health","healthy","З’єднання з БД")),
                                  ("guard",b"3",("systemd","Стан Guard")),
-                                 ("backup",b"4",("Локальні копії","Метадані"))):
+                                 ("backup",b"4",("Локальні копії","Метадані")),
+                                 ("postboot",b"5",("Діагностика після reboot","Активне ядро")),
+                                 ("logs",b"6",("Журнали","Guard: це завантаження"))):
             os.write(master,key);wait(stage,geometry_marker,*pieces)
         os.write(master,b"2");wait("app-again",geometry_marker,"Docker health","healthy")
         time.sleep(1.05);second=capture();fresh("status",second["sampled_at"])
@@ -97,7 +99,7 @@ def verify_viewports(capture,fresh,session,*,wait_between=time.sleep):
         q.need(type(report) is dict and report.keys()=={"cols","rows","received_bytes","milestones","samples"} and
                type(report["cols"]) is type(report["rows"]) is int and (report["cols"],report["rows"])==geometry and
                type(report["received_bytes"]) is int and 0<report["received_bytes"]<2<<20 and
-               report["milestones"]==["host","app","guard","backup","app-again","second-sample"] and
+               report["milestones"]==["host","app","guard","backup","postboot","logs","app-again","second-sample"] and
                type(report["samples"]) is list and len(report["samples"])==2 and report["samples"][0]==first["sampled_at"] and
                all(type(stamp) is str and q.match(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z",stamp) for stamp in report["samples"]) and
                report["samples"][0]<report["samples"][1] and

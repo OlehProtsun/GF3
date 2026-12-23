@@ -18,7 +18,7 @@ SRC=Path(__file__).resolve().parents[1]/"lab/single_host"
 sys.path.insert(0,str(SRC))
 import hosted_dashboard as controller
 
-STAGES=["host","app","guard","backup","app-again","second-sample"]
+STAGES=["host","app","guard","backup","postboot","logs","app-again","second-sample"]
 
 
 class ReceiptTests(unittest.TestCase):

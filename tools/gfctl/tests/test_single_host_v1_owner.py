@@ -159,7 +159,7 @@ class LaneTests(unittest.TestCase):
         self.assertIn('runs-on: ubuntu-26.04',cfg);self.assertIn('--same-guest-owner',cfg)
         self.assertNotIn('--same-guest-data',cfg);self.assertNotIn('--same-vm-reboot',cfg)
         self.assertEqual((TOP/'.github/workflows/r4-single-host-v1-owner-rehearsal.yml').read_text(),cfg)
-        self.assertIn('branches: [codex/gf3-v20-lab-managed-rehearsal-1222]',cfg)
+        self.assertIn('branches: [codex/gf3-v20-lab-managed-qualification-1223]',cfg)
         self.assertNotIn('deploy:',cfg);self.assertNotIn('environment:',cfg)
         self.assertIn('test ! -e /opt/gf && test -c /dev/kvm',cfg)
     def test_both_owner_entrypoint_and_controller_refuse_outside_hosted_disposable_scope(self):
@@ -274,10 +274,10 @@ class BackupUnderExactControl(unittest.TestCase):
         with patch.object(owner,'STORE',case.control.state.parent),patch.object(owner,'installed_runtime',return_value=contextlib.nullcontext()), \
              patch.object(owner.q,'read',side_effect=fixture_root_read),patch.object(owner,'backup_identity',return_value=(case.identity,case.src)), \
              patch.object(owner,'side',return_value=self.view):
-            first=owner.v2_backup_readback(case.control,{})
+            first=owner.v2_backup_readback(case.control,{},self.g['request'])
             self.assertTrue(first['data_reopened'] and first['ledger_reopened'])
             case.control.boot.write_text(STALE,encoding='ascii')
-            self.assertEqual(owner.v2_backup_readback(case.control,{}),first)
+            self.assertEqual(owner.v2_backup_readback(case.control,{},self.g['request']),first)
             self.assertEqual(case.control.load(),state)
     def test_cancel_does_not_create_backup_or_consume_the_control_ledger(self):
         state=self.case.control.load()

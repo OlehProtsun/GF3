@@ -87,13 +87,14 @@ def choose(*,request,sig,key,passive_keys,where,witness,passive,now,ledger,runti
 
 
 def live(hostname):
+    from hosted_managed_release_inputs import COMPAT
     q.need(q.match(r'gf3ev-adoption-[a-f0-9]{8}',hostname) and q.query('/usr/bin/systemctl','is-active','docker.service')=='active' and
            q.query('/usr/bin/systemctl','is-active','containerd.service')=='active','native-workload-not-started')
     volume='gf3-analogue-'+hostname[-8:]
     fmt='{{.Id}}|{{.Image}}|{{index .Config.Labels "org.opencontainers.image.revision"}}|{{.State.Status}}|{{with index .State "Health"}}{{.Status}}{{end}}|{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}}:{{.Name}}:{{.Source}}{{end}}{{end}}'
     fields=q.query('/usr/bin/docker','--host=unix:///run/docker.sock','container','inspect','--format',fmt,'--','gf3-gf3-app-1').split('|')
     path=Path('/var/lib/docker/volumes')/volume/'_data'/'SQLite.db'
-    q.need(len(fields)==6 and q.match(q.H64,fields[0]) and q.match('sha256:'+q.H64,fields[1]) and fields[2] in fx.REVS and fields[3:5]==['running','healthy'] and
+    q.need(len(fields)==6 and q.match(q.H64,fields[0]) and q.match('sha256:'+q.H64,fields[1]) and fields[2] in (*fx.REVS,COMPAT) and fields[3:5]==['running','healthy'] and
            fields[5]=='volume:'+volume+':'+str(path.parent) and path==path.resolve(strict=True),'different-disposable-workload-or-mount')
     st=path.lstat();q.need(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and 0<st.st_size<=128<<20,'not-disposable-active-db')
     # Reviewed common EF reader is immutable ISO source, pinned independently of candidate application.
