@@ -236,3 +236,61 @@ class Rollback(unittest.TestCase):
         doc=fs.read_json(last); doc["payload"]["image_id"]="sha256:"+"8"*64
         self.write_private(last,doc)
         with self.assertRaises((ValueError,RuntimeError)): self.inspect()
+
+
+class StartupMountPolicy(unittest.TestCase):
+    """Fixed persisted and live mount identity, with projected Docker process metadata."""
+    def setUp(self):
+        import tempfile
+        self.home=Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.source=self.home/'trusted-startup'; self.source.mkdir()
+        self.proc=self.home/'proc'; self.visible=self.proc/'42/root/run/gfctl'; self.visible.mkdir(parents=True)
+        self.app={'Id':'a'*64,'State':{'Pid':42,'Running':True}}
+        self.view=(b'1',b'0::/system.slice/docker-'+b'a'*64+b'.scope\n','pid:[1]','mnt:[2]')
+        self.enterContext(patch.object(rb,'STARTUP_ROOT',self.source))
+        self.enterContext(patch.object(rb.workload,'PROC',self.proc))
+        self.enterContext(patch.object(rb.workload,'_host_kernel_views'))
+        self.identity=self.enterContext(patch.object(rb.workload,'_proc_identity',return_value=self.view))
+        self.enterContext(patch.object(rb,'trusted_file',side_effect=lambda p,_:p.read_bytes()))
+        for name in rb.ENROLLED:
+            (self.source/name).write_bytes(b'exact')
+            (self.visible/name).write_bytes(b'exact')
+        self.config={'services':{'gf3-app':{'volumes':[{'type':'volume','source':'gf3-data','target':'/data'}, *[
+            {'type':'bind','source':str(self.source/name),'target':'/run/gfctl/'+name,'read_only':True,
+             'bind':{'create_host_path':False}} for name in rb.ENROLLED]]}}}
+
+    def test_exact_persisted_noncreating_mounts(self):
+        rb._compose_mounts(self.config,'gf3-data')
+        bind=self.config['services']['gf3-app']['volumes'][1]
+        for change in ({'source':str(self.home/'wrong')},{'read_only':False},{'bind':{}},
+                       {'bind':{'create_host_path':True}}):
+            old=dict(bind);bind.update(change)
+            with self.assertRaises(rb.Blocked):rb._compose_mounts(self.config,'gf3-data')
+            bind.clear();bind.update(old)
+
+    def test_same_bytes_are_not_same_inode_and_control_refuses(self):
+        from types import SimpleNamespace
+        original=Path.lstat
+        def root_record(path):
+            s=original(path)
+            return SimpleNamespace(st_mode=s.st_mode,st_uid=0,st_nlink=s.st_nlink,st_dev=s.st_dev,st_ino=s.st_ino)
+        with patch.object(Path,'lstat',root_record), patch.object(rb.os,'statvfs',return_value=SimpleNamespace(f_flag=os.ST_RDONLY)):
+            with self.assertRaises(rb.Blocked):rb._live_startup_mounts(self.app)
+        # Nothing was written by the authorization check, despite identical contents.
+        for name in rb.ENROLLED:
+            self.assertEqual((self.source/name).read_bytes(),(self.visible/name).read_bytes())
+
+    def test_live_mount_readonly_and_pid_identity_required(self):
+        from types import SimpleNamespace
+        original=Path.lstat
+        def mapped_record(path):
+            if path.parent==self.visible:path=self.source/path.name
+            s=original(path)
+            return SimpleNamespace(st_mode=s.st_mode,st_uid=0,st_nlink=s.st_nlink,st_dev=s.st_dev,st_ino=s.st_ino)
+        with patch.object(Path,'lstat',mapped_record), patch.object(rb.os,'statvfs',return_value=SimpleNamespace(f_flag=os.ST_RDONLY)) as opts:
+            rb._live_startup_mounts(self.app)
+            opts.return_value=SimpleNamespace(f_flag=0)
+            with self.assertRaises(rb.Blocked):rb._live_startup_mounts(self.app)
+            opts.return_value=SimpleNamespace(f_flag=os.ST_RDONLY)
+            self.identity.side_effect=[self.view,(b'2',*self.view[1:])]
+            with self.assertRaises(rb.Blocked):rb._live_startup_mounts(self.app)

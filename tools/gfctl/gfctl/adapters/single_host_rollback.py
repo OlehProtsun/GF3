@@ -5,12 +5,14 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import time
 
 from gfctl.adapters import single_host_backup as backup
 from gfctl.adapters import single_host_deploy as stock
 from gfctl.adapters import single_host_storage_images as images
 from gfctl.adapters import single_host_rollback_data as data
+from gfctl.adapters import single_host_lifecycle_workload as workload
 from gfctl.adapters.installed_identity import trusted_file
 from gfctl.contracts.production_observation import machine_binding
 from gfctl.core import backup_fs as fs
@@ -23,6 +25,8 @@ ART=Path("/etc/gfctl/same-host-rollback")
 TRUST=Path("/etc/gfctl/rollback-release.allowed_signers")
 PUB=Path("/etc/gfctl-v2-managed-hooks/trust/publisher")
 SHELF="gfctl-managed-rollback"
+STARTUP_ROOT=Path("/etc/gfctl-v2-managed-hooks/startup")
+ENROLLED=("enrolled-generation","enrolled-volume")
 PHASES=("admitted","stage-intent","staged","stop-intent","stopped","git-intent","git-selected",
         "select-intent","selected","writes-may-resume","verified")
 HEALTH_FLAGS={"disposable_data_copy","previous_image_healthy","existing_database_only","normal_start_verify_only",
@@ -143,6 +147,42 @@ def _env(app):
     return out
 
 
+def _compose_mounts(config, volume):
+    """The signed, persisted Compose must retain the exact non-creating bind profile."""
+    rows=config["services"]["gf3-app"]["volumes"]
+    need(type(rows) is list and len(rows)==3 and all(type(row) is dict for row in rows))
+    by_path={row["target"]:row for row in rows}
+    need(set(by_path)=={"/data",*("/run/gfctl/"+name for name in ENROLLED)})
+    dat=by_path["/data"]
+    need(dat.get("type")=="volume" and dat.get("source")==volume
+         and dat.get("read_only",False) is False)
+    for name in ENROLLED:
+        target="/run/gfctl/"+name
+        need(by_path[target]=={"type":"bind","source":str(STARTUP_ROOT/name),"target":target,
+                              "read_only":True,"bind":{"create_host_path":False}})
+
+
+def _live_startup_mounts(app):
+    """Docker metadata cannot prove a running process sees the currently enrolled inode."""
+    pid=app["State"]["Pid"]
+    cid=app["Id"]
+    need(app["State"]["Running"] is True and type(pid) is int and 0<pid<2**31 and stock.exact(cid,64))
+    workload._host_kernel_views()
+    proc=workload.PROC/str(pid)
+    view=workload._proc_identity(proc)
+    need(view[1]==("0::/system.slice/docker-"+cid+".scope\n").encode("ascii"))
+    for name in ENROLLED:
+        source=STARTUP_ROOT/name
+        visible=proc/"root/run/gfctl"/name
+        before=source.lstat()
+        need(stat.S_ISREG(before.st_mode) and before.st_uid==0 and before.st_nlink==1 and not before.st_mode&0o022)
+        trusted_file(source,64)
+        inside=visible.lstat()
+        need(stat.S_ISREG(inside.st_mode) and os.path.samestat(before,inside)
+             and os.statvfs(visible).f_flag & os.ST_RDONLY and os.path.samestat(before,source.lstat()))
+    need(workload._proc_identity(proc)==view)
+
+
 def _app_policy(app,schema,vol):
     e=_env(app); need(all(e.get(k)==v for k,v in {
         "DatabaseStartup__Generation":"v2","DatabaseStartup__ExpectedSchemaSha256":schema,
@@ -157,12 +197,14 @@ def _app_policy(app,schema,vol):
          and mounts["/data"]["RW"] is True)
     trusted={}
     for dest in ("/run/gfctl/enrolled-generation","/run/gfctl/enrolled-volume"):
-        row=mounts[dest]; need(row["Type"]=="bind" and row["RW"] is False)
+        row=mounts[dest]; need(row["Type"]=="bind" and row["RW"] is False
+                                      and row["Source"]==str(STARTUP_ROOT/dest.rsplit("/",1)[-1]))
         trusted[dest]=trusted_file(Path(row["Source"]),64).removesuffix(b"\n")
     need(trusted["/run/gfctl/enrolled-generation"]==b"v2" and re.fullmatch(rb"[0-9a-f]{32}",trusted["/run/gfctl/enrolled-volume"]))
     marker=Path(mounts["/data"]["Source"])/".gfctl-volume-id"
     with fs.reader(marker) as stream:
         need(stream.read(65).removesuffix(b"\n")==trusted["/run/gfctl/enrolled-volume"] and not stream.read(1))
+    _live_startup_mounts(app)
     # Do not let a tag or revision change conceal changed volumes, command, capabilities or effective environment.
     return backup.digest({"volume_marker":trusted["/run/gfctl/enrolled-volume"].decode("ascii"),"env":e,"executable":app["Config"]["Entrypoint"],"cmd":app["Config"]["Cmd"],
         "user":app["Config"]["User"],"mounts":sorted([[k,v["Type"],v["Source"],v["RW"]] for k,v in mounts.items()]),
@@ -213,6 +255,7 @@ class Installed:
         need(fingerprint==r.migration_fingerprint(r.ROOT,target)==q["migration_fingerprint"])
         cfg=trusted_file(original/"compose.json",8<<20)
         need(_hash(cfg)==q["current_compose_sha256"])
+        _compose_mounts(json.loads(cfg,object_pairs_hook=stock.pairs),"gf3-data")
         name=original.name
         need(re.fullmatch(r"release-[0-9a-f]{12}-[a-zA-Z0-9_-]{1,72}",name))
         app=r.container("gf3-app"); base=r.topology(); vol=base[2]; protected=self.protected()
@@ -241,6 +284,7 @@ class Installed:
         need(_hash(raw)==n["source_compose_sha256"] and (source/"guard-enabled").is_file())
         cfg=json.loads(raw,object_pairs_hook=stock.pairs)
         need(set(cfg["services"])=={"gf3-app","nginx"} and cfg["volumes"]["gf3-data"]=={"name":"gf3-data","external":True})
+        _compose_mounts(cfg,"gf3-data")
         svc=cfg["services"]["gf3-app"]
         need("build" not in svc and "env_file" not in svc and not svc.get("ports") and not svc.get("privileged")
              and svc.get("restart")=="unless-stopped")
