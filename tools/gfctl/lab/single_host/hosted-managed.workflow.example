@@ -40,7 +40,7 @@ jobs:
           test ! -e /opt/gf && test -c /dev/kvm
           test "$(git -C product rev-parse HEAD)" = "$TOOL_SOURCE"
           test "$(git -C exact-history rev-parse HEAD)" = "$HARNESS_SOURCE"
-          git -C exact-history fetch --no-tags --depth=1 origin "$R3_SOURCE" "$V1_SOURCE" e65a767ad7c58d983484375073a958bd944f6a93 4967efe8d66d1e5d27022ff944c54cdd83cb47d1 059cd0030a23e64272cb2af1235b8bfd46d2ab89 1f82a51cee51824bad63267abf14a879340bdbd6
+          git -C exact-history fetch --no-tags --depth=1 origin "$R3_SOURCE" "$V1_SOURCE" 864b7e52e410a47165103f9fb4256c3a7e7787ee e65a767ad7c58d983484375073a958bd944f6a93 4967efe8d66d1e5d27022ff944c54cdd83cb47d1 059cd0030a23e64272cb2af1235b8bfd46d2ab89 1f82a51cee51824bad63267abf14a879340bdbd6
           git -C exact-history cat-file -e "$R3_SOURCE^{tree}"
           git -C exact-history cat-file -e "$V1_SOURCE:tools/gfctl-install/lab/v1-menu.gz"
       - name: Stage only the exact synthetic R3 artifacts for the first read-only media
@@ -71,7 +71,7 @@ jobs:
           /usr/bin/python3 -B -m unittest discover -v -s product/tools/gfctl-existing-v1/tests -p test_preflight.py
           /usr/bin/python3 -B product/tools/gfctl-existing-v1/build.py --repo product --revision "$TOOL_SOURCE" --wheels "$w/wheels" --out "$w/unsigned-kit"
           cmp "$w/gfctl-live-r4.pyz" "$w/unsigned-kit/gfctl-live-r4.pyz"
-          /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p 'test_native_managed*.py'
+          GFCTL_NATIVE_HISTORIC="$RUNNER_TEMP/gfctl-rehearsal-original-OCIs/native.zip" GFCTL_NATIVE_CONSUMER="$RUNNER_TEMP/gfctl-rehearsal-original-OCIs/compatible.zip" GFCTL_NATIVE_HISTORY="$PWD/exact-history" PYTHONPATH="$PWD/product/tools/gfctl" /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p 'test_native_managed*.py'
           PYTHONPATH="$PWD/product/tools/gfctl" /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p 'test_single_host_v1_native_lifecycle.py'
           /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p 'test_existing_v1_physical_cold_lab.py'
       - name: Retain unsigned exact-source installation material for audit

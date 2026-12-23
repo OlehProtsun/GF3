@@ -15,6 +15,7 @@ import hosted_owner_contract as perm
 import managed_backup_witness as iv
 
 SITE = Path('/var/lib/gfctl-existing-v1-owner-rehearsal-lab')
+BACKUPS,TRIALS='managed-local-backups','managed-restore-verification'
 ROOT = SITE/'storage-fixture'
 CACHE = ROOT/'private-cache'
 VAULT = ROOT/'restore-verification'
@@ -125,33 +126,74 @@ def _images(b,workload,where,observed,inputs):
                                       p['release'],p['runtime_image_id'],a['platform_digest'],p['platform_digest'])
 
 
+def _restore_shelf(root,source,shelf,site):
+    # This full trial predates Deploy. Reopen its own sealed [B] point, never today's business DB.
+    rs=iv.directory(root,private=True);names=set()
+    with os.scandir(root) as entries:
+        for e in entries:
+            q.need(len(names)<16,'unbounded-native-restore-shelf');names.add(e.name)
+    trials={};ids={rid for rid in shelf if 'local-'+rid in names}
+    q.need(ids and names=={'local-'+r for r in ids}|{'intent-'+r+'.json' for r in ids},
+           'incomplete-or-unregistered-native-restore-shelf')
+    for rid in sorted(ids):
+        past=source/('local-'+rid);clone=root/past.name;intent=root/('intent-'+rid+'.json')
+        info,raw=iv.fileinfo(intent,16384,private=True,body=True)
+        q.need(json.loads(raw,object_pairs_hook=iv.unique)=={'kind':'gfctl-local-restore-copy-intent/1','request':rid,
+               'manifest_sha256':shelf[rid][iv.MANIFEST][1]['sha256'],'source_site':site,'destination_parent':iv.node(rs)},
+               'different-restored-point-or-intent')
+        original=iv.basis(past,sealed=True);opened=iv.basis(clone,sealed=True)
+        m,raw=iv.fileinfo(past/iv.MANIFEST,4<<20,private=True,body=True);doc=json.loads(raw,object_pairs_hook=iv.unique)
+        files=[{'name':name,'mode':'0600',**shelf[rid][name][1]} for name in
+               (iv.DB,*(iv.MEDIA+'/'+k for k in sorted(original['content']['media'])))]
+        q.need(m==shelf[rid][iv.MANIFEST][1] and doc['point']==past.name and doc['ef_history']==original['content']['ef'] and
+               doc['files']==files,'historical-manifest-does-not-attest-SQLite-and-GIF-bytes')
+        q.need(original['content']==opened['content'] and original['volume']!=opened['volume'] and
+               original['db_inode']!=opened['db_inode'] and set(os.listdir(clone))=={iv.MANIFEST,iv.DB,iv.MEDIA},
+               'restored-historical-SQLite-or-referenced-GIF-diverged')
+        nodes={}
+        for rel,(inode,src_info) in shelf[rid].items():
+            f=clone/rel;data,_=iv.fileinfo(f,iv.MAX_DB,private=True)
+            q.need(_node(f)!=inode and data==src_info,'restored-member-is-not-a-separate-byte-exact-copy')
+            nodes[rel]=[_node(f),data]
+        trials[rid]=q.sha(q.canon([opened,nodes,_node(intent),info]))
+    q.need(rs.st_ctime_ns==iv.directory(root,private=True).st_ctime_ns,'native-restore-shelf-changed')
+    return trials
+
+
+def _shelves(ct):
+    shelf={}
+    for rid,row in ct.load()['requests'].items():
+        if row['action']=='backup-local':
+            q.need(q.match(q.H32,rid) and row['status']=='backup-completed','unresolved-managed-backup')
+            point=SITE/BACKUPS/('local-'+rid)
+            files=(point/'backup-manifest.json',point/'SQLite.db',*(point/iv.MEDIA).iterdir())
+            q.need(len(files)<=66 and len(files)>=3,'no-managed-SQLite-GIF-and-manifest')
+            shelf[rid]={f.relative_to(point).as_posix():[_node(f),iv.fileinfo(f,iv.MAX_DB,private=True)[0]] for f in sorted(files)}
+            q.need(shelf[rid][iv.MANIFEST][1]['sha256']==row['result_sha256'],
+                   'native-storage-protected-backup-manifest-drift')
+    q.need(shelf,'no-installed-managed-backup-on-this-VM')
+    trials=_restore_shelf(SITE/TRIALS,SITE/BACKUPS,shelf,ct.backup_site())
+    return shelf,trials
+
+
 def _protected(ct,where,observed,reader,cat,current):
     import hosted_owner_guest as owner
     from gfctl.adapters.existing_backup import _stamps
-    from gfctl.adapters import single_host_backup as backup
-    q.need(owner.side(where)==observed,'native-storage-live-workload-drift')
+    from gfctl.adapters import single_host_backup as backup,single_host_restore as restore
+    q.need((backup.DEST,restore.ROOT)==(BACKUPS,TRIALS) and owner.side(where)==observed,'native-storage-live-workload-drift')
     bound=reader._bound();v=reader.candidates()
     q.need(v['state']=='present' and v['snapshots'],'no-real-stock-v1-automatic-backup-for-storage')
     latest=v['snapshots'][0];sid=latest['snapshot_id'];plan=reader.review(sid,latest['manifest_sha256'])['plan']
     data=plan['data'];stamps=_stamps(reader._root(sid),bound.volume_inode[0],bound.volume_owner)
     q.need(data['media_count']>0 and data['ef_count'] in (90,91,92) and observed['media_count']>0,
            'stock-backup-with-actual-sqlite-ef-and-linked-GIF-required')
-    shelf={}
-    for rid,row in ct.load()['requests'].items():
-        if row['action']=='backup-local':
-            q.need(q.match(q.H32,rid) and row['status']=='backup-completed','unresolved-managed-backup')
-            point=SITE/backup.DEST/('local-'+rid)
-            files=(point/'backup-manifest.json',point/'SQLite.db',*(point/iv.MEDIA).iterdir())
-            q.need(len(files)<=66 and len(files)>=3,'no-managed-SQLite-GIF-and-manifest')
-            shelf[rid]=[[_node(f),iv.fileinfo(f,iv.MAX_DB,private=True)[0]] for f in sorted(files)]
-            q.need(iv.fileinfo(point/'backup-manifest.json',1<<20,private=True)[0]['sha256']==row['result_sha256'],
-                   'native-storage-protected-backup-manifest-drift')
-    q.need(shelf,'no-installed-managed-backup-on-this-VM')
+    shelf,trials=_shelves(ct)
     excepted=[[_node(path),iv.fileinfo(path,1<<20,private=True)[0]] for path in
               (cat.objects/current,cat.objects/'unknown-protected')]
-    return {'protected_digest':q.sha(q.canon([observed,owner.refs(),shelf,latest['manifest_sha256'],data['members'],stamps,excepted])),
+    return {'protected_digest':q.sha(q.canon([observed,owner.refs(),shelf,trials,latest['manifest_sha256'],data['members'],stamps,excepted])),
             'stock_media_count':data['media_count'],'stock_ef_count':data['ef_count'],'stock_snapshot':sid,
-            'stock_manifest_sha256':latest['manifest_sha256'],'durable_v2_backup_count':len(shelf)}
+            'stock_manifest_sha256':latest['manifest_sha256'],'durable_v2_backup_count':len(shelf),'protected_restore_count':len(trials),
+            'protected_restores_sha256':q.sha(q.canon(trials))}
 
 
 def run(ct,g,where,observed):
@@ -211,7 +253,7 @@ def run(ct,g,where,observed):
                 report=collect(SimpleNamespace(path=vol,identity=observed['volume']),SITE)
                 cats=report['categories']
                 q.need(any('data' in v['roles'] for v in report['filesystems']) and
-                       all(cats[k]['coverage']=='complete' and cats[k]['allocated_bytes']>0 for k in ('sqlite','media','v1-auto','v2-backups')) and
+                       all(cats[k]['coverage']=='complete' and cats[k]['allocated_bytes']>0 for k in ('sqlite','media','v1-auto','v2-backups','v2-restore-checks')) and
                        owner.side(where)==observed and ct.load()==state and not os.path.lexists(ROOT),
                        'unproven-actual-native-protected-disk-usage')
                 ct._app_locks_held(fds);guard();reports.append(report);return report
@@ -324,4 +366,8 @@ def terminal(ct,where):
            and row['status']=='cache-completed' and row['action']=='storage-clean-one' and out['object']==s['stale'] and
            out['allocated_bytes']==s['allocated'] and not os.path.lexists(CACHE/'storage-v1'/'objects'/s['stale']) and
            all(out[k] is v for k,v in perm.DENIAL.items()),'inconsistent-native-storage-terminal-readback')
+    _,reopened=_shelves(ct)  # Also on the explicit readbacks after reboot and handback to v1.
+    q.need(len(reopened)==out.get('protected_restore_count')==s.get('protected_restore_count') and
+           q.sha(q.canon(reopened))==out.get('protected_restores_sha256')==s.get('protected_restores_sha256'),
+           'different-restore-shelf-after-native-cleanup')
     return out

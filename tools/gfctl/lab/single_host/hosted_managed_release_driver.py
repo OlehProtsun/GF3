@@ -64,7 +64,7 @@ def roll(arm,current,d,Pty,argv,checkpoint,refresh,ask,advance,canary):
             t.wait('LAB_V2_ROLLBACK_FINISHED');t.send(b'q');t.ok()
         refresh();receipt=ask(verb,rid.encode('ascii'))
         if role=='v2-refuse-incompatible':
-            q.need(receipt['blocked'] is True and receipt['target']==src.ONE and receipt['count']==92 and
+            q.need(receipt['blocked'] is receipt['stock_git_policy_refused'] is True and receipt['target']==src.ONE and receipt['count']==92 and
                    ask('status')['workload']==before,'unsafe-rollback-must-refuse-without-writing')
             refused=receipt
         else:

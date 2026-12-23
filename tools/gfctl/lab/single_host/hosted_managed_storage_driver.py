@@ -42,7 +42,7 @@ def exercise(arm,current,d,Pty,terminal_argv,checkpoint,refresh,ask):
     q.need(before['kind']==storage.SCOPE and before['phase']=='staged' and before['owner']=='v2' and before['request']==stage and
            q.match('gfart-'+q.H32,before['stale']) and q.match(q.H64,before['stage']) and before['allocated_bytes']>=8<<20,
            'no-fresh-actual-LAB-cache-on-this-disk')
-    checkpoint('v2-storage-one-real-expired-cache-staged',stage=before['stage'],allocated_bytes=before['allocated_bytes'])
+    checkpoint('v2-storage-one-real-expired-cache-staged',staged_digest=before['stage'],allocated_bytes=before['allocated_bytes'])
     rid,session=open_session(storage.ACTIONS[1])
     with session as s:
         enter(s);s.wait('Дія або Enter для виходу:');s.send(b'C\n')
@@ -55,7 +55,7 @@ def exercise(arm,current,d,Pty,terminal_argv,checkpoint,refresh,ask):
            out['allocated_bytes']==before['allocated_bytes'] and out['receipt_free_bytes_delta']>=8<<20 and
            out['independent_statvfs_delta']>=8<<20 and out['protected_unchanged'] is out['real_v1_source'] is True and
            (out['current_release'],out['prior_release'])==storage.RELEASES and out['stock_media_count']>0 and
-           out['durable_v2_backup_count']>0 and out['production_authorized'] is False,
+           out['durable_v2_backup_count']>0 and out['protected_restore_count']>0 and out['production_authorized'] is False,
            'single-host-managed-physical-storage-witness-failed')
     checkpoint('v2-storage-installed-SSH-confirmed-one-inode',receipt=out)
     return out

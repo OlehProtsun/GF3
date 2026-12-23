@@ -30,7 +30,7 @@ def media(a,state,checked,save):
     base=require_owner_hosted();stage=base/'gfctl-rehearsal-original-OCIs';qual=a.tree/'qualification';target=qual/'managed-fixtures'
     q.need(qual==base/'gf3-r4-v1-qualification-kvm/second-media/qualification' and stage==stage.resolve(strict=True),'wrong-private-hosted-release-site')
     native=(stage/'native.zip').read_bytes();comp=(stage/'compatible.zip').read_bytes()
-    slots=[lit.slot_from(r,native,comp) for r in (lit.R3,lit.ONE,lit.TWO,lit.PROTECTED,lit.COMPAT)]
+    slots=[lit.slot_from(r,native,comp) for r in (lit.R3,lit.BASE,lit.ONE,lit.TWO,lit.PROTECTED,lit.COMPAT)]
     save(target/'native.zip',native);save(target/'compatible.zip',comp)
     for s in slots:
         if s.release not in (lit.TWO,lit.COMPAT):continue  # Existing R3 workload and reject-only nonidentical slots have no target effect.

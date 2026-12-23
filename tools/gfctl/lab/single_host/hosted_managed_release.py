@@ -56,8 +56,16 @@ def actual_catalog(slot):
     cat=json.loads(raw,object_pairs_hook=iv.unique)
     q.need(cat==src.catalog(slot),'actual-Docker-EF-differs-from-independently-signed-metadata')
     return cat
-def st_unchanged(path):
-    st=path.lstat();return [st.st_dev,st.st_ino,st.st_ctime_ns,st.st_mode]
+def app_marker(path,value):
+    q.need(not os.path.lexists(path) and (value==b'v2\n' or q.match(q.H32,value.decode('ascii').removesuffix('\n'))),
+           'unknown-or-stale-fixed-volume-marker')
+    fd=os.open(path,os.O_WRONLY|os.O_NOFOLLOW|os.O_CREAT|os.O_EXCL|os.O_CLOEXEC,0o400)
+    with os.fdopen(fd,'wb') as out:
+        out.write(value);out.flush();os.fchmod(out.fileno(),0o444);os.fsync(out.fileno())
+        stat1=os.fstat(out.fileno());q.need(stat1.st_nlink==1 and stat1.st_uid==0 and stat.S_IMODE(stat1.st_mode)==0o444
+              and os.path.samestat(stat1,path.lstat()),'enrollment-marker-not-owned-and-readable-to-the-nonroot-app')
+    owner.fsync_dir(path.parent)
+
 def protection():
     e=engine();n=e.container('nginx');network,=e.docker_json('network','inspect',e.NETWORK)
     q.need(n['State']['Running'] is True and e.timer_state()==(True,True) and n['HostConfig']['RestartPolicy']['Name']=='unless-stopped' and
@@ -86,8 +94,24 @@ def probe_binds(image,work):
     path=work/'bind-probe.json';owner.exclusive(path,q.canon(doc))
     cmd=(*DOCKER,'compose','--env-file','/dev/null','-p',name,'-f',str(path),'create','--no-build','--pull','never','probe')
     r=subprocess.run(cmd,env=q.ENV,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=35)
-    q.need(r.returncode!=0 and not os.path.lexists(never) and not docker('ps','--all','-q','--filter','label=com.docker.compose.project='+name).strip()
-           and (b'bind source path does not exist' in r.stderr.lower() or b'bind source path is not a directory' in r.stderr.lower()),'noncreating-stock-binds-not-proven')
+    fixed=('bind source path does not exist','bind source path is not a directory','bind source path is not accessible')
+    def specific(error):return any(v.encode() in error.lower() for v in fixed)
+    actual=docker('ps','--all','--quiet','--no-trunc','--filter','label=com.docker.compose.project='+name).decode().splitlines()
+    q.need(not os.path.lexists(never),'absent-bind-was-created')
+    if r.returncode:
+        q.need(not actual and specific(r.stderr),'noncreating-stock-binds-not-proven')
+        return
+    # Some daemon versions validate a bind only at start, not create.
+    q.need(len(actual)==1 and q.match(q.H64,actual[0]),'unexpected-bind-counterexample-container')
+    cid=actual[0];[item]=json.loads(docker('container','inspect',cid))
+    q.need(item['State']['Status']=='created' and item['State']['Running'] is False and item['Image']==image and
+           item['Config']['Entrypoint']==['/bin/false'] and item['Config']['Labels']['com.docker.compose.project']==name and
+           item['HostConfig']['NetworkMode']=='none' and not item['HostConfig']['PortBindings'],'inert-probe-not-verifiably-isolated')
+    st=subprocess.run((*DOCKER,'container','start','--',cid),env=q.ENV,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=30)
+    [ended]=json.loads(docker('container','inspect',cid))
+    q.need(st.returncode!=0 and specific(st.stderr) and not os.path.lexists(never) and ended['State']['Running'] is False
+           and ended['Id']==cid and ended['State']['StartedAt'].startswith('0001-01-01'),'engine-allowed-unproven-noncreating-mount')
+    docker('container','rm','--',cid);q.need(not os.path.lexists(never),'missing-bind-changed-after-negative-probe')
 def stage_inputs(ct,g,where,w,p,keys,observed):
     q.need(g['action']=='v2-stage-release-inputs' and observed['release']==src.R3 and not os.path.lexists(INTRO) and
            not os.path.lexists(ANCHOR.parent),'not-a-new-fixed-disposable-qualification')
@@ -106,16 +130,28 @@ def stage_inputs(ct,g,where,w,p,keys,observed):
                    'accepted-source-staging-lease-or-machine-changed')
         ongoing()
         old=src.slot(src.R3);q.need(base_image(old)==observed['app_image'],'wrong-initial-existing-v1-image')
+        setup=json.loads(q.read(Path('/root')/('gf3-v1-qual-'+where['hostname'][-8:])/'restore-input.json',16384),object_pairs_hook=iv.unique)
+        def uid(image):
+            raw=docker('run','--rm','--pull','never','--network','none','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges:true','--entrypoint','/usr/bin/id',image,'-u',limit=32,timeout=20)
+            return raw==b'1654\n'
+        q.need(setup['gf3_runtime']==observed['app_image'] and setup['volume']==vol and setup['uid']==1654 and root.stat().st_uid==1654
+               and uid(observed['app_image']),'candidate-non-root-runtime-id-or-volume-changed')
         candidates=[]
         for sha in (src.TWO,src.COMPAT):
             slot=src.slot(sha);archive=src.archive_path(slot)
             docker('load','--input',archive,limit=16384,timeout=240)
-            item=base_image(slot);actual_catalog(slot);candidates.append([sha,item])
+            item=base_image(slot);q.need(uid(item),'candidate-nonroot-UID-differs');actual_catalog(slot);candidates.append([sha,item])
         path=src.ROOT/'qualified-release.pack';raw=q.read(path,90<<20);q.need(q.sha(raw)==q.read(src.ROOT/'pack-sha256',64).decode(),'wrong-exact-LAB-Git-trees')
         q.need(git('remote')=='' and git('rev-parse','HEAD')==old.release,'no-isolated-existing-Git-tree')
         subprocess.run(('/usr/bin/git','-C','/opt/gf','-c','core.hooksPath=/dev/null','index-pack','--stdin'),input=raw,stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL,env=q.ENV,timeout=90,check=True)
-        for sha in (src.ONE,src.TWO,src.PROTECTED,src.COMPAT):admissible_git(src.slot(sha))
+        # A second disconnected fixture history is complete through its own pinned BASE root.
+        # Do not publish a disconnected pack with missing parents as if it were a verified graph.
+        shallow=Path('/opt/gf/.git/shallow');baseline=(src.R3+'\n').encode()
+        q.need(q.read(shallow,256)==baseline and git('rev-parse','refs/heads/PROD2')==src.R3,'not-the-original-test-only-shallow-history')
+        owner.replace_reviewed(shallow,q.sha(baseline),baseline+(src.BASE+'\n').encode(),0o600)
+        for sha in (src.BASE,src.ONE,src.TWO,src.PROTECTED,src.COMPAT):admissible_git(src.slot(sha))
+        git('fsck','--strict','--no-reflogs','--no-dangling',src.R3,src.PROTECTED,src.COMPAT)
         from gfctl.adapters import single_host_rollback as rb
         q.need(rb.git_pair(git,src.COMPAT,src.TWO,src.COMPAT_TREE,src.slot(src.TWO).tree)==['FrontEnd/public/gfctl-rollback-lab.txt'],
                'real-rollback-safe-path-check-not-passed')
@@ -127,8 +163,8 @@ def stage_inputs(ct,g,where,w,p,keys,observed):
         # No existing source, enrolled volume stamp, symlink, actual v1 helper or host data is replaced.
         q.need(not os.path.lexists(ANCHOR.parent) and not os.path.lexists(root/'.gfctl-volume-id') and owner.side(where)==observed,'different-LAB-enrollment-or-source-volume')
         ongoing();ANCHOR.parent.mkdir(mode=0o755);ANCHOR.mkdir(mode=0o755);stamp=secrets.token_hex(16).encode()+b'\n'
-        owner.exclusive(ANCHOR/'enrolled-generation',b'v2\n',0o444);owner.exclusive(ANCHOR/'enrolled-volume',stamp,0o444)
-        owner.exclusive(root/'.gfctl-volume-id',stamp,0o444)
+        app_marker(ANCHOR/'enrolled-generation',b'v2\n');app_marker(ANCHOR/'enrolled-volume',stamp)
+        app_marker(root/'.gfctl-volume-id',stamp)
         # Read-only native evidence for stop/readback; never install on a real host.
         mount=Path('/run/gfctl-v2-live/workload-readonly-data')
         q.need(not os.path.lexists(mount) and not mount.parent.is_symlink(),'preexisting-ambiguous-readonly-workload-view')
@@ -155,7 +191,10 @@ def input_plan(ct,g,where,observed):
     op=migrations.plan(oldcat,newcat,actual['ef'],baseline_schema=old.schema,observed_schema=actual['schema'])
     if g['action']=='v2-refuse-incompatible':
         q.need(op['eligible'] is False and len(new.ef_ids)<len(old.ef_ids),'mismatching-EF-rollback-was-not-refused')
-        return {'blocked':True,'reason':'target-cannot-open-current-EF-history','from':f,'target':t,'request':g['request'],'count':len(old.ef_ids)}
+        try:rb.git_pair(git,old.release,new.release,old.tree,new.tree)
+        except rb.Blocked:pass
+        else:raise ValueError('incompatible-rollback-was-also-a-migration-safe-Git-diff')
+        return {'blocked':True,'stock_git_policy_refused':True,'reason':'target-cannot-open-current-EF-history','from':f,'target':t,'request':g['request'],'count':len(old.ef_ids)}
     q.need(op['eligible'] is True and op['risk'] in ('N','A','A*') and newcat['hasRuntimeSeed'] is False and
            base_image(new)!=base_image(old),'non-additive-or-unknown-release-fixture')
     if g['action']=='v2-rollback-compatible':
@@ -163,7 +202,7 @@ def input_plan(ct,g,where,observed):
             rb.git_pair(git,old.release,new.release,old.tree,new.tree)==['FrontEnd/public/gfctl-rollback-lab.txt'],'rollback-not-an-authorized-safe-diff')
     q.need(git('rev-parse','refs/heads/PROD2')==src.R3,'even-disposable-baseline-ref-was-modified')
     state=ct.load();return {'kind':'LAB_EXISTING_V1_TEST_RELEASE_REVIEW/1','effect':KINDS[g['action']],'from':f,'target':t,'request':g['request'],
-        'from_image':observed['app_image'],'target_image':base_image(new),'data':observed['data_sha256'],'source_container':observed['app'],
+        'from_image':observed['app_image'],'target_image':base_image(new),'data':observed['data_sha256'],'source_container':observed['app'],'source_started':engine().container('gf3-app')['State']['StartedAt'],
         'volume':observed['volume'],'db_node':observed['db_inode'],'risk':op['risk'],'pending':op['pending'],'ingress':ct.current_v2_ingress(),
         'generation':state['generation'],'boot':ct.boot_id(),'ledger_sha256':q.sha(q.canon(state)),'protected':protection(),'production_authorized':False}
 def bundle():
@@ -223,7 +262,7 @@ def qualify(tag,job,old,new,point,details,env):
     from gfctl.adapters.release_runtime import media_hashes
     base=job/tag;base.mkdir(mode=0o700);clone=backup.materialize(point,base,'clone',expected_digest=backup.manifest_digest(point))
     stamp=secrets.token_hex(16).encode()+b'\n';marker=base/'enrolled-volume'
-    owner.exclusive(marker,stamp,0o444);owner.exclusive(clone/'.gfctl-volume-id',stamp,0o444)
+    app_marker(marker,stamp);app_marker(clone/'.gfctl-volume-id',stamp)
     for f in (clone/'communication-gifs').iterdir():os.chown(f,1654,1654)
     for f in (clone/'SQLite.db',clone/'communication-gifs',clone):os.chown(f,1654,1654)
     runner(base_image(new),clone,marker,'migrate',details,env);runner(base_image(new),clone,marker,'verify',details,env)
@@ -233,6 +272,13 @@ def qualify(tag,job,old,new,point,details,env):
     runner(base_image(new),clone,marker,'ordinary',details,env)
     return {k:v[k] for k in ('targetSchema','targetHistory','checkedRows','checkedTables','risk')}
 
+def clean_exit(app,started):
+    s=app['State']
+    from datetime import datetime
+    def parse(stamp):return datetime.fromisoformat(stamp.replace('Z','+00:00'))
+    q.need(s['Status']=='exited' and s['StartedAt']==started and type(s['ExitCode']) is int and s['ExitCode']==0
+      and type(s['Pid']) is int and s['Pid']==0 and all(s[k] is False for k in ('Running','Restarting','Paused','Dead','OOMKilled'))
+      and s['Error']=='' and parse(s['FinishedAt'])>parse(started),'real-app-did-not-shut-down-cleanly')
 def fenced(old_id,view,db,vol,*,host_sqlite=True):
     e=engine(); [old]=json.loads(docker('container','inspect',old_id))
     q.need(old['Id']==old_id and old['State']['Running'] is old['State']['Restarting'] is False
@@ -240,7 +286,7 @@ def fenced(old_id,view,db,vol,*,host_sqlite=True):
            and [db.stat().st_dev,db.stat().st_ino]==view['db_node']
            and [db.parent.stat().st_dev,db.parent.stat().st_ino]==[view['volume']['mount_device'],view['volume']['mount_inode']],
            'LAB-existing-application-writer-or-volume-fence-missing')
-    e.docker_data_users(db,vol,{old_id})
+    clean_exit(old,view['source_started']);e.docker_data_users(db,vol,{old_id})
     if host_sqlite:
         e.host_database_users(db,lambda p:[p,*(p.with_name(p.name+s) for s in ('-wal','-shm','-journal'))])
     return True
@@ -341,7 +387,7 @@ def deploy(ct,g,where,w,p,keys,observed,view):
         current=bundle();dest=prepare_candidate(current,old,new,g,where,details,observed['app_image'])
         step('02-fence-intent');e.docker_data_users(db,vol,{ident})
         # Persist an explicit no-restart policy before stopping. Kernel/SSH loss cannot reopen the old image automatically.
-        docker('container','update','--restart=no',ident);docker('container','stop','--time','25',ident,timeout=45)
+        docker('container','update','--restart=no',ident);docker('container','stop','--signal=SIGTERM','--timeout=-1','--',ident,timeout=65)
         def external_fence():
             # A pre-release capture holds its own checked SQLite BEGIN IMMEDIATE; external writers must still be absent.
             placed();fenced(ident,view,db,vol,host_sqlite=False)
@@ -446,12 +492,12 @@ def rollback_factory(g,where,w,p,keys):
             app=self.r.container('gf3-app')
             q.need(self.placements(n)==(old.release,self.source(n)) and app['Id']==n['source_container'] and app['Image']==n['source_id']
                   and rb._app_policy(app,old.schema,vol)==n['app_runtime_sha256'],'unreviewed-stop-for-rollback')
-            self.r.docker_data_users(self.db(),vol,{app['Id']});docker('container','stop','--time','30','--',app['Id'],timeout=45)
+            self.r.docker_data_users(self.db(),vol,{app['Id']});docker('container','stop','--signal=SIGTERM','--timeout=-1','--',app['Id'],timeout=65)
         def quiet(self,n):
             app=self.r.container('gf3-app')
             q.need(app['Id']==n['source_container'] and app['Image']==n['source_id'] and app['State']['Status']=='exited'
                   and app['State']['Running'] is False and app['HostConfig']['RestartPolicy']['Name']=='unless-stopped','source-not-stopped-for-image-only-rollback')
-            self.r.docker_data_users(self.db(),vol,{app['Id']})
+            clean_exit(app,n['source_started']);self.r.docker_data_users(self.db(),vol,{app['Id']})
             self.r.host_database_users(self.db(),lambda pp:[pp,*(pp.with_name(pp.name+s) for s in ('-wal','-shm','-journal'))])
             q.need(rb.data.proof(self.db(),frozen=True)==n['data'] and self.protected()==n['protected'],'data-changed-while-rollback-source-stopped')
         def select_git(self,n):choose_git(old,new)
