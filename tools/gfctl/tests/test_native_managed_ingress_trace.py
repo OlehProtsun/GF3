@@ -8,6 +8,19 @@ import qualification as q,hosted_managed_ingress_trace as tr,hosted_owner_guest 
 from gfctl.core import backup_fs as fs
 
 class Trace(unittest.TestCase):
+    def test_canary_http_refusal_uses_attested_container_and_exports_only_status(self):
+        import hosted_managed_canary as canary
+        container='c'*64
+        reply=SimpleNamespace(returncode=22,stdout=b'private response\nLAB_HTTP_CODE:403')
+        with patch.object(canary.subprocess,'run',return_value=reply) as docker:
+            with self.assertRaisesRegex(ValueError,'^canary-upload-22-http-403$') as refused:
+                canary.wire(container,'upload','POST','/api/communications/with-gif',token='fixture-token')
+            self.assertEqual(owner.fault_site(refused.exception),'canary-upload-22-http-403')
+            args=docker.call_args.args[0]
+            self.assertIn(container,args)
+            self.assertNotIn('fixture-token',str(args))
+            self.assertIn(b'fixture-token',docker.call_args.kwargs['input'])
+
     def test_existing_volume_mount_preserves_readonly_when_requested_and_never_copies_files(self):
         from hosted_managed_release import offline_mounts
         vol='gf3-analogue-01234567'

@@ -1,11 +1,13 @@
 """Single disposable fixture message through genuine GF3; private token never crosses the guest or argv."""
-import contextlib,datetime,hashlib,json,os,sqlite3,uuid,time
+import datetime,json,os,subprocess,uuid
 from pathlib import Path
 import qualification as q,hosted_owner_guest as owner,managed_backup_witness as iv
 import hosted_managed_release as rel
-from hosted_managed_restore import MEDIA,docker
+from hosted_managed_restore import MEDIA,DOCKER
 
-def wire(method,path,body=None,token=None,forms=()):
+def wire(container,phase,method,path,body=None,token=None,forms=()):
+    q.need(q.match(q.H64,container) and phase in ('login','mode','upload','list','gif'),
+           'unidentified-LAB-canary-workload-or-phase')
     q.need(method in ('POST','GET') and path.startswith('/api/') and not any(ch in path for ch in ('"','\\','\n','\r','?','#')),'unexpected-LAB-GF3-route')
     lines=['url = "http://127.0.0.1:8080'+path+'"','request = "'+method+'"']
     if token:
@@ -13,8 +15,16 @@ def wire(method,path,body=None,token=None,forms=()):
         lines.append('header = "Authorization: Bearer '+token+'"')
     if body is not None:lines+=['header = "Content-Type: application/json"','data = '+json.dumps(json.dumps(body,separators=(',',':')))]
     for form in forms:lines.append('form = '+json.dumps(form))
-    return docker('exec','-i','gf3-gf3-app-1','/usr/bin/curl','--noproxy','*','--fail','--silent','--max-time','10','--config','-',
-        stdin=('\n'.join(lines)+'\n').encode(),timeout=15,limit=iv.MAX_GIF)
+    result=subprocess.run((*DOCKER,'exec','-i',container,'/usr/bin/curl','--noproxy','*','--fail','--silent',
+                           '--max-time','10','--write-out','\nLAB_HTTP_CODE:%{http_code}','--config','-'),
+                          input=('\n'.join(lines)+'\n').encode(),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                          env=q.ENV,cwd='/',timeout=15)
+    payload,sep,status=result.stdout.rpartition(b'\nLAB_HTTP_CODE:')
+    http=int(status) if sep and len(status)==3 and status.isdigit() else 0
+    code=max(0,min(result.returncode,255))
+    q.need(result.returncode==0 and 200<=http<300 and 0<len(payload)<=iv.MAX_GIF,
+           f'canary-{phase}-{code}-http-{http}')
+    return payload
 def canary_root(rid):
     q.need(q.match(q.H32,rid),'foreign-fixed-business-check');return owner.STORE/('message-'+rid)
 def run(ct,g,where,w,p,keys,observed):
@@ -25,9 +35,10 @@ def run(ct,g,where,w,p,keys,observed):
         ct._app_locks_held(fds);ct.current_v2_ingress();ct.maintenance_idle();owner.admit_held_operation(ct,g,where,w,p,keys)
         prior=iv.basis(data);q.need(q.sha(q.canon(prior))==observed['data_sha256'] and owner.side(where)==observed,'warm-fixture-changed')
         root.mkdir(mode=0o700);owner.exclusive(root/'intent',q.canon({'request':rid,'vm':where['vm_uuid'],'release':observed['release']}))
-        acct=json.loads(wire('POST','/api/auth/login',{'username':q.read(MEDIA/'manager-name',100).decode().strip(),
+        app=observed['app']
+        acct=json.loads(wire(app,'login','POST','/api/auth/login',{'username':q.read(MEDIA/'manager-name',100).decode().strip(),
               'password':q.read(MEDIA/'manager-password',256).decode().strip()}));q.need(acct['session']['isSystemManager'] is False,'not-ordinary-fixture-manager')
-        mode=json.loads(wire('POST','/api/auth/manager-mode',{'mode':'pc'},acct['accessToken']))
+        mode=json.loads(wire(app,'mode','POST','/api/auth/manager-mode',{'mode':'pc'},acct['accessToken']))
         q.need(mode['session']['workspaceMode']=='pc','missing-GF3-PC-manager');token=mode['accessToken']
         media_keys=sorted(prior['content']['refs'])
         q.need(0<len(media_keys)<=64 and all(q.match(r'[a-f0-9]{32}[.]gif',n) for n in media_keys),'unexpected-real-GIF-source')
@@ -35,7 +46,7 @@ def run(ct,g,where,w,p,keys,observed):
         now=datetime.datetime.now(datetime.timezone.utc)
         title='LAB rollback '+rid
         owner.admit_held_operation(ct,g,where,w,p,keys)
-        msg=json.loads(wire('POST','/api/communications/with-gif',token=token,forms=('Title='+title,'Body=Preserve this independently created business message.',
+        msg=json.loads(wire(app,'upload','POST','/api/communications/with-gif',token=token,forms=('Title='+title,'Body=Preserve this independently created business message.',
              'VisibleFromUtc='+(now-datetime.timedelta(minutes=1)).isoformat(),'DeadlineAtUtc='+(now+datetime.timedelta(days=1)).isoformat(),
              'File=@/data/communication-gifs/'+source+';type=image/gif')))
         q.need(type(msg['id']) is int and msg['id']>0 and msg['title']==title and type(msg['gif']) is dict,'genuine-GF3-creation-not-confirmed')
@@ -49,10 +60,13 @@ def read(ct,where,rid):
     root=canary_root(rid);out=q.record(q.read(root/'receipt.json',4096));token=q.read(root/'ephemeral-session',12000).decode('ascii')
     q.need(out['request']==rid and out['vm']==where['vm_uuid'] and out['release_at_write']==rel.src.COMPAT and q.match(q.UUID,out['key'])
            and type(out['id']) is int and out['id']>0 and out['title']=='LAB rollback '+rid,'unbound-LAB-message')
-    messages=json.loads(wire('GET','/api/communications',token=token))
+    observed=owner.side(where)
+    q.need(observed['release'] in (rel.src.COMPAT,rel.src.TWO),'unqualified-LAB-canary-readback-release')
+    app=observed['app']
+    messages=json.loads(wire(app,'list','GET','/api/communications',token=token))
     checked=[m for m in messages if m.get('id')==out['id'] and m.get('title')==out['title']]
     q.need(len(checked)==1 and str(uuid.UUID(checked[0]['gif']['key']))==out['key'],'genuine-GF3-did-not-return-message')
-    body=wire('GET',f"/api/communications/{out['id']}/gif/{out['key']}",token=token)
+    body=wire(app,'gif','GET',f"/api/communications/{out['id']}/gif/{out['key']}",token=token)
     n=uuid.UUID(out['key']).hex+'.gif';v,r=rel.volume(where);f=iv.basis(r)
     q.need(len(body)==out['gif_bytes']==f['content']['refs'][n] and q.sha(body)==out['gif_sha256']==f['content']['media'][n]['sha256']
         and f['db_inode']==out['data_inode'],'new-business-row-or-attachment-lost')

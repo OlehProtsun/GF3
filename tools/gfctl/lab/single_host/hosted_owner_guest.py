@@ -513,6 +513,8 @@ _FAULT_FILES={'hosted_precold_mirror.py':'pre-cold-mirror','hosted_managed_relea
     'single_host_lifecycle_admission.py':'app-proof','managed_backup_witness.py':'point','gf3_release.py':'stock-release',
     'locked-effect-engine.py':'stock-effects','workload-mirror.py':'workload-mirror','mirror.py':'workload-mirror'}
 def fault_site(fault):
+    if isinstance(fault, ValueError) and q.match(r'canary-(login|mode|upload|list|gif)-[0-9]{1,3}-http-[0-9]{1,3}',str(fault)):
+        return str(fault)
     site=None;t=fault.__traceback__
     while t is not None:
         key=Path(t.tb_frame.f_code.co_filename).name;line=t.tb_lineno
