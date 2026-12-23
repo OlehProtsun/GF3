@@ -1,23 +1,26 @@
 name: R4 isolated exact-kit preflight
 on:
   push:
-    branches: [codex/gf3-v20-lab-managed-rehearsal-1222]
+    branches: [codex/gf3-v20-verified-kit-preflight-1223]
     paths: [.github/workflows/r4-existing-v1-kit-preflight.yml]
 permissions:
   contents: read
   actions: read
 jobs:
   exact-kit:
-    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-v20-lab-managed-rehearsal-1222'
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-v20-verified-kit-preflight-1223'
     runs-on: ubuntu-26.04
     timeout-minutes: 8
     env:
-      TOOL_SOURCE: 9fcc6c3cbaa862e8464126b38e9344a8d594d4f5
+      TOOL_SOURCE: 24f2a927546f90020fb2d79eef90e850bd0b2361
       STOCK_SOURCE: 8d0bb090a0275b424115034d98c6fbdf98572b46
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 9fcc6c3cbaa862e8464126b38e9344a8d594d4f5
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 24f2a927546f90020fb2d79eef90e850bd0b2361
           path: product
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -25,6 +28,9 @@ jobs:
           ref: 8d0bb090a0275b424115034d98c6fbdf98572b46
           path: stock
           persist-credentials: false
+      - name: Verify the fenced SQLite witness
+        run: |
+          PYTHONPATH="$PWD/product/tools/gfctl" /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p test_native_managed_release_qualification.py -k before_migration_content_witness
       - name: Verify the exact unsigned kit in a private Linux namespace
         env:
           GH_TOKEN: ${{ github.token }}
@@ -34,8 +40,8 @@ jobs:
           test "$(git -C product rev-parse HEAD)" = "$TOOL_SOURCE"
           test "$(git -C stock rev-parse HEAD)" = "$STOCK_SOURCE"
           kit="$RUNNER_TEMP/existing-v1-unsigned-kit"
-          gh run download 51192466148 -R OlehProtsun/GF3 -n r4-gfctl-unsigned-kit-9fcc6c3-51192466148-1 -D "$kit"
-          printf '%s  %s\n' c3e15f1dbc731c27e877e559e0a2670c41e5ba30a4c304d596ca0933b0165470 "$kit/gfctl-live-r4.pyz" | sha256sum --check
+          gh run download 51443385730 -R OlehProtsun/GF3 -n r4-gfctl-unsigned-kit-24f2a927-51443385730-1 -D "$kit"
+          printf '%s  %s\n' 0efa367b9dae03bedea5eea62bc80d63aa6a14a5aa5865ba80d21be9b2dc11bd "$kit/gfctl-live-r4.pyz" | sha256sum --check
           fixture="$(sudo mktemp -d /root/gfctl-kit-fixture.XXXXXXXX)"
           git -C product -c tar.umask=0022 archive "$TOOL_SOURCE" -- tools/gfctl-existing-v1 \
             deploy/security/tests/fixtures/gfctl-v1-menu-582200f6.gz | sudo tar --no-same-owner -xf - -C "$fixture"
