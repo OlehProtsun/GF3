@@ -288,6 +288,32 @@ def _show_dialog_result():
             pass  # The operation has already returned. Never replay it here.
 
 
+class MonitorGuide(ModalScreen[None]):
+    """Navigation only. A privileged session cannot open or impersonate the signed reader."""
+    BINDINGS = [("escape","close","Закрити")]
+    CSS = """
+    MonitorGuide { align: center middle; }
+    #guide-box { width: 75; max-width: 100%; height: auto; padding: 1 2; border: solid cyan; background: $surface; }
+    #guide-close { margin-top: 1; }
+    """
+    def compose(self):
+        with Vertical(id="guide-box"):
+            yield Static("Моніторинг і журнали · лише читання",markup=False)
+            yield Static("В окремому SSH-сеансі увійдіть як уже зареєстрований читач "
+                         "(не root) і виконайте:",markup=False)
+            yield Static("/opt/gfctl-v2-live-tool/current/gfctl production dashboard",markup=False)
+            yield Static("[1] Хост / CPU / RAM   [2] GF3 / HTTPS / БД   [3] Guard\n"
+                         "[4] Копії   [5] Діагностика після reboot   [6] Журнали\n"
+                         "Доступність читача тут не перевіряється. Його ролі не змінюються.",markup=False)
+            yield Button("Назад",id="guide-close")
+    def on_mount(self):
+        self.query_one("#guide-close",Button).focus()
+    def action_close(self):
+        self.dismiss(None)
+    def on_button_pressed(self,event:Button.Pressed):
+        if event.button.id=="guide-close": self.action_close()
+
+
 class ManagedConsole(DeployConsole):
     """Fixed root SSH menu; the observer and the legacy v1 shell never import it."""
     TITLE = "GF3 v2 · Односерверне керування"
@@ -296,7 +322,7 @@ class ManagedConsole(DeployConsole):
     .operator-actions { height: auto; }
     .operator-actions Button { width: auto; min-width: 18; }
     """
-    BINDINGS = [("a", "application", "Застосунок"), ("b", "backup", "Backup"), ("i", "backup_status", "Стан копії"),
+    BINDINGS = [("m", "monitoring", "Моніторинг"), ("a", "application", "Застосунок"), ("b", "backup", "Backup"), ("i", "backup_status", "Стан копії"),
                 ("r", "deploy_receipt", "Квитанція Deploy"), ("s", "storage", "Storage"),
                 ("x", "rollback", "Rollback"), ("v", "rollback_status", "Стан Rollback")]
 
@@ -319,6 +345,7 @@ class ManagedConsole(DeployConsole):
         with Horizontal(classes="operator-actions"):
             yield Button(Text("[B] Backup"), id="operator-backup")
             yield Button(Text("[S] Storage / очищення"), id="operator-storage")
+            yield Button(Text("[M] Моніторинг"), id="operator-monitor")
         with Horizontal(classes="operator-actions"):
             yield Button(Text("[R] Квитанція Deploy"), id="operator-deploy-receipt")
             yield Button(Text("[I] Стан Backup"), id="operator-backup-status")
@@ -338,7 +365,9 @@ class ManagedConsole(DeployConsole):
         self.query_one("#operator-rollback-status", Button).disabled = self.busy or self.ownership["owner"] != "v2"
 
     def on_button_pressed(self, event: Button.Pressed):
-        if event.button.id == "operator-application":
+        if event.button.id == "operator-monitor":
+            self.action_monitoring()
+        elif event.button.id == "operator-application":
             self.action_application()
         elif event.button.id == "operator-backup":
             self.action_backup()
@@ -354,6 +383,11 @@ class ManagedConsole(DeployConsole):
             self.action_rollback_status()
         else:
             super().on_button_pressed(event)
+
+    def action_monitoring(self):
+        self.menu_prefix = False
+        if not self.busy and not isinstance(self.screen,ModalScreen):
+            self.push_screen(MonitorGuide())
 
     def action_application(self):
         self.menu_prefix = False

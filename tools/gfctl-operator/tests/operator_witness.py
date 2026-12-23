@@ -230,6 +230,10 @@ def main(wheels):
     # Real installed entry in two terminal sizes, including hidden-by-markup
     # regression and both safe default exits. There is no positive live grant.
     for size, decline in (((80,24), b"\x1b"), ((120,36), b"\r")):
+        code,guide=pty_command(root,shell,(("[M] Моніторинг".encode(),b"m"),
+                                           (b"/opt/gfctl-v2-live-tool/current/gfctl production dashboard",b"\x11")),
+                               size=size,progress=True)
+        assert code==0 and "Моніторинг і журнали".encode() in guide
         # A separate new session proves missing evidence cannot enable lifecycle.
         code,life=pty_command(root,shell,((b"Start / Stop / Restart: [A]",b"a"),
                                           ("Керування заблоковано".encode(),b"\x11")),size=size,progress=True)
@@ -238,7 +242,7 @@ def main(wheels):
                                 size=size,progress=True)
         assert code==0 and path.encode() in screen
         for label in ("[11] Deploy PROD2","[X] Rollback","[A] Застосунок","[B] Backup","[S] Storage / очищення",
-                      "[R] Квитанція Deploy","[I] Стан Backup","[V] Стан Rollback"):
+                      "[M] Моніторинг","[R] Квитанція Deploy","[I] Стан Backup","[V] Стан Rollback"):
             assert label.encode() in screen, (size,label)
     calls=(root/"run/witness/gateway-calls").read_text().splitlines()
     assert calls.count("plan")==2 and not (root/"run/witness/UNEXPECTED-APPLY").exists(),calls
@@ -286,7 +290,7 @@ def main(wheels):
         "result":"PASS","prefix":"gfctl-v2 then literal 11 then Escape or default Enter","short_command_bound":True,"interrupted_command_publication_recovered":True,"foreign_command_refused":True,"verified_runtime_files":len(hashes),
         "wheel_pins":len(pins),"typed_site_signature_verified":True,"idempotent_installer":True,
         "distinct_signature_namespace_enforced":True,"unknown_runtime_refused":True,"withdrawal_refused":True,
-        "v1_kept":True,"argument_refused":True,"unproven_lifecycle_effect_refused":True,"review_calls":2,"stock_apply_calls":0,"visible_action_shortcuts":8,"sizes":["80x24","120x36"],"deploy_reconnect":reconnect}))
+        "v1_kept":True,"argument_refused":True,"unproven_lifecycle_effect_refused":True,"review_calls":2,"stock_apply_calls":0,"visible_action_shortcuts":9,"readonly_observer_navigation":True,"sizes":["80x24","120x36"],"deploy_reconnect":reconnect}))
 
 
 if __name__=="__main__":

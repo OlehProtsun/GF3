@@ -28,6 +28,19 @@ AREAS = (
                         ("guard_last_completed_at","Останній Guard"),("guard_next_at","Наступний Guard"))),
     ("Локальні копії", (("auto_backup_inventory","Метадані"),("auto_backup_count","Кількість"),
                        ("auto_backup_latest_at","Остання копія"),("auto_backup_age_s","Давність"))),
+    ("Діагностика після reboot", (
+        ("kernel_active","Активне ядро"),("kernel_installed_count","Встановлено ядер"),
+        ("kernel_installed","Встановлені версії"),("reboot_required","Потрібен reboot"),
+        ("systemd_state","systemd"),("systemd_failed_count","Failed units"),
+        ("systemd_failed_units","Служби у стані failed"),("docker_state","Docker зараз"),("docker_boot","Автозапуск Docker"),
+        ("containerd_boot","Автозапуск containerd"),("ssh_socket_state","SSH socket зараз"),("ssh_socket_boot","Автозапуск SSH socket"),
+        ("ssh_service_state","SSH service зараз"),("ssh_service_boot","Автозапуск SSH service"),
+        ("app_state","GF3 зараз"),("app_restart_policy","Політика запуску GF3"),("nginx_container_state","Nginx зараз"),
+        ("https_reachable","HTTPS"),("gf3_db_health","БД"),("guard_cycle","Стан Guard"),
+        ("guard_last_completed_at","Останній Guard"),("guard_next_at","Наступний Guard"),
+        ("auto_backup_latest_at","Остання локальна копія v1"),("cpu_percent","CPU"),
+        ("ram_available_bytes","RAM доступно"),("swap_total_bytes","Swap усього"),("disk_available_bytes","Вільний диск /"))),
+    ("Журнали", ()),
 )
 BAD = {"fail","failed","unhealthy","missed","degraded","required","stopped"}
 GOOD = {"ok","healthy","running","active"}
@@ -104,13 +117,25 @@ def _guard_run(text, run):
     text.append("\n")
 
 
+def current_guard(signals, now):
+    rec=sample("guard_details",signals.get("guard_details"),now)
+    if rec["quality"]=="fresh":
+        value=rec["value"]
+        stamps=[row["at"] for row in value["runs"]]
+        if value["scan"] is not None: stamps.append(value["scan"]["at"])
+        observed=epoch(rec["observed_at"])
+        if any((t:=epoch(stamp)) is None or not 0<t<=observed+1 for stamp in stamps):
+            return None
+        return value
+    return None
+
+
 def guard_history(text, signals, now):
-    details = sample("guard_details",signals.get("guard_details"),now)
+    value=current_guard(signals,now)
     text.append("\nGuard: перевірені сканування й запуски · UTC\n",style="bold cyan")
-    if details["quality"] != "fresh":
+    if value is None:
         text.append("Історія запусків недоступна або застаріла.\n",style="yellow")
         return
-    value = details["value"]
     rows = value["runs"][:MAX_RUNS]
     if value["journal"] == "available" and rows:
         text.append("Останній запис\n",style="bold")
@@ -146,6 +171,70 @@ def guard_history(text, signals, now):
             _guard_run(text,run)
 
 
+# Restrict unit names in the display: a third-party transient unit can contain
+# a path, address or credential in its instance name. Its count is still useful.
+KNOWN_UNITS = frozenset(("docker.service","containerd.service","ssh.socket","ssh.service",
+    "gf3-guard.timer","gf3-guard.service","gfctl-offsite-backup.timer","gfctl-offsite-backup.service",
+    "cloud-init-hotplugd.service","cloud-init-hotplug.service","apt-daily.service","apt-daily-upgrade.service"))
+
+
+def event_log(text, signals, now):
+    """Two existing typed histories only, most recent first; never read native log messages."""
+    rows=[]
+    guard=current_guard(signals,now)
+    backups=sample("auto_backup_history",signals.get("auto_backup_history"),now)
+    text.append("Guard: це завантаження · Копії v1: локальна історія · UTC\n",style="dim")
+    if guard is None or guard["journal"]!="available":
+        text.append("Журнал Guard недоступний або застарілий.\n",style="yellow")
+    else:
+        events=guard["runs"]
+        if not events:
+            text.append("У доступній вибірці Guard немає підтверджених запусків.\n",style="dim")
+        rows.extend((epoch(row["at"]),"Guard",row) for row in events)
+    if backups["quality"]!="fresh":
+        text.append("Історія копій v1 недоступна або застаріла.\n",style="yellow")
+    else:
+        h=backups["value"]
+        if h["state"]=="partial":
+            text.append("Історія копій v1 неповна; загальна кількість невідома.\n",style="yellow")
+        elif h["state"]=="empty":
+            text.append("У доступній локальній історії v1 немає копій.\n",style="dim")
+        rows.extend((epoch(row["created_at"]),"Backup",row) for row in h["rows"])
+    # Both typed schemas sort, cap and validate timestamps before projection.
+    for _,kind,row in sorted(rows,key=lambda x:x[0],reverse=True):
+        if kind=="Guard":
+            text.append("Guard · ",style="bold")
+            _guard_run(text,row)
+        else:
+            text.append("Backup v1 · ",style="bold")
+            text.append(f"{row['created_at']} · {row['db_bytes']/1048576:.2f} MiB БД · GIF: {row['gif_count']}\n")
+    text.append("Це не повний журнал ОС чи застосунку. Сирі логи й секрети не читаються цим екраном. "
+                "Запис копії не підтверджує її цілісність, відновлення чи BX11.",style="dim")
+
+
+def list_value(key,values,signals,now):
+    if key=="kernel_installed":
+        shown=", ".join(values)
+        total=sample("kernel_installed_count",signals.get("kernel_installed_count"),now)
+    else:
+        shown=", ".join(x for x in values if x in KNOWN_UNITS)
+        total=sample("systemd_failed_count",signals.get("systemd_failed_count"),now)
+    count=total["value"] if total["quality"]=="fresh" and type(total["value"]) is int else None
+    if count is not None and count<len(values):
+        return "Неузгоджені дані"
+    if not values and count==0:
+        return "Немає"
+    if key=="systemd_failed_units":
+        n=len([x for x in values if x in KNOWN_UNITS])
+        if count is not None and count>n:
+            shown+=("; " if shown else "")+f"інші служби: {count-n} (без назв)"
+        elif len(values)>n:
+            shown+=("; " if shown else "")+"інші служби (без назв)"
+    elif count is not None and count>len(values):
+        shown+=f" (ще {count-len(values)} не показано)"
+    return shown or "Немає підтвердженого переліку"
+
+
 def display(panel, result, *, now=None):
     now=time.time() if now is None else now
     result=clean(result,now)
@@ -173,24 +262,38 @@ def display(panel, result, *, now=None):
                 else:
                     txt=f"{val} {unit}" if unit not in ("state","copies","restarts","migrations","containers") else str(val)
                 style="white"
+            elif type(val) is list and key in ("kernel_installed","systemd_failed_units"):
+                txt=list_value(key,val,result["signals"],now)
+                style="white" if txt!="Неузгоджені дані" else "yellow"
             elif type(val) is str:
                 txt=val
                 style="red" if val in BAD else "green" if val in GOOD else "white"
+        elif key=="guard_last_completed_at" and rec["quality"] in ("unknown","unavailable"):
+            cycle=sample("guard_cycle",result["signals"].get("guard_cycle"),now)
+            if cycle["quality"]=="fresh" and cycle["value"] in ("first_scheduled","first_dispatch"):
+                txt="Перший запуск ще очікується (не помилка)"
+                style="dim"
         text.append(label+"  ",style="bold")
         text.append(txt+"\n",style=style)
     if panel=="Служби та Guard":
         guard_history(text,result["signals"],now)
     if panel=="Локальні копії":
         backup_history(text,result["signals"],now)
+    if panel=="Діагностика після reboot":
+        text.append("Стан і автозапуск — різні дані. Наприклад, увімкнений ssh.socket може "
+                    "приймати SSH без окремо увімкненого ssh.service. Відновлення з копії "
+                    "і доступність BX11 цим екраном не перевіряються.",style="dim")
+    if panel=="Журнали":
+        event_log(text,result["signals"],now)
     return text
 
 
 class SingleHostConsole(App):
     TITLE = "GF3 v2 · Чинний сервер"
-    CSS = "#live-body { padding: 1 2; }"
+    CSS = "#live-body { padding: 1 2; } #live-nav { padding: 0 2; height: auto; }"
     BINDINGS = [
         ("1","panel_1","Хост"),("2","panel_2","GF3"),("3","panel_3","Guard"),
-        ("4","panel_4","Копії"),("r","refresh","Оновити"),("q","quit","Вийти"),
+        ("4","panel_4","Копії"),("5","panel_5","Діагностика"),("6","panel_6","Журнали"),("r","refresh","Оновити"),("q","quit","Вийти"),
     ]
 
     def __init__(self, *, first=None, read=observe, tick=5):
@@ -202,6 +305,8 @@ class SingleHostConsole(App):
         self.tick=tick
 
     def compose(self):
+        yield Static("[1] Хост  [2] GF3  [3] Guard  [4] Копії  [5] Діагностика  [6] Журнали",
+                     id="live-nav",markup=False)
         with VerticalScroll(id="live-scroll"):
             yield Static(id="live-body",markup=False)
         yield Footer()
@@ -223,6 +328,8 @@ class SingleHostConsole(App):
     def action_panel_2(self): self._choose(1)
     def action_panel_3(self): self._choose(2)
     def action_panel_4(self): self._choose(3)
+    def action_panel_5(self): self._choose(4)
+    def action_panel_6(self): self._choose(5)
 
     def action_refresh(self):
         self._draw()
