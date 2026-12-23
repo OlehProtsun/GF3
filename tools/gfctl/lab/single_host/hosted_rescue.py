@@ -203,7 +203,7 @@ def run(a,d,*,ssh,waitssh,proof,pf,attest):
     need(pf.keys()==after.keys() and all(pf[k]==after[k] for k in pf if k!='boot_id'),'native-after-rescue-topology-drift')
     returned=ssh_result(ssh(START+HOME+'/hosted_rescue_guest.py check-normal',check=False,limit=15))
     need(returned.get('result')=='LAB_ONLY_NORMAL_RETURN' and returned['boot']==end and returned['root_locked_again'] is True
-         and returned['fixed_setup_denied']==9 and returned['scheduler_rechecked'] is True and returned['grub_sha256']==armed['grub_sha256'] and returned['production_authorized'] is False,'original-normal-boot-not-confirmed')
+         and returned['fixed_setup_denied']==15 and returned['scheduler_rechecked'] is True and returned['grub_sha256']==armed['grub_sha256'] and returned['production_authorized'] is False,'original-normal-boot-not-confirmed')
     return after,{'kind':'GFCTL_PHYSICAL_KVM_COLD_RESUME_AND_NORMAL_RETURN_LAB_ONLY/1','source_sha':q.SOURCE,
             'exact_product_module_sha256':hashes['commission.py'],'restored_boot_config_sha256':armed['grub_sha256'],
             'boots':[pf['boot_id'],*boots,end],'QMP_forced_reset_during_process':True,'fresh_private_cold_grant_shas':grants,

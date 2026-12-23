@@ -119,7 +119,11 @@ def native_setup_denials(expected,request):
          and not os.path.lexists(STOCK_KIT),'foreign-standard-setup-or-preexisting-kit')
     dig='1'*64;argvs=[('inspect',),('passive-plan','--request',request),('passive-place','--request',request,'--expires','90','--confirm',dig),
         ('stage','--request',request,'--confirm',dig),('cold-challenge','--request',request),('cold-publish','--request',request,'--confirm',dig),
-        ('cold-status','--request',request),('operator-plan',),('operator-place','--confirm',dig)]
+        ('cold-status','--request',request),('operator-plan',),('operator-place','--confirm',dig),
+        ('startup-enroll-plan','--request',request),('startup-enroll','--request',request,'--confirm',dig),
+        ('mirror-plan','--request',request),('mirror-place','--request',request,'--confirm',dig),
+        ('mirror-withdraw-plan','--request',request),('mirror-withdraw','--request',request,'--confirm',dig)]
+    need(len(argvs)==len({item[0] for item in argvs})==15,'incomplete-standard-installer-negative-matrix')
     for args in argvs:
         v=subprocess.run((str(SETUP),*args),stdin=subprocess.DEVNULL,capture_output=True,timeout=8,cwd='/',
                          env={'PATH':'/usr/bin:/bin','LC_ALL':'C','HOME':'/nonexistent'})

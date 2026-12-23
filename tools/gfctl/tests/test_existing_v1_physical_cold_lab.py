@@ -6,6 +6,8 @@ from pathlib import Path
 import socket
 import sys
 import threading
+import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -57,6 +59,31 @@ class LabShape(unittest.TestCase):
     def test_nonhosted_and_foreign_host_rejected_without_writes(self):
         with patch.dict(os.environ,{},clear=True),self.assertRaises(ValueError):drv.require_owner_hosted()
         with self.assertRaises(guest.Refused):guest.attested('not-a-vm','not-a-machine')
+    def test_stock_denial_matrix_covers_every_signed_product_action_and_detects_one_false_admission(self):
+        expected={'inspect','passive-plan','passive-place','stage','cold-challenge','cold-publish','cold-status',
+                  'operator-plan','operator-place','startup-enroll-plan','startup-enroll','mirror-plan','mirror-place',
+                  'mirror-withdraw-plan','mirror-withdraw'}
+        with tempfile.TemporaryDirectory() as d:
+            setup=Path(d)/'setup';setup.write_bytes(b'kit identity');setup.chmod(0o700)
+            with patch.object(guest,'SETUP',setup),patch.object(guest,'STOCK_KIT',Path(d)/'absent'),patch.object(guest,'read',return_value=b'kit identity'):
+                for allowed in (None,'startup-enroll','mirror-withdraw'):
+                    seen=[]
+                    def fixed(argv,**kw):
+                        self.assertEqual(argv[0],str(setup));name=argv[1];seen.append(name)
+                        self.assertTrue(set(argv[2:])<={'--request','3'*32,'--expires','90','--confirm','1'*64})
+                        if name==allowed:return SimpleNamespace(returncode=0,stdout=b'{}',stderr=b'')
+                        d={'reason':'disposable-identity-refused','activation_authorized':False}
+                        if name=='inspect':d['writes']=False
+                        else:d['phase']=name
+                        return SimpleNamespace(returncode=3,stdout=json.dumps(d).encode(),stderr=b'')
+                    with patch.object(guest.subprocess,'run',side_effect=fixed):
+                        if allowed is None:
+                            self.assertEqual(guest.native_setup_denials(guest.h(b'kit identity'),'3'*32),15)
+                            self.assertEqual(set(seen),expected);self.assertEqual(len(seen),len(set(seen)))
+                        else:
+                            with self.assertRaisesRegex(guest.Refused,'unexpected-standard-setup-admission'):
+                                guest.native_setup_denials(guest.h(b'kit identity'),'3'*32)
+                            self.assertEqual(seen[-1],allowed)
     def test_signing_bytes_and_scope_cannot_be_a_production_cold_grant(self):
         obj={'scope':guest.SCOPE,'request':'3'*32,'machine':'5'*32}
         self.assertEqual(drv.sigbytes(obj),guest.canon(obj));self.assertEqual(guest.NS,drv.NS)
