@@ -438,7 +438,7 @@ printf '%s\n' fixture >/etc/gfctl-r4/disposable-v1.json
 id=11111111111111111111111111111111
 digest=$id$id
 set +e
-for step in "passive-plan --request $id" "passive-place --request $id --expires 90 --confirm $digest" "stage --request $id --confirm $digest" "cold-challenge --request $id" "cold-publish --request $id --confirm $digest" "cold-status --request $id" "operator-plan" "operator-place --confirm $digest"; do
+for step in "passive-plan --request $id" "passive-place --request $id --expires 90 --confirm $digest" "stage --request $id --confirm $digest" "cold-challenge --request $id" "cold-publish --request $id --confirm $digest" "cold-status --request $id" "operator-plan" "operator-place --confirm $digest" "startup-enroll-plan --request $id" "startup-enroll --request $id --confirm $digest" "mirror-plan --request $id" "mirror-place --request $id --confirm $digest" "mirror-withdraw-plan --request $id" "mirror-withdraw --request $id --confirm $digest"; do
   /usr/local/libexec/gfctl-v2-setup $step
   [ "$?" = 3 ] || exit 4
 done
@@ -453,9 +453,10 @@ set -e
                           str(HERE/"preflight.py")),capture_output=True,timeout=10)
         self.assertEqual(q.returncode,0,q.stderr.decode(errors="replace")[-1400:])
         rows=list(map(json.loads,q.stdout.splitlines()))
-        self.assertEqual(len(rows),9)
+        self.assertEqual(len(rows),15)
         self.assertEqual({x["phase"] for x in rows[:-1]},{"passive-plan","passive-place","stage","cold-challenge",
-                                                          "cold-publish","cold-status","operator-plan","operator-place"})
+                                                          "cold-publish","cold-status","operator-plan","operator-place","startup-enroll-plan",
+                    "startup-enroll","mirror-plan","mirror-place","mirror-withdraw-plan","mirror-withdraw"})
         for r in rows:
             self.assertEqual(r["reason"],"disposable-identity-refused");self.assertFalse(r["activation_authorized"])
         self.assertFalse(rows[-1]["writes"])
