@@ -336,6 +336,7 @@ class CommissionTest(unittest.TestCase):
         self.verify_unchanged()
 
     def test_unclaimed_operator_entry_or_v1_session_cannot_start_cold_publication(self):
+        self.issue()  # Capture the real reviewed Control module before injecting an orphan.
         for path in (self.c.Control().entry,self.c.Control().menu_journal):
             with self.subTest(path=path):
                 path.write_bytes(b"pre-existing");path.chmod(0o600)
