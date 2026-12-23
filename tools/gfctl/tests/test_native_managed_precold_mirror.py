@@ -22,6 +22,10 @@ class Permission(unittest.TestCase):
             shape={**outer,'mirror_signature':base64.b64encode(sig).decode()}
             with patch.object(prep.q,'read',side_effect=lambda path,cap:pub[path.name.split('.')[0]]):
                 owner.role_signatures(shape,g,q.canon(g),pub['owner'],[pub['console'],pub['passive']])
+                g2={**g,'verb':'enroll-existing-data'};sig2=hosted.lab_sign(k,'pre-cold-mirror',q.canon(prep.binding(g2)))
+                owner.role_signatures({**outer,'startup_signature':base64.b64encode(sig2).decode()},g2,q.canon(g2),pub['owner'],[pub['console'],pub['passive']])
+                for v in (shape,{**outer,'startup_signature':shape['mirror_signature']}):
+                    with self.assertRaises((ValueError,RuntimeError)):owner.role_signatures(v,g2,q.canon(g2),pub['owner'],[pub['console'],pub['passive']])
                 for grant,key,env in ((g,pub['pre-cold-mirror'],shape),({**g,'verb':'publish'},pub['owner'],shape),
                    ({**g,'action':'activate-v2'},pub['owner'],shape),({**g,'boot_sha256':'6'*64},pub['owner'],shape),
                    ({**g,'basis_sha256':'9'*64},pub['owner'],shape),({**g,'programs_sha256':'4'*64},pub['owner'],shape),
@@ -39,6 +43,8 @@ class Permission(unittest.TestCase):
         after=calls('hosted_managed_release.py','stage_inputs')
         self.assertFalse({'_place_locked','_place_files','systemctl','app_marker','_attach','boot'}&after)
         self.assertTrue({'volume_stamp','mirror_view','trusted_publication'}<=after)
+        live=ast.parse((D/'hosted_precold_mirror.py').read_text())
+        self.assertFalse(any(isinstance(n,ast.Constant) and n.value in ('\\\\n',b'v2\\\\n') for n in ast.walk(live)))
 
 @unittest.skipUnless(os.environ.get('GFCTL_TEST_BACKUP_PRODUCT'),'needs exact product checkout')
 class Scheduler(unittest.TestCase):

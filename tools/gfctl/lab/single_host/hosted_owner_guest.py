@@ -176,6 +176,7 @@ def dashboard_marker(stock, where):
 
 def inspect(where, witness, stock):
     import hosted_managed_storage as storage
+    import hosted_precold_mirror as pre
     live=side(where)
     layout=refs(); present=os.path.lexists(STORE)
     q.need((present and layout==INSTALLED) or (not present and layout==ORIGINAL),
@@ -192,7 +193,7 @@ def inspect(where, witness, stock):
     return {'kind':'LAB_EXISTING_V1_OWNER_BASIS/1','source':q.SOURCE,'console':verified_console(witness,stock),
             'programs_sha256':dependency_digest(), 'layout_sha256':q.sha(q.canon(layout)),
             'dashboard_marker_sha256':dashboard_marker(stock,where),'storage_challenge_sha256':storage.staged_digest(),
-            'scheduler_sha256':sched, 'workload':live, 'ledger_sha256':stable_hash(STORE/'control.json'),
+            'scheduler_sha256':sched,'startup_identity_sha256':stable_hash(pre.AREA/'identity-verified.json'),'workload':live, 'ledger_sha256':stable_hash(STORE/'control.json'),
             'publication_sha256':stable_hash(PUB), 'menu_journal_sha256':stable_hash(STORE/'gfctl-v1-session.json'),
             'stock_production_entry_denied':fixed_denial(), **perm.DENIAL}
 
@@ -209,11 +210,12 @@ def get_grant(doc, where, w, p, keys, basis):
 
 def role_signatures(doc,g,raw,key,keys):
     import hosted_managed_release as rel, hosted_managed_storage as storage, hosted_managed_lifecycle as life
-    if g['verb']=='prepare-readonly-view':
+    if g['verb'] in ('enroll-existing-data','prepare-readonly-view'):
         import hosted_precold_mirror as mirror
-        q.need(g['action'] is None and set(doc)=={'grant','owner_signature','console_signature','mirror_signature'},
+        purpose='startup_signature' if g['verb']=='enroll-existing-data' else 'mirror_signature'
+        q.need(g['action'] is None and set(doc)=={'grant','owner_signature','console_signature',purpose},
                'only-independent-pre-cold-readonly-view-grant')
-        mirror.validate(g,key,keys,base64.b64decode(doc['mirror_signature'],validate=True))
+        mirror.validate(g,key,keys,base64.b64decode(doc[purpose],validate=True))
         return
     a=g['action'];extra=('release_signature' if a in rel.KINDS else 'storage_signature' if a in storage.ACTIONS else 'lifecycle_signature' if a in life.RING else None)
     q.need(set(doc)=={'grant','owner_signature','console_signature'}|({extra} if extra else set()),'wrong-fixed-LAB-role-envelope')
@@ -751,7 +753,7 @@ def run():
     q.need(0<len(raw)<=16384,'bounded-one-LAB-control-envelope')
     doc=q.record(raw);basis=inspect(where,w,stock)
     g,payload,sig,console=get_grant(doc,where,w,p,keys,basis)
-    if g['verb']=='prepare-readonly-view':
+    if g['verb'] in ('enroll-existing-data','prepare-readonly-view'):
         import hosted_precold_mirror as mirror
         return mirror.prepare(stock,ct,g,where,w,p,keys,basis)
     if g['verb']=='publish':return publish(stock,g,payload,sig,console,basis,where,w)

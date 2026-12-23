@@ -35,7 +35,7 @@ def shape(g):
     mode, verb = g['action'], g['verb']
     q.need((verb in {'plan', 'apply'} and type(mode) is str and mode in SWITCHES)
            or (verb == 'arm-terminal' and type(mode) is str and mode in TTY)
-           or (verb in {'prepare-readonly-view','publish', 'reconcile-no-command', 'test-stale-lease'} and mode is None),
+           or (verb in {'enroll-existing-data','prepare-readonly-view','publish', 'reconcile-no-command', 'test-stale-lease'} and mode is None),
            'no-unreviewed-owner-verb')
     q.need((verb == 'apply' and q.match(q.H64, g['approval']) and type(g['reviewed_issued']) is int
             and 0 < g['reviewed_issued'] <= g['issued'])
