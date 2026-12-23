@@ -45,9 +45,24 @@ def exercise(arm,current,d,Pty,argv,checkpoint,refresh,ask,advance):
         advance(proof['final_observed'],to,changed_container=True,same_data=(from_n==92))
         checkpoint(role,proof=proof,elapsed_s=round(time.monotonic()-started,2));deployments.append(proof)
     rid,pt=session('v2-write-canary')
-    with pt as t:
-        t.wait('LAB_V2_TERMINAL_LEASE_HELD','Введіть MESSAGE');t.send(b'MESSAGE\n');t.wait('LAB_MESSAGE_READ_BACK',limit=70);t.ok()
-    canary=second('canary-readback',rid);q.need(canary['release_at_write']==src.COMPAT and canary['new_business_message'] is True and canary['gif_bytes']>0,'no-post-deploy-business-write')
+    milestone='awaiting-confirmation'
+    try:
+        with pt as t:
+            t.wait('LAB_V2_TERMINAL_LEASE_HELD','Введіть MESSAGE')
+            milestone='confirmation-may-have-been-sent'
+            t.send(b'MESSAGE\n')
+            t.wait('LAB_MESSAGE_READ_BACK',limit=70)
+            milestone='terminal-readback'
+            t.ok()
+        canary=second('canary-readback',rid)
+        q.need(canary['release_at_write']==src.COMPAT and canary['new_business_message'] is True and canary['gif_bytes']>0,
+               'no-post-deploy-business-write')
+    except Exception as fault:
+        reason=str(fault)
+        if not q.match(r'lab-owner-(?:guest|terminal)-canary-(?:login|mode|upload|list|gif)-[0-9]{1,3}-http-[0-9]{1,3}',reason):
+            reason='canary-result-unconfirmed'
+        checkpoint('v2-write-canary-refused',request=rid,milestone=milestone,reason=reason)
+        raise
     refresh();after=ask('status')['workload'];advance(after,src.COMPAT,changed_container=False,new_media=True)
     checkpoint('real-GF3-API-write-after-deploy',data=canary)
     backup,pt=session('v2-backup')

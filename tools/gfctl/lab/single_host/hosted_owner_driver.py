@@ -22,6 +22,7 @@ from hosted_scope import require_owner_hosted
 
 SCRIPT='sudo -n /usr/bin/python3 -I -S -B '+str(guest.SELF)+' '
 TERM='sudo -n /usr/local/bin/gfctl'
+EFFECT_SITE=r'[a-z-]{2,28}-(?:[0-9]{1,4}|unknown)|canary-(?:login|mode|upload|list|gif)-[0-9]{1,3}-http-[0-9]{1,3}'
 UNIT='gfctl-owner-lab-pending.service'
 
 
@@ -143,9 +144,9 @@ class Pty:
         while time.monotonic()<end:
             screen='\n'.join(self.screen.display)
             raw=self.raw.decode('utf-8','replace')
-            refused=re.search(r'LAB_NATIVE_REFUSED ([a-z-]{2,28}-(?:[0-9]{1,4}|unknown)|canary-(?:login|mode|upload|list|gif)-[0-9]{1,3}-http-[0-9]{1,3}) END',raw)
+            refused=re.search(r'LAB_NATIVE_REFUSED ('+EFFECT_SITE+r') END',raw)
             if refused:raise ValueError('lab-owner-terminal-'+refused[1])
-            early=re.search(r'"effect_site":"([a-z-]{2,28}-[0-9]{1,4})"',raw)
+            early=re.search(r'"effect_site":"('+EFFECT_SITE+r')"',raw)
             if early and '"kind":"LAB_OWNER_REFUSED"' in raw:raise ValueError('lab-owner-terminal-'+early[1])
             if all(x in screen or x in raw for x in labels):return
             if not select.select([self.master],[],[],.3)[0]:
@@ -196,7 +197,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
                    'expected-lab-owner-refusal-missing-'+expect)
         elif r.returncode:
             site=v.get('effect_site')
-            if q.match(r'[a-z-]{2,28}-[0-9]{1,4}|canary-(?:login|mode|upload|list|gif)-[0-9]{1,3}-http-[0-9]{1,3}',site):
+            if q.match(EFFECT_SITE,site):
                 raise ValueError('lab-owner-guest-'+site)
             reason=v.get('reason')
             raise ValueError('lab-owner-'+reason if q.match(r'[A-Za-z0-9-]{1,82}',reason) else 'native-LAB-owner-refused')

@@ -8,6 +8,13 @@ import qualification as q,hosted_managed_ingress_trace as tr,hosted_owner_guest 
 from gfctl.core import backup_fs as fs
 
 class Trace(unittest.TestCase):
+    def test_terminal_preserves_canary_http_refusal_in_non_textual_guest_json(self):
+        from hosted_owner_driver import Pty
+        terminal=SimpleNamespace(screen=SimpleNamespace(display=[]),
+                                 raw=b'{"effect_site":"canary-upload-22-http-400","kind":"LAB_OWNER_REFUSED"}\n')
+        with self.assertRaisesRegex(ValueError,'^lab-owner-terminal-canary-upload-22-http-400$'):
+            Pty.wait(terminal,'LAB_MESSAGE_READ_BACK')
+
     def test_canary_http_refusal_uses_attested_container_and_exports_only_status(self):
         import hosted_managed_canary as canary
         container='c'*64
