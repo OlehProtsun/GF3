@@ -65,10 +65,10 @@ def mount(args):
     run(["/usr/bin/mount", *args], stdout=sp.DEVNULL)
 
 
-def pty_command(root, argv, script=(), *, progress=False):
+def pty_command(root, argv, script=(), *, progress=False, size=(80,24)):
     pid, fd = pty.fork()
     if pid == 0:
-        fcntl.ioctl(0,termios.TIOCSWINSZ,struct.pack("HHHH", 24, 80, 0, 0))
+        fcntl.ioctl(0,termios.TIOCSWINSZ,struct.pack("HHHH", size[1], size[0], 0, 0))
         os.chroot(root)
         os.chdir("/")
         os.execve(argv[0], argv, {**ENV, "PATH":"/opt/gfctl-v2-operator/bin:/usr/local/bin:/usr/bin:/bin",
@@ -215,11 +215,16 @@ def main(wheels):
     shell=["/bin/sh","-c","command -v gfctl; exec gfctl"]
     deploy_marker=b"Deploy PROD2"
     cancel="Скасовано".encode()
-    code,screen=pty_command(root,shell,((b"Start / Stop / Restart:",b"a"),(deploy_marker,b"1"),(b"[11]",b"1"),
-                                   (TARGET.encode(),b"\x1b"),(cancel,b"q")))
-    assert code==0 and path.encode() in screen
+    # Real installed entry in two terminal sizes, including hidden-by-markup
+    # regression and both safe default exits. There is no positive live grant.
+    for size, decline in (((80,24), b"\x1b"), ((120,36), b"\r")):
+        code,screen=pty_command(root,shell,((deploy_marker,b"11"),(TARGET.encode(),decline),(cancel,b"q")),size=size)
+        assert code==0 and path.encode() in screen
+        for label in ("[11] Deploy PROD2","[X] Rollback","[B] Backup","[S] Storage / очищення",
+                      "[R] Квитанція Deploy","[I] Стан Backup","[V] Стан Rollback"):
+            assert label.encode() in screen, (size,label)
     calls=(root/"run/witness/gateway-calls").read_text().splitlines()
-    assert calls.count("plan")==1 and not (root/"run/witness/UNEXPECTED-APPLY").exists(),calls
+    assert calls.count("plan")==2 and not (root/"run/witness/UNEXPECTED-APPLY").exists(),calls
     write(root/"run/witness/owner",b"v1")
     code,_=pty_command(root,shell)
     assert code==3
@@ -258,10 +263,10 @@ def main(wheels):
         installing(0,"PLACED_NO_HANDOVER")
     reconnect=exercise_receipts(root,ROOT,legacy,SOURCE,MACHINE,write,raw,pty_command,shell,fresh_binding)
     print(json.dumps({"scope":"isolated-mounted-root-PTY; fixture stock/CI; no SSH or actual deployment",
-        "result":"PASS","prefix":"gfctl then literal 11 then Escape","verified_runtime_files":len(hashes),
+        "result":"PASS","prefix":"gfctl then literal 11 then Escape or default Enter","verified_runtime_files":len(hashes),
         "wheel_pins":len(pins),"typed_site_signature_verified":True,"idempotent_installer":True,
         "distinct_signature_namespace_enforced":True,"unknown_runtime_refused":True,"withdrawal_refused":True,
-        "v1_kept":True,"argument_refused":True,"lifecycle_kept_disabled":True,"review_calls":1,"stock_apply_calls":0,"size":"80x24","deploy_reconnect":reconnect}))
+        "v1_kept":True,"argument_refused":True,"lifecycle_kept_disabled":True,"review_calls":2,"stock_apply_calls":0,"visible_action_shortcuts":7,"sizes":["80x24","120x36"],"deploy_reconnect":reconnect}))
 
 
 if __name__=="__main__":

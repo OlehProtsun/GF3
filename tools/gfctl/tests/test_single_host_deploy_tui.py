@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 from gfctl.adapters import single_host_deploy as stock
 from gfctl.cli import main
 from gfctl.core.lab import Blocked
+from gfctl.tui.review import visible
 from gfctl.tui.single_host_deploy import ConfirmRelease, DeployConsole, DeployReceiptScreen, ManagedConsole, _show_dialog_result
 from textual.widgets import Button, Input, Static
 
@@ -197,30 +198,78 @@ class TextualDeploy(unittest.IsolatedAsyncioTestCase):
             async with app.run_test(size=(100,32)) as pilot:
                 await pilot.click("#deploy-11")
                 await self.wait_for_review(app,pilot)
-                self.assertEqual(app.screen.plan["target"],SHA)
-                self.assertEqual(app.screen.plan["ci"]["attempt"],2)
+                self.assertIn(SHA, visible(app))
+                self.assertIn("запуск 10034, спроба 2", visible(app))
+                self.assertIn(REQUEST, visible(app))
                 await pilot.press("escape")
                 await pilot.pause()
                 self.assertIn("Скасовано",app.note)
                 apply.assert_not_called()
 
-    async def test_tui_wrong_sha_refuses_and_exact_sha_reaches_native_confirmation_once(self):
-        review=stock.reviewed_plan(document(),REQUEST,NOW)
-        app=DeployConsole(IDLE)
-        with patch.object(DeployConsole,"suspend",new=TextualDeploy.suspended), patch.object(stock,"plan",return_value=review), \
-                patch.object(stock,"apply",return_value="release-completed") as apply:
-            async with app.run_test(size=(100,32)) as pilot:
-                await pilot.click("#deploy-11")
-                await self.wait_for_review(app,pilot)
-                app.screen.query_one("#release-sha",Input).value = "e"*40
-                await pilot.press("enter")
-                self.assertIsInstance(app.screen,ConfirmRelease)
-                apply.assert_not_called()
-                app.screen.query_one("#release-sha",Input).value = SHA
-                await pilot.press("enter")
+    async def test_visible_actions_include_literal_shortcuts_at_both_ssh_sizes(self):
+        for size in ((80,24), (120,36)):
+            app=ManagedConsole(IDLE, lambda: None)
+            async with app.run_test(size=size) as pilot:
                 await pilot.pause()
-                apply.assert_called_once_with(review,SHA)
-                self.assertIn("підтвердив завершення",app.note)
+                # Final terminal cells, not label strings, widget bounds, CSS or bindings.
+                frame = visible(app)
+                for label in ("[11] Deploy PROD2", "[X] Rollback", "[B] Backup",
+                              "[S] Storage / очищення", "[R] Квитанція Deploy",
+                              "[I] Стан Backup", "[V] Стан Rollback"):
+                    with self.subTest(size=size, label=label):
+                        self.assertIn(label,frame)
+
+    async def test_single_explicit_choice_reaches_native_confirmation_for_displayed_plan_once(self):
+        review=stock.reviewed_plan(document(),REQUEST,NOW)
+        for size in ((80,24), (120,36)):
+            app=ManagedConsole(IDLE, lambda: None)
+            with patch.object(DeployConsole,"suspend",new=TextualDeploy.suspended), patch.object(stock,"plan",return_value=review), \
+                    patch.object(stock,"apply",return_value="release-completed") as apply:
+                async with app.run_test(size=size) as pilot:
+                    await pilot.press("1","1")
+                    await self.wait_for_review(app,pilot)
+                    self.assertFalse(app.screen.query(Input))
+                    frame = visible(app)
+                    for text in (SHA, REQUEST, "запуск 10034, спроба 2", "До штатного підтвердження"):
+                        self.assertIn(text, frame)
+                    self.assertTrue(app.screen.query_one("#release-cancel",Button).has_focus)
+                    await pilot.press("tab")
+                    self.assertTrue(app.screen.query_one("#release-continue",Button).has_focus)
+                    apply.assert_not_called()
+                    await pilot.press("enter")
+                    await pilot.pause()
+                    apply.assert_called_once_with(review,SHA)
+                    self.assertIn("підтвердив завершення",app.note)
+
+    async def test_enter_on_default_is_cancel_and_changed_request_cannot_be_substituted(self):
+        review=stock.reviewed_plan(document(),REQUEST,NOW)
+        for replace in (False, True):
+            app=ManagedConsole(IDLE, lambda: None)
+            with patch.object(DeployConsole,"suspend",new=TextualDeploy.suspended), patch.object(stock,"plan",return_value=review), \
+                    patch.object(stock,"apply") as apply:
+                async with app.run_test(size=(80,24)) as pilot:
+                    await pilot.press("1","1")
+                    await self.wait_for_review(app,pilot)
+                    if replace:
+                        # Even the same SHA/CI from a different request is not what was displayed.
+                        app.pending=stock.reviewed_plan(document(request="e"*32),"e"*32,NOW)
+                        await pilot.click("#release-continue")
+                    else:
+                        await pilot.press("enter")
+                    await pilot.pause()
+                    self.assertIn("Скасовано",app.note)
+                    apply.assert_not_called()
+
+    async def test_nonstock_equivalent_dto_cannot_open_production_release_dialog(self):
+        app=ManagedConsole(IDLE, lambda: None)
+        with patch.object(stock,"plan",return_value=SimpleNamespace(plan=document()["plan"])), \
+                patch.object(stock,"apply") as apply:
+            async with app.run_test(size=(80,24)) as pilot:
+                await pilot.press("1","1")
+                await pilot.pause(.15)
+                self.assertNotIsInstance(app.screen, ConfirmRelease)
+                self.assertIn("Не підтверджено",app.note)
+                apply.assert_not_called()
 
     async def test_tui_unknown_effect_keeps_request_visible_and_refuses_new_plan(self):
         review=stock.reviewed_plan(document(),REQUEST,NOW)
@@ -230,8 +279,7 @@ class TextualDeploy(unittest.IsolatedAsyncioTestCase):
             async with app.run_test(size=(100,32)) as pilot:
                 await pilot.press("d")
                 await self.wait_for_review(app,pilot)
-                app.screen.query_one("#release-sha",Input).value = SHA
-                await pilot.press("enter")
+                await pilot.click("#release-continue")
                 await pilot.pause()
                 self.assertIn(REQUEST,app.note)
                 self.assertTrue(app.query_one("#deploy-11",Button).disabled)
@@ -252,11 +300,13 @@ class TextualDeploy(unittest.IsolatedAsyncioTestCase):
                         await pilot.press("1")
                         await self.wait_for_review(app,pilot)
                         plan.assert_called_once()
-                        field=app.screen.query_one("#release-sha",Input)
-                        self.assertTrue(field.has_focus)
-                        self.assertTrue(app.screen.query_one("#release-cancel",Button).region.bottom <= size[1])
+                        cancel=app.screen.query_one("#release-cancel",Button)
+                        self.assertTrue(cancel.has_focus)
+                        self.assertTrue(cancel.region.bottom <= size[1])
                         await pilot.press("1","1")
-                        self.assertEqual(field.value, "11")
+                        self.assertIsInstance(app.screen,ConfirmRelease)
+                        plan.assert_called_once()
+                        apply.assert_not_called()
                         await pilot.press("escape")
                         apply.assert_not_called()
 
@@ -287,8 +337,7 @@ class TextualDeploy(unittest.IsolatedAsyncioTestCase):
             async with app.run_test(size=(80,24)) as pilot:
                 await pilot.press("1","1")
                 await self.wait_for_review(app,pilot)
-                app.screen.query_one("#release-sha",Input).value=SHA
-                await pilot.press("enter")
+                await pilot.click("#release-continue")
                 apply.assert_not_called()
 
     async def test_fixed_backup_route_and_stale_generation_have_no_cli_argument(self):

@@ -4,6 +4,7 @@ from __future__ import annotations
 import secrets
 import sys
 
+from rich.text import Text
 from textual.app import App, SuspendNotSupported
 from textual.containers import Horizontal, Vertical
 from textual.events import Key
@@ -12,6 +13,7 @@ from textual.widgets import Button, Footer, Input, Static
 
 from gfctl.adapters import single_host_deploy as stock
 from gfctl.core.lab import Blocked
+from gfctl.tui.release_choice import ReleaseChoice
 
 
 MESSAGES = {
@@ -24,51 +26,19 @@ MESSAGES = {
 }
 
 
-class ConfirmRelease(ModalScreen[str | None]):
-    BINDINGS = [("escape","cancel","Скасувати")]
-    CSS = "ConfirmRelease { align: center middle; } #release-box { width: 78; max-width: 100%; height: auto; padding: 1 2; border: solid cyan; background: $surface; } #release-buttons { height: auto; }"
-
-    def __init__(self, review):
-        super().__init__()
-        self.plan = review.plan
-
-    def compose(self):
-        ci = self.plan["ci"]
-        with Vertical(id="release-box"):
-            yield Static("Розгортання PROD2\n\nПовний SHA: " + self.plan["target"]
-                         + f"\nКанонічний push CI: запуск {ci['run']}, спроба {ci['attempt']}"
-                         + "\nВласник керування: gfctl v2"
-                         + "\nЗапит: " + self.plan["request"]
-                         + "\n\nВведіть повний SHA. Потім штатний контролер покаже власне підтвердження.",
-                         markup=False)
-            yield Input(placeholder="Повний SHA релізу", id="release-sha", max_length=40)
-            yield Static("", id="release-error", markup=False)
-            with Horizontal(id="release-buttons"):
-                yield Button("До штатного підтвердження", id="release-continue", variant="warning")
-                yield Button("Скасувати", id="release-cancel")
-
-    def on_mount(self):
-        self.query_one("#release-sha",Input).focus()
-
-    def action_cancel(self):
-        self.dismiss(None)
-
-    def _approve(self):
-        value = self.query_one("#release-sha",Input).value
-        if value == self.plan["target"]:
-            self.dismiss(value)
-        else:
-            self.query_one("#release-error",Static).update("SHA має точно збігатися з показаним.")
-
-    def on_input_submitted(self, event: Input.Submitted):
-        if event.input.id == "release-sha":
-            self._approve()
-
-    def on_button_pressed(self, event: Button.Pressed):
-        if event.button.id == "release-continue":
-            self._approve()
-        elif event.button.id == "release-cancel":
-            self.action_cancel()
+class ConfirmRelease(ReleaseChoice):
+    """Only stock.reviewed_plan yields the exact production plan used by this screen."""
+    def __init__(self, review: stock.Review):
+        if type(review) is not stock.Review:
+            raise Blocked("Expected a verified stock release plan")
+        plan = review.plan
+        ci = plan["ci"]
+        super().__init__(title="Розгортання PROD2", target=plan["target"], request=plan["request"],
+                         evidence=f"Канонічний push CI: запуск {ci['run']}, спроба {ci['attempt']}"
+                                  "\nВласник керування: gfctl v2",
+                         instruction="Звірте реліз і CI. Штатний контролер окремо попросить дозвіл."
+                                     "\nTab: перейти до підтвердження · Escape: скасувати",
+                         continue_label="До штатного підтвердження")
 
 
 def deploy_receipt_text(receipt):
@@ -191,7 +161,7 @@ class DeployConsole(App):
 
     def compose(self):
         yield Static("", id="deploy-body",markup=False)
-        yield Button("[11] Deploy PROD2",id="deploy-11",variant="primary")
+        yield Button(Text("[11] Deploy PROD2"),id="deploy-11",variant="primary")
         yield Footer()
 
     def on_mount(self):
@@ -219,7 +189,7 @@ class DeployConsole(App):
             self.action_review()
 
     def on_key(self, event: Key):
-        # Numeric menu entry, not a global shortcut: never consume SHA input.
+        # Numeric menu entry, not a global shortcut: never consume modal input.
         if event.key != "1" or isinstance(self.screen, ModalScreen) or self.busy or not self._eligible():
             self.menu_prefix = False
             return
@@ -254,7 +224,7 @@ class DeployConsole(App):
             pass  # The foreground console closed; a review has no live effect.
 
     def _review_ready(self,value):
-        if value is not None and value.plan["generation"] != self.ownership["generation"]:
+        if type(value) is not stock.Review or value.plan["generation"] != self.ownership["generation"]:
             value = None  # An old SSH menu must not start a later owner's operation.
         self.pending = value
         if value is None:
@@ -262,11 +232,14 @@ class DeployConsole(App):
             self.note = "Не підтверджено реліз, CI або право керування. Деплой не розпочато."
             self._draw()
             return
-        self.push_screen(ConfirmRelease(value),self._confirmed)
+        # The callback captures the immutable plan that was actually displayed.
+        # A modal returns a choice, not a mutable target or a new candidate.
+        self.push_screen(ConfirmRelease(value),
+                         lambda proceed: self._confirmed(value if proceed is True else None))
 
-    def _confirmed(self,sha):
+    def _confirmed(self,selected):
         review,self.pending = self.pending,None
-        if sha is None or review is None:
+        if selected is None or review is None or selected is not review:
             self.busy = False
             self.note = "Скасовано. Деплой не розпочато."
             self._draw()
@@ -278,7 +251,7 @@ class DeployConsole(App):
                 # resumes even when the exact stock handoff refuses.
                 try:
                     self._admitted()
-                    result = stock.apply(review,sha)
+                    result = stock.apply(review,selected.plan["target"])
                 except Blocked:
                     refused = True
                 except (OSError,ValueError,TypeError):
@@ -317,7 +290,11 @@ def _show_dialog_result():
 class ManagedConsole(DeployConsole):
     """Fixed root SSH menu; the observer and the legacy v1 shell never import it."""
     TITLE = "GF3 v2 · Односерверне керування"
-    CSS = "#operator-lifecycle-status { margin: 0 2; height: auto; } .operator-actions { height: auto; }"
+    CSS = """
+    #operator-lifecycle-status { margin: 0 2; height: auto; }
+    .operator-actions { height: auto; }
+    .operator-actions Button { width: auto; min-width: 18; }
+    """
     BINDINGS = [("b", "backup", "Backup"), ("i", "backup_status", "Стан копії"),
                 ("r", "deploy_receipt", "Квитанція Deploy"), ("s", "storage", "Storage"),
                 ("x", "rollback", "Rollback"), ("v", "rollback_status", "Стан Rollback")]
@@ -335,15 +312,15 @@ class ManagedConsole(DeployConsole):
     def compose(self):
         yield Static("", id="deploy-body", markup=False)
         with Horizontal(classes="operator-actions"):
-            yield Button("[11] Deploy PROD2", id="deploy-11", variant="primary")
-            yield Button("[X] Rollback", id="operator-rollback")
+            yield Button(Text("[11] Deploy PROD2"), id="deploy-11", variant="primary")
+            yield Button(Text("[X] Rollback"), id="operator-rollback")
         with Horizontal(classes="operator-actions"):
-            yield Button("[B] Backup", id="operator-backup")
-            yield Button("[S] Storage / очищення", id="operator-storage")
+            yield Button(Text("[B] Backup"), id="operator-backup")
+            yield Button(Text("[S] Storage / очищення"), id="operator-storage")
         with Horizontal(classes="operator-actions"):
-            yield Button("[R] Квитанція Deploy", id="operator-deploy-receipt")
-            yield Button("[I] Стан Backup", id="operator-backup-status")
-            yield Button("[V] Стан Rollback", id="operator-rollback-status")
+            yield Button(Text("[R] Квитанція Deploy"), id="operator-deploy-receipt")
+            yield Button(Text("[I] Стан Backup"), id="operator-backup-status")
+            yield Button(Text("[V] Стан Rollback"), id="operator-rollback-status")
         yield Static("Start / Stop / Restart: вимкнено без перевірки схеми БД та процесів запису.",
                      id="operator-lifecycle-status", markup=False)
         yield Footer()

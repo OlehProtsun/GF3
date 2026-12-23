@@ -22,11 +22,16 @@ resolve just the PROD2 tip. The status/observer and selector page don't
 run a fetch. The stock CI reader requires the latest push-triggered CI
 run for exactly that SHA, with all required jobs green for the same
 attempt. Test/dispatch/other branch results aren't accepted. Review shows
-the full SHA, run, attempt and request. Typing the exact SHA in Textual
-opens the native foreground stock confirmation; the tool never feeds yes,
-changes the stock permission checks or auto-merges/deploys.
+the full SHA, run, attempt and request. Cancel is focused by default (Enter
+or Escape cancels). After reading, Tab then Enter or choose **Continue to
+stock confirmation**. That deliberate choice is tied to the exact immutable
+plan shown in this dialog, not the current branch tip, a different request
+or a user-entered SHA. It opens the native foreground stock confirmation;
+the tool never feeds yes, changes stock checks or auto-merges/deploys.
+An ordinary release needs no manually entered SHA. Database maintenance
+still requires the stock explicit live-migration confirmation for that exact SHA.
 
-The typed consent digest commits the CI run/attempt, SHA, host boot,
+The reviewed plan digest commits the CI run/attempt, SHA, host boot,
 reviewed tools, current workload, request ID, ledger head and generation.
 The root preparer reattests both the canonical candidate and CI under its
 existing admission path and keeps its TTY confirmation and ordinary /
