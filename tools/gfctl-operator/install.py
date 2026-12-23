@@ -55,7 +55,7 @@ def proposal(payload,tool):
     need(tool["exact"](doc["source_sha"],40) and all(tool["exact"](doc[k],64) for k in tool["DIGESTS"]))
     slot,meta=tool["selection"](doc)
     tool["verified_runtime"](slot,meta)
-    tool["checked_command"](allow_absent=True)
+    need(not tool["checked_command"](allow_absent=True) or os.path.lexists(TARGET))
     need(os.readlink(live/"current")==pointer)
     return doc
 
@@ -80,7 +80,7 @@ def place(payload,tool,*,expected=None,confirm=None):
         doc = tool["admission"](raw, sig, payload)
         need(expected is None or doc==expected)
         need(confirm is None or tool["sha"](raw)==confirm)
-        tool["checked_command"](allow_absent=True)
+        need(not tool["checked_command"](allow_absent=True) or os.path.lexists(TARGET))
         slot, meta = tool["selection"](doc)
         tool["verified_runtime"](slot, meta)
     validate()

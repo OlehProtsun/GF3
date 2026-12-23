@@ -168,16 +168,28 @@ def stock():
     return baseline
 
 
-def collect(now):
+def collect(now, *, publisher_material=None):
+    # The unified kit supplies publisher bytes only. All trust roots, site review,
+    # approval and their signatures still come from their original fixed host paths.
+    if publisher_material is not None:
+        need(type(publisher_material) is dict and publisher_material.keys()==
+             {name for name,_ in PAYLOAD.values()}|{'manifest.json','manifest.json.sig'},
+             'foreign-publisher-material-input')
+    def item(name,cap):
+        if publisher_material is not None and name in publisher_material:
+            data=publisher_material[name]
+            need(type(data) is bytes and 0<len(data)<=cap,'unbounded-publisher-material-input')
+            return data
+        return read(INBOX/name,cap)
     host=site_facts();baseline=stock();files={};keys={r:read(TRUST/r,512) for r in ROLES}
     need(len({pin(keys[r],r)[1] for r in keys})==len(keys),'managed-trust-roots-not-separated')
     for name,r in (('manifest.json','publisher'),('review.json','site'),('approval.json','approval')):
-        raw,sig=read(INBOX/name,8192),read(INBOX/(name+'.sig'),2048)
+        raw,sig=item(name,8192),item(name+'.sig',2048)
         verify(raw,sig,keys[r],r);files[name]=raw;files[name+'.sig']=sig
     b=material(files['manifest.json']);review=decode(files['review.json']);op=decode(files['approval.json'])
     pay={}
     for role,(name,_) in PAYLOAD.items():
-        body=read(INBOX/name,MAX_SOURCE);p=b['payload'][role]
+        body=item(name,MAX_SOURCE);p=b['payload'][role]
         gi=hashlib.sha1(f'blob {len(body)}\0'.encode('ascii')+body).hexdigest()
         need(len(body)==p['bytes'] and sha(body)==p['sha256'] and gi==p['git_blob'],'managed-hook-bytes-differ-from-manifest')
         files[name]=body;pay[role]=p['sha256']
@@ -211,8 +223,8 @@ def both_stock_locks():
         yield stable
 
 
-def syncdir(path):
-    safe_dir(path)
+def syncdir(path,*,sticky=False):
+    safe_dir(path,sticky=sticky)
     fd=os.open(path,os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY|os.O_CLOEXEC)
     try:os.fsync(fd)
     finally:os.close(fd)
@@ -234,12 +246,13 @@ def checked_tree(final,files):
         need(stat.S_IMODE(p.lstat().st_mode)==0o400 and read(p,len(body))==body,'staged-hook-readback-differs')
 
 
-def stage(confirm,*,clock=time.time,checkpoint=lambda _phase:None):
+def stage(confirm,*,clock=time.time,checkpoint=lambda _phase:None,request=None,publisher_material=None):
     need(os.geteuid()==0 and pattern(HEX64,confirm),'explicit-root-exact-stage-confirmation-required')
-    files,op=collect(int(clock()));approval=sha(files['approval.json'])
+    def current(): return collect(int(clock()),publisher_material=publisher_material)
+    files,op=current();need(request is None or op['request']==request,'stage-request-mismatch');approval=sha(files['approval.json'])
     need(approval==confirm,'explicit-stage-confirmation-differs')
     with both_stock_locks() as stable_locks:
-        need(collect(int(clock()))==(files,op),'staged-inputs-drift-under-legacy-locks')
+        need(current()==(files,op),'staged-inputs-drift-under-legacy-locks')
         receipt={'kind':'gf3-same-host-hook-stage/1','result':STAGED,'scope':SCOPE,'request':op['request'],
            'approval_sha256':approval,'machine_sha256':op['machine_sha256'],'boot_sha256':op['boot_sha256'],
            'source':op['source'],'files':{k:sha(v) for k,v in sorted(files.items())},
@@ -257,7 +270,7 @@ def stage(confirm,*,clock=time.time,checkpoint=lambda _phase:None):
             for name,value in sorted(want.items()):put(pending/name,value)
         syncdir(pending)
         checkpoint('before-inert-publish')
-        need(collect(int(clock()))==(files,op) and not os.path.lexists(final),'staged-inputs-drift-before-publication')
+        need(current()==(files,op) and not os.path.lexists(final),'staged-inputs-drift-before-publication')
         stable_locks()
         os.rename(pending,final);syncdir(STAGING)
         checkpoint('after-inert-publish')

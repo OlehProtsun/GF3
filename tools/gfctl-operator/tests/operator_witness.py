@@ -268,6 +268,9 @@ def main(wheels):
     (live/"current").symlink_to(gen.name)
     (installed.parent/".first-fixture-only").mkdir(mode=0o700)
     installed.rename(installed.parent/".first-fixture-only/previous")
+    # An unexpected dangling command is not evidence that a fresh target may be published.
+    installing(3,"NOT_CONFIRMED")
+    alias.unlink()
     def fresh_binding():
         proposal=run([*install,"--propose"],env=ENV,capture_output=True,timeout=15).stdout
         write(inbox/"admission.json",proposal,0o600)

@@ -93,12 +93,13 @@ def write_slot(path, body, mode, old):
 
 
 def ensure_lock(path):
+    s.safe_dir(path.parent,sticky=True)
     if not os.path.lexists(path):
         try:
             fd=os.open(path,os.O_NOFOLLOW|os.O_EXCL|os.O_CREAT|os.O_WRONLY|os.O_CLOEXEC,0o600)
         except FileExistsError:pass
         else:
-            os.fsync(fd);os.close(fd);s.syncdir(path.parent)
+            os.fsync(fd);os.close(fd);s.syncdir(path.parent,sticky=True)
 
 
 def load_reviewed_control(raw,origin):
@@ -107,10 +108,56 @@ def load_reviewed_control(raw,origin):
     return c
 
 
+BINDINGS=("gfctl-operator-enrollment.json","gfctl-operator-enrollment.json.sig","gfctl-operator-publication.json")
+
+
+def bound_files(raw,sig):
+    d=s.decode(raw)
+    return (raw,sig,s.canonical({"kind":"gf3-one-host-publication/1","cold_sha256":s.sha(raw),
+                                 "publishing_boot":d["publishing_boot"],"request":d["request"]}))
+
+
+def pending(c,ctl,intent):
+    """Only acknowledge predecessor bytes from a *signed* grant saved BEFORE the first write.
+    Up to three existing binding files may reflect an interrupted renewal on a later cold boot.
+    Never classify an old signature/receipt by looking at an already-overwritten enrollment.
+    """
+    header=slot(ctl.incomplete,16384)
+    retained=[];known=[]
+    if header is not None:
+        s.need(stat.S_IMODE(ctl.incomplete.lstat().st_mode)==0o600,"unsafe-incomplete-publication-mode")
+        row=s.decode(header)
+        s.need(row.keys()==intent.keys()|{"grants"} and all(row[k]==v for k,v in intent.items()) and
+               type(row["grants"]) is list and 1<=len(row["grants"])<=4,"unknown-incomplete-publication")
+        for grant in row["grants"]:
+            s.need(type(grant) is dict and grant.keys()=={"cold","signature"} and type(grant["cold"]) is dict and
+                   type(grant["signature"]) is str and grant["signature"].isascii(),"unknown-prior-cold-grant")
+            d=grant["cold"];sig=grant["signature"].encode("ascii");raw=s.canonical(d)
+            fixed={"kind":c.COLD_KIND,"scope":c.COLD_SCOPE,"request":intent["request"],"review":intent["review"],
+                   "menu_sha256":intent["menu_sha256"]}
+            s.need(d.keys()==fixed.keys()|{"issued","expires","publishing_boot","scheduler_sha256"}
+                   and all(d[k]==v for k,v in fixed.items()) and s.pattern(s.UUID,d["publishing_boot"])
+                   and s.pattern(s.HEX64,d["scheduler_sha256"]) and type(d["issued"]) is type(d["expires"]) is int
+                   and d["issued"]>0 and d["expires"]==d["issued"]+300 and 1<=len(sig)<=2048,"unknown-prior-cold-grant")
+            c.verify_cold_signature(raw,sig,c.COLD_KEY,uid=0)
+            known.append((grant,bound_files(raw,sig)))
+    before=tuple(slot(ctl.state.parent/name,8192) for name in BINDINGS)
+    for position,value in enumerate(before):
+        if value is not None:
+            s.need(stat.S_IMODE((ctl.state.parent/BINDINGS[position]).lstat().st_mode)==0o600,
+                   "unsafe-prior-publication-mode")
+            grant=next((g for g,files in known if value==files[position]),None)
+            s.need(grant is not None,"unknown-prior-publication-keep-rescue")
+            if grant not in retained:retained.append(grant)
+    return header,retained,before
+
+
 def material(request,issued):
     host=s.site_facts();rescue()
     t=s.status(request);s.need(t.get("result")==s.STAGED,"no-signed-staged-material");d=s.STAGING/("request-"+request)
     m=s.material(s.read(d/"manifest.json",8192))
+    approved_stage=s.decode(s.read(d/"approval.json",8192))
+    s.need(approved_stage["firmware_sha256"]==host["firmware_sha256"],"foreign-staged-firmware")
     names={role:d/name for role,(name,pin) in s.PAYLOAD.items()}
     code={k:s.read(p,s.MAX_SOURCE) for k,p in names.items()}
     s.need(all(s.sha(v)==m["payload"][k]["sha256"] for k,v in code.items()) and t["source"]==m["source_commit"]
@@ -140,13 +187,13 @@ def material(request,issued):
     review={**original,"sha256":{**original["sha256"],"menu":s.sha(c.MENU_WRAPPER)}}
     review_id=c.digest(review)
     require_state={"kind":c.SCHEMA,"review":review_id,"owner":"v1","generation":0,"active":None,"requests":{}}
-    intent={"kind":"gf3-one-host-publication-intent/1","request":request,"review":review_id,"menu_sha256":menu_hash}
-    hold=slot(ctl.incomplete)
+    intent={"kind":"gf3-one-host-publication-intent/2","request":request,"review":review_id,"menu_sha256":menu_hash}
+    hold,_,_=pending(c,ctl,intent)
     state_raw=slot(ctl.state)
     s.need((hold is None and state_raw is None and slot(ctl.policy) is None and saved is None
             and slot(s.LEGACY["control"]) is None and live_menu==source_menu
             and not os.path.lexists(ctl.state.parent/"gfctl-operator-publication.json")) or
-           (hold==s.canonical(intent) and state_raw in (None,s.canonical(require_state))
+           (hold is not None and state_raw in (None,s.canonical(require_state))
             and slot(ctl.policy) in (None,s.canonical(review))),"unknown-or-already-commissioned-operator")
     s.need(type(issued) is int and issued>0,"invalid-authorization-time")
     cold={"kind":c.COLD_KIND,"scope":c.COLD_SCOPE,"review":review_id,"menu_sha256":menu_hash,
@@ -177,7 +224,11 @@ def apply(request,confirm,*,clock=time.time,checkpoint=lambda phase:None):
         s.need(latest==cold and int(clock())<d["expires"],"boot-or-pending-queue-changed")
         c.verify_cold_signature(raw,sig,c.COLD_KEY,uid=0)
         stable()
-        write_slot(ctl.incomplete,s.canonical(intent),0o600,None)
+        previous,grants,before=pending(c,ctl,intent)
+        grant={"cold":d,"signature":sig.decode("ascii")}
+        if grant not in grants:grants.append(grant)
+        seal=s.canonical({**intent,"grants":grants})
+        write_slot(ctl.incomplete,seal,0o600,previous)
         checkpoint("hold")
         write_slot(ctl.original_menu,original,0o600,None)
         write_slot(s.LEGACY["menu"],c.MENU_WRAPPER,0o755,original)
@@ -191,20 +242,14 @@ def apply(request,confirm,*,clock=time.time,checkpoint=lambda phase:None):
         ensure_lock(ctl.entry)
         write_slot(ctl.policy,s.canonical(review),0o600,None)
         write_slot(ctl.state,s.canonical(initial),0o600,None)
-        for name,value in (("gfctl-operator-enrollment.json",raw),("gfctl-operator-enrollment.json.sig",sig),
-                            ("gfctl-operator-publication.json",s.canonical({"kind":"gf3-one-host-publication/1",
-                             "cold_sha256":s.sha(raw),"publishing_boot":d["publishing_boot"],"request":request}))):
-            dest=ctl.state.parent/name;prior=slot(dest)
-            if prior is not None and prior!=value:
-                # A partially published older boot/expired approval may be resealed only for the SAME immutable request.
-                old=slot(ctl.state.parent/"gfctl-operator-enrollment.json")
-                e=s.decode(old) if old else {}
-                s.need(all(e.get(k)==d[k] for k in ("kind","scope","review","menu_sha256","request")),
-                       "incomplete-enrollment-belongs-to-another-operation")
+        for name,value,prior,phase in zip(BINDINGS,bound_files(raw,sig),before,("cold-record","cold-signature","publication-receipt")):
+            dest=ctl.state.parent/name
+            s.need(slot(dest)==prior,"cold-publication-slot-changed-keep-rescue")
             write_slot(dest,value,0o600,prior)
+            checkpoint(phase)
         checkpoint("bound")
         stable();rescue()
-        s.need(slot(ctl.incomplete)==s.canonical(intent) and s.sha(slot(ctl.state))==s.sha(s.canonical(initial))
+        s.need(slot(ctl.incomplete)==seal and all(slot(ctl.state.parent/n)==v for n,v in zip(BINDINGS,bound_files(raw,sig))) and s.sha(slot(ctl.state))==s.sha(s.canonical(initial))
            and all(slot(s.LEGACY[k])==v for k,v in code.items()) and slot(ctl.original_menu)==original
            and slot(s.LEGACY["menu"])==c.MENU_WRAPPER and c.checked_alias(ALIAS,s.LEGACY["menu"],0,(c.MENU_WRAPPER,))==is_alias
            and c.scheduler_inventory(rescue=True)==d["scheduler_sha256"] and ctl.boot_id()==d["publishing_boot"]
@@ -212,6 +257,76 @@ def apply(request,confirm,*,clock=time.time,checkpoint=lambda phase:None):
         ctl.incomplete.unlink();s.syncdir(ctl.incomplete.parent)
     return {"result":"ONE_HOST_HOOKS_PUBLISHED_COLD_BOOT_REQUIRED","owner":"v1","generation":0,"request":request,
             "source":review["source"],"activation_authorized":False,"service_start":False}
+
+
+def cold_status(request):
+    """Read-only crash disposition from the physical slots, not from a last-line/exit code.
+
+    This does NOT change the target, reboot, grant activation, or replay a write. A completed
+    publication from a previous rescue boot can be acknowledged even after its consent expired.
+    No uncompleted/expired consent can be used to finish publication.
+    """
+    s.need(s.pattern(s.HEX32,request) and request!="0"*32,"exact-stage-request-required")
+    rescue()
+    host=s.site_facts()
+    record=s.status(request);d=s.STAGING/("request-"+request)
+    s.need(record.get("result")==s.STAGED and record["machine_sha256"]==host["machine_sha256"],
+           "no-local-signed-staged-material")
+    op=s.decode(s.read(d/"approval.json",8192))
+    s.need(op["firmware_sha256"]==host["firmware_sha256"],"foreign-staged-firmware")
+    m=s.material(s.read(d/"manifest.json",8192));original=s.decode(s.read(d/"review.json",8192))
+    s.need(m["source_commit"]==original["source"]==record["source"],"staged-identity-differs")
+    code={r:s.read(d/n,s.MAX_SOURCE) for r,(n,_) in s.PAYLOAD.items()}
+    s.need(all(s.sha(v)==m["payload"][r]["sha256"] for r,v in code.items()),"staged-identity-differs")
+    c=load_reviewed_control(code["control"],d/s.PAYLOAD["control"][0]);ctl=c.Control()
+    enroll=ctl.state.parent/"gfctl-operator-enrollment.json"
+    pub=ctl.state.parent/"gfctl-operator-publication.json"
+    def observed():
+        s.need(not os.path.lexists(ctl.incomplete),"incomplete-cold-publication-keep-rescue")
+        ctl.maintenance_idle()
+        for role,(_,pin) in s.PRESERVED.items():
+            s.need(s.sha(s.read(s.LEGACY[role],s.MAX_SOURCE))==pin,"protected-incumbent-component-changed")
+        if not any(os.path.lexists(p) for p in (pub,enroll,enroll.with_suffix(".json.sig"),ctl.state,ctl.policy,
+                                                 ctl.original_menu,ctl.menu_journal,ctl.entry,s.LEGACY["control"])):
+            before=s.stock()
+            old=s.read(s.LEGACY["menu"],s.MAX_SOURCE)
+            c.checked_alias(ALIAS,s.LEGACY["menu"],0,(old,))
+            s.need(s.sha(s.canonical(before))==op["legacy_sha256"] and before["menu"] in c.MENU_PINS,
+                   "stock-predecessor-changed")
+            return "COLD_STOCK_V1_UNTOUCHED"
+        review,files=ctl.reviewed_tools()
+        old=c.sealed_read(ctl.original_menu,ctl.uid,256<<10,private=True)
+        changed={**original,"sha256":{**original["sha256"],"menu":s.sha(c.MENU_WRAPPER)}}
+        s.need(c.sealed_read(ctl.policy,ctl.uid,8192,private=True)==s.canonical(changed)
+               and c.digest(changed)==review and s.sha(old)==original["sha256"]["menu"] in c.MENU_PINS
+               and files["menu"]==c.MENU_WRAPPER and all(files[r]==v for r,v in code.items()),
+               "complete-published-layout-not-observed")
+        c.checked_alias(ALIAS,s.LEGACY["menu"],0,(c.MENU_WRAPPER,))
+        ctl.menu_idle()
+        s.need(ctl.load()=={"kind":c.SCHEMA,"review":review,"owner":"v1","generation":0,
+                            "active":None,"requests":{}} and not os.path.lexists(ctl.menu_journal),
+               "cold-disposition-only-before-first-handover")
+        cold=c.sealed_read(enroll,ctl.uid,8192,private=True)
+        sig=c.sealed_read(enroll.with_suffix(".json.sig"),ctl.uid,2048,private=True)
+        proof=s.decode(cold)
+        c.verify_cold_signature(cold,sig,c.COLD_KEY,uid=ctl.uid)
+        fixed={"kind":c.COLD_KIND,"scope":c.COLD_SCOPE,"review":review,"menu_sha256":s.sha(old),
+               "request":request,"scheduler_sha256":c.scheduler_inventory(rescue=True)}
+        s.need(proof.keys()==fixed.keys()|{"issued","expires","publishing_boot"} and
+               all(proof[k]==v for k,v in fixed.items()) and type(proof["issued"]) is type(proof["expires"]) is int
+               and proof["issued"]>0 and proof["expires"]==proof["issued"]+300 and s.pattern(s.UUID,proof["publishing_boot"])
+               and proof["publishing_boot"]!="00000000-0000-0000-0000-000000000000" and
+               c.sealed_read(pub,ctl.uid,1024,private=True)==s.canonical({"kind":"gf3-one-host-publication/1",
+               "request":request,"publishing_boot":proof["publishing_boot"],"cold_sha256":s.sha(cold)}),
+               "missing-exact-completed-publication-receipt")
+        return "COLD_PUBLICATION_COMPLETE_V1_ONLY"
+    outcome=observed()
+    rescue()
+    s.need(s.site_facts()==host and s.status(request)==record and observed()==outcome,
+           "cold-disposition-changed-keep-rescue")
+    return {"result":outcome,"source":record["source"],"request":request,"owner":"v1","writes":False,
+            "may_restore_previously_recorded_normal_target_manually":True,
+            "partial_publication":False,"reboot_performed":False,"activation_authorized":False}
 
 
 def main():

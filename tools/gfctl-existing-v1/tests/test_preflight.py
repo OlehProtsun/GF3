@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -41,7 +42,7 @@ class KitPreflightTest(unittest.TestCase):
         self.locks=(self.owner/"prepare.lock",self.owner/"deploy.lock")
         for f in self.locks:f.touch(mode=0o600)
         for d in (self.live/"trust",self.hook/"trust",self.keys,self.legacy,self.staged):d.mkdir(parents=True)
-        self.operator=p/"operator";self.opkit=p/"operator-kit"
+        self.operator=p/"operator";self.opkit=p/"operator-kit";self.opalias=p/"gfctl-v2";self.cold_fixture=False
         self.etc=p/"etc";self.etc.mkdir()
         self.machine=p/"machine";self.machine.write_text("b"*32+"\n")
         self.boot=p/"boot";self.boot.write_text("11111111-2222-3333-4444-555555555555\n")
@@ -107,20 +108,37 @@ class KitPreflightTest(unittest.TestCase):
                     m.TRUST=self.hook/"trust";m.LEGACY=self.files;m.STAGING=self.staged
                     m.INBOX=self.hooks_inbox;m.LOCKS=self.locks
                     m.site_facts=lambda:{"machine_sha256":kit.sha(("gf3-same-host-release-v1:"+"b"*32).encode()),
-                                        "firmware_sha256":"a"*64,"boot_sha256":"b"*64}
+                               "firmware_sha256":"a"*64,"boot_sha256":kit.sha(("gf3-managed-hook-commissioning-boot-v1:"+
+                                                                      self.boot.read_text().strip()).encode())}
                     m.STOCK_GATE=(self.files["control"],self.owner/"review",self.owner/"state",self.owner/"maintenance-active.json")
                 if n=="gfctl_inspected_control":
-                    original=m.Control
-                    m.Control=lambda original=original:original(policy=self.owner/"review",state=self.owner/"state",
-                        prepare=self.owner/"prepare.lock",deploy=self.owner/"deploy.lock",
-                        files={r:self.files[r] for r in ("menu","control","prepare","engine","maintenance")},
-                        labs=self.marker,machine=self.machine,boot=self.boot,workload=lambda:"d"*64,ingress=lambda:self.ingress())
+                    self.map_control(m)
+                if n=="gfctl_inspected_commission" and self.cold_fixture:
+                    m.ALIAS=self.alias
+                    m.rescue=lambda: kit.need(self.fixture_rescue,"not-in-private-rescue-fixture")
+                    orig=m.load_reviewed_control
+                    def load(raw,origin):
+                        c=orig(raw,origin);self.map_control(c);return c
+                    m.load_reviewed_control=load
+                if n=="gfctl_inspected_entry_install":
+                    m.TARGET=self.operator;m.INBOX=self.hooks_inbox/"operator-console-v1"
                 if n=="gfctl_inspected_operator":
+                    m.BASE=self.operator;m.ENTRY=self.operator/"bin/gfctl";m.ALIAS=self.opalias
                     m.LIVE=self.slots;m.SITE=self.hook/"trust/site";m.REVIEW=self.owner/"review";m.MACHINE=self.machine
                     m.stock_binding=lambda:{
                         "machine_sha256":kit.sha(("gf3-same-host-release-v1:"+"b"*32).encode()),
                         "stock_review_sha256":kit.sha(kit.read(self.owner/"review",8192))}
             yield modules
+
+    def map_control(self,m):
+        original=m.Control
+        m.LEGACY_ALIAS=self.alias
+        m.COLD_KEY=self.hook/"trust/operator-cold"
+        m.scheduler_inventory=lambda **kw:"e"*64  # explicit scheduler fixture; only boot/role/receipt use actual core
+        m.Control=lambda:original(policy=self.owner/"review",state=self.owner/"state", prepare=self.locks[0],deploy=self.locks[1],
+              files={r:self.files[r] for r in ("menu","control","prepare","engine","maintenance")},
+              labs=self.marker,machine=self.machine,boot=self.boot,workload=lambda:"d"*64,
+              ingress=None if self.cold_fixture else self.ingress)
 
     @staticmethod
     def ingress():
@@ -150,7 +168,7 @@ class KitPreflightTest(unittest.TestCase):
             self.assertEqual(slots.inspect_current()[0],"gen-"+proof["plan_sha256"])
             return self.slots/("slot-"+kit.sha(body))
 
-    def seed_stage(self):
+    def seed_stage(self,*,apply=True):
         with self.captured((("manifest",self.parts["hooks-builder"]),("stage",self.parts["hooks-stage"]))) as (m,s):
             base=s.stock()
             site={"schema":1,"engine":"gf3-stock-same-host-release-v1","machine_sha256":s.site_facts()["machine_sha256"],
@@ -165,7 +183,9 @@ class KitPreflightTest(unittest.TestCase):
                "service_start":False,"request":REQUEST,"issued":NOW-1,"expires":NOW+60}
             a=self.hooks_inbox/"approval.json";a.write_bytes(s.canonical(ap))
             for p,r in ((mpath,"publisher"),(q,"site"),(a,"approval")):self.sign(p,"hooks-"+r,s.ROLES[r])
-            s.stage(kit.sha(a.read_bytes()),clock=lambda:NOW)
+            confirmation=kit.sha(a.read_bytes())
+            if apply:s.stage(confirmation,clock=lambda:NOW)
+            return confirmation
 
     def seed_control(self,owner="v1",active=False):
         with self.native((("gfctl_fixture_exact_control",self.parts["hooks-control"]),)) as (c,):
@@ -188,6 +208,53 @@ class KitPreflightTest(unittest.TestCase):
         return {p.relative_to(self.home).as_posix():(p.lstat().st_ino,p.lstat().st_mtime_ns,
                   kit.sha(p.read_bytes()) if p.is_file() and not p.is_symlink() else None)
                 for p in self.home.rglob("*") if not self.keys in p.parents}
+
+    def phase(self,action,**kw):
+        raw=self.parts["transactions"]
+        with self.native((("gfctl_setup_transactions",raw),)) as (tx,):
+            return tx.perform(kit,SimpleNamespace(action=action,**kw),kit.sha((self.inbox/"kit.json").read_bytes()),
+                              clock=lambda:NOW)
+
+    def test_signed_phase_chain_without_duplicate_payloads_or_owner_change(self):
+        # The native passive slot and original operation receipt are placed by real live_slots.apply under test keys.
+        self.seed_slot();self.cold_fixture=True;self.fixture_rescue=False
+        cold=self.hook/"trust/operator-cold"
+        key=(self.hook/"trust/site").read_bytes().split()[-1]
+        cold.write_bytes(b'gf3-operator-cold namespaces="gf3-same-host-operator-commission-v1" ssh-ed25519 '+key+b'\n')
+        confirm=self.seed_stage(apply=False)
+        # Native inbox needs only the independent site review/approval now.
+        for n in ("manifest.json","manifest.json.sig","gf3_prepare_release.py","gf3_release.py","gf3_same_host_control.py"):
+            (self.hooks_inbox/n).unlink()
+        with self.assertRaisesRegex(ValueError,"stage-request-mismatch"):
+            self.phase("stage",request="7"*32,confirm=confirm)
+        self.assertFalse(any(self.staged.iterdir()))
+        self.assertFalse(self.phase("stage",request=REQUEST,confirm=confirm)["readback_only"])
+        self.assertTrue(self.phase("stage",request=REQUEST,confirm=confirm)["readback_only"])
+        with self.assertRaisesRegex(ValueError,"not-in-private-rescue"):
+            self.phase("cold-challenge",request=REQUEST)
+        self.fixture_rescue=True
+        self.assertEqual(self.phase("cold-status",request=REQUEST)["result"],"COLD_STOCK_V1_UNTOUCHED")
+        challenge=self.phase("cold-challenge",request=REQUEST)
+        cp=self.hooks_inbox/"operator-cold.json";cp.write_bytes(kit.canonical(challenge))
+        self.sign(cp,"hooks-site","gf3-same-host-operator-commission-v1")
+        self.assertEqual(self.phase("cold-publish",request=REQUEST,confirm=kit.sha(cp.read_bytes()))["owner"],"v1")
+        self.assertEqual(self.phase("cold-status",request=REQUEST)["result"],"COLD_PUBLICATION_COMPLETE_V1_ONLY")
+        with self.assertRaisesRegex(ValueError,"post-reboot-idle"):self.phase("operator-plan")
+        self.fixture_rescue=False;self.boot.write_text("99999999-2222-3333-4444-555555555555\n")
+        proposal=self.phase("operator-plan")
+        self.assertEqual(proposal["source_sha"],self.index["source"]);self.assertFalse(proposal["grants_writer"])
+        directory=self.hooks_inbox/"operator-console-v1";directory.mkdir()
+        path=directory/"admission.json";path.write_bytes(kit.canonical(proposal));path.chmod(0o600)
+        self.sign(path,"hooks-site","gf3-same-host-operator-entry-v2");path.with_suffix(".json.sig").chmod(0o600)
+        with self.assertRaises(ValueError):self.phase("operator-place",confirm="0"*64)
+        self.assertFalse(self.operator.exists());self.assertFalse(os.path.lexists(self.opalias))
+        h=kit.sha(path.read_bytes());result=self.phase("operator-place",confirm=h)
+        self.assertEqual(result["result"],"OPERATOR_ENTRY_PLACED_NO_HANDOVER")
+        self.assertEqual(self.opalias.readlink(),self.operator/"bin/gfctl")
+        self.assertEqual(self.phase("operator-place",confirm=h)["result"],"OPERATOR_ENTRY_ALREADY_PLACED_NO_HANDOVER")
+        after=self.inspect()
+        self.assertEqual(after["hooks"]["installed"]["owner"],"v1")
+        self.assertEqual(after["operator"]["state"],"exact-operator-entry-verified")
 
     def test_exact_signed_material_untouched_legacy_and_no_writes(self):
         a=self.snapshot();r=self.inspect();self.assertEqual(a,self.snapshot())
@@ -234,7 +301,7 @@ class KitPreflightTest(unittest.TestCase):
         self.seed_slot();self.seed_control("v2")
         a=self.snapshot();r=self.inspect(REQUEST);self.assertEqual(a,self.snapshot())
         self.assertEqual(r["hooks"]["installed"]["owner"],"v2")
-        self.assertEqual(r["operator"]["state"],"verified-operator-kit-bytes-not-placed")
+        self.assertEqual(r["operator"]["state"],"separate-operator-placement-signature-required")
         self.assertEqual(r["sequence"]["next"],"separate-return-v1-plan-first")
         self.assertEqual(r["sequence"]["withdrawal"],"not-proposed-for-managed-layout")
         self.operator.mkdir()

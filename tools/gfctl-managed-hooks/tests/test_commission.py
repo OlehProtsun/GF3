@@ -299,6 +299,49 @@ class CommissionTest(unittest.TestCase):
         self.assertRegex(ctl.ingress(),r"^[0-9a-f]{64}$")
         self.verify_unchanged()
 
+    def interrupted(self,phase):
+        # Actual process loss; no Python cleanup/finally in the dying publisher.
+        original=self.issue()
+        p=os.fork()
+        if p==0:
+            try:publish.apply(RID,original,clock=lambda:self.t,checkpoint=lambda x:os._exit(89) if x==phase else None)
+            finally:os._exit(90)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(p,0)[1]),89)
+        with self.assertRaisesRegex(s.Refused,"keep-rescue"):publish.cold_status(RID)
+        self.boot.write_text(BOOT2+"\n");self.t+=360
+        with self.assertRaisesRegex(s.Refused,"fresh-cold-publication"):publish.apply(RID,original,clock=lambda:self.t)
+
+    def cut_and_resume(self,phase):
+        self.assertEqual(publish.cold_status(RID)["result"],"COLD_STOCK_V1_UNTOUCHED")
+        self.interrupted(phase);fresh=self.issue();publish.apply(RID,fresh,clock=lambda:self.t)
+        ctl=self.c.Control()
+        with self.assertRaisesRegex(self.c.Refused,"cold boot"):ctl.ingress()
+        one=publish.cold_status(RID)
+        self.assertEqual(one["result"],"COLD_PUBLICATION_COMPLETE_V1_ONLY");self.assertFalse(one["writes"])
+        self.assertEqual(publish.cold_status(RID),one)
+        self.assertEqual(ctl.load()["owner"],"v1")
+        self.verify_unchanged()
+
+    def test_real_loss_after_hold_then_fresh_cold_recovery(self):self.cut_and_resume("hold")
+    def test_real_loss_after_cold_record_then_fresh_cold_recovery(self):self.cut_and_resume("cold-record")
+    def test_real_loss_after_signature_then_fresh_cold_recovery(self):self.cut_and_resume("cold-signature")
+    def test_real_loss_after_final_receipt_then_fresh_cold_recovery(self):self.cut_and_resume("publication-receipt")
+
+    def test_unknown_predecessor_cannot_be_replaced_during_renewal(self):
+        self.interrupted("publication-receipt")
+        sig=self.var/publish.BINDINGS[1];sig.write_bytes(b"fixture unknown")
+        with self.assertRaisesRegex(s.Refused,"unknown-prior-publication"):self.issue()
+        self.assertEqual(sig.read_bytes(),b"fixture unknown")
+        with self.assertRaisesRegex(s.Refused,"keep-rescue"):publish.cold_status(RID)
+        self.verify_unchanged()
+
+    def test_completed_readback_refuses_missing_receipt_and_cannot_reexecute(self):
+        confirm=self.issue();publish.apply(RID,confirm,clock=lambda:self.t)
+        self.assertEqual(publish.cold_status(RID)["owner"],"v1")
+        with self.assertRaises(ValueError):publish.apply(RID,confirm,clock=lambda:self.t)
+        (self.var/publish.BINDINGS[2]).unlink()
+        with self.assertRaises((ValueError,FileNotFoundError)):publish.cold_status(RID)
+
     def test_forged_or_expired_consent_and_real_pending_job_never_begin_publication(self):
         wrong=self.issue(key=self.fx.private/"publisher")
         with self.assertRaisesRegex(ValueError,"not authorized"):publish.apply(RID,wrong,clock=lambda:self.t)

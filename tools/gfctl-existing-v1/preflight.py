@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -ISB
-"""Read-only preflight for one exact existing-v1 kit. Never apply or start a service."""
+"""Signed existing-v1 setup. Fixed installation phases only; never activate, reboot or start a service."""
 import argparse
 import base64
 from contextlib import contextmanager, ExitStack
@@ -35,13 +35,14 @@ KIT_NS = "gfctl-existing-v1-kit-manifest-v1"
 WHO = "gfctl-live-release"
 RELEASE_NS = "gfctl-live-placement-release-v1"
 PROFILE = "1a8d5da3f2a1e874bba2a8e59232fee01cec880f"
-FIXED = {"kind":"gfctl-existing-v1-kit/1", "scope":"read-only-setup-proposal",
+FIXED = {"kind":"gfctl-existing-v1-kit/2", "scope":"component-identity-only",
          "profile":PROFILE, "installation_authorized":False, "activation_authorized":False}
 READ_ONLY = {"writes":False,"service_start":False,"installation_authorized":False,
              "activation_authorized":False,"handover_authorized":False}
 # role -> (fixed shipping name, Git source when not generated, byte bound).
 PARTS = {
     "setup":("gfctl-v2-setup","tools/gfctl-existing-v1/preflight.py",32768),
+    "transactions":("transactions.py","tools/gfctl-existing-v1/transactions.py",32768),
     "passive-bootstrap":("run-verified","tools/gfctl-live-placement/run-verified",32768),
     "passive-package":("gfctl-live-r4.pyz",None,20<<20),
     "hooks-builder":("manifest.py","tools/gfctl-managed-hooks/manifest.py",32768),
@@ -302,13 +303,14 @@ def checked_console(op,slot,inc,kit,parts):
             q=op.admission(op.read(OP_DEST/"admission.json",4096,0o600),
                            op.read(OP_DEST/"admission.json.sig",2048,0o600),op.read(OP_DEST/"bin/gfctl",32768,0o700))
             need(q==proposal,"operator-rebind-not-available")
-            return {"state":"exact-operator-entry-verified"}
+            return {"state":"exact-operator-entry-verified" if op.checked_command(allow_absent=True)
+                    else "interrupted-operator-short-command-publication"}
         except (OSError,ValueError,KeyError,TypeError):
             return {"state":"operator-existing-foreign-or-rebind-not-available"}
-    if not all(os.path.lexists(OP_KIT/name) for name in ("gfctl","install.py")):
-        return {"state":"verified-operator-kit-bytes-not-placed","unsigned_operator_proposal":proposal}
-    need(op.read(OP_KIT/"gfctl",32768)==parts["operator-entry"] and
-         op.read(OP_KIT/"install.py",32768)==parts["operator-installer"],"installed-operator-kit-bytes-differ")
+    need(not op.checked_command(allow_absent=True),"unexpected-dangling-operator-command")
+    if os.path.lexists(OP_KIT):
+        need(op.read(OP_KIT/"gfctl",32768)==parts["operator-entry"] and
+             op.read(OP_KIT/"install.py",32768)==parts["operator-installer"],"installed-operator-kit-bytes-differ")
     return {"state":"separate-operator-placement-signature-required","unsigned_operator_proposal":proposal}
 
 
@@ -428,15 +430,35 @@ def inspect(request=None,*,now=time.time):
 def main():
     parser=argparse.ArgumentParser(description=__doc__,allow_abbrev=False);subs=parser.add_subparsers(dest="action",required=True)
     p=subs.add_parser("inspect",allow_abbrev=False);p.add_argument("--stage-request")
+    for verb in ("passive-plan","passive-place","stage","cold-challenge","cold-publish","cold-status",
+                 "operator-plan","operator-place"):
+        x=subs.add_parser(verb,allow_abbrev=False)
+        if not verb.startswith("operator-"): x.add_argument("--request",required=True)
+        if verb in ("passive-plan","passive-place"): x.add_argument("--expires",type=int,required=verb=="passive-place")
+        if verb in ("passive-place","stage","cold-publish","operator-place"): x.add_argument("--confirm",required=True)
     a=parser.parse_args()
     try:
         need(sys.platform=="linux" and os.getuid()==os.geteuid()==0 and Path(__file__)==SETUP and
              sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode,"trusted-root-preflight-required")
-        need(a.stage_request is None or (hexval(a.stage_request,32) and a.stage_request!="0"*32),"exact-stage-request-required")
-        row=inspect(a.stage_request);rc=0
+        request=getattr(a,"stage_request",None) if a.action=="inspect" else getattr(a,"request",None)
+        need(request is None or (hexval(request,32) and request!="0"*32),"exact-stage-request-required")
+        need(not hasattr(a,"confirm") or hexval(a.confirm,64),"exact-confirmation-required")
+        if a.action=="inspect":
+            row=inspect(request)
+        else:
+            need(not any(os.path.lexists(p) for p in MARKERS),"disposable-identity-refused")
+            _,subject,parts=captured_kit()
+            need(read(SETUP,PARTS["setup"][2])==parts["setup"],"different-setup-bootstrap")
+            with captured_modules((("gfctl_setup_transactions",parts["transactions"]),)) as (tx,):
+                row=tx.perform(sys.modules[__name__],a,subject)
+        rc=0
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError,zipfile.BadZipFile,subprocess.SubprocessError) as fault:
         reason=reason_of(fault)
-        row={**READ_ONLY,"result":"EXISTING_V1_PREFLIGHT_BLOCKED","reason":reason};rc=3
+        row=({**READ_ONLY,"result":"EXISTING_V1_PREFLIGHT_BLOCKED","reason":reason} if a.action=="inspect"
+             else {"result":"EXISTING_V1_PHASE_NOT_CONFIRMED","phase":a.action,"reason":reason,
+                   "activation_authorized":False,"receipt_required_before_retry":True,
+                   "may_restore_previously_recorded_normal_target_manually":False})
+        rc=3
     sys.stdout.buffer.write(canonical(row))
     return rc
 
