@@ -34,7 +34,7 @@ CLAIM = {*SPEC, "machine", "control_review", "issued", "expires", "source_tree",
          "guard_sha256", "container", "nginx_id", "nginx_image", "network_id", "data_inodes"}
 PROC = Path("/proc")
 CGROUP = Path("/sys/fs/cgroup")
-RO_VOLUME = Path("/run/gfctl-v2-live/workload-readonly-data")
+RO_VOLUME = Path("/run/gfctl-v2-workload-mirror/data")
 MACHINE = Path("/etc/machine-id")
 DB = "SQLite.db"
 DB_FILES = (DB, DB + "-wal", DB + "-shm", DB + "-journal")
@@ -243,10 +243,37 @@ def _data_nodes(path):
     return out
 
 
+def _fixed_ro_receipt(data, ro):
+    """For the fixed installed reader only; actual per-boot kernel state, never a self-asserted receipt."""
+    if ro!=RO_VOLUME:return  # test-only low-level functions also exercise unrelated private read-only filesystems
+    parent=ro.parent;s=parent.lstat()
+    need(stat.S_ISDIR(s.st_mode) and s.st_uid==s.st_gid==0 and stat.S_IMODE(s.st_mode)==0o700
+         and not {"system.posix_acl_access","system.posix_acl_default"}.intersection(os.listxattr(parent,follow_symlinks=False)))
+    pin=trusted_file(Path("/etc/gfctl-v2-managed-hooks/workload-mirror/approved.json"),4096);grant=json_bytes(pin)
+    actual=data.lstat()
+    need(type(grant) is dict and grant.get("kind")=="gfctl-fixed-readonly-mirror/1"
+         and grant.get("scope")=="local-read-only-no-writer-no-app-control" and grant.get("target")==str(ro)
+         and grant.get("volume")==data.parent.name and (grant.get("source_dev"),grant.get("source_ino"))==(actual.st_dev,actual.st_ino)
+         and os.path.samestat(actual,ro.lstat()) and os.statvfs(ro).f_flag&15==15)
+    found=[]
+    for line in _at(PROC/"self/mountinfo",4<<20).splitlines():
+        p=line.split();need(len(p)>=10)
+        if p[4]==os.fsencode(parent) or p[4].startswith(os.fsencode(parent)+b"/"):
+            need(p[4]==os.fsencode(ro) and {b"ro",b"nosuid",b"nodev",b"noexec"}<=set(p[5].split(b",")) and p[0].isdigit())
+            found.append(int(p[0]))
+    boot=_at(PROC/"sys/kernel/random/boot_id",64).decode("ascii").strip()
+    need(len(found)==1 and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",boot))
+    expect={"kind":"gfctl-fixed-readonly-boot/1","boot":boot,"source_dev":actual.st_dev,"source_ino":actual.st_ino,
+            "mount_id":found[0],"enrollment_sha256":sha(pin),"kernel_readonly":True}
+    need(stock.canonical(json_bytes(trusted_file(parent/"boot.json",4096)))==stock.canonical(expect),
+         "fixed workload mount has no exact receipt on this boot")
+
+
 def _ro_schema(data, ro, nodes, until):
     # Require the *same* directory and file inodes through a kernel read-only
     # mount. SQLite with mode=ro on a root-writable mount is not this guarantee.
     def same_view():
+        _fixed_ro_receipt(data,ro)
         for path in (data,ro):
             for d in (path,*path.parents):
                 s=d.lstat()

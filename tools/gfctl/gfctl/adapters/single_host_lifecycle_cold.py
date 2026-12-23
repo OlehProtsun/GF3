@@ -43,6 +43,7 @@ def directory(path):
 
 
 def source_view(data, ro):
+    w._fixed_ro_receipt(data,ro)
     for p in (data,ro):
         directory(p)
         for parent in p.parents:
