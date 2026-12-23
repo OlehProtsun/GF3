@@ -34,10 +34,15 @@ def projection(raw):
 def main():
     p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False);p.add_argument("--history",type=Path,required=True);a=p.parse_args()
     t=require_hosted(owner_inputs=True);os.umask(0o077)
-    code=projection(read_blob(a.history,ORIGIN,BASE+"prepare.py",65536))
+    prepare(a.history,t)
+
+
+def prepare(history,t):
+    """Read-only original hosted synthetic inputs. Callers must separately enforce their fixed hosted branch."""
+    code=projection(read_blob(history,ORIGIN,BASE+"prepare.py",65536))
     source=t/"r4-v1-hashed-projection-inputs";source.mkdir(mode=0o700)
     for name,pin in sorted(PINS.items()):
-        data=read_blob(a.history,ORIGIN,name,2<<20);need(sha(data)==pin,"nonexact-synthetic-artifact-dependency")
+        data=read_blob(history,ORIGIN,name,2<<20);need(sha(data)==pin,"nonexact-synthetic-artifact-dependency")
         out=source/name;out.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
         with out.open("xb") as f:f.write(data)
     exec(code,{"__name__":"_existing_v1_lab_provider_projection","HERE":source/BASE,"REPO":source})
