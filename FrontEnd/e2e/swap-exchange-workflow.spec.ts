@@ -1440,8 +1440,11 @@ for (const viewport of [{ width: 320, height: 640 }, { width: 375, height: 812 }
     const background = page.locator('[data-swap-offers-scroll]');
     await expect(background.locator("article")).toHaveCount(12);
     await background.evaluate(el => { el.scrollTop = 180; });
+    const launcher = page.getByRole("button", { name: "Swap history", exact: true });
+    await launcher.scrollIntoViewIfNeeded();
     const saved = await background.evaluate(el => ({ scroll: el.scrollTop, overflow: el.style.overflowY, x: el.getBoundingClientRect().x, width: el.getBoundingClientRect().width }));
-    const launcher = page.getByRole("button", { name: "Swap history", exact: true }); await launcher.click();
+    expect(saved.scroll).toBeGreaterThan(0);
+    await launcher.click();
     const history = page.getByRole("dialog", { name: "Recent swap activity" });
     const list = history.getByRole("region", { name: "Swap history", exact: true });
     await expect(history.getByRole("region", { name: "My approval requests" })).toHaveCount(0);
