@@ -8,6 +8,21 @@ import qualification as q,hosted_managed_ingress_trace as tr,hosted_owner_guest 
 from gfctl.core import backup_fs as fs
 
 class Trace(unittest.TestCase):
+    def test_canary_stages_a_normalized_two_frame_upload_and_cleans_only_its_temp_file(self):
+        import hosted_managed_canary as canary
+        container='c'*64
+        path='/tmp/gfctl-canary.Ab123456'
+        frame=bytes.fromhex('2c0000000001000100000202440100')
+        self.assertTrue(canary.GIF.endswith(frame*2+b'\x3b'))
+        self.assertEqual(canary.GIF.count(b'NETSCAPE2.0'),1)
+        with patch.object(canary,'docker',side_effect=[(path+'\n').encode(),canary.GIF,b'']) as docker:
+            with self.assertRaisesRegex(ValueError,'api refused'):
+                with canary.temporary_gif(container) as fixture:
+                    self.assertEqual(fixture,path)
+                    raise ValueError('api refused')
+            self.assertEqual(docker.call_args_list[1].kwargs['stdin'],canary.GIF)
+            self.assertEqual(docker.call_args.args,('exec',container,'/usr/bin/rm','--',path))
+
     def test_terminal_preserves_canary_http_refusal_in_non_textual_guest_json(self):
         from hosted_owner_driver import Pty
         terminal=SimpleNamespace(screen=SimpleNamespace(display=[]),

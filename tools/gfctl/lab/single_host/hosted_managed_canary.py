@@ -1,9 +1,29 @@
 """Single disposable fixture message through genuine GF3; private token never crosses the guest or argv."""
-import datetime,json,os,subprocess,uuid
+import contextlib,datetime,json,os,subprocess,uuid
 from pathlib import Path
 import qualification as q,hosted_owner_guest as owner,managed_backup_witness as iv
 import hosted_managed_release as rel
-from hosted_managed_restore import MEDIA,DOCKER
+from hosted_managed_restore import MEDIA,DOCKER,docker
+
+# The same two frames as CommunicationGifTests, with the canonical loop extension.
+# The legacy seed contains a single-frame artifact that GF3 can serve but cannot accept on upload.
+GIF=(bytes.fromhex('47494638396101000100800000000000ffffff21ff0b')
+     +b'NETSCAPE2.0'+bytes.fromhex('0301000000')
+     +bytes.fromhex('2c0000000001000100000202440100')*2+b'\x3b')
+
+@contextlib.contextmanager
+def temporary_gif(container):
+    q.need(q.match(q.H64,container),'unidentified-LAB-canary-workload')
+    name=docker('exec',container,'/usr/bin/mktemp','/tmp/gfctl-canary.XXXXXXXX',limit=64).decode('ascii').strip()
+    q.need(q.match(r'/tmp/gfctl-canary\.[a-zA-Z0-9]{8}',name),'unexpected-LAB-canary-tempfile')
+    try:
+        q.need(docker('exec','-i',container,'/usr/bin/tee',name,stdin=GIF,limit=len(GIF))==GIF,
+               'incomplete-LAB-animation-fixture')
+        yield name
+    finally:
+        # A failed cleanup of this disposable temporary file cannot overwrite an HTTP outcome.
+        with contextlib.suppress(Exception):
+            docker('exec',container,'/usr/bin/rm','--',name,limit=0)
 
 def wire(container,phase,method,path,body=None,token=None,forms=()):
     q.need(q.match(q.H64,container) and phase in ('login','mode','upload','list','gif'),
@@ -42,18 +62,20 @@ def run(ct,g,where,w,p,keys,observed):
         q.need(mode['session']['workspaceMode']=='pc','missing-GF3-PC-manager');token=mode['accessToken']
         media_keys=sorted(prior['content']['refs'])
         q.need(0<len(media_keys)<=64 and all(q.match(r'[a-f0-9]{32}[.]gif',n) for n in media_keys),'unexpected-real-GIF-source')
-        source=media_keys[0];known=prior['content']['media'][source]
         now=datetime.datetime.now(datetime.timezone.utc)
         title='LAB rollback '+rid
         owner.admit_held_operation(ct,g,where,w,p,keys)
-        msg=json.loads(wire(app,'upload','POST','/api/communications/with-gif',token=token,forms=('Title='+title,'Body=Preserve this independently created business message.',
-             'VisibleFromUtc='+(now-datetime.timedelta(minutes=1)).isoformat(),'DeadlineAtUtc='+(now+datetime.timedelta(days=1)).isoformat(),
-             'File=@/data/communication-gifs/'+source+';type=image/gif')))
+        with temporary_gif(app) as fixture:
+            msg=json.loads(wire(app,'upload','POST','/api/communications/with-gif',token=token,forms=(
+                'Title='+title,'Body=Preserve this independently created business message.',
+                'VisibleFromUtc='+(now-datetime.timedelta(minutes=1)).isoformat(),
+                'DeadlineAtUtc='+(now+datetime.timedelta(days=1)).isoformat(),
+                'File=@'+fixture+';filename=gfctl-canary.gif;type=image/gif')))
         q.need(type(msg['id']) is int and msg['id']>0 and msg['title']==title and type(msg['gif']) is dict,'genuine-GF3-creation-not-confirmed')
         key=uuid.UUID(msg['gif']['key']);q.need(key.hex+'.gif' not in media_keys,'returned-existing-instead-of-new-GIF')
         owner.exclusive(root/'ephemeral-session',token.encode())
         out={'kind':'LAB_AUTHENTICATED_GF3_BUSINESS_WRITE/1','request':rid,'id':msg['id'],'key':str(key),'title':title,'vm':where['vm_uuid'],
-             'release_at_write':observed['release'],'gif_sha256':known['sha256'],'gif_bytes':known['size'],'data_inode':prior['db_inode'],
+             'release_at_write':observed['release'],'gif_sha256':q.sha(GIF),'gif_bytes':len(GIF),'data_inode':prior['db_inode'],
              'new_business_message':True,'production_authorized':False}
         owner.exclusive(root/'receipt.json',q.canon(out));return read(ct,where,rid)
 def read(ct,where,rid):
