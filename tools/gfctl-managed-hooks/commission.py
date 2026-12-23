@@ -189,6 +189,8 @@ def material(request,issued):
     require_state={"kind":c.SCHEMA,"review":review_id,"owner":"v1","generation":0,"active":None,"requests":{}}
     intent={"kind":"gf3-one-host-publication-intent/2","request":request,"review":review_id,"menu_sha256":menu_hash}
     hold,_,_=pending(c,ctl,intent)
+    s.need(not os.path.lexists(ctl.menu_journal) and (hold is not None or not os.path.lexists(ctl.entry)),
+           "unclaimed-operator-state-keep-rescue")
     state_raw=slot(ctl.state)
     s.need((hold is None and state_raw is None and slot(ctl.policy) is None and saved is None
             and slot(s.LEGACY["control"]) is None and live_menu==source_menu

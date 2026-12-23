@@ -335,6 +335,17 @@ class CommissionTest(unittest.TestCase):
         with self.assertRaisesRegex(s.Refused,"keep-rescue"):publish.cold_status(RID)
         self.verify_unchanged()
 
+    def test_unclaimed_operator_entry_or_v1_session_cannot_start_cold_publication(self):
+        for path in (self.c.Control().entry,self.c.Control().menu_journal):
+            with self.subTest(path=path):
+                path.write_bytes(b"pre-existing");path.chmod(0o600)
+                with self.assertRaisesRegex(s.Refused,"unclaimed-operator-state-keep-rescue"):
+                    self.issue()
+                self.assertEqual(path.read_bytes(),b"pre-existing")
+                self.assertFalse(os.path.lexists(self.c.Control().incomplete))
+                path.unlink()
+        self.verify_unchanged()
+
     def test_completed_readback_refuses_missing_receipt_and_cannot_reexecute(self):
         confirm=self.issue();publish.apply(RID,confirm,clock=lambda:self.t)
         self.assertEqual(publish.cold_status(RID)["owner"],"v1")

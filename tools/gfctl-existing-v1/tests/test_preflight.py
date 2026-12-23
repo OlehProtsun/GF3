@@ -370,7 +370,13 @@ grep -q ' /usr/local .* - tmpfs ' /proc/self/mountinfo
 mkdir -p /usr/local/libexec /etc/gfctl-r4
 cp "$1" /usr/local/libexec/gfctl-v2-setup; chmod 755 /usr/local/libexec/gfctl-v2-setup
 printf '%s\n' fixture >/etc/gfctl-r4/disposable-v1.json
+id=11111111111111111111111111111111
+digest=$id$id
 set +e
+for step in "passive-plan --request $id" "passive-place --request $id --expires 90 --confirm $digest" "stage --request $id --confirm $digest" "cold-challenge --request $id" "cold-publish --request $id --confirm $digest" "cold-status --request $id" "operator-plan" "operator-place --confirm $digest"; do
+  /usr/local/libexec/gfctl-v2-setup $step
+  [ "$?" = 3 ] || exit 4
+done
 /usr/local/libexec/gfctl-v2-setup inspect
 rc=$?
 /usr/local/libexec/gfctl-v2-setup apply >/dev/null 2>/dev/null
@@ -381,8 +387,13 @@ set -e
         q=subprocess.run(("/usr/bin/unshare","--mount","--net","/bin/sh","-eu","-c",script,"fixed-path",
                           str(HERE/"preflight.py")),capture_output=True,timeout=10)
         self.assertEqual(q.returncode,0,q.stderr.decode(errors="replace")[-1400:])
-        r=json.loads(q.stdout);self.assertEqual(r["reason"],"disposable-identity-refused")
-        self.assertFalse(r["writes"]);self.assertFalse(r["activation_authorized"])
+        rows=list(map(json.loads,q.stdout.splitlines()))
+        self.assertEqual(len(rows),9)
+        self.assertEqual({x["phase"] for x in rows[:-1]},{"passive-plan","passive-place","stage","cold-challenge",
+                                                          "cold-publish","cold-status","operator-plan","operator-place"})
+        for r in rows:
+            self.assertEqual(r["reason"],"disposable-identity-refused");self.assertFalse(r["activation_authorized"])
+        self.assertFalse(rows[-1]["writes"])
 
 
 if __name__=="__main__":

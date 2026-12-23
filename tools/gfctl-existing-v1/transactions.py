@@ -1,5 +1,6 @@
 """Finite installation phases. No generic apply, subprocess path, command, host or LAB override."""
 import os
+import re
 import subprocess
 import time
 
@@ -22,10 +23,24 @@ def passive(k, a, parts):
             pass_fds=tuple(f),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=120)
     k.need(0<len(r.stdout)<=16384,"unknown-passive-result-read-status")
     result=k.document(r.stdout)
+    if r.returncode==3 and result.get("result")=="LIVE_TOOL_BLOCKED":
+        reason=result.get("reason")
+        # Forward only a validated stock diagnostic code, never stderr, paths, or credentials.
+        k.need(False,reason if isinstance(reason,str) and re.fullmatch("[a-z0-9-]{1,90}",reason)
+               else "native-passive-admission-refused-read-status")
     k.need(r.returncode==0 and result.get("result") in
            ({"ALREADY_APPLIED_READBACK_ONLY","LIVE_TOOL_PLACED","NO_CHANGE"} if apply else {"PLAN_ONLY"})
            and result.get("application_writer") is False and result.get("activation_authorized") is False
            and result.get("v1_replaced") is False,"native-passive-admission-refused-read-status")
+    if apply:
+        k.need(result.get("plan_sha256")==a.confirm and result.get("slot")==k.sha(parts["passive-package"])
+               and (result["result"]=="NO_CHANGE" or result.get("request_id")==a.request),
+               "native-passive-receipt-differs-read-status")
+    else:
+        p=result.get("plan")
+        k.need(isinstance(p,dict) and p.get("request_id")==a.request and p.get("action")=="place"
+               and p.get("target")==k.sha(parts["passive-package"]) and (a.expires is None or p.get("expires")==a.expires)
+               and k.sha(k.canonical(p))==result.get("plan_sha256"),"native-passive-plan-differs")
     return result
 
 
