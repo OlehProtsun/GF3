@@ -236,7 +236,9 @@ def fixed_env(d):
     return env
 def runner(image,data,volmarker,mode,target,source_env):
     from gfctl.adapters.release_runtime import Runtime,prepare_readonly_verification
-    args=['run','--rm',*Runtime.run_options()]
+    q.need(mode in ('migrate','verify','ordinary'),'unsupported-offline-rehearsal-mode')
+    args=['run',*([] if mode=='ordinary' else ['--rm']),*Runtime.run_options()]
+    if mode=='ordinary':args+=['--label','gfctl.test-only=private-restore-rehearsal','--restart','no']
     for path,dest,ro in ((data,'/data',mode=='verify'),(ANCHOR/'enrolled-generation','/run/gfctl/enrolled-generation',True),(volmarker,'/run/gfctl/enrolled-volume',True)):
         args+=['--mount',f'type=bind,source={path},target={dest},bind-propagation=rprivate'+(',readonly' if ro else '')]
     if mode=='verify':prepare_readonly_verification(data/'SQLite.db')
@@ -271,7 +273,17 @@ def runner(image,data,volmarker,mode,target,source_env):
         else:raise ValueError('networkless-normal-writer-did-not-become-healthy')
         health=json.loads(docker('exec',cid,'/usr/bin/curl','--noproxy','*','--fail','--silent','--max-time','5','http://127.0.0.1:8080/api/health'))
         q.need(health['status']=='ok' and health['canConnect'] is True,'stock-GF3-could-not-serve-its-private-restored-volume')
-    finally:docker('stop','--time','15',cid,timeout=30)
+    finally:
+        [scoped]=json.loads(docker('container','inspect',cid))
+        q.need(scoped['Id']==cid and scoped['Image']==image and scoped['Config']['Labels']['gfctl.test-only']=='private-restore-rehearsal'
+               and scoped['HostConfig']['NetworkMode']=='none' and not scoped['HostConfig']['PortBindings']
+               and scoped['HostConfig']['RestartPolicy']['Name']=='no','ambiguous-test-only-private-instance')
+        stamp=scoped['State']['StartedAt']
+        if scoped['State']['Running'] is True:
+            docker('container','stop','--signal=SIGTERM','--timeout=-1','--',cid,timeout=65)
+        [done]=json.loads(docker('container','inspect',cid))
+        q.need(done['Id']==cid,'changed-test-only-rehearsal-instance');clean_exit(done,stamp)
+        docker('container','rm','--',cid)
 def qualify(tag,job,old,new,point,details,env):
     from gfctl.core import backup,migrations,backup_fs as fs
     from gfctl.adapters.release_runtime import media_hashes
@@ -288,7 +300,8 @@ def qualify(tag,job,old,new,point,details,env):
     return {k:v[k] for k in ('targetSchema','targetHistory','checkedRows','checkedTables','risk')}
 
 def clean_exit(app,started):
-    s=app['State']
+    from gfctl.adapters.single_host_rollback import _clean_exit
+    s=app['State'];_clean_exit(s,started)
     from datetime import datetime
     def parse(stamp):return datetime.fromisoformat(stamp.replace('Z','+00:00'))
     q.need(s['Status']=='exited' and s['StartedAt']==started and type(s['ExitCode']) is int and s['ExitCode']==0

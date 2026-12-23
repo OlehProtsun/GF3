@@ -50,7 +50,7 @@ def media(a,state,checked,save):
     repo=Path.cwd()/'product';engine=checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':deploy/security/gf3_release.py')
     save(target/'locked-effect-engine.py',engine);save(target/'effect-engine-sha256',q.sha(engine).encode())
     mirror=checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':tools/gfctl-existing-v1/mirror.py')
-    q.need(0<len(mirror)<=32768,'missing-exact-candidate-readonly-boot-helper')
+    q.need(0<len(mirror)<=32768 and q.sha(mirror)=='3a1a733e32f9ca850d116d42058c957845972f6484e61df308ad2efc5380be84','missing-exact-candidate-readonly-boot-helper')
     save(target/'workload-mirror.py',mirror)
     signer=state/'managed-release-test';q.need(not os.path.lexists(signer),'new-disposable-release-role-required')
     checked('/usr/bin/openssl','genpkey','-algorithm','ED25519','-out',signer)

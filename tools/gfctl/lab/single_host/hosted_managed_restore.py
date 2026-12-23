@@ -160,7 +160,12 @@ def run(ct,g,where,observed,w,p,keys):
                 q.need(health['status']=='ok' and health['canConnect'] is True,'restored-GF3-HTTP-DB-unhealthy')
                 readback=app_content(clone,copy)
             finally:
-                if inspect()['State']['Running'] is True:docker('stop','--time','20',created,timeout=45)
+                # This distinct restore copy is also shut down gracefully. No implicit hard kill.
+                old=inspect();started=old['State']['StartedAt']
+                if old['State']['Running'] is True:
+                    docker('container','stop','--signal=SIGTERM','--timeout=-1','--',created,timeout=65)
+                from gfctl.adapters.single_host_rollback import _clean_exit
+                _clean_exit(inspect()['State'],started)
             q.need(inspect()['State']['Running'] is False and witness.basis(copy,sealed=True)==physical and witness.basis(point,sealed=True)==src
                    and owner.side(where)==observed,'incumbent-or-source-point-not-preserved')
             evidence={'kind':'LAB_INSTALLED_V2_SAME_HOST_RESTORE_TO_NEW_GF3/1','backup_request':request,'restore_request':rid,

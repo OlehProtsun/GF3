@@ -20,9 +20,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 SCOPE="single-host-v1-qualification"
-SOURCE="8dc8185c106b4076cdd4946f784436eb1146a622"
-BUNDLE="ebe7c4510f5aa0bcc841e0e6b363df2ce8c357b2c87fa03bbefa691240e5f08c"
-BUNDLE_BYTES=2993266
+SOURCE="6c888e34c3459c18bb8b5896e03a3191a9b64965"
+BUNDLE="8c3f4b273a831aa28b385abbfb922528f8771f06068be5811e071b80f59aebcc"
+BUNDLE_BYTES=2995556
 MEDIA=Path("/run/gfctl-v1-fixture")
 FIRST=Path("/run/gf3-evening-media")
 SELF=MEDIA/"qualification/qualification.py"
