@@ -73,12 +73,14 @@ class LifecycleBridgeTest(unittest.TestCase):
         self.assertEqual(state["owner"], "v2")
         receipt = state["requests"][state["active"]]
         self.assertEqual(receipt["status"], "live-intent")
-        self.assertEqual(argv, [*native.SELECT, receipt["action"].removeprefix("app-"), "--",
-                                self.live["container"]])
+        verb=receipt["action"].removeprefix("app-")
+        self.assertEqual(argv, [*native.SELECT, verb,
+                                *(["--signal=SIGTERM","--timeout=-1"] if verb!="start" else []),
+                                "--",self.live["container"]])
         self.calls.append(argv)
         if self.error is not None:
             raise self.error
-        if argv[-3] == "stop":
+        if argv[len(native.SELECT)] == "stop":
             self.live["state"] = "exited"
             self.workload = None  # The independent healthy stock switches remain blocked.
         else:
@@ -113,8 +115,35 @@ class LifecycleBridgeTest(unittest.TestCase):
                 self.assertEqual(self.evidence[-4:], ["before", "before", "before", "after"])
                 self.assertIsNone(self.control.load()["active"])
                 self.assertTrue(self.run_app(reviewed)["replayed_readback"])
-        self.assertEqual([each[-3] for each in self.calls], ["stop", "start", "restart"])
+        self.assertEqual([each[len(native.SELECT)] for each in self.calls], ["stop", "start", "restart"])
         self.assertEqual(self.switch(self.plan("return-v1", 5))[0], True)
+
+    def test_new_fixed_operation_scope_refuses_unowned_exit_and_binds_terminal_stop(self):
+        self.enter_v2()
+        seal="d"*64
+        def exact(plan,current,phase):
+            return {**self.proof(plan,current,phase),"kind":bridge.MANAGED_KIND,"runtime_sha256":"e"*64,
+                    "stop_seal":seal if current["state"]=="exited" else None}
+        self.live["state"]="exited"
+        with self.assertRaisesRegex(Blocked,"no unique completed"):
+            self.review_app("app-start",3,exact)
+        self.live["state"]="running"
+        stop=self.review_app("app-stop",3,exact)
+        done=self.run_app(stop,exact)
+        stored=done["receipt"]
+        req=stop["plan"]["request"]
+        self.assertEqual(stored["result_sha256"],bridge.stop_receipt(req,stored["approval"],seal))
+        self.assertTrue(self.run_app(stop,exact)["replayed_readback"])
+        begin=self.review_app("app-start",4,exact)
+        seal="b"*64
+        with self.assertRaisesRegex(Blocked,"no unique completed"):
+            self.run_app(begin,exact)
+        self.assertEqual([each[len(native.SELECT)] for each in self.calls],["stop"])
+        self.assertIsNone(self.control.load()["active"])
+        seal="d"*64
+        self.assertEqual(self.run_app(begin,exact)["receipt"]["status"],"lifecycle-completed")
+        self.assertEqual([each[len(native.SELECT)] for each in self.calls],["stop","start"])
+
 
     def test_missing_place_only_stale_and_wrong_exited_writer_proof_never_authorize(self):
         self.enter_v2()

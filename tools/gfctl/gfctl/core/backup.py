@@ -52,8 +52,9 @@ def _attachment(obj, refs):
     refs[name] = size
 
 
-def _inspect(db):
-    deadline = time.monotonic() + 120
+def _inspect(db, *, deadline=None):
+    cap = time.monotonic() + 120
+    deadline = cap if deadline is None else min(deadline,cap)
     db.set_progress_handler(lambda: int(time.monotonic() > deadline), 10000)
     try:
         need(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "SQLite integrity failure")

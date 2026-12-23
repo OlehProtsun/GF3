@@ -64,7 +64,8 @@ class Lifecycle(unittest.TestCase):
                 result=self.execute(plan,l.digest(plan),effect,Mock(side_effect=(b,b,a,a)),invoke,health)
                 self.assertEqual(result["native_readback_sha256"],l.digest(a))
                 self.assertEqual([x[0] for x in events],["intent","exec"])
-                self.assertEqual(events[1][1],[*l.SELECT,action,"--",BASE["container"]])
+                self.assertEqual(events[1][1],[*l.SELECT,action,
+                    *(["--signal=SIGTERM","--timeout=-1"] if action!="start" else []),"--",BASE["container"]])
                 self.assertTrue(result["database_inode_unchanged"])
                 self.assertEqual(health.call_count,0 if action=="stop" else 1)
 
@@ -78,7 +79,7 @@ class Lifecycle(unittest.TestCase):
         with patch.object(l,"time",clock):
             result=self.execute(plan,l.digest(plan),effect,read,invoke,health)
         effect.assert_called_once_with(REQUEST,l.digest(plan))
-        invoke.assert_called_once_with([*l.SELECT,"restart","--",BASE["container"]])
+        invoke.assert_called_once_with([*l.SELECT,"restart","--signal=SIGTERM","--timeout=-1","--",BASE["container"]])
         self.assertEqual(health.call_count,3)
         self.assertEqual(clock.monotonic(),l.HEALTH_INTERVAL*2)
         self.assertEqual(result["native_readback_sha256"],l.digest(after))
@@ -144,7 +145,7 @@ class Lifecycle(unittest.TestCase):
 
     def test_low_level_adapter_denies_arbitrary_argv(self):
         with patch.object(l.subprocess,"run") as call:
-            for argv in ([*l.SELECT,"rm","--",BASE["container"]],["/bin/sh","-c","id"],
+            for argv in ([*l.SELECT,"rm","--",BASE["container"]],["/bin/sh","-c","id"],[*l.SELECT,"stop","--",BASE["container"]],
                          [*l.SELECT,"stop","--time=1","--",BASE["container"]]):
                 with self.assertRaises(Blocked):
                     l.docker_effect(argv)

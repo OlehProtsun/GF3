@@ -59,14 +59,15 @@ def json_bytes(raw):
     return json.loads(raw, object_pairs_hook=stock.pairs)
 
 
-def _signed_source(review, *, blob, key, publisher, now):
+def _signed_source(review, *, blob, key, publisher, now, spec=None):
     """Read proof, not an operator grant; fixed installed input is supplied below."""
+    spec = SPEC if spec is None else spec
     raw, sig = blob("source.json", 32768), blob("source.json.sig", 2048)
     images._match_existing_key(key, publisher, PRINCIPAL, NS,
                               "gf3-hook-publisher", "gf3-same-host-managed-hooks-publisher-v1")
     images._signed_bytes(raw, key, sig, NS, PRINCIPAL)
     doc = json_bytes(raw)
-    need(type(doc) is dict and doc.keys() == CLAIM and all(doc[k] == v for k,v in SPEC.items())
+    need(type(doc) is dict and doc.keys() == CLAIM and all(type(doc[k]) is type(v) and doc[k] == v for k,v in spec.items())
          and doc["write_authorized"] is False and doc["control_review"] == review
          and stock.exact(review,64) and stock.exact(doc["machine"],64)
          and type(doc["issued"]) is type(doc["expires"]) is int

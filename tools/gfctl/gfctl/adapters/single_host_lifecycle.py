@@ -18,7 +18,7 @@ import time
 
 from gfctl.adapters.installed_identity import boot_id
 from gfctl.adapters.postboot_sources import run
-from gfctl.adapters.single_host_observation import APP, DATA, tls_health, volume
+from gfctl.adapters.single_host_observation import APP, DATA, inventory, tls_health, volume
 from gfctl.core.lab import Blocked, Recovery
 
 SELECT = ("/usr/bin/docker","-H","unix:///var/run/docker.sock","container")
@@ -35,9 +35,9 @@ IDENTITY = ("boot","container","image","revision","mount_dev","mount_ino","db_de
 STATE = {*IDENTITY,"state","started_at"}
 PLAN = {"kind","action","request_id","issued","expires","before"}
 HEALTH_FIELDS = ("https_reachable","gf3_db_health","private_health")
-HEALTH_WINDOW = 30.0
-HEALTH_INTERVAL = 2.0
-HEALTH_ATTEMPTS = 15
+HEALTH_WINDOW = 75.0
+HEALTH_INTERVAL = 2.5
+HEALTH_ATTEMPTS = 30
 
 
 def need(ok):
@@ -85,11 +85,15 @@ def digest(plan):
 
 def fixed_argv(action, container):
     need(type(action) is str and action in ACTIONS and type(container) is str and ID.fullmatch(container))
-    return [*SELECT,action,"--",container]
+    # Never let Docker's default grace period silently turn a normal stop
+    # into SIGKILL. A timed-out client is unresolved, never an excuse to retry.
+    grace = ["--signal=SIGTERM","--timeout=-1"] if action in ("stop","restart") else []
+    return [*SELECT,action,*grace,"--",container]
 
 
 def docker_effect(argv):
-    need(type(argv) is list and len(argv)==len(SELECT)+3 and argv==fixed_argv(argv[-3],argv[-1]))
+    need(type(argv) is list and len(argv) in (len(SELECT)+3,len(SELECT)+5) and
+         argv==fixed_argv(argv[len(SELECT)],argv[-1]))
     res=subprocess.run(argv,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
                        env={"PATH":"/usr/bin:/bin","HOME":"/nonexistent","LC_ALL":"C"},
                        cwd="/",timeout=75,check=False)
@@ -103,6 +107,15 @@ def result_matches(action,before,after):
     if action=="stop":
         return after["started_at"]==before["started_at"]
     return after["started_at"]!=before["started_at"]
+
+
+def stock_health(now):
+    # The HTTP listener may answer before Docker publishes its next HEALTHCHECK.
+    # Do not terminate an irreversible Start/Restart as failed during that gap.
+    app, nginx = inventory()
+    if not (app[2]=="running" and app[5]=="healthy" and nginx[2]=="running"):
+        return {k: {"value":"pending"} for k in HEALTH_FIELDS}
+    return tls_health(now)
 
 
 def verify_readiness(after, current, health, clock):
@@ -128,7 +141,7 @@ def verify_readiness(after, current, health, clock):
 
 
 def apply(plan, approved, lock_and_record_effect, *, clock=time.time,
-          current=read_current, invoke=docker_effect, health=tls_health):
+          current=read_current, invoke=docker_effect, health=stock_health):
     """Call only from the fixed enrolled worker; not a public operation surface.
 
     lock_and_record_effect must independently recover its signed plan and auth,
