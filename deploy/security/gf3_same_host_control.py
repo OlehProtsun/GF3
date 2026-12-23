@@ -221,7 +221,7 @@ COLD_NAMESPACE = "gf3-same-host-operator-commission-v1"
 COLD_PRINCIPAL = "gf3-operator-cold"
 COLD_KEY = Path("/etc/gfctl-v2-managed-hooks/trust/operator-cold")
 LEGACY_ALIAS = Path("/usr/local/bin/gfctl")
-COLD_KIND = "gf3-same-host-cold-commission/1"
+COLD_KIND = "gf3-same-host-cold-commission/2"
 COLD_SCOPE = "full-v1-entry;interactive-operators-only;no-deferred-writers"
 SCHED_DIRS = tuple(Path(p) for p in (
     "/etc/systemd/system", "/usr/local/lib/systemd/system", "/usr/lib/systemd/system", "/run/systemd/system",
@@ -275,18 +275,33 @@ def verify_cold_signature(raw, sig, key, *, uid):
     return verify_site_signature(raw,sig,key,uid=uid,principal=COLD_PRINCIPAL,namespace=COLD_NAMESPACE)
 
 
-def scheduler_inventory(*, uid=0, roots=SCHED_DIRS, at_spools=AT_SPOOLS, jobs=EMPTY_JOBS, rescue=False):
-    """Fingerprint every reviewed row, in its original order, including the read-only mirror unit and link."""
-    return digest(_scheduler_inventory_rows(uid=uid,roots=roots,at_spools=at_spools,jobs=jobs,rescue=rescue))
+# These are resource-accounting groups of two fixed Docker Compose services, not
+# admission of the container's processes, images, mounts, or a scheduler/writer grant.
+TRANSIENT = Path('/run/systemd/transient')
+SYSTEM_SLICE = Path('/sys/fs/cgroup/system.slice')
+DOCKER_SOCKET = Path('/run/docker.sock')
+DOCKER_GROUP = re.compile(r'docker-([0-9a-f]{64})\.scope')
+COMPOSE_SERVICES = {'/gf3-gf3-app-1':'gf3-app','/gf3-nginx-1':'nginx'}
+SCHEDULER_PROFILE = 'gf3-same-host-scheduler/2'
+# Measured on the stock Ubuntu 26.04 Docker/systemd pair. A differing or future
+# normalized fragment or drop-in is unsupported, never automatically trusted.
+# KVM 51340141868, artifact 17665926025, exact ZIP SHA256 310746a8f9b03c296baee3c6ce0a280317dc1c7385f6c0d9d56da93037cba74b.
+OCI_FRAGMENT_SHA256 = "8987776da0c878cf3973db7c1608a802bc58411a2910cb679e81d1e3d77e2276"
+OCI_STOCK_FILES = {
+    '50-DeviceAllow.conf': 'e136ad3ea159e2296d2c3c8d43f546abe6d6226e7591a658148805709d8c9fb6',
+    '50-DevicePolicy.conf': '9a448aa775588295819cc81e66ecefffdd249dfce805332098a7a379a1739242',
+}
+OCI_RESOURCE_FILES = {'stock':OCI_STOCK_FILES,'bounded':{**OCI_STOCK_FILES,
+    '50-MemoryMax.conf': 'fc6c7f85fe87c2b1bef3f854a76cc7fc1f4efe2a64617a818cae35aa80c44723',
+    '50-TasksMax.conf': '5ef07aacb87296b44ba3b36b467d1a16dbcce4800921f7983f601e4228c367f1',
+}}
+OCI_EFFECTIVE = ('Requires','After','Wants','Requisite','BindsTo','PartOf','OnSuccess','OnFailure','Triggers','TriggeredBy','Upholds',
+                 'Before','Conflicts','PropagatesStopTo','PropagatesReloadTo','FailureAction','SuccessAction','StartLimitAction','JobTimeoutAction',
+                 'Id','Names','LoadState','ActiveState','SubState','ControlGroup','Slice','Transient','FragmentPath','DropInPaths','NeedDaemonReload','DefaultDependencies','Delegate','IOAccounting','MemoryAccounting','TasksAccounting','StopWhenUnneeded',
+                 'RefuseManualStop','RefuseManualStart','OOMPolicy','UnitFileState')
 
 
-def _scheduler_inventory_rows(*, uid=0, roots=SCHED_DIRS, at_spools=AT_SPOOLS, jobs=EMPTY_JOBS, rescue=False):
-    """Fingerprint reviewed local scheduling configuration; never execute/read out its commands.
-
-    Full operator-authority scope is established by independent site review of this inventory,
-    including transitive site-owned scripts, not by guessing a process name or a command substring.
-    Delayed jobs in at or the systemd transaction queue are never grandfathered in.
-    """
+def _quiet_scheduler(at_spools,jobs,*,rescue):
     for root in at_spools:
         if os.path.lexists(root):
             require(root.is_dir() and not root.is_symlink() and
@@ -304,6 +319,135 @@ def _scheduler_inventory_rows(*, uid=0, roots=SCHED_DIRS, at_spools=AT_SPOOLS, j
                     for v in lines)
     require(res.returncode == 0 and quiet,
             "system scheduler transaction active or unknown; no ownership change")
+
+
+def scheduler_profile_digest(rows):
+    return digest([SCHEDULER_PROFILE,rows])  # an old cold receipt is never an authority on this projection
+
+
+def _scope_query(argv):
+    env={'LC_ALL':'C','PATH':os.defpath,'HOME':'/nonexistent','SYSTEMD_PAGER':'cat','DOCKER_CONFIG':'/nonexistent'}
+    try:r=subprocess.run(argv,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,cwd='/',env=env,timeout=6,check=False)
+    except subprocess.TimeoutExpired as e:raise Refused('timeout verifying the local runtime group; no ownership change') from e
+    require(r.returncode==0 and 0<len(r.stdout)<=65536,'cannot positively identify the live runtime resource group')
+    return r.stdout.decode('ascii')
+
+
+def _docker_scope_owners(ids):
+    # Query the local daemon once, exposing *only* its identity, resource settings and PID. No environment/mount/credential data.
+    fields=('.Id','.Name','.State.Status','.State.Running','.State.Pid','(index .Config.Labels "com.docker.compose.project")',
+            '(index .Config.Labels "com.docker.compose.service")','.HostConfig.Memory','.HostConfig.MemorySwap','.HostConfig.PidsLimit')
+    fmt='['+','.join('{{json '+field+'}}' for field in fields)+']'
+    trusted_directory(DOCKER_SOCKET.parent,0);s=DOCKER_SOCKET.lstat()
+    require(stat.S_ISSOCK(s.st_mode) and s.st_uid==0 and not s.st_mode&0o002,'untrusted local Docker socket')
+    lines=_scope_query(('/usr/bin/docker','--host=unix:///run/docker.sock','container','inspect','--format',fmt,'--',*sorted(ids))).splitlines()
+    records={}; names=set()
+    for line in lines:
+        v=decode(line);require(type(v) is list and len(v)==10,'unknown Docker scope identity')
+        cid,name,status,running,pid,project,service,mem,swap,lim=v
+        require(cid in ids and cid not in records and name in COMPOSE_SERVICES and name not in names and COMPOSE_SERVICES[name]==service and
+                project=='gf3' and status=='running' and running is True and type(pid) is int and pid>1 and type(mem) is int and
+                type(swap) is int and (lim is None or type(lim) is int),'other or non-running Docker group cannot be treated as GF3 accounting')
+        profile=('stock' if mem==swap==0 and lim in (None,0) else 'bounded' if mem==swap==1<<30 and lim==192 else None)
+        require(profile is not None,'unqualified Docker runtime resource constraints')
+        records[cid]=(pid,profile);names.add(name)
+    require(set(records)==ids and stamp(DOCKER_SOCKET.lstat())==stamp(s),'Docker socket or exact container set changed')
+    return records
+
+
+def _scope_manager(groups):
+    data=_scope_query(('/usr/bin/systemctl','--system','show','--all',*('--property='+k for k in OCI_EFFECTIVE),'--',*sorted(groups)))
+    docs={}
+    for block in data.strip().split('\n\n'):
+        d=pairs(line.split('=',1) for line in block.splitlines());name=d.get('Id')
+        require(set(d)==set(OCI_EFFECTIVE) and name in groups and name not in docs,'unknown or repeated systemd runtime group')
+        docs[name]=d
+    require(set(docs)==groups,'incomplete systemd runtime group identity');return docs
+
+
+def _scope_process(pid,name):
+    root=Path('/proc')/str(pid);f=(root/'stat').read_bytes().rsplit(b') ',1)
+    require(len(f)==2 and len(f[1].split())>19 and f[1].split()[19].isdigit() and
+            (root/'cgroup').read_bytes()==('0::/system.slice/'+name+'\n').encode('ascii'),'container init is not in the exact kernel scope')
+    return f[1].split()[19]
+
+
+def _scope_files(name,profile,raw,manager):
+    # raw is the full independently opened original stock inventory of this subtree, not a witness supplied by Docker.
+    cid=DOCKER_GROUP.fullmatch(name).group(1);fp=TRANSIENT/name;dd=TRANSIENT/(name+'.d');pins=OCI_RESOURCE_FILES.get(profile)
+    require(pins is not None,'no independently qualified resource-file profile')
+    want={str(fp)}|({str(dd),*(str(dd/k) for k in pins)} if pins else set())
+    require(set(raw)==want and (not pins or raw[str(dd)]==[str(dd),'directory',0o755]),'unreviewed or missing resource drop-in')
+    expected={k:'' for k in OCI_EFFECTIVE}
+    expected.update(Id=name,Names=name,LoadState='loaded',ActiveState='active',SubState='running',Transient='yes',NeedDaemonReload='no',
+                    ControlGroup='/system.slice/'+name,Slice='system.slice',FragmentPath=str(fp),Requires='system.slice',After='system.slice',
+                    FailureAction='none',SuccessAction='none',StartLimitAction='none',JobTimeoutAction='none',DefaultDependencies='no',Delegate='yes',
+                    IOAccounting='yes',MemoryAccounting='yes',TasksAccounting='yes',StopWhenUnneeded='no',RefuseManualStart='no',RefuseManualStop='no',
+                    OOMPolicy='continue',UnitFileState='transient')
+    dropped=manager['DropInPaths'].split();require(len(dropped)==len(pins) and set(dropped)=={str(dd/k) for k in pins},'foreign effective systemd drop-in')
+    require({**manager,'DropInPaths':''}==expected,'unexpected effective systemd dependency or scheduling action')
+    nodes=[]
+    if pins:
+        st=dd.lstat();require(st.st_uid==0 and stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode)==0o755 and {x.name for x in dd.iterdir()}==set(pins),'untrusted OCI resource directory');nodes.append((dd,stamp(st)))
+    else:require(not os.path.lexists(dd),'unexpected OCI drop-in directory')
+    for f in (fp,*(dd/k for k in pins)):
+        st=f.lstat();v=sealed_read(f,0,8192);sha=hashlib.sha256(v).hexdigest()
+        require(stamp(st)==stamp(f.lstat()) and raw[str(f)]==[str(f),'file',0o644,sha],'physical resource file changed or is not the measured type')
+        if f==fp:
+            token=cid.encode('ascii');require(v.count(token)==1 and hashlib.sha256(v.replace(token,b'0'*64)).hexdigest()==OCI_FRAGMENT_SHA256,
+                                              'not the complete known OCI accounting fragment')
+        else:require(sha==pins[f.name],'unreviewed OCI resource drop-in contents')
+        nodes.append((f,stamp(st)))
+    return nodes
+
+
+def _stable_scheduler_rows(raw,*,rescue):
+    groups={}; omitted=set()
+    for row in raw:
+        p=Path(row[0])
+        if TRANSIENT not in p.parents:continue
+        base=p.relative_to(TRANSIENT).parts[0].removesuffix('.d');m=DOCKER_GROUP.fullmatch(base)
+        if m is None:continue
+        # All rows, including unknown nested paths, are given to the verifier.
+        require(str(p) not in omitted,'repeated runtime resource path');groups.setdefault(base,{})[str(p)]=row;omitted.add(str(p))
+    def kernel_names():
+        if not SYSTEM_SLICE.exists():return set()
+        return {p.name for p in SYSTEM_SLICE.iterdir() if DOCKER_GROUP.fullmatch(p.name)}
+    require(kernel_names()==set(groups),'unpaired live kernel group or systemd transient file')
+    if not groups:return raw  # rescue and stopped hosts require neither a Docker socket nor running Docker
+    require(not rescue and len(groups)<=len(COMPOSE_SERVICES),'unexpected Docker groups while commissioning or unknown extra process')
+    owners=_docker_scope_owners({DOCKER_GROUP.fullmatch(name).group(1) for name in groups});docs=_scope_manager(set(groups));guards=[];pids=[]
+    for name,rows in groups.items():
+        pid,profile=owners[DOCKER_GROUP.fullmatch(name).group(1)];pids.append((pid,name,_scope_process(pid,name)))
+        guards+=_scope_files(name,profile,rows,docs[name])
+    require(all(stamp(p.lstat())==st for p,st in guards) and all(_scope_process(pid,name)==start for pid,name,start in pids) and kernel_names()==set(groups),
+            'Docker resource identities changed while checking stable scheduler admission')
+    return [row for row in raw if row[0] not in omitted]
+
+
+def scheduler_inventory(*, uid=0, roots=SCHED_DIRS, at_spools=AT_SPOOLS, jobs=EMPTY_JOBS, rescue=False):
+    return scheduler_profile_digest(_scheduler_inventory_rows(uid=uid,roots=roots,at_spools=at_spools,jobs=jobs,rescue=rescue))
+
+
+def _scheduler_inventory_rows(*, uid=0, roots=SCHED_DIRS, at_spools=AT_SPOOLS, jobs=EMPTY_JOBS, rescue=False):
+    present=TRANSIENT in roots
+    mark=lambda:stamp(TRANSIENT.lstat()) if os.path.lexists(TRANSIENT) else None
+    before=mark() if present else None
+    raw=scheduler_raw_observation_rows(uid=uid,roots=roots,at_spools=at_spools,jobs=jobs,rescue=rescue)
+    rows=_stable_scheduler_rows(raw,rescue=rescue) if present else raw
+    if rows is not raw:_quiet_scheduler(at_spools,jobs,rescue=rescue)  # attest the queue again after the live cross-checks
+    require(not present or before==mark(),'transient unit directory changed during admission')
+    return rows
+
+
+def scheduler_raw_observation_rows(*, uid=0, roots=SCHED_DIRS, at_spools=AT_SPOOLS, jobs=EMPTY_JOBS, rescue=False):
+    """Fingerprint reviewed local scheduling configuration; never execute/read out its commands.
+
+    Full operator-authority scope is established by independent site review of this inventory,
+    including transitive site-owned scripts, not by guessing a process name or a command substring.
+    Delayed jobs in at or the systemd transaction queue are never grandfathered in.
+    """
+    _quiet_scheduler(at_spools,jobs,rescue=rescue)
     rows=[]; total=0
     def visit(path):
         nonlocal total
