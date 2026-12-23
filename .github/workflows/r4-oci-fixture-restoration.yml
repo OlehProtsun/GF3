@@ -8,6 +8,10 @@ permissions:
 jobs:
   restore:
     if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-v20-oci-restoration-1223'
+    # GitHub requires push access to read an unpublished draft. This job only reads
+    # the fixed draft assets and uploads a verified Actions artifact.
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
