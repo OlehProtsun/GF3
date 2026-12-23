@@ -14,6 +14,7 @@ from textual.widgets import Button, Footer, Input, Static
 from gfctl.adapters import single_host_deploy as stock
 from gfctl.core.lab import Blocked
 from gfctl.tui.release_choice import ReleaseChoice
+from gfctl.tui.single_host_lifecycle import COMMANDS as LIFECYCLE, LifecycleMenu, stock_session
 
 
 MESSAGES = {
@@ -295,7 +296,7 @@ class ManagedConsole(DeployConsole):
     .operator-actions { height: auto; }
     .operator-actions Button { width: auto; min-width: 18; }
     """
-    BINDINGS = [("b", "backup", "Backup"), ("i", "backup_status", "Стан копії"),
+    BINDINGS = [("a", "application", "Застосунок"), ("b", "backup", "Backup"), ("i", "backup_status", "Стан копії"),
                 ("r", "deploy_receipt", "Квитанція Deploy"), ("s", "storage", "Storage"),
                 ("x", "rollback", "Rollback"), ("v", "rollback_status", "Стан Rollback")]
 
@@ -314,6 +315,7 @@ class ManagedConsole(DeployConsole):
         with Horizontal(classes="operator-actions"):
             yield Button(Text("[11] Deploy PROD2"), id="deploy-11", variant="primary")
             yield Button(Text("[X] Rollback"), id="operator-rollback")
+            yield Button(Text("[A] Застосунок"), id="operator-application")
         with Horizontal(classes="operator-actions"):
             yield Button(Text("[B] Backup"), id="operator-backup")
             yield Button(Text("[S] Storage / очищення"), id="operator-storage")
@@ -321,12 +323,13 @@ class ManagedConsole(DeployConsole):
             yield Button(Text("[R] Квитанція Deploy"), id="operator-deploy-receipt")
             yield Button(Text("[I] Стан Backup"), id="operator-backup-status")
             yield Button(Text("[V] Стан Rollback"), id="operator-rollback-status")
-        yield Static("Start / Stop / Restart: вимкнено без перевірки схеми БД та процесів запису.",
+        yield Static("Start / Stop / Restart: [A] відкриває перевірку, без зміни контейнера.",
                      id="operator-lifecycle-status", markup=False)
         yield Footer()
 
     def _draw(self):
         super()._draw()
+        self.query_one("#operator-application", Button).disabled = self.busy or self.ownership["owner"] != "v2"
         self.query_one("#operator-backup", Button).disabled = self.busy or not self._eligible()
         self.query_one("#operator-backup-status", Button).disabled = self.busy or self.ownership["owner"] != "v2"
         self.query_one("#operator-deploy-receipt", Button).disabled = self.busy or self.ownership["owner"] != "v2"
@@ -335,7 +338,9 @@ class ManagedConsole(DeployConsole):
         self.query_one("#operator-rollback-status", Button).disabled = self.busy or self.ownership["owner"] != "v2"
 
     def on_button_pressed(self, event: Button.Pressed):
-        if event.button.id == "operator-backup":
+        if event.button.id == "operator-application":
+            self.action_application()
+        elif event.button.id == "operator-backup":
             self.action_backup()
         elif event.button.id == "operator-backup-status":
             self.action_backup_status()
@@ -349,6 +354,18 @@ class ManagedConsole(DeployConsole):
             self.action_rollback_status()
         else:
             super().on_button_pressed(event)
+
+    def action_application(self):
+        self.menu_prefix = False
+        if (self.busy or isinstance(self.screen, ModalScreen) or self.ownership["owner"] != "v2"
+                or self.query_one("#operator-application",Button).disabled):
+            return
+        self.push_screen(LifecycleMenu(stock_session(self.ownership["generation"], self._admitted)),
+                         self._application_selected)
+
+    def _application_selected(self, action):
+        if action in LIFECYCLE or action == "receipt":
+            self._operator_dialog("Application", inspect=(action == "receipt"), action=action)
 
     def action_deploy_receipt(self):
         self.menu_prefix = False
@@ -372,10 +389,13 @@ class ManagedConsole(DeployConsole):
     def action_rollback_status(self):
         self._operator_dialog("Rollback", inspect=True)
 
-    def _operator_dialog(self, kind, *, inspect):
+    def _operator_dialog(self, kind, *, inspect, action=None):
         self.menu_prefix = False
-        if kind not in ("Backup", "Storage", "Rollback"):
-            return  # No Lifecycle bridge, fallback backup or more privileged dispatch.
+        title = "Застосунок" if kind == "Application" else kind
+        if kind not in ("Backup", "Storage", "Rollback", "Application"):
+            return  # Only the fixed, separately admitted operations below.
+        if kind == "Application" and not ((action in LIFECYCLE and not inspect) or (action == "receipt" and inspect)):
+            return
         if self.busy or isinstance(self.screen, ModalScreen) or self.ownership["owner"] != "v2" or (not inspect and not self._eligible()):
             return
         self.busy = True
@@ -387,7 +407,13 @@ class ManagedConsole(DeployConsole):
                 raise Blocked("owner changed")
             # This fixed adapter performs its own confirmation, admission, and
             # readback. A return code is not evidence that a backup exists.
-            if kind == "Storage":
+            if kind == "Application":
+                from gfctl.tui.single_host_lifecycle import run_review, run_receipt
+                if inspect:
+                    dialog = lambda: run_receipt(current["generation"], self._admitted, current["active"])
+                else:
+                    dialog = lambda: run_review(action, current["generation"], self._admitted)
+            elif kind == "Storage":
                 from gfctl.tui.single_host_ops import run_storage as dialog
             elif kind == "Rollback":
                 if inspect:
@@ -399,7 +425,7 @@ class ManagedConsole(DeployConsole):
             else:
                 from gfctl.tui.single_host_ops import run_backup as dialog
         except (Blocked, ImportError, OSError, TypeError, ValueError):
-            self.note = f"{kind} недоступний: право керування або адаптер не підтверджено."
+            self.note = f"{title} недоступний: право керування або адаптер не підтверджено."
         else:
             try:
                 with self.suspend():
@@ -408,9 +434,9 @@ class ManagedConsole(DeployConsole):
                     except (Blocked, OSError, ValueError, TypeError):
                         pass
                     _show_dialog_result()
-                self.note = f"Сеанс {kind} закрито. Результат перевіряйте за квитанцією."
+                self.note = f"Сеанс {title} закрито. Результат перевіряйте за квитанцією."
             except SuspendNotSupported:
-                self.note = f"Для {kind} потрібен інтерактивний термінал."
+                self.note = f"Для {title} потрібен інтерактивний термінал."
         finally:
             # Unknown or changed ownership disables writes for this entire UI.
             try:
