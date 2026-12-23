@@ -1,0 +1,48 @@
+"""Fresh SSH PTYs and direct ledger/health readback; never use a Docker write from the test driver."""
+import time
+import qualification as q
+import hosted_managed_lifecycle as app
+
+KEY={"app-start":b"1","app-stop":b"2","app-restart":b"3"}
+
+def exercise(arm,current,d,Pty,terminal_argv,checkpoint,refresh,ask):
+    refresh();before=ask("status")
+    q.need(before["owner"]=="v2" and before["active"] is None and before["boot"]==current["boot_id"]
+           and before["workload"]["release"]==app.CLOSED and before["workload"]["https_db_ok"] is True,
+           "expected-real-compatible-rollback-before-lifecycle")
+    accepted={}
+    for grant,actions in app.RING.items():
+        rid=arm(grant)
+        with Pty(terminal_argv(current,d)) as session:
+            session.wait("LAB_V2_TERMINAL_LEASE_HELD","gfctl v2","Власник керування")
+            for action in actions:
+                sub=app.sid(rid,action);verb=action[4:].upper();start=time.monotonic()
+                session.send(b"a")
+                session.wait("Контейнер зупинено." if action=="app-start" else "Контейнер працює.",
+                             "Вибір дії відкриває перевірку")
+                session.send(KEY[action])
+                session.wait("Запит: "+sub,"Введіть "+verb)
+                session.send((verb+"\n").encode("ascii"))
+                session.wait(verb+": виконання підтверджено квитанцією.", "LAB_LIFECYCLE_ENTER_TO_CLOSE_"+action.upper(),limit=115)
+                session.send(b"\n")
+                session.wait("LAB_APP_CONFIRMED_"+action.upper())
+                accepted[action]={"request":sub,"seconds":round(time.monotonic()-start,3)}
+            session.send(b"q");session.ok()
+        refresh();after=ask("status")
+        q.need(after["owner"]=="v2" and after["boot"]==current["boot_id"] and after["generation"]==before["generation"]
+               and after["entry_idle"] is True and after["active"] is None and after["workload"]==before["workload"]
+               and after["workload"]["https_db_ok"] is True and after["stock_production_entry_denied"] is True
+               and set(after["requests"])==set(before["requests"])|{v["request"] for v in accepted.values()}
+               and all(after["requests"][k]==v for k,v in before["requests"].items()),
+               "independent-lifecycle-application-or-ledger-readback-differs")
+        for action in actions:
+            details=accepted[action];row=after["requests"][details["request"]]
+            q.need(row["action"]==action and row["status"]=="lifecycle-completed" and
+                   row["generation"]==after["generation"] and row["boot"]==after["boot"] and
+                   all(q.match(q.H64,row[k]) for k in ("target","approval","result_sha256","ingress_sha256")),
+                   "no-durable-matching-LAB-lifecycle-control-receipt")
+            details["result_sha256"]=row["result_sha256"]
+            checkpoint(action+"-verified",request=details["request"],result_sha256=row["result_sha256"],
+                       seconds=details["seconds"],release=app.CLOSED,data_sha256=after["workload"]["data_sha256"])
+    return {"kind":"LAB_NATIVE_INSTALLED_APP_LIFECYCLE/1","actions":accepted,"verified_on":app.CLOSED,
+            "same_container":True,"protected_data_preserved":True,"production_authorized":False}
