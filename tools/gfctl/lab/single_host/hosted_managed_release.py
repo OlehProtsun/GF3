@@ -496,7 +496,9 @@ def deploy(ct,g,where,w,p,keys,observed,view):
         mark('before-fenced-backup')
         point=backup.capture(shelf,db,release=old.release,image_digest=old.platform,kind='pre-release',fence=external_fence,source_guard=placed)
         mark('after-fenced-backup')
-        ph=backup.manifest_digest(point);first_protected=iv.sqlite_basis(root,sealed=False)[0]
+        ph=backup.manifest_digest(point)
+        # A host read of the live WAL database can create sidecars under the host UID.
+        first_protected=iv.sqlite_basis(point,sealed=True)[0]
         step('04-final-point',{'point':point.name,'manifest_sha256':ph})
         mark('before-final-clone')
         second=qualify('fenced-rehearsal',job,old,new,point,details,env);q.need(first==second,'online-and-final-rehearsals-differ')

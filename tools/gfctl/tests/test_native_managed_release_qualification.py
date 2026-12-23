@@ -1,11 +1,11 @@
 """Materially distinct permission checks + real signed source manifests, full EF tool policy and a fresh isolated Git pack."""
-import ast,base64,io,json,os,subprocess,sys,tempfile,unittest,zipfile
+import ast,base64,io,json,os,sqlite3,subprocess,sys,tempfile,unittest,zipfile
 from pathlib import Path
 from unittest.mock import patch
 from types import SimpleNamespace
 from itertools import permutations
 from copy import deepcopy
-from contextlib import ExitStack
+from contextlib import ExitStack,closing
 ROOT=Path(__file__).resolve().parents[3];D=ROOT/'tools/gfctl/lab/single_host'
 sys.path.insert(0,str(D))
 import qualification as q,hosted,hosted_owner_guest as owner,hosted_managed_release_inputs as src, hosted_managed_release as rel
@@ -13,6 +13,30 @@ from gfctl.core import migrations
 from gfctl.adapters import single_host_rollback as rb
 
 class Programs(unittest.TestCase):
+    def test_before_migration_content_witness_reads_the_sealed_point(self):
+        source=ast.parse((D/'hosted_managed_release.py').read_text())
+        deploy=next(n for n in source.body if isinstance(n,ast.FunctionDef) and n.name=='deploy')
+        witness=next(n.value for n in ast.walk(deploy) if isinstance(n,ast.Assign) and
+                     any(isinstance(t,ast.Name) and t.id=='first_protected' for t in n.targets))
+        self.assertEqual(ast.unparse(witness),'iv.sqlite_basis(point, sealed=True)[0]')
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)/'source'
+            point=Path(td)/'point'
+            root.mkdir()
+            point.mkdir()
+            with closing(sqlite3.connect(root/rel.iv.DB)) as connection:
+                self.assertEqual(connection.execute('PRAGMA journal_mode=WAL').fetchone(),('wal',))
+                connection.executescript(
+                    'CREATE TABLE __EFMigrationsHistory(MigrationId TEXT, ProductVersion TEXT);'
+                    "INSERT INTO __EFMigrationsHistory VALUES('20261223000000_LabFixture','10.0.0');"
+                    'CREATE TABLE communication_message (gif_attachment_json TEXT);'
+                )
+            (point/rel.iv.DB).write_bytes((root/rel.iv.DB).read_bytes())
+            proof=rel.iv.sqlite_basis(point,sealed=True)[0]
+            self.assertEqual({p.name for p in root.iterdir()},{rel.iv.DB})
+            self.assertEqual({p.name for p in point.iterdir()},{rel.iv.DB})
+            self.assertEqual(proof,rel.iv.sqlite_basis(root,sealed=False)[0])
+
     def test_exact_basis_requires_distinct_role_and_cannot_move_to_another_action(self):
         with tempfile.TemporaryDirectory() as d:
             k=Path(d);pub={}
