@@ -24,6 +24,20 @@ if sys.platform=="linux":
     import test_single_host_storage_images as image_fixture
 
 
+def _wait_child(pid, deadline):
+    # The PTY's last slave descriptor may already be closed while the
+    # child is still in do_exit. EIO/EOF is not the process exit status.
+    while True:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            return status
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            os.kill(pid, 9); os.waitpid(pid, 0)
+            raise AssertionError("PTY did not complete before its deadline")
+        time.sleep(min(.005, remaining))
+
+
 @unittest.skipUnless(sys.platform=="linux" and os.geteuid()>0 and Path("/dev/shm").is_dir(),"unprivileged isolated native tmpfs")
 class One(unittest.TestCase):
     def setUp(self):
@@ -166,12 +180,39 @@ class One(unittest.TestCase):
                     buf+=chunk
                 if steps and steps[0][0].encode() in buf:
                     _,response=steps.pop(0);os.write(master,response)
-            done,status=os.waitpid(pid,os.WNOHANG)
-            if not done:
-                os.kill(pid,9);os.waitpid(pid,0);self.fail("PTY did not complete")
+            status=_wait_child(pid,end)
         finally:os.close(master)
         self.assertFalse(steps)
         self.assertEqual(os.waitstatus_to_exitcode(status),0,buf.decode(errors="replace")[-450:])
         self.assertIn("Видалено один кеш".encode(),buf)
         self.assertFalse((self.catalog.objects/self.stale).exists())
         self.assertEqual(self.fingerprint(),self.before)
+
+@unittest.skipUnless(sys.platform=="linux", "Linux PTY")
+class ProcessExit(unittest.TestCase):
+    def test_terminal_eof_precedes_child_exit_and_does_not_hide_nonzero_status(self):
+        import errno,pty,select
+        # Simulate the real kernel ordering deterministically. Keep the child
+        # alive until the parent has observed EOF and a non-waitable PID.
+        read_release,write_release=os.pipe()
+        pid,master=pty.fork()
+        if pid==0:
+            os.close(write_release)
+            for fd in (0,1,2): os.close(fd)
+            if os.read(read_release,1)==b"!":os._exit(7)
+            os._exit(8)
+        os.close(read_release)
+        deadline=time.monotonic()+3
+        try:
+            self.assertTrue(select.select([master],[],[],max(0,deadline-time.monotonic()))[0])
+            try:self.assertEqual(os.read(master,128),b"")
+            except OSError as exc:self.assertEqual(exc.errno,errno.EIO)
+            self.assertEqual(os.waitpid(pid,os.WNOHANG)[0],0)
+            os.write(write_release,b"!")
+            self.assertEqual(os.waitstatus_to_exitcode(_wait_child(pid,deadline)),7)
+            pid=None
+        finally:
+            os.close(write_release);os.close(master)
+            if pid is not None:
+                try:os.kill(pid,9);os.waitpid(pid,0)
+                except (ChildProcessError,ProcessLookupError):pass
