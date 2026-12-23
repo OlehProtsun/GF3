@@ -219,6 +219,18 @@ def _app_policy(app,schema,vol):
     return value
 
 
+def _clean_exit(state,started):
+    # Never infer a graceful, drained exit from Running=false alone, even if a
+    # point-in-time SQLite witness happens to match. An ambiguous stop cannot replay.
+    stamp=re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]{8,18}Z")
+    finished=state["FinishedAt"]
+    need(state["Running"] is False and state["Status"]=="exited" and type(state["Pid"]) is int and state["Pid"]==0
+         and type(state["ExitCode"]) is int and state["ExitCode"]==0 and state["OOMKilled"] is False
+         and state["Error"]=="" and state["Dead"] is False and state["Restarting"] is False and state["Paused"] is False
+         and state["StartedAt"]==started and type(finished) is str and stamp.fullmatch(finished)
+         and not finished.startswith("0001-") and finished!=started)
+
+
 class Installed:
     """Fixed root-only installed adapter. No URL, ref, file/volume path or argv is accepted from the terminal."""
     def __init__(self, ctrl):
@@ -322,8 +334,9 @@ class Installed:
         return self.prep.check_checkout(),self.r.active_bundle()
     def quiet(self,n):
         r=self.r; app=r.container("gf3-app"); db=self.db()
-        need(app["Id"]==n["source_container"] and app["Image"]==n["source_id"] and app["State"]["Running"] is False
-             and app["State"]["Status"]=="exited" and app["HostConfig"]["RestartPolicy"]["Name"]=="unless-stopped")
+        need(app["Id"]==n["source_container"] and app["Image"]==n["source_id"]
+             and app["HostConfig"]["RestartPolicy"]["Name"]=="unless-stopped")
+        _clean_exit(app["State"],n["source_started"])
         r.docker_data_users(db,"gf3-data",{app["Id"]})
         r.host_database_users(db,lambda p:(p,*(p.with_name(p.name+s) for s in ("-wal","-shm","-journal"))))
         need(data.proof(db,frozen=True)==n["data"] and self.protected()==n["protected"])
@@ -347,7 +360,9 @@ class Installed:
              and app["Image"]==n["source_id"] and app["State"]["Running"] is True
              and _app_policy(app,n["data"]["schema"],"gf3-data")==n["app_runtime_sha256"])
         self.r.docker_data_users(self.db(),"gf3-data",{app["Id"]})
-        self.r.command("docker","container","stop","--time","30","--",n["source_container"],timeout=45)
+        # Do not let Docker turn a graceful stop into an implicit SIGKILL.
+        # A client timeout leaves the durable stop-intent unresolved; no replay.
+        self.r.command("docker","container","stop","--signal=SIGTERM","--timeout=-1","--",n["source_container"],timeout=75)
     def select_git(self,n):
         select_git(self.r.git,self.prep.check_checkout,n["source"],n["target"])
     def select_manifest(self,n):

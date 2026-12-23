@@ -294,3 +294,28 @@ class StartupMountPolicy(unittest.TestCase):
             opts.return_value=SimpleNamespace(f_flag=os.ST_RDONLY)
             self.identity.side_effect=[self.view,(b'2',*self.view[1:])]
             with self.assertRaises(rb.Blocked):rb._live_startup_mounts(self.app)
+
+
+class CleanRollbackStop(unittest.TestCase):
+    def test_only_exact_clean_exit_allows_next_phase(self):
+        started="2026-12-23T09:00:00Z"
+        state=dict(Running=False,Status="exited",Pid=0,ExitCode=0,OOMKilled=False,Error="",Dead=False,
+                   Restarting=False,Paused=False,StartedAt=started,FinishedAt="2026-12-23T09:01:00Z")
+        rb._clean_exit(state,started)
+        for k,v in (("Running",True),("Status","restarting"),("Pid",1),("ExitCode",137),("ExitCode",False),
+                    ("OOMKilled",True),("Error","failed"),("Dead",True),("Restarting",True),("Paused",True),
+                    ("StartedAt","2026-12-23T09:00:01Z"),("FinishedAt",started),("FinishedAt","0001-01-01T00:00:00Z")):
+            with self.subTest(field=k,value=v),self.assertRaises(rb.Blocked):
+                rb._clean_exit({**state,k:v},started)
+
+    def test_rollback_stop_has_only_graceful_fixed_command(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        n={"source":"a"*40,"source_container":"b"*64,"source_id":"sha256:"+"c"*64,
+           "data":{"schema":"d"*64},"app_runtime_sha256":"e"*64}
+        r=SimpleNamespace(container=Mock(return_value={"Id":n["source_container"],"Image":n["source_id"],"State":{"Running":True}}),
+                          docker_data_users=Mock(),command=Mock())
+        adapter=rb.Installed.__new__(rb.Installed);adapter.r=r;adapter.db=lambda:Path('/synthetic/db')
+        adapter.source=lambda _:Path('/synthetic/source');adapter.placements=lambda _:(n['source'],adapter.source(n))
+        with patch.object(rb,"_app_policy",return_value=n["app_runtime_sha256"]):adapter.stop(n)
+        r.command.assert_called_once_with("docker","container","stop","--signal=SIGTERM","--timeout=-1","--",n["source_container"],timeout=75)
