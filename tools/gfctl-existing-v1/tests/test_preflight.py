@@ -111,7 +111,7 @@ class KitPreflightTest(unittest.TestCase):
                                "firmware_sha256":"a"*64,"boot_sha256":kit.sha(("gf3-managed-hook-commissioning-boot-v1:"+
                                                                       self.boot.read_text().strip()).encode())}
                     m.STOCK_GATE=(self.files["control"],self.owner/"review",self.owner/"state",self.owner/"maintenance-active.json")
-                if n in ("gfctl_inspected_control","gfctl_startup_enrollment_control"):
+                if n=="gfctl_inspected_control" or (n=="gfctl_startup_enrollment_control" and hasattr(self,"daily_data")):
                     self.map_control(m)
                 if n=="gfctl_inspected_commission" and self.cold_fixture:
                     m.ALIAS=self.alias
