@@ -154,6 +154,17 @@ jobs:
         run: python3 -m unittest discover -s deploy/security/tests -v
       - name: Test browser release evidence validation
         run: python3 -m unittest discover -s FrontEnd/scripts/ci-browser -v
+      - name: Qualify single-host GFCTL and unsigned kit
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/gfctl-qualification-venv"
+          py="$RUNNER_TEMP/gfctl-qualification-venv/bin/python"
+          wheels="$RUNNER_TEMP/gfctl-qualification-wheels"
+          "$py" -m pip download --only-binary=:all: --require-hashes --dest "$wheels" -r tools/gfctl/requirements-tui.lock
+          "$py" -m pip install --no-index --find-links "$wheels" --only-binary=:all: --require-hashes -r tools/gfctl/requirements-tui.lock
+          "$py" tools/gfctl/tests/qualify_single_host.py
+          "$py" tools/gfctl-existing-v1/build.py --repo "$PWD" --revision "$GITHUB_SHA" --wheels "$wheels" --out "$RUNNER_TEMP/gfctl-qualification-kit"
       - id: proof
         run: echo "identity=$GF3_BUILD_ID" >> "$GITHUB_OUTPUT"
 
