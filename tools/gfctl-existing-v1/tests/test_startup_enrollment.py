@@ -63,11 +63,12 @@ class Physical(unittest.TestCase):
     def test_fixed_docker_projection_only_and_no_unhealthy_duplicate_or_foreign_volume(self):
         # A local socket inode suffices for the projected-CLI test, without opening/listening on any socket.
         path=self.base/'docker.sock';os.mknod(path,stat.S_IFSOCK|0o660);path.chmod(0o660)
-        vr='gf3-data|local|local|'+str(m.DATA)+'|0';cr='a'*64+'|sha256:'+'1'*64+'|/gf3-gf3-app-1|gf3|gf3-app|true|healthy|2026-12-22T21:16:23.123Z|volume:gf3-data:'+str(m.DATA)+':true'
+        vr='gf3-data|local|local|'+str(m.DATA)+'|none';cr='a'*64+'|sha256:'+'1'*64+'|/gf3-gf3-app-1|gf3|gf3-app|true|healthy|2026-12-22T21:16:23.123Z|volume:gf3-data:'+str(m.DATA)+':true'
         def run(vr,cr):
             def fake(argv,**kw):
                 self.assertEqual(argv[:3],('/usr/bin/docker','--host','unix:///run/docker.sock'))
                 self.assertIn(argv[3:5],(('volume','inspect'),('container','inspect')));self.assertEqual(kw['env'],m.ENV)
+                if argv[3]=='volume':self.assertIn('{{if .Options}}nonempty{{else}}none{{end}}',argv[-2])
                 return SimpleNamespace(returncode=0,stdout=((vr if argv[3]=='volume' else cr)+'\n').encode())
             with patch.object(m,'SOCKET',path),patch.object(m.subprocess,'run',side_effect=fake):return m.docker_binding()
         self.assertEqual(run(vr,cr)['container'],'a'*64)

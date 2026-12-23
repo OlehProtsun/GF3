@@ -47,10 +47,13 @@ def physical(data_dir):
     datafd=os.open(data_dir,OD)
     try:
         need(ids(os.fstat(datafd))==ids(d),'existing-volume-replaced')
+        observed=os.stat('SQLite.db',dir_fd=datafd,follow_symlinks=False)
+        need(stat.S_ISREG(observed.st_mode) and observed.st_nlink==1 and observed.st_dev==d.st_dev,
+             'unverified-existing-gf3-sqlite-inode')
         fd=os.open('SQLite.db',OR|os.O_NOATIME,dir_fd=datafd)
         try:
             s=os.fstat(fd)
-            need(stat.S_ISREG(s.st_mode) and s.st_nlink==1 and s.st_dev==d.st_dev and s.st_uid in (0,d.st_uid) and
+            need(os.path.samestat(observed,s) and stat.S_ISREG(s.st_mode) and s.st_nlink==1 and s.st_dev==d.st_dev and s.st_uid in (0,d.st_uid) and
                  not s.st_mode&0o7002 and not ACL.intersection(os.listxattr(fd)) and s.st_size>=100 and
                  os.pread(fd,16,0)==b'SQLite format 3\0' and ids(s)==ids(os.stat('SQLite.db',dir_fd=datafd,follow_symlinks=False)),
                  'unverified-existing-gf3-sqlite-inode')
@@ -76,8 +79,8 @@ def docker_binding():
             stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=12,env=ENV,cwd='/')
         need(p.returncode==0 and 0<len(p.stdout)<2048,'local-docker-binding-not-available')
         return p.stdout.decode('ascii').rstrip('\n')
-    volume=query(('volume','inspect','--format','{{.Name}}|{{.Driver}}|{{.Scope}}|{{.Mountpoint}}|{{len .Options}}','gf3-data'))
-    need(volume=='gf3-data|local|local|'+str(DATA)+'|0','different-or-nonlocal-gf3-data')
+    volume=query(('volume','inspect','--format','{{.Name}}|{{.Driver}}|{{.Scope}}|{{.Mountpoint}}|{{if .Options}}nonempty{{else}}none{{end}}','gf3-data'))
+    need(volume=='gf3-data|local|local|'+str(DATA)+'|none','different-or-nonlocal-gf3-data')
     template='{{.Id}}|{{.Image}}|{{.Name}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Running}}|{{.State.Health.Status}}|{{.State.StartedAt}}{{range .Mounts}}{{if eq .Destination "/data"}}|{{.Type}}:{{.Name}}:{{.Source}}:{{.RW}}{{end}}{{end}}'
     row=query(('container','inspect','--format',template,'gf3-gf3-app-1')).split('|')
     need(len(row)==9 and re.fullmatch('[a-f0-9]{64}',row[0]) and re.fullmatch('sha256:[a-f0-9]{64}',row[1]) and
@@ -95,11 +98,14 @@ def slots(start,data,token):
 
 def _existing(parent,name,expected):
     path=parent/name
-    if not os.path.lexists(path):return None
-    fd=os.open(path,OR)
+    try:observed=path.lstat()
+    except FileNotFoundError:return None
+    need(stat.S_ISREG(observed.st_mode) and observed.st_uid==observed.st_gid==0 and observed.st_nlink==1 and
+         stat.S_IMODE(observed.st_mode)==0o444,'existing-startup-identity-conflicts')
+    fd=os.open(path,OR|os.O_NOATIME)
     try:
         st=os.fstat(fd)
-        need(stat.S_ISREG(st.st_mode) and st.st_uid==st.st_gid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o444
+        need(os.path.samestat(st,observed) and stat.S_ISREG(st.st_mode) and st.st_uid==st.st_gid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o444
              and not ACL.intersection(os.listxattr(fd)) and st.st_size==len(expected) and os.pread(fd,len(expected)+1,0)==expected
              and os.path.samestat(st,path.lstat()),'existing-startup-identity-conflicts')
         return ids(st)
