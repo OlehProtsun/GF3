@@ -208,6 +208,12 @@ def review_at_terminal(session, action):
         session.admit()
         print(f"{word}: виконання підтверджено квитанцією. Запит: {request}")
         return 0
+    except bridge.RenewBeforeStop:
+        print("До завершення підписаного еталона лишилося менш ніж 30 хвилин. Перш ніж зупиняти GF3, "
+              "підготуйте gfctl-v2 --lifecycle-proposal для незалежного поновлення підпису.")
+        if apply_called: print(f"Перевірте квитанцію [A] → [I], запит: {request}. Автоматичного повтору немає.")
+        else: print("Stop не запускали.")
+        return 3
     except (Exception, KeyboardInterrupt):
         if apply_called:
             print(f"Результат не підтверджено. Не повторюйте дію. Перевірте [A] → [I], запит: {request}")

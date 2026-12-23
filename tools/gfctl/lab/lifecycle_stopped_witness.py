@@ -72,6 +72,47 @@ def pid_writer(source):
         except ChildProcessError:pass
 
 
+def exercise_cold_proposal(data,mirror,stage,seen):
+    # The file/kernel boundary is real. Only external service/Control facts and historical ledger
+    # are projected; no Docker, production enrollment or actual operator actuation is claimed.
+    from gfctl.adapters import single_host_lifecycle_admission as a, single_host_lifecycle_proposal as p
+    sys.path.insert(0,str(TOP/"tools/gfctl/tests"))
+    from test_single_host_lifecycle_proposal import Proposals
+    case=Proposals("test_stopped_renewal_needs_authentic_historical_endorsement_matched_stop_and_fresh_external_signature")
+    try:
+        case.setUp();case.startup["expected_schema"]=seen[1]
+        db=(data/w.DB).stat();vol=data.stat()
+        case.local["data_inodes"]=[vol.st_dev,vol.st_ino,db.st_dev,db.st_ino]
+        c,cur,files,_,_,_,_,_=case.collector_fixture(project_data=False)
+        cur.update(state="exited",started_at="2026-01-01T10:00:00Z",db_dev=db.st_dev,db_ino=db.st_ino)
+        rt={"finished":"2026-01-01T10:01:00Z","pid":0,"policy":"9"*64}
+        funded=cold.inspect
+        case.enterContext(patch.object(w.obs,"DATA",data));case.enterContext(patch.object(w,"RO_VOLUME",mirror))
+        case.enterContext(patch.object(cold,"inspect",side_effect=lambda d,r,t:funded(d,r,t,root=stage)))
+        case.enterContext(patch.object(a,"runtime",return_value=rt))
+        now=int(time.time())
+        doc=p.assemble(now,case.local,case.startup,case.s.image,case.static)[0]
+        old={**doc,"issued":now-9*p.DAY,"expires":now-4*p.DAY}
+        wire=w.stock.canonical(old)+b"\n";files[a.SOURCE/"source.json"]=wire
+        files[a.SOURCE/"source.json.sig"]=case.sign(wire,w.NS)
+        hist,schema,seal=a.stopped_data(cur,data,mirror,rt,time.monotonic()+15)
+        assert (hist,schema)==seen[:2]
+        rid="f"*32;confirmed="1"*64
+        c.load.return_value.update(generation=7,requests={rid:{"action":"app-stop","status":"lifecycle-completed","generation":7,
+            "approval":confirmed,"result_sha256":a.control.stop_receipt(rid,confirmed,seal)}})
+        result=p.collect()
+        assert result["basis"]=="completed-v2-stop" and result["signed"] is result["write_authorized"] is False
+        assert result["stopped_evidence"]["data_and_runtime_seal_sha256"]==seal and result["stopped_evidence"]["stop_request"]==rid
+        # A foreign descriptor invalidates this exact same signed historical record/Stop receipt.
+        with (data/w.DB).open("rb") as fd:
+            try:p.collect()
+            except Blocked:pass
+            else:raise AssertionError("foreign SQLite holder accepted for stopped renewal")
+        assert not c.app_begin.called and not c.app_effect.called and not c.app_finish.called
+    finally:
+        case.doCleanups()
+
+
 def main():
     uidmap=Path("/proc/self/uid_map").read_text().split()
     if not(os.geteuid()==0 and len(uidmap)==3 and uidmap[0]=="0" and int(uidmap[1])>0 and uidmap[2]=="1" and
@@ -107,6 +148,7 @@ def main():
             stamped=cold.inspect(data,ro,time.monotonic()+15,root=stage)
             assert stamped[0]==ef.history_stamp([MID])
             assert stamped==cold.inspect(data,ro,time.monotonic()+12,root=stage)
+            exercise_cold_proposal(data,ro,stage,stamped)
             assert original_bytes(data)==before and list(stage.iterdir())==[]
             alt=folder/"untrusted";alt.mkdir()
             try:cold.inspect(data,alt,time.monotonic()+8,root=stage)
@@ -128,7 +170,8 @@ def main():
     print(json.dumps({"actual_separate_pid":True,"signal":"SIGTERM","late_commit_and_gif":True,
           "live_writer_refused":True,"actual_readonly_mount":True,"closed_db_wal_header":[2,2],"no_source_sidecars":True,
           "unchanged_source_bytes_times_inodes":True,"stopped_digest_repeatable":True,"same_length_media_change_detected":True,
-          "fake_host_cgroup_mount_check_only":True,"docker_or_production_run":False},sort_keys=True))
+          "composed_unsigned_expired_renewal":True,"renewal_rejected_a_real_open_foreign_fd":True,
+          "projected_control_docker_and_kernel_mount_identity":True,"docker_or_production_run":False},sort_keys=True))
 
 
 if __name__=="__main__":main()

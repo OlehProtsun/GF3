@@ -22,6 +22,10 @@ ENVELOPE = {"plan", "native"}
 RESULT = {"kind", "request_id", "action", "state", "native_readback_sha256",
           "image_unchanged", "database_inode_unchanged", "network_or_guard_changed_by_adapter"}
 
+class RenewBeforeStop(Blocked):
+    """Specific refusal before the fixed Stop effect; never a recovery/retry command."""
+
+
 def require(ok, message):
     if not ok:
         raise Blocked(message)
@@ -90,6 +94,7 @@ def require_stop_origin(root,seal):
               op["generation"]==root["generation"] and op["status"]=="lifecycle-completed" and
               op["result_sha256"]==stop_receipt(rid,op["approval"],seal)]
     require(len(matching)==1,"no unique completed v2 Stop matches these exact data and container")
+    return matching[0]  # terminal request ID only; neither authority nor an instruction to replay
 
 
 @dataclass(frozen=True)

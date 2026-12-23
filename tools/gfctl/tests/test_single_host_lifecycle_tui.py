@@ -109,6 +109,20 @@ class TerminalReview(unittest.TestCase):
             self.assertIn("a"*40,out.getvalue())
             self.assertGreaterEqual(admit.call_count,3)
 
+    def test_stop_explains_renewal_without_signing_or_retrying(self):
+        for when in ("plan","after-confirm"):
+            ctl=Mock();ctl.plan.return_value=envelope("app-stop")
+            (ctl.plan if when=="plan" else ctl.apply).side_effect=panel.bridge.RenewBeforeStop()
+            with self.terminal(ctl,[] if when=="plan" else ["STOP"]) as out:
+                self.assertEqual(panel.run_review("app-stop",1,lambda:None),3)
+            self.assertIn("30 хвилин",out.getvalue());self.assertIn("gfctl-v2 --lifecycle-proposal",out.getvalue())
+            self.assertNotIn("виконання підтверджено",out.getvalue())
+            if when=="plan":
+                self.assertIn("Stop не запускали",out.getvalue());ctl.apply.assert_not_called()
+            else:
+                self.assertIn(REQ,out.getvalue());ctl.apply.assert_called_once()
+            ctl.inspect_request.assert_not_called()
+
     def test_explicit_lab_presentation_never_selects_stock_controller(self):
         scope=Mock(); e=envelope("app-stop"); scope.plan.return_value=e
         scope.apply.return_value={"receipt":receipt(e)}

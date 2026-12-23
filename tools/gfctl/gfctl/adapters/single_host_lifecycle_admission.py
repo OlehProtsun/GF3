@@ -169,17 +169,26 @@ def runtime(ctrl,q,current,full):
     return {"pid":pid,"finished":finished,"runtime":runtime_sha,"policy":policy}
 
 
+def stopped_data(current,source,mirror,runtime,until):
+    """Reusable observation, not an action plan: exact clean exit and independently sealed last committed bytes."""
+    need(current["state"]=="exited" and runtime["pid"]==0 and type(runtime["finished"]) is str
+         and native.STAMP.fullmatch(runtime["finished"]))
+    nodes=w._data_nodes(source);need(nodes[w.DB]==(current["db_dev"],current["db_ino"]))
+    hist,schema,volume=cold.inspect(source,mirror,until)
+    need(w._data_nodes(source)==nodes)
+    seal=native.digest({"kind":"gfctl-v2-clean-stopped-app/1","volume":volume,"container":current["container"],
+                "image":current["image"],"revision":current["revision"],"started":current["started_at"],
+                "finished":runtime["finished"],"policy":runtime["policy"]})
+    return hist,schema,seal
+
+
 def read_data(plan,current,phase, *, source,mirror,runtime,until):
     """Shared local physical proof below an already validated PROD or isolated LAB role.
     Caller cannot supply a writer, DB rows or a backup manifest in lieu of live readback."""
     nodes=w._data_nodes(source)
     need(nodes[w.DB]==(current["db_dev"],current["db_ino"]))
     if current["state"]=="exited":
-        need(runtime["pid"]==0 and type(runtime["finished"]) is str and native.STAMP.fullmatch(runtime["finished"]))
-        hist,schema,volume=cold.inspect(source,mirror,until)
-        sealed=native.digest({"kind":"gfctl-v2-clean-stopped-app/1","volume":volume,"container":current["container"],
-                "image":current["image"],"revision":current["revision"],"started":current["started_at"],
-                "finished":runtime["finished"],"policy":runtime["policy"]})
+        hist,schema,sealed=stopped_data(current,source,mirror,runtime,until)
         writers=[]
     else:
         need(runtime["finished"] is None)
@@ -229,6 +238,14 @@ def from_inputs(plan,current,phase, *, facts,hist,schema,writers,seal,runtime,ex
             "observed":observed,"expires":min(observed+20,expires)}
 
 
+STOP_RESERVE=30*60  # Keep time for a separately reviewed Start, not a promise about the duration of a stop.
+
+
+def check_stop_window(plan,phase,source_expires,now):
+    if phase=="before" and plan["action"]=="stop" and source_expires-now<STOP_RESERVE:
+        raise control.RenewBeforeStop("less than 30 minutes remain on the lifecycle endorsement; renew before stopping GF3")
+
+
 def read_managed_workload(ctrl,plan,current,phase,*,fds):
     """Fixed stock reader; no test identities, cloud contacts, or alternate trust authority."""
     need(sys.platform=="linux" and os.geteuid()==os.getuid()==0)
@@ -241,6 +258,7 @@ def read_managed_workload(ctrl,plan,current,phase,*,fds):
         now=int(time.time())
         blob=lambda n,cap:trusted_file(SOURCE/n,cap)
         q,expected,size,chain,src,sig=w._signed_source(root["review"],blob=blob,key=key,publisher=pub,now=now,spec=SPEC)
+        check_stop_window(plan,phase,q["expires"],now)
         need(q["machine"]==w.machine_binding(trusted_file(w.MACHINE,64)) and native.read_current()==current)
         qual=startup_qualification(q,expected,pub)
         w.images._local(q["image"],size,chain,w.images._projection(current["image"]))
@@ -251,6 +269,7 @@ def read_managed_workload(ctrl,plan,current,phase,*,fds):
              key==trusted_file(w.TRUST,512) and pub==trusted_file(w.PUBLISHER,512) and
              q["machine"]==w.machine_binding(trusted_file(w.MACHINE,64)) and qual==startup_qualification(q,expected,pub) and
              src==w.sha(blob("source.json",32768)) and sig==w.sha(blob("source.json.sig",2048)) and time.monotonic()<until)
+        check_stop_window(plan,phase,q["expires"],int(time.time()))
         return from_inputs(plan,current,phase,facts={"history":expected,"schema":q["schema_sha256"],
             "nginx_id":q["nginx_id"],"nginx_image":q["nginx_image"],"network_id":q["network_id"],
             "guard":q["guard_sha256"]},hist=hist,schema=schema,writers=writers,seal=seal,runtime=initial,expires=q["expires"])

@@ -238,7 +238,7 @@ def main():
         return run_managed(still_current)
     except Blocked:
         if sys.argv[1:]==["--lifecycle-proposal"]:
-            print("Пропозицію не сформовано. Перевірте власника v2, підписану startup-кваліфікацію, OCI/CI/EF та стан запущеного контейнера. Нічого не підписано чи застосовано.",file=sys.stderr)
+            print("Пропозицію не сформовано. Перевірте власника v2, підписану startup-кваліфікацію, OCI/CI/EF та стан контейнера. Для зупиненого потрібна попередня квитанція Stop. Нічого не підписано чи застосовано.",file=sys.stderr)
             return 3
         print("Керування v2 не підтверджено. Якщо власник v1, вийдіть і відкрийте звичайний сеанс gfctl.", file=sys.stderr)
         return 3

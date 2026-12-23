@@ -1,4 +1,4 @@
-"""Unsigned /2 observation for an already managed and healthy single server.
+"""Unsigned /2 observation for an already managed single server; never an action grant.
 
 The commissioned operator has one fixed, read-only route here. No sign, publish, mount, enroll,
 pull, network-CI lookup, persistent output, request creation, or application lifecycle effect.
@@ -38,7 +38,7 @@ def assemble(now,local,startup,image,raw):
 def _local(c,state,cur):
     prep=c.stock_preparer();r=prep.release
     folder,manifest=prep.active_release();ng=r.container("nginx");bridge,=r.docker_json("network","inspect",r.NETWORK)
-    a.need(cur["state"]=="running" and cur["boot"]==c.boot_id() and state["owner"]=="v2" and state["active"] is None
+    a.need(cur["state"] in ("running","exited") and cur["boot"]==c.boot_id() and state["owner"]=="v2" and state["active"] is None
            and cur["revision"]==manifest["sha"]==prep.check_checkout())
     return {"machine":w.machine_binding(trusted_file(w.MACHINE,64)),"control_review":state["review"],
             "container":cur["container"],"nginx_id":ng["Id"],"nginx_image":ng["Image"],"network_id":bridge["Id"],
@@ -50,6 +50,20 @@ def _authority():
     key,pub=trusted_file(w.TRUST,512),trusted_file(w.PUBLISHER,512)
     w.images._match_existing_key(key,pub,w.PRINCIPAL,w.NS,"gf3-hook-publisher","gf3-same-host-managed-hooks-publisher-v1")
     return key,pub
+
+
+def _prior(doc,key,now):
+    """Historical endorsement for an unsigned cold renewal only. No clock rewind or action verifier here."""
+    raw=trusted_file(a.SOURCE/"source.json",32768);sig=trusted_file(a.SOURCE/"source.json.sig",2048)
+    w.images._signed_bytes(raw,key,sig,w.NS,w.PRINCIPAL)
+    old=w.json_bytes(raw)
+    a.need(type(old) is dict and old.keys()==doc.keys() and old["kind"]==a.SPEC["kind"] and
+           type(old["issued"]) is type(old["expires"]) is int and 0<old["issued"]<=now
+           and old["issued"]<old["expires"]<=old["issued"]+30*DAY and
+           w.stock.canonical({k:old[k] for k in old if k not in ("issued","expires")})==
+           w.stock.canonical({k:doc[k] for k in doc if k not in ("issued","expires")}),
+           "stopped renewal needs the same previously endorsed host, OCI, EF, Compose and container")
+    return w.sha(raw),w.sha(sig)
 
 
 def collect():
@@ -70,18 +84,38 @@ def collect():
         w.images._local(image,size,chain,w.images._projection(cur["image"]))
         facts=a.runtime(c,doc,cur,True)
         data=w.obs.DATA;ro=w.RO_VOLUME;until=time.monotonic()+w.BUDGET
-        nodes=w._data_nodes(data);keys={(os.major(d),os.minor(d),ino) for d,ino in nodes.values()}
-        a.need(nodes[w.DB]==(cur["db_dev"],cur["db_ino"]) and
-               w._writer_probe(keys,facts["pid"],cur["container"],until)==[cur["container"]] and
-               w._ro_schema(data,ro,nodes,until)==(history,s["expected_schema"]) and
-               w._writer_probe(keys,facts["pid"],cur["container"],until)==[cur["container"]] and
-               w._data_nodes(data)==nodes)
+        cold=None
+        if cur["state"]=="exited":
+            # Never derive a first endorsement from an arbitrary stopped container. Its prior /2
+            # must be authentic, for the same proven release and local identity. Expiry is allowed
+            # here ONLY as historical evidence, not in any plan/apply/admission path.
+            prior=_prior(doc,key,start)
+            hist,schema,seal=a.stopped_data(cur,data,ro,facts,until)
+            a.need((hist,schema)==(history,s["expected_schema"]))
+            rid=a.control.require_stop_origin(state,seal)
+            cold={"stop_request":rid,"data_and_runtime_seal_sha256":seal,"previous_source_sha256":prior[0],
+                  "clean_exit_and_no_holders":True}
+        else:
+            a.need(cur["state"]=="running")
+            nodes=w._data_nodes(data);keys={(os.major(d),os.minor(d),ino) for d,ino in nodes.values()}
+            a.need(nodes[w.DB]==(cur["db_dev"],cur["db_ino"]) and
+                   w._writer_probe(keys,facts["pid"],cur["container"],until)==[cur["container"]] and
+                   w._ro_schema(data,ro,nodes,until)==(history,s["expected_schema"]) and
+                   w._writer_probe(keys,facts["pid"],cur["container"],until)==[cur["container"]] and
+                   w._data_nodes(data)==nodes)
         a.need(a.runtime(c,doc,cur,False)==facts and _local(c,state,cur)==local and w.native.read_current()==cur
                and _authority()==(key,pub) and a.startup_record(pub)==(s,image,mark) and
                all(trusted_file(a.SOURCE/n,cap)==raw[n] for n,cap in INPUTS.items())
                and c.load()==state and c.current_v2_ingress()==ing and c.boot_id()==cur["boot"] and int(time.time())<doc["expires"])
-        c._app_locks_held(fds)
-    return render(doc,mark)
+        if cold is not None:
+            a.need(_prior(doc,key,int(time.time()))==prior and
+                   a.stopped_data(cur,data,ro,facts,time.monotonic()+w.BUDGET)==(hist,schema,seal)
+                   and w.native.read_current()==cur and c.boot_id()==cur["boot"] and c.load()==state)
+        c.maintenance_idle();c._app_locks_held(fds)
+    report=render(doc,mark)
+    report["basis"]=("completed-v2-stop" if cold is not None else "running-exclusive-writer")
+    if cold is not None: report["stopped_evidence"]=cold
+    return report
 
 
 def render(doc,startup_mark):
