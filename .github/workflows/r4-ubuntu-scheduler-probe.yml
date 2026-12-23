@@ -1,0 +1,69 @@
+name: R4 isolated Ubuntu scheduler diagnostic
+on:
+  push:
+    branches: [codex/gf3-v20-ubuntu-scheduler-probe-1223]
+    paths: [.github/workflows/r4-ubuntu-scheduler-probe.yml, tools/gfctl/lab/single_host/hosted_scheduler_probe*.py, tools/gfctl/tests/test_ubuntu_scheduler_probe.py]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  ubuntu-docker-scheduler:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-v20-ubuntu-scheduler-probe-1223'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 27
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 7042a12d75dce734ba9f74f0d08c5b24975687b7
+          path: product
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: e9673714f685f33d0729e2d9a32725a56c428a5a
+          path: exact-history
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require exact isolated origin, previous hypervisor attestor and stock Control
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted && test "$GITHUB_REPOSITORY" = OlehProtsun/GF3
+          test "$GITHUB_REF" = refs/heads/codex/gf3-v20-ubuntu-scheduler-probe-1223
+          test ! -e /opt/gf && test -c /dev/kvm
+          test "$(git rev-parse HEAD^)" = db83b23c9fe93920ec619cb755ac401aa1c8c6ef
+          test "$(git -C product rev-parse HEAD)" = 7042a12d75dce734ba9f74f0d08c5b24975687b7
+          test "$(git -C exact-history rev-parse HEAD)" = e9673714f685f33d0729e2d9a32725a56c428a5a
+          git -C exact-history fetch --no-tags --depth=1 origin 386a4177457804024a6015316d3ec0d322f726f9
+          git -C exact-history cat-file -e 386a4177457804024a6015316d3ec0d322f726f9:tools/gfctl-install/lab/side_by_side.py
+      - name: Check stock scanner and strict evidence schema
+        run: /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p test_ubuntu_scheduler_probe.py
+      - name: Read and verify only two original synthetic OCI artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: /usr/bin/python3 -B tools/gfctl/lab/single_host/hosted_scheduler_probe.py inputs
+      - name: Allow signed Canonical KVM tooling on disposable runner
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted && test -c /dev/kvm && test ! -e /opt/gf
+          sudo apt-get -q update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage ubuntu-keyring acl
+          sudo setfacl -m "u:$(id -un):rw" -- /dev/kvm
+      - name: Observe two exact catalogue reads and no-data container scopes after a real reboot
+        run: |
+          set -euo pipefail; umask 077
+          /usr/bin/python3 -B tools/gfctl/lab/single_host/hosted_scheduler_probe.py probe
+          test -s "$RUNNER_TEMP/gf3-scheduler-probe/scheduler.json"
+      - name: Retain only typed observations, never raw systemd units or guest logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-gf3-ubuntu-scheduler-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/gf3-scheduler-probe/isolation.json
+            ${{ runner.temp }}/gf3-scheduler-probe/scheduler.json
+            ${{ runner.temp }}/gf3-scheduler-probe/incomplete.json
+          retention-days: 7
+          if-no-files-found: warn
