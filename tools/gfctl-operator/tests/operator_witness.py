@@ -22,7 +22,7 @@ import zipfile
 
 HERE = Path(__file__).resolve().parents[1]
 ROOT = HERE.parents[1]
-NS = "gf3-same-host-operator-entry-v1"
+NS = "gf3-same-host-operator-entry-v2"
 HASH = lambda b: hashlib.sha256(b).hexdigest()
 SOURCE = "3"*40  # deliberately a fixture, not a released commit
 GP, SLOT, TARGET = "5"*64, "6"*64, "a"*40
@@ -71,7 +71,7 @@ def pty_command(root, argv, script=(), *, progress=False, size=(80,24)):
         fcntl.ioctl(0,termios.TIOCSWINSZ,struct.pack("HHHH", size[1], size[0], 0, 0))
         os.chroot(root)
         os.chdir("/")
-        os.execve(argv[0], argv, {**ENV, "PATH":"/opt/gfctl-v2-operator/bin:/usr/local/bin:/usr/bin:/bin",
+        os.execve(argv[0], argv, {**ENV, "PATH":"/usr/local/bin:/usr/bin:/bin",
                                    "PYTHONPATH":"/run/witness/not-authorized","TEXTUAL_PRESS":"enter"})
     seen, cursor = b"", 0
     try:
@@ -183,7 +183,7 @@ def main(wheels):
     write(root/"etc/gfctl-v2-managed-hooks/trust/site",
           b'gf3-hook-site namespaces="gf3-same-host-managed-hooks-site-v1" ssh-ed25519 '+pub+b'\n')
     inbox=root/"var/lib/gfctl-v2-managed-hooks/inbox/operator-console-v1"
-    receipt=raw({"kind":"gf3-same-host-operator-entry/1","scope":"fixed-local-operator-tty","grants_writer":False,
+    receipt=raw({"kind":"gf3-same-host-operator-entry/2","scope":"fixed-local-operator-tty","operator_command":"/usr/local/bin/gfctl-v2","grants_writer":False,
                  "source_sha":SOURCE,"machine_sha256":HASH(("gf3-same-host-release-v1:"+MACHINE).encode()),
                  "entry_sha256":HASH((kit/"gfctl").read_bytes()),"stock_review_sha256":HASH(review),
                  "generation_sha256":GP,"slot_sha256":SLOT,"slot_metadata_sha256":HASH(meta)})
@@ -209,10 +209,22 @@ def main(wheels):
     write(signfile,signature,0o600)
     proposal=run([*install,"--propose"],env=ENV,capture_output=True,timeout=15)
     assert json.loads(proposal.stdout)==json.loads(receipt) and not installed.exists()
+    alias=root/"usr/local/bin/gfctl-v2"
+    # Refuse a pre-existing user command (even an empty valid file) without replacing either name.
+    write(alias,b"foreign command retained",0o700)
+    installing(3,"NOT_CONFIRMED")
+    assert alias.read_bytes()==b"foreign command retained" and not installed.exists()
+    alias.unlink()
     installing(0,"PLACED_NO_HANDOVER")
+    assert os.readlink(alias)=="/opt/gfctl-v2-operator/bin/gfctl"
+    # Equivalent persistent state to interruption between atomic slot and link publication.
+    alias.unlink()
+    entry_inode=(installed/"bin/gfctl").stat().st_ino
     installing(0,"ALREADY_PLACED_NO_HANDOVER")
-    path="/opt/gfctl-v2-operator/bin/gfctl"
-    shell=["/bin/sh","-c","command -v gfctl; exec gfctl"]
+    assert os.readlink(alias)=="/opt/gfctl-v2-operator/bin/gfctl" and (installed/"bin/gfctl").stat().st_ino==entry_inode
+    installing(0,"ALREADY_PLACED_NO_HANDOVER")
+    path="/usr/local/bin/gfctl-v2"
+    shell=["/bin/sh","-c","command -v gfctl-v2; exec gfctl-v2"]
     deploy_marker=b"Deploy PROD2"
     cancel="Скасовано".encode()
     # Real installed entry in two terminal sizes, including hidden-by-markup
@@ -228,7 +240,7 @@ def main(wheels):
     write(root/"run/witness/owner",b"v1")
     code,_=pty_command(root,shell)
     assert code==3
-    for wrong in (["/bin/sh","-c","exec gfctl --deploy"],):
+    for wrong in (["/bin/sh","-c","exec gfctl-v2 --deploy"],):
         code,_=pty_command(root,wrong)
         assert code==3
     original=sp.run(["/usr/sbin/chroot",str(root),"/usr/local/bin/gfctl"],env=ENV,capture_output=True,check=True)
@@ -263,7 +275,7 @@ def main(wheels):
         installing(0,"PLACED_NO_HANDOVER")
     reconnect=exercise_receipts(root,ROOT,legacy,SOURCE,MACHINE,write,raw,pty_command,shell,fresh_binding)
     print(json.dumps({"scope":"isolated-mounted-root-PTY; fixture stock/CI; no SSH or actual deployment",
-        "result":"PASS","prefix":"gfctl then literal 11 then Escape or default Enter","verified_runtime_files":len(hashes),
+        "result":"PASS","prefix":"gfctl-v2 then literal 11 then Escape or default Enter","short_command_bound":True,"interrupted_command_publication_recovered":True,"foreign_command_refused":True,"verified_runtime_files":len(hashes),
         "wheel_pins":len(pins),"typed_site_signature_verified":True,"idempotent_installer":True,
         "distinct_signature_namespace_enforced":True,"unknown_runtime_refused":True,"withdrawal_refused":True,
         "v1_kept":True,"argument_refused":True,"lifecycle_kept_disabled":True,"review_calls":2,"stock_apply_calls":0,"visible_action_shortcuts":7,"sizes":["80x24","120x36"],"deploy_reconnect":reconnect}))

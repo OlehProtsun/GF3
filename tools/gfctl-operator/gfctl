@@ -17,12 +17,13 @@ SITE = Path("/etc/gfctl-v2-managed-hooks/trust/site")
 REVIEW = Path("/etc/gfctl/same-host-release-review.json")
 MACHINE = Path("/etc/machine-id")
 ENTRY = BASE / "bin/gfctl"
-NS = "gf3-same-host-operator-entry-v1"
+ALIAS = Path("/usr/local/bin/gfctl-v2")
+NS = "gf3-same-host-operator-entry-v2"
 WHO = "gf3-hook-site"
 SITE_PREFIX = b'gf3-hook-site namespaces="gf3-same-host-managed-hooks-site-v1" ssh-ed25519 '
 ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "HOME": "/nonexistent"}
-FIXED = {"kind": "gf3-same-host-operator-entry/1", "scope": "fixed-local-operator-tty",
-         "grants_writer": False}
+FIXED = {"kind": "gf3-same-host-operator-entry/2", "scope": "fixed-local-operator-tty",
+         "operator_command": str(ALIAS), "grants_writer": False}
 DIGESTS = {"machine_sha256", "stock_review_sha256", "entry_sha256", "generation_sha256",
            "slot_sha256", "slot_metadata_sha256"}
 FILES = {"lib/gfctl/tui/single_host_deploy.py", "lib/gfctl/adapters/single_host_deploy.py",
@@ -175,10 +176,23 @@ def verified_runtime(slot, meta):
     return lib
 
 
+def checked_command(*, allow_absent=False):
+    """Only our separately named short command; never resolve or replace gfctl v1."""
+    protected_dir(ALIAS.parent)
+    try:
+        a = ALIAS.lstat()
+    except FileNotFoundError:
+        need(allow_absent)
+        return False
+    need(stat.S_ISLNK(a.st_mode) and a.st_uid == a.st_gid == 0 and a.st_nlink == 1
+         and os.readlink(ALIAS) == str(ENTRY) and os.path.samestat(a, ALIAS.lstat()))
+    return True
+
+
 def clean_terminal():
     need(sys.platform == "linux" and os.getuid() == os.geteuid() == 0 and
          sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode and
-         all(os.isatty(fd) for fd in (0, 1, 2)) and len(sys.argv) == 1 and Path(__file__) == ENTRY)
+         all(os.isatty(fd) for fd in (0, 1, 2)) and len(sys.argv) == 1 and Path(__file__) in (ENTRY, ALIAS) and checked_command())
     term = os.environ.get("TERM", "")
     need(term in {"xterm", "xterm-color", "xterm-256color", "screen", "screen-256color",
                   "tmux", "tmux-256color", "linux", "vt100", "foot", "alacritty"})
@@ -198,6 +212,7 @@ def main():
     original, (slot, meta) = inspect()
     runtime = verified_runtime(slot, meta)
     def still_current():
+        need(checked_command())
         need(read(ENTRY, 32768, 0o700) == entry and inspect()[0] == original)
     still_current()
     sys.path.append(str(runtime))  # stdlib first; -I -S excludes site, cwd and PYTHONPATH

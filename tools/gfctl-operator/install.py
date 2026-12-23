@@ -43,33 +43,44 @@ def flush_dir(p):
     finally: os.close(fd)
 
 
-def main():
-    need(os.geteuid() == os.getuid() == 0 and sys.flags.isolated and sys.flags.no_site and
-         sys.flags.dont_write_bytecode and sys.argv[1:] in ([],["--propose"]) and Path(__file__) == KIT/"install.py")
-    os.umask(0o077)
-    payload = source(KIT/"gfctl")
-    tool = {"__file__":str(KIT/"gfctl"), "__name__":"_trusted_release_kit"}
-    exec(compile(payload, str(KIT/"gfctl"), "exec"), tool)
-    read = tool["read"]
-    if sys.argv[1:] == ["--propose"]:
-        live = tool["LIVE"]
-        tool["protected_dir"](live)
-        pointer = os.readlink(live/"current")
-        need(pointer.startswith("gen-") and tool["exact"](pointer[4:],64))
-        selected = json.loads(read(live/pointer/"state.json",4096),object_pairs_hook=tool["unique"])
-        document = {**tool["FIXED"], **tool["stock_binding"](), "entry_sha256":tool["sha"](payload),
-            "generation_sha256":pointer[4:], "source_sha":selected["source_sha"], "slot_sha256":selected["slot"],
-            "slot_metadata_sha256":selected["slot_metadata_sha256"]}
-        need(tool["exact"](document["source_sha"],40) and all(tool["exact"](document[k],64) for k in tool["DIGESTS"]))
-        slot, meta = tool["selection"](document)
-        tool["verified_runtime"](slot, meta)
-        need(os.readlink(live/"current") == pointer)
-        print(json.dumps(document,sort_keys=True,separators=(",",":"),allow_nan=False))
-        return  # proposal only: no signature, activation, placement, or automatic authority
+def proposal(payload,tool):
+    live=tool["LIVE"]
+    tool["protected_dir"](live)
+    pointer=os.readlink(live/"current")
+    need(pointer.startswith("gen-") and tool["exact"](pointer[4:],64))
+    selected=json.loads(tool["read"](live/pointer/"state.json",4096),object_pairs_hook=tool["unique"])
+    doc={**tool["FIXED"], **tool["stock_binding"](), "entry_sha256":tool["sha"](payload),
+         "generation_sha256":pointer[4:], "source_sha":selected["source_sha"], "slot_sha256":selected["slot"],
+         "slot_metadata_sha256":selected["slot_metadata_sha256"]}
+    need(tool["exact"](doc["source_sha"],40) and all(tool["exact"](doc[k],64) for k in tool["DIGESTS"]))
+    slot,meta=tool["selection"](doc)
+    tool["verified_runtime"](slot,meta)
+    tool["checked_command"](allow_absent=True)
+    need(os.readlink(live/"current")==pointer)
+    return doc
+
+
+def publish_command(tool):
+    # Atomic no-replacement; a crash between directory publication and this link
+    # is completed only by an exact signed retry. Never touch the stock v1 entry.
+    if not tool["checked_command"](allow_absent=True):
+        try:
+            os.symlink(str(tool["ENTRY"]), tool["ALIAS"])
+        except FileExistsError:
+            pass
+    flush_dir(tool["ALIAS"].parent)
+    need(tool["checked_command"]())
+
+
+def place(payload,tool,*,expected=None,confirm=None):
+    read=tool["read"]
     raw = read(INBOX/"admission.json", 4096, 0o600)
     sig = read(INBOX/"admission.json.sig", 2048, 0o600)
     def validate():
         doc = tool["admission"](raw, sig, payload)
+        need(expected is None or doc==expected)
+        need(confirm is None or tool["sha"](raw)==confirm)
+        tool["checked_command"](allow_absent=True)
         slot, meta = tool["selection"](doc)
         tool["verified_runtime"](slot, meta)
     validate()
@@ -81,8 +92,8 @@ def main():
         need({p.name for p in TARGET.iterdir()} == {"admission.json","admission.json.sig","bin"}
              and {p.name for p in (TARGET/"bin").iterdir()} == {"gfctl"})
         need(all(read(TARGET/key, len(data), mode) == data for key,(data,mode) in files.items()))
-        print("OPERATOR_ENTRY_ALREADY_PLACED_NO_HANDOVER")
-        return
+        validate();publish_command(tool)
+        return "OPERATOR_ENTRY_ALREADY_PLACED_NO_HANDOVER"
     temp = Path(tempfile.mkdtemp(prefix=".gfctl-operator-stage-", dir=TARGET.parent))
     try:
         (temp/"bin").mkdir(mode=0o700)
@@ -104,7 +115,21 @@ def main():
     finally:
         if temp.exists():
             shutil.rmtree(temp)  # exclusively our 0700 unpublished staging directory
-    print("OPERATOR_ENTRY_PLACED_NO_HANDOVER")
+    validate();publish_command(tool)
+    return "OPERATOR_ENTRY_PLACED_NO_HANDOVER"
+
+
+def main():
+    need(os.geteuid()==os.getuid()==0 and sys.flags.isolated and sys.flags.no_site and
+         sys.flags.dont_write_bytecode and sys.argv[1:] in ([],["--propose"]) and Path(__file__)==KIT/"install.py")
+    os.umask(0o077)
+    payload=source(KIT/"gfctl")
+    tool={"__file__":str(KIT/"gfctl"), "__name__":"_trusted_release_kit"}
+    exec(compile(payload,str(KIT/"gfctl"),"exec"),tool)
+    if sys.argv[1:]==["--propose"]:
+        print(json.dumps(proposal(payload,tool),sort_keys=True,separators=(",",":"),allow_nan=False))
+    else:
+        print(place(payload,tool))
 
 
 if __name__ == "__main__":
