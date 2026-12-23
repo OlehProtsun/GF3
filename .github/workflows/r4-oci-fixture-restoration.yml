@@ -1,0 +1,50 @@
+name: R4 isolated OCI fixture restoration
+on:
+  push:
+    branches: [codex/gf3-v20-oci-restoration-1223]
+    paths: [.github/workflows/r4-oci-fixture-restoration.yml]
+permissions:
+  contents: read
+jobs:
+  restore:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-v20-oci-restoration-1223'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Recover only the byte-identical LAB archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted && test ! -e /opt/gf
+          release=repos/OlehProtsun/GF3/releases/495276429
+          gh api "$release" --jq '.draft and .published_at == null and .target_commitish == "7c821472cf701d36727e6ba4287c6a665e3c0c14"' | grep -Fx true
+          out="$RUNNER_TEMP/r4-original-oci"
+          work="$RUNNER_TEMP/r4-inspect-oci"
+          mkdir -m700 "$out" "$work"
+          recover() {
+            local original="$1" size="$2" archive_sha="$3" product="$4" oci_sha="$5" manifest="$6" config="$7"
+            local name="artifact-$original.zip" asset
+            asset="$(gh api "$release/assets" --jq ".[] | select(.name == \"$name\" and .state == \"uploaded\" and .size == $size and .digest == \"sha256:$archive_sha\") | .id")"
+            [[ "$asset" =~ ^[0-9]+$ ]]
+            gh api "repos/OlehProtsun/GF3/releases/assets/$asset" -H 'Accept: application/octet-stream' > "$out/$name"
+            test "$(wc -c <"$out/$name")" = "$size"
+            printf '%s  %s\n' "$archive_sha" "$out/$name" | sha256sum --check
+            unzip -p "$out/$name" application.oci.tar > "$work/$original.tar"
+            printf '%s  %s\n' "$oci_sha" "$work/$original.tar" | sha256sum --check
+            python3 -B tools/gfctl/pipeline/inspect_oci.py "$work/$original.tar" --sha "$product" > "$work/$original.json"
+            jq -e --arg manifest "sha256:$manifest" --arg config "sha256:$config" '.platform_digest == $manifest and .config_digest == $config' "$work/$original.json"
+          }
+          recover 17447070793 310364744 02804ec3fee9eeecd1b5ec2fd2b7cef2ba028e2a0eea9995174ec26c59b48bc8 3da3c9d10177e75ceeb9508dcecfe7fd06049492 3a52204b22c8255d751ef3aaa95ce4a96a032ea957354c90638494632974b283 4c1b3242a7d09a785451ff86f10f7c2d7f03132a926e11e0309ad3da8e49456d eba6f5939eb404e0a077c4e5c0040a16b54494b94519f71befe706852206ea8e
+          recover 17451911723 310364148 34660b468e50e9dbdb2737490e1846e69a8ee55dd5accda5b6442d3c6dc6382d 4967efe8d66d1e5d27022ff944c54cdd83cb47d1 941b79a2d86b825a957b263145a49f3270ed51e73a695f62dcee10ede50040a1 611faa6477121b623e4d9f28200d746b7c97bc29c224979cd096aa7b73be0138 c64c9348fa3b06ad44a918af67e1919fb618acbb1781d2b76a14e4d84dce92d5
+      - name: Retain verified original archive bytes for disposable LAB only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-restored-original-oci-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/r4-original-oci/*.zip
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
