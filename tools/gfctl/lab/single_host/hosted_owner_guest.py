@@ -57,7 +57,7 @@ FENCE = b'#!/usr/bin/python3 -I\nimport sys\nprint("LAB_LEGACY_RELEASE_ENTRY_CLO
 INSTALLED = {**ORIGINAL, 'menu':q.sha(WRAPPER),'prepare':q.sha(FENCE),'engine':q.sha(FENCE)}
 MODULES = ('qualification.py','hosted_owner_contract.py','hosted_owner_guest.py','hosted_dashboard_guest.py',
            'managed_backup_witness.py','managed_target_fixtures.py','managed_target_entry.py','hosted_managed_restore.py','hosted_managed_release.py',
-           'hosted_managed_release_inputs.py','hosted_managed_storage.py','hosted_managed_lifecycle.py','hosted_managed_canary.py')
+           'hosted_managed_release_inputs.py','hosted_precold_mirror.py','hosted_managed_storage.py','hosted_managed_lifecycle.py','hosted_managed_canary.py')
 
 def control_code():
     path=DATA/'control.py'
@@ -92,8 +92,8 @@ def verified_console(witness, stock):
     return perm.console(ssh_public,stock.BOOT.read_text('ascii').strip())
 
 
-ROLE_FILES={n:512 for n in ('owner-inputs/owner.pem','owner-inputs/storage.pem','keys/managed-release.pem','keys/managed-lifecycle.pem')}
-ROLE_FILES.update({'managed-fixtures/native.zip':2<<20,'managed-fixtures/compatible.zip':2<<20,'managed-fixtures/pack-sha256':64,'managed-fixtures/effect-engine-sha256':64,'managed-fixtures/workload-mirror.py':32768})
+ROLE_FILES={n:512 for n in ('owner-inputs/owner.pem','owner-inputs/storage.pem','keys/managed-release.pem','keys/managed-lifecycle.pem','keys/pre-cold-mirror.pem')}
+ROLE_FILES.update({'managed-fixtures/native.zip':2<<20,'managed-fixtures/compatible.zip':2<<20,'managed-fixtures/pack-sha256':64,'managed-fixtures/effect-engine-sha256':64,'managed-fixtures/workload-mirror.py':32768,'managed-fixtures/startup-enroll.py':128<<10,'managed-fixtures/setup-transactions.py':128<<10})
 
 
 def dependency_digest():
@@ -209,6 +209,12 @@ def get_grant(doc, where, w, p, keys, basis):
 
 def role_signatures(doc,g,raw,key,keys):
     import hosted_managed_release as rel, hosted_managed_storage as storage, hosted_managed_lifecycle as life
+    if g['verb']=='prepare-readonly-view':
+        import hosted_precold_mirror as mirror
+        q.need(g['action'] is None and set(doc)=={'grant','owner_signature','console_signature','mirror_signature'},
+               'only-independent-pre-cold-readonly-view-grant')
+        mirror.validate(g,key,keys,base64.b64decode(doc['mirror_signature'],validate=True))
+        return
     a=g['action'];extra=('release_signature' if a in rel.KINDS else 'storage_signature' if a in storage.ACTIONS else 'lifecycle_signature' if a in life.RING else None)
     q.need(set(doc)=={'grant','owner_signature','console_signature'}|({extra} if extra else set()),'wrong-fixed-LAB-role-envelope')
     if extra:
@@ -312,6 +318,8 @@ def publish(stock,g,raw,sig,con,basis,where,w):
     q.need(not os.path.lexists(STORE) and basis['scheduler_sha256'] is not None and refs()==ORIGINAL
            and g['verb']=='publish' and fixed_denial(),'not-idle-original-existing-v1')
     with stock.locked(stock.PREPARE,0),stock.locked(stock.DEPLOY,0):
+        import hosted_precold_mirror as mirror
+        mirror.approvable(stock,where,basis)
         q.need(inspect(where,w,stock)==basis and int(time.time())<g['expires'],'publish-review-or-locks-changed')
         STORE.mkdir(mode=0o700)
         hold=STORE/'gfctl-operator-commissioning.incomplete'
@@ -496,7 +504,7 @@ def v2_backup_readback(ct,where,rid):
 
 # Only fixed source labels and lines may be published. Never include Docker/SSH
 # diagnostics, application output, filesystem names, input values or subprocess argv.
-_FAULT_FILES={'hosted_managed_release.py':'release','hosted_managed_release_inputs.py':'release-inputs',
+_FAULT_FILES={'hosted_precold_mirror.py':'pre-cold-mirror','hosted_managed_release.py':'release','hosted_managed_release_inputs.py':'release-inputs',
     'hosted_managed_canary.py':'message','hosted_managed_storage.py':'storage','hosted_managed_restore.py':'restore',
     'hosted_managed_lifecycle.py':'lifecycle','single_host_rollback.py':'rollback','single_host_lifecycle_control.py':'app-control',
     'single_host_lifecycle_admission.py':'app-proof','managed_backup_witness.py':'point','gf3_release.py':'stock-release',
@@ -743,6 +751,9 @@ def run():
     q.need(0<len(raw)<=16384,'bounded-one-LAB-control-envelope')
     doc=q.record(raw);basis=inspect(where,w,stock)
     g,payload,sig,console=get_grant(doc,where,w,p,keys,basis)
+    if g['verb']=='prepare-readonly-view':
+        import hosted_precold_mirror as mirror
+        return mirror.prepare(stock,ct,g,where,w,p,keys,basis)
     if g['verb']=='publish':return publish(stock,g,payload,sig,console,basis,where,w)
     state=ct.load()
     if g['verb']=='arm-terminal':

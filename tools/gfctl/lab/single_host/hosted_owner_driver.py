@@ -44,7 +44,7 @@ def media(a,state,checked,save):
     q.need(q.sha(reader)==guest.native.PINNED_SCHEMA_READER,'owner-test-requires-exact-schema-reader')
     f=folder/'managed-fixtures';f.mkdir(mode=0o700);save(f/'migrations-reader.py',reader)
     for n in ('managed_target_entry.py','managed_target_fixtures.py','hosted_owner_guest.py','hosted_owner_contract.py','hosted_managed_restore.py','hosted_managed_release.py',
-              'hosted_managed_release_inputs.py','hosted_managed_lifecycle.py','hosted_managed_canary.py'):
+              'hosted_managed_release_inputs.py','hosted_precold_mirror.py','hosted_managed_lifecycle.py','hosted_managed_canary.py'):
         save(folder/n,(Path(__file__).parent/n).read_bytes())
     key=state/'managed-owner-test'
     q.need(not os.path.lexists(key),'never-reuse-managed-LAB-private-role')
@@ -58,8 +58,11 @@ def media(a,state,checked,save):
     role=state/'managed-lifecycle-test';q.need(not os.path.lexists(role),'fresh-LAB-lifecycle-role-required')
     checked('/usr/bin/openssl','genpkey','-algorithm','ED25519','-out',role)
     save(folder/'keys/managed-lifecycle.pem',checked('/usr/bin/openssl','pkey','-in',role,'-pubout'))
+    mirror_role=state/'pre-cold-mirror-test';q.need(not os.path.lexists(mirror_role),'fresh-separate-readonly-bootstrap-authority-required')
+    checked('/usr/bin/openssl','genpkey','-algorithm','ED25519','-out',mirror_role)
+    save(folder/'keys/pre-cold-mirror.pem',checked('/usr/bin/openssl','pkey','-in',mirror_role,'-pubout'))
     pubs=[folder/n for n,s in guest.ROLE_FILES.items() if n.endswith('.pem')]+[folder/'keys/hypervisor.pem',folder/'keys/operator.pem']
-    q.need(len({q.pub_id(k.read_bytes()) for k in pubs})==len(pubs)==6,'all-ephemeral-effect-roles-must-differ')
+    q.need(len({q.pub_id(k.read_bytes()) for k in pubs})==len(pubs)==7,'all-ephemeral-effect-roles-must-differ')
 
 
 def program_digest(folder):
@@ -154,9 +157,10 @@ class Pty:
 def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,sign,save):
     current=pf
     prg=program_digest(a.tree/'qualification')
-    def ask(verb,wire=None,expect=None):
+    def ask(verb,wire=None,expect=None,*,pre_cold=False):
         q.need(verb in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','operation','storage-readback','mirror-readback','release-readback','stage-readback','canary-readback','refused-readback','rollback-readback'),'unexpected-managed-LAB-command')
-        r=ssh(SCRIPT+verb,stdin=wire,limit=50,check=False)
+        q.need(not pre_cold or (verb=='operation' and wire and set(q.record(wire))=={'grant','owner_signature','console_signature','mirror_signature'}),'invalid-long-pre-cold-window')
+        r=ssh(SCRIPT+verb,stdin=wire,limit=95 if pre_cold else 50,check=False)
         q.need(0<len(r.stdout)<32768,'bounded-native-managed-guest-result-required')
         v=q.record(r.stdout.strip())
         q.need(all(v[k] is flag for k,flag in perm.DENIAL.items()),'untrusted-guest-managed-scope')
@@ -181,8 +185,8 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
     def issue(verb,request=None,action=None,review=None,stale=None):
         t,p=refresh();attest(current);basis=ask('basis')
         c=validate_context(current,t,p,basis,before,prg);now=int(time.time())
-        expiry=min(now+(90 if verb=='arm-terminal' else 65),t['expires'],p['expires'])
-        q.need(now+(76 if action in ('v2-lifecycle-pair','v2-lifecycle-restart') else 27)<=expiry,'insufficient-isolated-owner-grant-window')
+        expiry=min(now+(90 if verb in ('arm-terminal','prepare-readonly-view') else 65),t['expires'],p['expires'])
+        q.need(now+(76 if verb=='prepare-readonly-view' or action in ('v2-lifecycle-pair','v2-lifecycle-restart') else 27)<=expiry,'insufficient-isolated-owner-grant-window')
         from hosted import witness_clock_ready
         witness_clock_ready(ssh,now,expiry)
         g={'kind':perm.KIND,'scope':perm.SCOPE,'product':q.SOURCE,'test_issuer_only':True,**perm.DENIAL,
@@ -196,12 +200,15 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
         raw=q.canon(perm.shape(g))
         import hosted_managed_release as rel, hosted_managed_storage as storage, hosted_managed_lifecycle as life
         sigs={'grant':raw,'owner_signature':sign(keys,'managed-owner-test',raw),'console_signature':sign(keys,'hypervisor',raw)}
+        if verb=='prepare-readonly-view':
+            import hosted_precold_mirror as mirror
+            sigs['mirror_signature']=sign(keys,'pre-cold-mirror-test',q.canon(mirror.binding(g)))
         if action in rel.KINDS:sigs['release_signature']=sign(keys,'managed-release-test',q.canon(rel.binding(g,basis)))
         if action in life.RING:sigs['lifecycle_signature']=sign(keys,'managed-lifecycle-test',q.canon(life.binding(g,basis)))
         if action in storage.ACTIONS:sigs['storage_signature']=sign(keys,'managed-storage-test',raw)
         return q.canon({k:base64.b64encode(b).decode('ascii') for k,b in sigs.items()})
     def op(verb,request=None,action=None,review=None,stale=None,*,denial=None):
-        return ask('operation',issue(verb,request,action,review,stale),denial)
+        return ask('operation',issue(verb,request,action,review,stale),denial,pre_cold=verb=='prepare-readonly-view')
     def check(state,owner,generation):
         q.need(state['kind']=='LAB_EXISTING_V1_OWNER_STATUS/1' and state['owner']==owner and state['generation']==generation
                and state['active'] is None and state['boot']==current['boot_id'] and state['workload']==before
@@ -273,6 +280,17 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
     def checkpoint(stage,**fields):
         save(a.out/('lab-owner-step-'+stage+'.json'),q.canon({'kind':'LAB_OWNER_STEP/1','stage':stage,
              'product':q.SOURCE,'vm_uuid':current['vm_uuid'],**perm.DENIAL,**fields}))
+    mirror=op('prepare-readonly-view')
+    q.need(mirror['kind']=='LAB_BEFORE_COLD_MIRROR/1' and mirror['owner']=='untouched-v1' and mirror['scheduler_before']==initial['scheduler_sha256']
+        and mirror['scheduler_after']!=mirror['scheduler_before'] and mirror['exact_two_scheduler_entries_added'] is True
+        and mirror['files']['activated_by_setup'] is False and mirror['prepared_boot']==current['boot_id'] and mirror['files']['installed_source_bytes'] is True,
+        'unexpected-early-readonly-view-or-unreviewed-scheduler-change')
+    # A *fresh*, independent, signed complete inventory now contains the unit and wanted link.
+    # No previous publication is edited, and no scheduling entry is ignored or overwritten.
+    t,p=refresh();attest(current);fresh_basis=ask('basis');validate_context(current,t,p,fresh_basis,before,prg)
+    q.need(fresh_basis['scheduler_sha256']==mirror['scheduler_after'] and fresh_basis['publication_sha256'] is None
+           and fresh_basis['ledger_sha256'] is None,'no-full-post-view-precommission-custody')
+    checkpoint('pre-cold-verified-boot-mirror',evidence=mirror)
     pub=op('publish')
     q.need(pub['kind']=='LAB_EXISTING_V1_OWNER_PUBLISHED/1' and pub['owner']=='v1' and pub['activation_authorized'] is False
            and pub['cold_boot_required'] is True,'no-separately-signed-LAB-publication')
@@ -282,6 +300,11 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
     plan('activate-v2',secrets.token_hex(16),denial='post-install-cold-boot-required')
     checkpoint('published',stock_gate_unchanged=True,active_owner='v1',same_boot_transfer_refused=True)
     s,guard,boot1=reboot('v1',0,no_old,first['guard_current_boot']['completed']['id'])
+    first_boot_view=ask('mirror-readback')
+    q.need(first_boot_view['unit_enabled_and_active'] is first_boot_view['kernel_readonly'] is True and first_boot_view['boot']==current['boot_id']
+           and first_boot_view['boot']!=mirror['prepared_boot'] and first_boot_view['enrollment_sha256']==mirror['files']['enrollment_sha256'] and
+           [first_boot_view[k] for k in ('source_dev','source_ino')]==[mirror['files'][k] for k in ('source_dev','source_ino')],
+           'pre-commissioned-boot-view-not-reopened-before-owner-switch')
     checkpoint('cold-boot',**boot1)
     # A real systemd transaction occupies the queue; the synthetic command never reads/mutates GF3.
     task='sudo -n /usr/bin/systemd-run --quiet --collect --no-block --property=Type=oneshot --unit='+UNIT+' /usr/bin/sleep 120'

@@ -132,7 +132,7 @@ def probe_binds(image,work):
     docker('container','rm','--',cid);q.need(not os.path.lexists(never),'missing-bind-changed-after-negative-probe')
 def stage_inputs(ct,g,where,w,p,keys,observed):
     q.need(g['action']=='v2-stage-release-inputs' and observed['release']==src.R3 and not os.path.lexists(INTRO) and
-           not os.path.lexists(ANCHOR.parent),'not-a-new-fixed-disposable-qualification')
+           ANCHOR.is_dir() and q.read(ANCHOR/'enrolled-generation',64)==b'v2\n','not-a-new-fixed-disposable-qualification')
     vol,root=volume(where)
     with ct.app_locks() as fds:
         ct._app_locks_held(fds);ct.current_v2_ingress();ct.maintenance_idle()
@@ -177,18 +177,17 @@ def stage_inputs(ct,g,where,w,p,keys,observed):
         except rb.Blocked:pass
         else:raise ValueError('old-protected-fixture-diff-not-refused')
         probe_binds(observed['app_image'],folder)
-        # Bind installation is the narrowly signed, immutable, no-production LAB bootstrap.
-        # No existing source, enrolled volume stamp, symlink, actual v1 helper or host data is replaced.
-        q.need(not os.path.lexists(ANCHOR.parent) and not os.path.lexists(root/'.gfctl-volume-id') and owner.side(where)==observed,'different-LAB-enrollment-or-source-volume')
-        ongoing();ANCHOR.parent.mkdir(mode=0o755);ANCHOR.mkdir(mode=0o755);stamp=secrets.token_hex(16).encode()+b'\n'
-        app_marker(ANCHOR/'enrolled-generation',b'v2\n');app_marker(ANCHOR/'enrolled-volume',stamp)
-        app_marker(root/'.gfctl-volume-id',stamp)
-        # Exact product boot producer, installed only by this VM+boot+role-scoped STAGE.
-        # The stock v1 installer still requires its separate site and signer; no stock role is forged.
-        m,helper=mirror_inputs()
-        q.need(not any(os.path.lexists(v) for v in (m.CONFIG,m.ROOT,m.HELPER,m.UNITFILE,m.LINK)),'unexpected-existing-readonly-view-state')
-        ongoing();doc=m.enrollment(vol,helper);m._place_files(doc,helper);m.systemctl('daemon-reload');m.systemd_ready()
-        ongoing();m.systemctl('start',m.SERVICE);mirror=mirror_view(where)
+        # The authenticated cold inventory already includes the exact boot unit and wanted link.
+        # STAGE consumes the pre-enrolled stock markers and natural-boot mirror. It does not create, start or reload either.
+        import hosted_precold_mirror as pre
+        stamp=q.read(ANCHOR/'enrolled-volume',64)
+        q.need(q.read(ANCHOR/'enrolled-generation',64)==b'v2\n' and pre.volume_stamp(root,stamp)
+               and owner.side(where)==observed,'different-LAB-enrollment-or-source-volume')
+        ongoing()
+        mirror=mirror_view(where);admission,initial=owner.trusted_publication(owner.control_code())
+        q.need(mirror['enrollment_sha256']==pre.receipt()['files']['enrollment_sha256'] and
+               owner.scheduler(owner.control_code())==admission['scheduler_sha256']==pre.receipt()['scheduler_after'],
+               'published-cold-scheduler-or-existing-readonly-view-changed')
         out={'kind':'LAB_ONE_HOST_IMMUTABLE_INPUTS/1','request':g['request'],'source':old.release,'images':candidates,
              'source_inode':iv.node(root.stat()),'boot_mirror':mirror,'new_noncreating_compose_proved':True,'old_protected_diff_refused':True,'no_PROD2_ref_changed':True}
         owner.exclusive(INTRO,q.canon(out));q.need(owner.side(where)==observed,'staging-changed-application-or-database')

@@ -10,13 +10,13 @@ SWITCHES = {'activate-v2', 'return-v1'}
 TTY = {'v1-menu', 'v1-backup', 'v2-menu', 'v2-backup', 'v2-restore-trial','v2-stage-release-inputs','v2-deploy-ef92','v2-deploy-compatible',
        'v2-rollback-compatible','v2-refuse-incompatible','v2-write-canary','v2-storage-stage','v2-storage-clean',
        'v2-lifecycle-restart','v2-lifecycle-pair'}
-OPERATIONS = {'publish', 'plan', 'apply', 'arm-terminal', 'reconcile-no-command', 'test-stale-lease'}
+OPERATIONS = {'prepare-readonly-view', 'publish', 'plan', 'apply', 'arm-terminal', 'reconcile-no-command', 'test-stale-lease'}
 DENIAL = {'production_authorized': False, 'canonical_ci_authorized': False,
           'release_effect_authorized': False, 'same_host_lab_only': True}
 GRANT_FIELDS = ('kind scope product test_issuer_only issued expires verb action request approval reviewed_issued '
                 'witness_sha256 machine_sha256 boot_sha256 vm_uuid console_sha256 programs_sha256 '
                 'basis_sha256 stale_boot stale_generation ' + ' '.join(DENIAL))
-CONTROL_SHA = 'c7c9f718c47c78df6b9658bf7d4897ea4596a3d8830b16c19f81a6e50ca97cba'
+CONTROL_SHA = '54b6035f24bb6021f87b1744b53110f154514e07d43fbcd23446cda5ef2d3df1'
 
 
 def console(hostkey_sha, boot_uid):
@@ -35,7 +35,7 @@ def shape(g):
     mode, verb = g['action'], g['verb']
     q.need((verb in {'plan', 'apply'} and type(mode) is str and mode in SWITCHES)
            or (verb == 'arm-terminal' and type(mode) is str and mode in TTY)
-           or (verb in {'publish', 'reconcile-no-command', 'test-stale-lease'} and mode is None),
+           or (verb in {'prepare-readonly-view','publish', 'reconcile-no-command', 'test-stale-lease'} and mode is None),
            'no-unreviewed-owner-verb')
     q.need((verb == 'apply' and q.match(q.H64, g['approval']) and type(g['reviewed_issued']) is int
             and 0 < g['reviewed_issued'] <= g['issued'])
