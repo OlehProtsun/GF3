@@ -5,6 +5,36 @@ ROOT=Path(__file__).resolve().parents[3];D=ROOT/'tools/gfctl/lab/single_host';sy
 import hosted_managed_restore as trial
 
 class Refusal(unittest.TestCase):
+    def test_full_private_command_matches_original_plus_only_compression_setting(self):
+        import ast,subprocess
+        source=ast.parse((D/'hosted_managed_restore.py').read_bytes())
+        spec=next(n.value for n in ast.walk(source) if isinstance(n,ast.Assign) and [getattr(t,'id',None) for t in n.targets]==['cmd'])
+        # Digest of the concrete original argv from published ef59e533, not a Python-version-specific AST rendering.
+        # With fixed representative operands, every namespace, limit, mount and image byte must be identical.
+        self.assertTrue(all(isinstance(n,(ast.Tuple,ast.Starred,ast.Name,ast.Constant,ast.Load,ast.BinOp,ast.Add,
+                ast.Call,ast.Subscript)) for n in ast.walk(spec)))
+        env={'__builtins__':{},'str':str,'DOCKER':trial.DOCKER,'clone':'clone','rid':'r','volume':'volume','efd':7,'observed':{'app_image':'fixture'}}
+        argv=eval(compile(ast.Expression(spec),'<fixed-test-argv>','eval'),env)
+        self.assertEqual(argv[-3:-1],('--log-opt','compress=false'))
+        import hashlib,json
+        previous=argv[:-3]+argv[-1:]
+        self.assertEqual(hashlib.sha256(json.dumps(previous,separators=(',',':')).encode()).hexdigest(),'dec42910a2086a7f66ab1734495bdf3cf5ce74dd61240015fa67f4b60aa28fa5')
+
+    def test_inspected_single_file_local_profile_never_accepts_default_compression_or_larger_retention(self):
+        opts={'max-size':'2m','max-file':'1','compress':'false'}
+        self.assertTrue(trial.bounded_local_log({'Type':'local','Config':opts}))
+        for invalid in ({k:v for k,v in opts.items() if k!='compress'},{**opts,'compress':'true'},
+                        {**opts,'compress':False},{**opts,'max-file':'2'},{**opts,'max-size':'20m'},{**opts,'tag':'external'}):
+            self.assertFalse(trial.bounded_local_log({'Type':'local','Config':invalid}))
+        self.assertFalse(trial.bounded_local_log({'Type':'json-file','Config':opts}))
+        self.assertFalse(trial.bounded_local_log(None))
+
+    def test_actual_moby_29_single_file_refusal_is_distinguished_from_runc(self):
+        # Inputs are the fixed official Moby constructor error; output contains finite, safe labels only.
+        message=b'failed to create task for container: failed to initialize logging driver: compression cannot be enabled when max file count is 1'
+        self.assertEqual(trial.classified(message),['log-driver-init','log-single-file-compression','task-create'])
+        self.assertEqual(trial.classified(b'failed to create task: OCI runtime create failed: runc create failed'),['oci-create','task-create'])
+
     def test_primary_start_and_bad_cleanup_are_preserved_even_if_diagnostics_fail(self):
         for report_breaks in (False,True):
             captured=[];later=[]

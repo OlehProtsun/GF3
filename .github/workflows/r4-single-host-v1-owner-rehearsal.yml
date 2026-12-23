@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 100
     env:
-      TOOL_SOURCE: 0e69a1fef3f9e2e245384dffe26c09ab778bba38
+      TOOL_SOURCE: a2a2abbe19677e1abc9740741632450cbf6bbea3
       HARNESS_SOURCE: e9673714f685f33d0729e2d9a32725a56c428a5a
       V1_SOURCE: 386a4177457804024a6015316d3ec0d322f726f9
       R3_SOURCE: 3da3c9d10177e75ceeb9508dcecfe7fd06049492
@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 0e69a1fef3f9e2e245384dffe26c09ab778bba38
+          ref: a2a2abbe19677e1abc9740741632450cbf6bbea3
           path: product
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -58,7 +58,7 @@ jobs:
           test "$(find "$w/wheels" -maxdepth 1 -name '*.whl' -type f | wc -l)" = 9
           python3 -B product/tools/gfctl-live-placement/build.py --repo product --revision "$TOOL_SOURCE" --wheels "$w/wheels" --out "$w/gfctl-live-r4.pyz"
           test "$(wc -c <"$w/gfctl-live-r4.pyz")" = 2995557
-          printf '%s  %s\n' 679f87cde6ba32da1a6ee6ec0b5e97584c1fb1336dc67d40195bdc8fd1becd4b "$w/gfctl-live-r4.pyz" | sha256sum --check
+          printf '%s  %s\n' 6a8eebd56286f08f52e4f83bbdce9bf1a249f8ce4213931606af356489cbcb15 "$w/gfctl-live-r4.pyz" | sha256sum --check
           git -C exact-history show "$V1_SOURCE:tools/gfctl-install/lab/pinned_nginx.py" > "$w/pinned_nginx.py"
           test "$(git -C exact-history rev-parse "$V1_SOURCE:tools/gfctl-install/lab/pinned_nginx.py")" = "$(git hash-object "$w/pinned_nginx.py")"
           python3 -I -S -B -c 'from pathlib import Path; import runpy,sys; runpy.run_path(sys.argv[1])["obtain"](Path(sys.argv[2]))' "$w/pinned_nginx.py" "$w/nginx.oci.tar"
@@ -77,7 +77,7 @@ jobs:
       - name: Retain unsigned exact-source installation material for audit
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: r4-gfctl-unsigned-kit-0e69a1fe-${{ github.run_id }}-${{ github.run_attempt }}
+          name: r4-gfctl-unsigned-kit-a2a2abbe-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/r4-v1-qualification-prep/unsigned-kit/
           retention-days: 7
           if-no-files-found: error
@@ -108,7 +108,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: r4-gfctl-existing-v1-lab-owner-0e69a1fe-${{ github.run_id }}-${{ github.run_attempt }}
+          name: r4-gfctl-existing-v1-lab-owner-a2a2abbe-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/gf3-r4-v1-owner-receipts/lab-owner-step-*.json
             ${{ runner.temp }}/gf3-r4-v1-owner-receipts/lab-existing-v1-owner-terminal.json

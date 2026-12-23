@@ -46,7 +46,9 @@ LOG_CLASSES={
  'kestrel-listening':(b'now listening on:',b'application started.'),
  'dotnet-dataprotection':(b'microsoft.aspnetcore.dataprotection',),
  'native-loader':(b'dllnotfoundexception',b'cannot open shared object file'),
- 'oci-create':(b'oci runtime create failed',b'failed to create task',b'runc create failed'),
+ 'oci-create':(b'oci runtime create failed',b'runc create failed'),
+ 'task-create':(b'failed to create task',),'log-driver-init':(b'failed to initialize logging driver',),
+ 'log-single-file-compression':(b'compression cannot be enabled when max file count is 1',),
  'cgroup':(b'cgroup',b'failed to write'),
  'namespace-or-mount':(b'failed to create namespace',b'error mounting',b'failed to mount',b'mount propagation'),
  'operation-denied':(b'operation not permitted',),
@@ -57,6 +59,11 @@ def classified(raw):
     q.need(type(raw) is bytes and len(raw)<=3<<20,'unbounded-clone-log-input')
     raw=raw.lower()
     return sorted(k for k,phrases in LOG_CLASSES.items() if any(s in raw for s in phrases))
+def bounded_local_log(config):
+    # The Docker local driver defaults to compressing *rotated* files. With a one-file cap
+    # its real logger constructor refuses startup unless compression is explicitly disabled.
+    return config=={'Type':'local','Config':{'max-size':'2m','max-file':'1','compress':'false'}}
+
 def safe_state(raw):
     health=raw.get('Health',{});h=health.get('Status') if isinstance(health,dict) else None
     status=raw.get('Status');exit_=raw.get('ExitCode');pid=raw.get('Pid')
@@ -199,7 +206,7 @@ def run(ct,g,where,observed,w,p,keys):
                   '--pull','never','--network','none','--read-only','--restart','no','--cap-drop','ALL','--security-opt','no-new-privileges:true',
                   '--pids-limit','192','--memory','1g','--memory-swap','1g','--tmpfs','/tmp:rw,noexec,nosuid,nodev,size=64m',
                   '--mount','type=volume,source='+volume+',target=/data,volume-nocopy','--env-file','/proc/self/fd/'+str(efd),
-                  '--log-driver','local','--log-opt','max-size=2m','--log-opt','max-file=1',observed['app_image'])
+                  '--log-driver','local','--log-opt','max-size=2m','--log-opt','max-file=1','--log-opt','compress=false',observed['app_image'])
                 r=subprocess.run(cmd,pass_fds=(efd,),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=45,env=q.ENV)
                 created=r.stdout.decode().strip();q.need(r.returncode==0 and q.match(q.H64,created),'failed-to-create-dedicated-disconnected-GF3')
             samples={};profile={};t0=time.monotonic()
@@ -229,7 +236,8 @@ def run(ct,g,where,observed,w,p,keys):
                 q.need(profile['official_workload'],'different-immutable-clone-process')
                 expected_env={**envmap(cfg['Env']),**env}
                 step('created-config');a=inspect();hc=a['HostConfig'];actual=a['Config']
-                profile.update(memory_limit=hc['Memory']==hc['MemorySwap']==1<<30,pids=hc['PidsLimit']==192,
+                profile.update(bounded_local_log=bounded_local_log(hc.get('LogConfig')),
+                    memory_limit=hc['Memory']==hc['MemorySwap']==1<<30,pids=hc['PidsLimit']==192,
                     no_new_privileges=hc['SecurityOpt'] in (['no-new-privileges:true'],['no-new-privileges=true'],['no-new-privileges']),
                     same_process=actual['Entrypoint']==cfg['Entrypoint'] and actual.get('Cmd') in (None,[]) and actual['WorkingDir']=='/app' and actual['User']=='app',
                     exact_private_env=envmap(actual['Env'])==expected_env,initially_created=a['State']['Status']=='created')
