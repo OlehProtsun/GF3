@@ -244,7 +244,28 @@ def fixed_env(d):
         env['Push__Enabled']==env['GF3_ADMIN_ALLOW_REMOTE']==env['GF3_ADMIN_ALLOW_WRITE']==env['GF3_ADMIN_ENABLED']=='false'
         and env['ConnectionStrings__Default']==env['GF3_CONNECTION_STRING']=='Data Source=/data/SQLite.db','live-config-outside-disposable-GF3-profile')
     return env
-def runner(image,data,volmarker,mode,target,source_env):
+def runner_failure(result,mode):
+    from hosted_managed_restore import classified
+    status,size=result.returncode,len(result.stdout)
+    if status:
+        reason=('docker-run-reserved-exit' if status in (125,126,127) else
+                'gf3-refused' if status==78 else 'process-failed')
+    elif not size:reason='stdout-empty'
+    elif size>=1<<20:reason='stdout-too-large'
+    elif mode=='ordinary':return None
+    else:
+        receipts=[]
+        for line in result.stdout.splitlines():
+            if line.startswith(b'{'):
+                try:d=json.loads(line)
+                except ValueError:continue
+                if type(d) is dict and 'gfctl' in d:receipts.append(d)
+        if receipts==[{'gfctl':'v2','mode':'restore' if mode=='verify' else 'migrate','schemaVerified':True,'workersStarted':False}]:
+            return None
+        reason='invalid-receipt'
+    return reason,status,size,classified(result.stderr) if len(result.stderr)<=3<<20 else []
+
+def runner(image,data,volmarker,mode,target,source_env,report=None):
     from gfctl.adapters.release_runtime import Runtime,prepare_readonly_verification
     q.need(mode in ('migrate','verify','ordinary'),'unsupported-offline-rehearsal-mode')
     args=['run',*([] if mode=='ordinary' else ['--rm']),*Runtime.run_options()]
@@ -259,18 +280,19 @@ def runner(image,data,volmarker,mode,target,source_env):
         args+=['--env-file','/proc/self/fd/'+str(fd)]
         cmds={'migrate':['--gf3-maintenance-migrate'],'verify':['--gfctl-v2-verify-restore'],'ordinary':[]}
         if mode=='ordinary':args+=['--detach']
-        p=subprocess.run((*DOCKER,*args,image,*cmds[mode]),stdin=subprocess.DEVNULL,pass_fds=(fd,),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=q.ENV,
-                         timeout=240,check=False)
-        q.need(p.returncode==0 and 0<len(p.stdout)<1<<20,'real-GF3-image-rehearsal-refused')
-    if mode in ('migrate','verify'):
-        receipts=[]
-        for line in p.stdout.splitlines():
-            if line.startswith(b'{'):
-                try:d=json.loads(line)
-                except ValueError:continue
-                if type(d) is dict and 'gfctl' in d:receipts.append(d)
-        q.need(receipts==[{'gfctl':'v2','mode':'restore' if mode=='verify' else 'migrate','schemaVerified':True,'workersStarted':False}],
-               'not-exact-GF3-maintenance-receipt');return
+        try:
+            p=subprocess.run((*DOCKER,*args,image,*cmds[mode]),stdin=subprocess.DEVNULL,pass_fds=(fd,),
+                             stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=q.ENV,timeout=240,check=False)
+        except subprocess.TimeoutExpired as fault:
+            failure=('timeout',None,len(fault.stdout or b''),[])
+        except OSError:
+            failure=('docker-cli-not-started',None,None,[])
+        else:
+            failure=runner_failure(p,mode)
+        if failure is not None:
+            if report is not None:report(*failure)
+            raise ValueError(failure[0])
+    if mode in ('migrate','verify'):return
     cid=p.stdout.decode().strip();q.need(q.match(q.H64,cid),'private-rehearsal-not-an-isolated-GF3')
     try:
         until=time.monotonic()+70
@@ -480,11 +502,33 @@ def deploy(ct,g,where,w,p,keys,observed,view):
         second=qualify('fenced-rehearsal',job,old,new,point,details,env);q.need(first==second,'online-and-final-rehearsals-differ')
         fenced(ident,view,db,vol);placed()
         mark('after-final-clone')
+        def report_runner(reason,status,size,classes):
+            import sqlite3
+            database='unknown'
+            try:
+                # Observe only with the writer fence intact and no journal to ignore.
+                fenced(ident,view,db,vol)
+                sidecars=[db.with_name(db.name+suffix) for suffix in ('-wal','-shm','-journal')]
+                if not any(os.path.lexists(path) for path in sidecars):
+                    with contextlib.closing(sqlite3.connect(db.as_uri()+'?mode=ro&immutable=1',uri=True)) as connection:
+                        connection.execute('PRAGMA trusted_schema=OFF')
+                        actual=(migrations.schema_stamp(connection),migrations.read_history(connection))
+                    fenced(ident,view,db,vol)
+                    if not any(os.path.lexists(path) for path in sidecars):
+                        database=('before' if actual==(old.schema,list(old.ef_ids)) else
+                                  'target' if actual==(new.schema,list(new.ef_ids)) else 'other')
+            except Exception:
+                pass
+            record={'phase':phase,'reason':reason,'exit':status,'stdout_bytes':size,'classes':classes,'database':database}
+            try:
+                owner.exclusive(trace.phase_path(job,'runner-failure'),q.canon(trace.exact_runner_failure(record)))
+            except Exception:
+                pass
         if view['pending']:
             mark('before-live-migrate')
-            step('05-schema-write-boundary');runner(base_image(new),root,ANCHOR/'enrolled-volume','migrate',details,env)
+            step('05-schema-write-boundary');runner(base_image(new),root,ANCHOR/'enrolled-volume','migrate',details,env,report_runner)
         mark('before-live-verify')
-        runner(base_image(new),root,ANCHOR/'enrolled-volume','verify',details,env);fenced(ident,view,db,vol);placed()
+        runner(base_image(new),root,ANCHOR/'enrolled-volume','verify',details,env,report_runner);fenced(ident,view,db,vol);placed()
         applied=migrations.verify_rehearsal(src.catalog(old),src.catalog(new),point/'SQLite.db',db,baseline_schema=old.schema,
               before_media=media_hashes(point),after_media=media_hashes(root),scratch_root=job,quota_bytes=512<<20,timeout=240)
         q.need(applied['allowed'] is True and all(applied[k]==second[k] for k in ('targetSchema','targetHistory','checkedRows','checkedTables','risk')),

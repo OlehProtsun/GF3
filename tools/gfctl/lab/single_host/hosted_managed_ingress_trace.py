@@ -26,6 +26,20 @@ REASONS={'system scheduler transaction active or unknown; no ownership change':'
  'unsafe scheduler configuration file':'unsafe-file','writable scheduler configuration directory':'unsafe-directory',
  'release-trace-baseline-not-the-signed-scheduler':'original-signed-inventory-not-reproduced'}
 CODES=frozenset(REASONS.values())|{'other-refusal','ok','not-read','observation-unavailable','unknown-scheduler-shape','unstable-read','timeout'}
+RUNNER_CODES={'docker-cli-not-started','docker-run-reserved-exit','gf3-refused','process-failed',
+              'stdout-empty','stdout-too-large','invalid-receipt','timeout'}
+DATABASE_STATES={'before','target','other','unknown'}
+
+def exact_runner_failure(record):
+    from hosted_managed_restore import LOG_CLASSES
+    q.need(type(record) is dict and set(record)=={'phase','reason','exit','stdout_bytes','classes','database'}
+           and record['phase'] in ('before-live-migrate','before-live-verify')
+           and record['reason'] in RUNNER_CODES and record['database'] in DATABASE_STATES
+           and (record['exit'] is None or type(record['exit']) is int and -255<=record['exit']<=255)
+           and (record['stdout_bytes'] is None or type(record['stdout_bytes']) is int and record['stdout_bytes']>=0)
+           and type(record['classes']) is list and all(type(k) is str and k in LOG_CLASSES for k in record['classes'])
+           and record['classes']==sorted(set(record['classes'])),'bad-runner-failure-evidence')
+    return record
 def code(error):
     # Never publish an exception string; only compare against literal, public program reasons.
     if isinstance(error,(FileNotFoundError,ProcessLookupError)):return 'unstable-read'
@@ -137,10 +151,13 @@ def readback(job,rid,stock,published):
     if os.path.lexists(file):
         fault=q.record(q.read(file,8192));q.need(set(fault)=={'phase','reason','snapshot'} and fault['phase'] in PHASES
              and fault['reason'] in CODES,'bad-refusal-evidence');exact_snapshot(fault['snapshot'])
+    runner_file=phase_path(job,'runner-failure')
+    runner_fault=exact_runner_failure(q.record(q.read(runner_file,2048))) if os.path.lexists(runner_file) else None
     expected=q.record(q.read(job/'observer-baseline-binding.json',512))
     q.need(set(expected)=={'scheduler_sha256','scheduler_domain','request','ingress'} and expected['request']==rid and expected['scheduler_domain']==published['scheduler_domain']==DOMAIN and
        expected['ingress']==review['ingress']==q.sha(q.canon(published)) and expected['scheduler_sha256']==published['scheduler_sha256']
        and q.match(q.H64,expected['scheduler_sha256']),'wrong-published-scheduler-binding')
     return {'kind':'LAB_EXISTING_V1_DIAGNOSTIC_ONLY_RELEASE_PROGRESS/1','request':rid,'signed_scheduler_sha256':expected['scheduler_sha256'],'signed_scheduler_domain':DOMAIN,
-       'engine':engine_profile(),'phases':phases,'refusal':fault,'fresh_read_only':exact_snapshot(snapshot(stock,review['source_container'])),
+       'engine':engine_profile(),'phases':phases,'refusal':fault,'runner_failure':runner_fault,
+       'fresh_read_only':exact_snapshot(snapshot(stock,review['source_container'])),
        'production_authorized':False,'admission_authorized':False,'deployed':False}

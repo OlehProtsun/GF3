@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 100
     env:
-      TOOL_SOURCE: 021a59b193c2851d50a280b49a7ef640b6ce407a
+      TOOL_SOURCE: 24f2a927546f90020fb2d79eef90e850bd0b2361
       HARNESS_SOURCE: e9673714f685f33d0729e2d9a32725a56c428a5a
       V1_SOURCE: 386a4177457804024a6015316d3ec0d322f726f9
       R3_SOURCE: 3da3c9d10177e75ceeb9508dcecfe7fd06049492
@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 021a59b193c2851d50a280b49a7ef640b6ce407a
+          ref: 24f2a927546f90020fb2d79eef90e850bd0b2361
           path: product
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -77,7 +77,7 @@ jobs:
       - name: Retain unsigned exact-source installation material for audit
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: r4-gfctl-unsigned-kit-021a59b1-${{ github.run_id }}-${{ github.run_attempt }}
+          name: r4-gfctl-unsigned-kit-24f2a927-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/r4-v1-qualification-prep/unsigned-kit/
           retention-days: 7
           if-no-files-found: error
@@ -112,7 +112,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: r4-gfctl-existing-v1-lab-owner-021a59b1-${{ github.run_id }}-${{ github.run_attempt }}
+          name: r4-gfctl-existing-v1-lab-owner-24f2a927-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/gf3-r4-v1-owner-receipts/lab-owner-step-*.json
             ${{ runner.temp }}/gf3-r4-v1-owner-receipts/lab-existing-v1-owner-terminal.json

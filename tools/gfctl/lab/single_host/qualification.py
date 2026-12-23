@@ -20,7 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 SCOPE="single-host-v1-qualification"
-SOURCE="021a59b193c2851d50a280b49a7ef640b6ce407a"
+SOURCE="24f2a927546f90020fb2d79eef90e850bd0b2361"
 BUNDLE="eb8f0cf30e7e1bdd68878d8da1a66b89913646367f89325575544df806e90b70"
 BUNDLE_BYTES=2995850
 # One shared exact immutable product Control pin for both read-only dashboard and owner media.

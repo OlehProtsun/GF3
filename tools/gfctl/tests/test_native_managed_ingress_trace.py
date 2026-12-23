@@ -8,6 +8,21 @@ import qualification as q,hosted_managed_ingress_trace as tr,hosted_owner_guest 
 from gfctl.core import backup_fs as fs
 
 class Trace(unittest.TestCase):
+    def test_runner_separates_process_failure_and_invalid_results_without_raw_output(self):
+        from hosted_managed_release import runner_failure
+        receipt=b'{"gfctl":"v2","mode":"migrate","schemaVerified":true,"workersStarted":false}'
+        def result(status,stdout):
+            return SimpleNamespace(returncode=status,stdout=stdout,stderr=b'permission denied: private value')
+        self.assertIsNone(runner_failure(result(0,receipt),'migrate'))
+        for status,stdout,reason in (
+            (125,b'','docker-run-reserved-exit'),(78,b'','gf3-refused'),(134,receipt,'process-failed'),
+            (0,b'','stdout-empty'),(0,b'x'*(1<<20),'stdout-too-large'),
+            (0,receipt+b'\n'+receipt,'invalid-receipt'),(0,b'private value','invalid-receipt'),
+        ):
+            with self.subTest(reason=reason):
+                self.assertEqual(runner_failure(result(status,stdout),'migrate'),
+                                 (reason,status,len(stdout),['filesystem-permission']))
+
     def setUp(self):
         self.src='e'*64;self.rid='a'*32;self.raw=[['/etc/cron.d/secret-project-name','file',420,'8'*64],
             ['/run/systemd/transient/docker-'+self.src+'.scope','file',420,'9'*64]]
@@ -59,8 +74,13 @@ class Trace(unittest.TestCase):
             tr.mark(root,'before-original-catalog',self.stock,self.src,write)
             self.raw.append(['/etc/cron.d/not-for-display','file',420,'f'*64])
             tr.fail(root,'before-original-catalog',ValueError('queued-or-changed-LAB-scheduler'),self.stock,self.src,write)
+            runner={'phase':'before-live-migrate','reason':'gf3-refused','exit':78,'stdout_bytes':0,
+                    'classes':['native-volume-enrollment'],'database':'before'}
+            write(tr.phase_path(root,'runner-failure'),q.canon(runner))
             with patch.object(q,'read',side_effect=lambda p,_:p.read_bytes()):
                 r=tr.readback(root,self.rid,self.stock,pub)
+                self.assertEqual(r['runner_failure'],runner)
+                with self.assertRaises(ValueError):tr.exact_runner_failure({**runner,'classes':['private value']})
                 self.assertEqual(r['refusal']['reason'],'stable-scheduler-hash-differs')
                 self.assertEqual(r['signed_scheduler_sha256'],expected);self.assertFalse(r['deployed']);self.assertFalse(r['admission_authorized'])
                 self.assertNotIn('not-for-display',str(r))
