@@ -51,7 +51,23 @@ def startup_qualification(q,expected,pub):
     return w.sha(raw)
 
 
-def runtime_policy(app,schema,volume,source,markers):
+def _persisted_marker_mounts(host):
+    """A stopped container has no mount namespace. Inspect the daemon's next-start spec, not just Mounts."""
+    targets={"/run/gfctl/"+n:str(STARTUP/n) for n in rollback.ENROLLED}
+    binds=host.get("Binds") or []
+    need(type(binds) is list and all(type(b) is str and len(b.split(":")) in (2,3) and b.split(":")[1]=="/data" for b in binds))
+    specs=host.get("Mounts")
+    need(type(specs) is list and all(type(x) is dict and type(x.get("Target")) is str for x in specs))
+    by={x["Target"]:x for x in specs}
+    need(len(by)==len(specs) and set(targets)<=set(by)<=set(targets)|{"/data"})
+    for target,source in targets.items():
+        spec=by[target]; opts=spec.get("BindOptions") or {}
+        need(spec.get("Type")=="bind" and spec.get("Source")==source and spec.get("ReadOnly") is True
+             and type(opts) is dict and set(opts)<={"Propagation","CreateMountpoint"} and
+             opts.get("Propagation","") in ("","rprivate") and opts.get("CreateMountpoint",False) is False)
+
+
+def runtime_policy(app,schema,volume,source,markers, *, compose):
     """Fixed typed data below either independently verified role. Never launches a container."""
     cfg=app["Config"];host=app["HostConfig"]
     need(cfg["Entrypoint"]==["dotnet","WebApi.dll"] and cfg.get("Cmd") in ([],None) and
@@ -63,7 +79,13 @@ def runtime_policy(app,schema,volume,source,markers):
     for n in ("enrolled-generation","enrolled-volume"):
         row=target.get("/run/gfctl/"+n,{})
         need(row.get("Source")==str(markers/n) and row.get("RW") is False)
-    return rollback._app_policy(app,schema,volume)
+    need(markers==STARTUP)
+    rollback._compose_mounts(compose,volume)
+    _persisted_marker_mounts(host)
+    if app["State"]["Running"] is True:
+        return rollback._app_policy(app,schema,volume)  # real PID, cgroup, kernel RO mounts/inodes
+    exit_stamp(app)  # no inference from a missing PID, restart, OOM or a killed process
+    return rollback._recorded_app_policy(app,schema,volume)  # read_data must still physically seal the volume
 
 
 def read_topology(app,nginx,bridge,baseline,network,running):
@@ -106,9 +128,10 @@ def runtime(ctrl,q,current,full):
     base=manifest["baseline"];a=q["image"];running=current["state"]=="running"
     db=r.maintenance_database("gf3-data")
     app=r.container("gf3-app");nginx=r.container("nginx");s=app["State"]
+    persisted=trusted_file(path/"compose.json",8<<20)
     need(type(base) is list and len(base)==3 and base[2]=="gf3-data" and base[0]==q["network_id"]
          and head==manifest["sha"]==current["revision"]==a["release"] and
-         w.sha(trusted_file(path/"compose.json",8<<20))==q["compose_sha256"] and
+         w.sha(persisted)==q["compose_sha256"] and
          r.git("rev-parse","--verify",head+"^{tree}").strip()==q["source_tree"] and db==w.obs.DATA/w.DB and
          db.stat().st_ino==current["db_ino"] and (path/"guard-enabled").is_file() and
          [current[k] for k in ("mount_dev","mount_ino","db_dev","db_ino")]==q["data_inodes"] and
@@ -120,7 +143,7 @@ def runtime(ctrl,q,current,full):
          nginx["HostConfig"]["RestartPolicy"]["Name"]=="unless-stopped" and w._guard(r)==q["guard_sha256"])
     bridge,=r.docker_json("network","inspect",r.NETWORK)
     read_topology(app,nginx,bridge,base,r.NETWORK,running)
-    policy=runtime_policy(app,q["schema_sha256"],base[2],db.parent,STARTUP)
+    policy=runtime_policy(app,q["schema_sha256"],base[2],db.parent,STARTUP,compose=w.json_bytes(persisted))
     pid=s["Pid"]; finished=None
     if running:
         need(type(pid) is int and 0<pid<2**31 and s.get("Health",{}).get("Status")=="healthy")

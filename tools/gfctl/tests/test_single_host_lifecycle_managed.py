@@ -81,6 +81,48 @@ class Entry(unittest.TestCase):
             with self.subTest(k=k),self.assertRaises(Blocked):
                 a.exit_stamp({"State":{**state,k:bad}})
 
+    def test_persisted_noncreating_docker_mounts_cannot_come_from_binds_or_an_automkdir(self):
+        rows=[{"Type":"bind","Source":str(a.STARTUP/n),"Target":"/run/gfctl/"+n,"ReadOnly":True}
+              for n in a.rollback.ENROLLED]
+        good={"Mounts":rows,"Binds":["gf3-data:/data:rw"]}
+        a._persisted_marker_mounts(good)
+        for key,bad in (("Mounts",rows[:1]),("Mounts",rows+rows[:1]),("Binds",["/other:"+rows[0]["Target"]+":ro"])):
+            with self.subTest(key=key),self.assertRaises(Blocked):
+                a._persisted_marker_mounts({**good,key:bad})
+        for it in ({"BindOptions":{"CreateMountpoint":True}},{"ReadOnly":False},{"Source":"/tmp/some-copy"},
+                   {"BindOptions":{"Propagation":"rshared"}}):
+            with self.subTest(it=it),self.assertRaises(Blocked):
+                a._persisted_marker_mounts({**good,"Mounts":[{**rows[0],**it},rows[1]]})
+
+    def test_stopped_policy_is_not_a_running_or_rollback_shortcut(self):
+        n1,n2=a.rollback.ENROLLED; source=Path("/fixed/volume")
+        dest=lambda n: {"Source":str(a.STARTUP/n),"Destination":"/run/gfctl/"+n,"RW":False}
+        row={"Path":"dotnet","Args":["WebApi.dll"],"Config":{"Entrypoint":["dotnet","WebApi.dll"],
+             "Cmd":None,"WorkingDir":"/app","User":"app"},"HostConfig":{"AutoRemove":False,"Mounts":[
+             {"Type":"bind","Source":str(a.STARTUP/n),"Target":"/run/gfctl/"+n,"ReadOnly":True} for n in (n1,n2)]},
+             "Mounts":[dest(n1),dest(n2),{"Destination":"/data","Source":str(source)}],
+             "State":{"Running":False,"Status":"exited","Pid":0,"ExitCode":0,"OOMKilled":False,"Error":"",
+             "Dead":False,"Restarting":False,"Paused":False,"StartedAt":"2026-12-23T12:01:59.01Z",
+             "FinishedAt":"2026-12-23T12:02:59.02Z"}}
+        config={"services":{"gf3-app":{"volumes":[{"type":"volume","source":"gf3-data","target":"/data"},
+             *[{"type":"bind","source":str(a.STARTUP/n),"target":"/run/gfctl/"+n,"read_only":True,
+                "bind":{"create_host_path":False}} for n in (n1,n2)]]}}}
+        calc=lambda: a.runtime_policy(row,SHA,"gf3-data",source,a.STARTUP,compose=config)
+        with patch.object(a.rollback,"_recorded_app_policy",return_value=SHA),patch.object(a.rollback,
+                  "_live_startup_mounts",side_effect=Blocked("no live kernel namespace")) as live:
+            self.assertEqual(calc(),SHA);live.assert_not_called()
+            with self.assertRaises(Blocked):a.rollback._app_policy(row,SHA,"gf3-data")
+            live.assert_called_once();live.reset_mock()
+            row["State"]["ExitCode"]=137
+            with self.assertRaises(Blocked):calc()
+            live.assert_not_called();row["State"].update(Running=True,Status="running",Pid=444,ExitCode=0)
+            with self.assertRaises(Blocked):calc()
+            live.assert_called_once()
+            config["services"]["gf3-app"]["volumes"][1]["bind"]["create_host_path"]=True
+            for running in (False,True):
+                row["State"]["Running"]=running
+                with self.assertRaises(Blocked):calc()
+
     def test_stopped_topology_requires_original_bridge_and_no_live_app_or_foreign_peer(self):
         net="gf3_gf3-internal";ng="c"*64;ap="d"*64;ep="e"*64
         nginx={"Id":ng,"NetworkSettings":{"Networks":{net:{"NetworkID":SHA,"EndpointID":ep,"IPAddress":"172.23.0.2"}}}}

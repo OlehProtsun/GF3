@@ -183,7 +183,8 @@ def _live_startup_mounts(app):
     need(workload._proc_identity(proc)==view)
 
 
-def _app_policy(app,schema,vol):
+def _recorded_app_policy(app,schema,vol):
+    """Persisted/host facts only. Never constitutes live proof or a Start permit."""
     e=_env(app); need(all(e.get(k)==v for k,v in {
         "DatabaseStartup__Generation":"v2","DatabaseStartup__ExpectedSchemaSha256":schema,
         "DatabaseStartup__RequireExistingDatabase":"true","DatabaseStartup__BackupBeforeMigrate":"true",
@@ -204,12 +205,18 @@ def _app_policy(app,schema,vol):
     marker=Path(mounts["/data"]["Source"])/".gfctl-volume-id"
     with fs.reader(marker) as stream:
         need(stream.read(65).removesuffix(b"\n")==trusted["/run/gfctl/enrolled-volume"] and not stream.read(1))
-    _live_startup_mounts(app)
     # Do not let a tag or revision change conceal changed volumes, command, capabilities or effective environment.
     return backup.digest({"volume_marker":trusted["/run/gfctl/enrolled-volume"].decode("ascii"),"env":e,"executable":app["Config"]["Entrypoint"],"cmd":app["Config"]["Cmd"],
         "user":app["Config"]["User"],"mounts":sorted([[k,v["Type"],v["Source"],v["RW"]] for k,v in mounts.items()]),
         "security":[h.get(k) for k in ("Privileged","PortBindings","CapAdd","CapDrop","SecurityOpt","ReadonlyRootfs",
                                        "UsernsMode","PidMode","IpcMode","RestartPolicy")]})
+
+
+def _app_policy(app,schema,vol):
+    """Rollback is always a running-source/target protocol; never accept stopped metadata."""
+    value=_recorded_app_policy(app,schema,vol)
+    _live_startup_mounts(app)
+    return value
 
 
 class Installed:
