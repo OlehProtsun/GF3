@@ -322,7 +322,12 @@ def maintenance_scenario(root, previous, candidate, baseline, git_dir, before, s
                 sql("INSERT INTO rehearsal_marker VALUES ('arrived-after-reopen')")
                 final_verify_failed = True
                 raise release.ReleaseError("synthetic failure after reopening")
-        return original_verify(bundle, acme, address)
+        try:
+            return original_verify(bundle, acme, address)
+        except release.ReleaseError:
+            scope = "private Docker address" if address is not None else "published loopback"
+            print(f"Maintenance web verification failed via {scope}: {bundle.name}", flush=True)
+            raise
 
     def simulate_restart(*args):
         if scenario == "migration-before-start":
@@ -338,7 +343,9 @@ def maintenance_scenario(root, previous, candidate, baseline, git_dir, before, s
         return result
 
     def interrupt_restore(database, bundle, metadata, assert_quiet, consume_restore, expected_stamp, record_progress):
-        assert not full_chain and scenario != "migration-before-start", "Pre-migration recovery must never replace SQLite"
+        assert scenario not in {"final-backup-failure", "final-backup-fence-lost", "migration-before-start"}, (
+            "Pre-migration recovery must never replace SQLite"
+        )
         def progress(value):
             record_progress(value)
             if scenario == "partial-restore" and value["stage"] == "database-installed":
