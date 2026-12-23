@@ -1,0 +1,52 @@
+name: R4 isolated same-schema rollback fixture
+on:
+  push:
+    branches: [codex/gf3-v20-lab-compatible-export-1223]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-v20-lab-compatible-export-1223'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    outputs:
+      id: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.upload.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          git fetch --depth=1 --no-tags https://github.com/OlehProtsun/GF3.git a6c305e15cda04aa574b07ea434327a6712d62a0
+          /usr/bin/python3 -I -B tools/gfctl/lab/compatible_export/qualify.py source
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-gf3-asset-only-oci-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gfctl-same-schema-oci/same-schema/
+          compression-level: 0
+          retention-days: 10
+          if-no-files-found: error
+  independent-compiled-inventory:
+    needs: source
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          LAB_ARCHIVE_ID: ${{ needs.source.outputs.id }}
+          LAB_ARCHIVE_SHA: ${{ needs.source.outputs.digest }}
+        run: /usr/bin/python3 -IB tools/gfctl/lab/compatible_export/qualify.py consumer
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-gf3-asset-only-separate-compiled-witness-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gfctl-same-schema-evidence/
+          retention-days: 10
+          if-no-files-found: error
