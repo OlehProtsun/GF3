@@ -52,9 +52,10 @@ def media(a,state,checked,save):
     mirror=checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':tools/gfctl-existing-v1/mirror.py')
     q.need(0<len(mirror)<=32768 and q.sha(mirror)=='3a1a733e32f9ca850d116d42058c957845972f6484e61df308ad2efc5380be84','missing-exact-candidate-readonly-boot-helper')
     save(target/'workload-mirror.py',mirror)
-    for name,filename in (('startup_enroll.py','startup-enroll.py'),('transactions.py','setup-transactions.py')):
+    for name,filename,exact in (('startup_enroll.py','startup-enroll.py','73463696b455090a52085fdcd3b811c4a7449120b99f4660b732df31eb2cf866'),
+                                ('transactions.py','setup-transactions.py','e48c229e72f5abcb46aa1dd5b8e8fc1465ed59eede344b2fc307b6a7853d9281')):
         code=checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':tools/gfctl-existing-v1/'+name)
-        q.need(500<=len(code)<=128<<10,'missing-exact-pre-cold-commission-helpers');save(target/filename,code)
+        q.need(500<=len(code)<=128<<10 and q.sha(code)==exact,'missing-exact-pre-cold-commission-helpers');save(target/filename,code)
     signer=state/'managed-release-test';q.need(not os.path.lexists(signer),'new-disposable-release-role-required')
     checked('/usr/bin/openssl','genpkey','-algorithm','ED25519','-out',signer)
     save(qual/'keys/managed-release.pem',checked('/usr/bin/openssl','pkey','-in',signer,'-pubout'))

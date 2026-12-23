@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 100
     env:
-      TOOL_SOURCE: 6c888e34c3459c18bb8b5896e03a3191a9b64965
+      TOOL_SOURCE: 822fefab40d118a8b2626c7bacfef7a5d29b29f2
       HARNESS_SOURCE: e9673714f685f33d0729e2d9a32725a56c428a5a
       V1_SOURCE: 386a4177457804024a6015316d3ec0d322f726f9
       R3_SOURCE: 3da3c9d10177e75ceeb9508dcecfe7fd06049492
@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 6c888e34c3459c18bb8b5896e03a3191a9b64965
+          ref: 822fefab40d118a8b2626c7bacfef7a5d29b29f2
           path: product
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -57,8 +57,8 @@ jobs:
           python3 -m pip --isolated --disable-pip-version-check download --no-deps --only-binary=:all: --require-hashes --dest "$w/wheels" -r product/tools/gfctl/requirements-tui.lock
           test "$(find "$w/wheels" -maxdepth 1 -name '*.whl' -type f | wc -l)" = 9
           python3 -B product/tools/gfctl-live-placement/build.py --repo product --revision "$TOOL_SOURCE" --wheels "$w/wheels" --out "$w/gfctl-live-r4.pyz"
-          test "$(wc -c <"$w/gfctl-live-r4.pyz")" = 2995556
-          printf '%s  %s\n' 8c3f4b273a831aa28b385abbfb922528f8771f06068be5811e071b80f59aebcc "$w/gfctl-live-r4.pyz" | sha256sum --check
+          test "$(wc -c <"$w/gfctl-live-r4.pyz")" = 2995557
+          printf '%s  %s\n' 7b0d861c9ad3b1f98413bd9ee50ee9688c954a15c7328344042854e58f28d49e "$w/gfctl-live-r4.pyz" | sha256sum --check
           git -C exact-history show "$V1_SOURCE:tools/gfctl-install/lab/pinned_nginx.py" > "$w/pinned_nginx.py"
           test "$(git -C exact-history rev-parse "$V1_SOURCE:tools/gfctl-install/lab/pinned_nginx.py")" = "$(git hash-object "$w/pinned_nginx.py")"
           python3 -I -S -B -c 'from pathlib import Path; import runpy,sys; runpy.run_path(sys.argv[1])["obtain"](Path(sys.argv[2]))' "$w/pinned_nginx.py" "$w/nginx.oci.tar"
@@ -77,7 +77,7 @@ jobs:
       - name: Retain unsigned exact-source installation material for audit
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: r4-gfctl-unsigned-kit-6c888e34-${{ github.run_id }}-${{ github.run_attempt }}
+          name: r4-gfctl-unsigned-kit-822fefab-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/r4-v1-qualification-prep/unsigned-kit/
           retention-days: 7
           if-no-files-found: error
@@ -108,7 +108,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: r4-gfctl-existing-v1-lab-owner-6c888e34-${{ github.run_id }}-${{ github.run_attempt }}
+          name: r4-gfctl-existing-v1-lab-owner-822fefab-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/gf3-r4-v1-owner-receipts/lab-owner-step-*.json
             ${{ runner.temp }}/gf3-r4-v1-owner-receipts/lab-existing-v1-owner-terminal.json
