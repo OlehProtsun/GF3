@@ -85,10 +85,15 @@ def perform(k, a, expected_kit, *, clock=time.time):
                 return cm.cold_status(a.request)
             k.need(inc["state"] in {"known-untouched-v1","incomplete-cold-publication"},
                    "publication-not-pending-check-cold-status")
+            def first_daily():
+                return k.daily_cold_inputs(parts,index,kit_hash,s,slot,int(clock()))
             if a.action=="cold-challenge":
-                return cm.challenge(a.request,int(clock()))
+                native=cm.challenge(a.request,int(clock()))
+                if inc["state"]=="known-untouched-v1":first_daily()
+                return native
             k.need(a.action=="cold-publish","unknown-cold-step")
-            return cm.apply(a.request,a.confirm,clock=clock)
+            if inc["state"]=="known-untouched-v1":first_daily()
+            return cm.apply(a.request,a.confirm,clock=clock,first_publication_precondition=first_daily)
     if a.action in ("startup-enroll-plan","startup-enroll"):
         with k.captured_modules((("gfctl_onehost_startup_identity",parts["startup-enrollment"]),)) as (enroll,):
             return enroll.phase(k,a,index,kit_hash,parts,report,clock)

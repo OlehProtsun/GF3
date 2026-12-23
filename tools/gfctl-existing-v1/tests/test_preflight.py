@@ -111,7 +111,7 @@ class KitPreflightTest(unittest.TestCase):
                                "firmware_sha256":"a"*64,"boot_sha256":kit.sha(("gf3-managed-hook-commissioning-boot-v1:"+
                                                                       self.boot.read_text().strip()).encode())}
                     m.STOCK_GATE=(self.files["control"],self.owner/"review",self.owner/"state",self.owner/"maintenance-active.json")
-                if n=="gfctl_inspected_control":
+                if n in ("gfctl_inspected_control","gfctl_startup_enrollment_control"):
                     self.map_control(m)
                 if n=="gfctl_inspected_commission" and self.cold_fixture:
                     m.ALIAS=self.alias
@@ -120,6 +120,15 @@ class KitPreflightTest(unittest.TestCase):
                     def load(raw,origin):
                         c=orig(raw,origin);self.map_control(c);return c
                     m.load_reviewed_control=load
+                    if hasattr(self,"before_native_daily_apply"):
+                        original_apply=m.apply
+                        def observed_apply(req,confirm,**kw):
+                            self.before_native_daily_apply()
+                            return original_apply(req,confirm,checkpoint=getattr(self,"daily_checkpoint",lambda phase:None),**kw)
+                        m.apply=observed_apply
+                if n=="gfctl_onehost_startup_identity" and hasattr(self,"daily_data"):
+                    m.START=self.startup;m.DATA=self.daily_data
+                    m.docker_binding=lambda:{"container":"a"*64,"image":"sha256:"+"b"*64,"started":"synthetic-fixture","socket_inode":[99,33]}
                 if n=="gfctl_fixed_mirror" and hasattr(self,"mirror_system"):
                     base=self.home/"mirror-lab";m.MACHINE=self.machine;m.VOLUMES=base/"volumes"
                     m.ENROLLED=self.startup/"enrolled-volume";m.ROOT=base/"private";m.TARGET=m.ROOT/"data";m.RECEIPT=m.ROOT/"boot.json"
@@ -299,10 +308,53 @@ class KitPreflightTest(unittest.TestCase):
             self.phase("cold-challenge",request=REQUEST)
         self.fixture_rescue=True
         self.assertEqual(self.phase("cold-status",request=REQUEST)["result"],"COLD_STOCK_V1_UNTOUCHED")
-        challenge=self.phase("cold-challenge",request=REQUEST)
+        with self.assertRaisesRegex(ValueError,"verify-signed-startup-enrollment"):self.phase("cold-challenge",request=REQUEST)
+        self.assertEqual(self.inspect(REQUEST)["sequence"]["next"],"verify-signed-startup-enrollment-before-first-cold")
+        import sqlite3
+        base=self.home/"mirror-lab";self.mirror_system=base/"system";(self.mirror_system/"multi-user.target.wants").mkdir(parents=True)
+        (base/"helpers").mkdir();self.daily_data=base/"volumes/gf3-data/_data";self.daily_data.mkdir(parents=True)
+        db=self.daily_data/"SQLite.db"
+        with sqlite3.connect(db) as cn:cn.execute("CREATE TABLE protected_state(v TEXT)")
+        self.fixture_rescue=False  # existing, observed normal-boot operator; no cold role or mirror yet
+        ebox=self.hook/"inbox/startup-identity";ebox.mkdir(parents=True)
+        scan=self.phase("startup-enroll-plan",request=REQUEST);ep=ebox/"initial.json";ep.write_bytes(kit.canonical(scan))
+        self.sign(ep,"hooks-site","gf3-existing-v1-startup-volume-identity-v1")
+        self.phase("startup-enroll",request=REQUEST,confirm=kit.sha(ep.read_bytes()))
+        self.fixture_rescue=True;self.boot.write_text("55555555-4444-3333-2222-111111111111\n")
+        with self.assertRaisesRegex(ValueError,"place-exact-private-mirror"):self.phase("cold-challenge",request=REQUEST)
+        mbox=self.hook/"inbox/workload-mirror";mbox.mkdir();mp=mbox/"action.json"
+        mplan=self.phase("mirror-plan",request=REQUEST);mp.write_bytes(kit.canonical(mplan))
+        self.sign(mp,"hooks-site","gfctl-v2-existing-v1-precommission-mirror-v1")
+        self.phase("mirror-place",request=REQUEST,confirm=kit.sha(mp.read_bytes()))
+        self.assertFalse((base/"private").exists())  # normal boot has not happened
+        # A same-byte DB replacement and a genuine signature for another purpose must both refuse even before a proposal.
+        saved=self.home/"saved.db";db.rename(saved);db.write_bytes(saved.read_bytes())
+        with self.assertRaisesRegex(ValueError,"verify-signed-startup-enrollment"):self.phase("cold-challenge",request=REQUEST)
+        db.unlink();saved.rename(db)
+        self.sign(ep,"hooks-site","gf3-same-host-managed-hooks-site-v1")
+        with self.assertRaisesRegex(ValueError,"verify-signed-startup-enrollment"):self.phase("cold-challenge",request=REQUEST)
+        self.sign(ep,"hooks-site","gf3-existing-v1-startup-volume-identity-v1")
+        real_open=os.open
+        def no_db_open(path,*args,**kw):
+            if os.fsdecode(path) in ("SQLite.db",str(db)):raise AssertionError("cold guard must never open the database")
+            return real_open(path,*args,**kw)
+        with patch.object(os,"open",side_effect=no_db_open):
+            self.assertEqual(self.inspect(REQUEST)["daily_management"]["first_cold_inputs"]["state"],"exact-precold-inputs-verified")
+            challenge=self.phase("cold-challenge",request=REQUEST)
         cp=self.hooks_inbox/"operator-cold.json";cp.write_bytes(kit.canonical(challenge))
         self.sign(cp,"hooks-site","gf3-same-host-operator-commission-v1")
-        self.assertEqual(self.phase("cold-publish",request=REQUEST,confirm=kit.sha(cp.read_bytes()))["owner"],"v1")
+        parked=self.home/"saved-generation";gen=self.startup/"enrolled-generation";auth=kit.sha(cp.read_bytes())
+        self.before_native_daily_apply=lambda:gen.rename(parked)  # after outer gate, before native takes both locks
+        with self.assertRaisesRegex(ValueError,"verify-signed-startup-enrollment"):self.phase("cold-publish",request=REQUEST,confirm=auth)
+        self.assertFalse((self.owner/"gfctl-operator-commissioning.incomplete").exists());parked.rename(gen)
+        self.before_native_daily_apply=lambda:None
+        def power_loss(phase):
+            if phase=="hold":raise RuntimeError("interrupted-after-authenticated-native-hold")
+        self.daily_checkpoint=power_loss
+        with self.assertRaisesRegex(RuntimeError,"interrupted-after-authenticated"):self.phase("cold-publish",request=REQUEST,confirm=auth)
+        # The saved original signed grant must still be recoverable without the new daily first-publication rule.
+        gen.rename(parked);self.daily_checkpoint=lambda phase:None
+        self.assertEqual(self.phase("cold-publish",request=REQUEST,confirm=auth)["owner"],"v1");parked.rename(gen)
         self.assertEqual(self.phase("cold-status",request=REQUEST)["result"],"COLD_PUBLICATION_COMPLETE_V1_ONLY")
         with self.assertRaisesRegex(ValueError,"post-reboot-idle"):self.phase("operator-plan")
         self.fixture_rescue=False;self.boot.write_text("99999999-2222-3333-4444-555555555555\n")
@@ -380,7 +432,7 @@ class KitPreflightTest(unittest.TestCase):
         a=self.snapshot();r=self.inspect(REQUEST);self.assertEqual(a,self.snapshot())
         self.assertEqual(r["hooks"]["stage"],"exact-signed-stage-found")
         self.assertEqual(r["hooks"]["cold"]["state"],"blocked")
-        self.assertEqual(r["sequence"]["next"],"review-closed-cold-console-then-exact-commission-challenge")
+        self.assertEqual(r["sequence"]["next"],"verify-signed-startup-enrollment-before-first-cold")
         self.assertFalse(r["activation_authorized"])
         wrong=self.inspect("2"*32)
         self.assertEqual(wrong["hooks"]["stage"],"matching-signed-stage-not-found")

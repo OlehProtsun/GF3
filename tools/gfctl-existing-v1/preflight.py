@@ -352,6 +352,46 @@ def steps(slot,inc,console,stage_state,passive_enrollment):
             "tool_rebind":"not-supported-by-this-transaction"}
 
 
+def daily_cold_inputs(parts,index,kit_hash,stage,slot,now):
+    """Physical prerequisites for the *first* managed cold transition; never open SQLite or authorize a release."""
+    names=(("gfctl_onehost_startup_identity",parts["startup-enrollment"]),("gfctl_fixed_mirror",parts["mirror-worker"]))
+    errors=(OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError,subprocess.SubprocessError)
+    with captured_modules(names) as (e,m):
+        try:
+            box=HOOK_TRUST.parent/"inbox"/"startup-identity";raw=read(box/"initial.json",8192);initial=document(raw)
+            key=public(read(HOOK_TRUST/"site",512),"gf3-hook-site","gf3-same-host-managed-hooks-site-v1")
+            verify(raw,read(box/"initial.json.sig",2048),key,"gf3-hook-site",e.NS)
+            need(initial.keys()=={"kind","scope","request","base","live","issued","expires","token","initial_sha256","already_present"}
+                 and initial["kind"]==e.KIND and initial["scope"]==e.SCOPE and initial["initial_sha256"] is None
+                 and initial["already_present"]==[None,None,None] and hexval(initial["request"],32) and initial["request"]!="0"*32
+                 and type(initial["issued"]) is type(initial["expires"]) is int and 0<initial["issued"]<=now
+                 and initial["expires"]==initial["issued"]+300 and type(initial["live"]) is dict and
+                 initial["live"].keys()=={"boot","docker","scheduler"} and hexval(initial["live"]["boot"],64)
+                 and hexval(initial["live"]["scheduler"],64),"original-site-volume-identity-required")
+            # This is historical agreement on the disk/inodes, not reuse of an expired operation or normal-boot Docker.
+            e.trusted(e.DATA.parent);d=e.DATA.lstat();db=(e.DATA/"SQLite.db").lstat()
+            need(stat.S_ISDIR(d.st_mode) and not d.st_mode&0o022 and stat.S_ISREG(db.st_mode) and db.st_nlink==1
+                 and db.st_dev==d.st_dev and db.st_size>=100 and db.st_uid in (0,d.st_uid) and not db.st_mode&0o7002
+                 and not e.ACL.intersection(os.listxattr(e.DATA/"SQLite.db",follow_symlinks=False)),"unsafe-enrolled-data")
+            local={"volume_inode":e.ids(d),"database_inode":e.ids(db),"volume_owner":[d.st_uid,d.st_gid],"database_owner":[db.st_uid,db.st_gid]}
+            host=stage.site_facts();baseline=stage.stock()
+            base={"kit":kit_hash,"source":index["source"],"machine":host["machine_sha256"],"firmware":host["firmware_sha256"],
+                  "volume":"gf3-data","database":"SQLite.db","local":local,"stock":sha(canonical(baseline)),
+                  "trusted_parent_inode":e.ids(e.START.parent.lstat()),"passive_generation":slot["generation"],"passive_slot":slot["slot_sha256"]}
+            need(canonical(initial["base"])==canonical(base) and all(e.prefix(e.START,e.DATA,initial["token"])),
+                 "original-startup-volume-identity-changed")
+        except errors:
+            raise Stop("verify-signed-startup-enrollment-before-first-cold") from None
+        try:
+            helper=parts["mirror-worker"];doc=m.enrollment("gf3-data",helper)
+            need(not os.path.lexists(m.ROOT) and (doc["source_dev"],doc["source_ino"])==tuple(local["volume_inode"])
+                 and doc["machine"]==base["machine"],"unexpected-new-commission-volume")
+            m._exact(doc,helper)
+        except errors:
+            raise Stop("place-exact-private-mirror-in-rescue-before-first-cold") from None
+        return {"state":"exact-precold-inputs-verified","normal_boot_mount_verified":False,"release_authorized":False}
+
+
 def startup_dependencies():
     # A legitimate end-to-end admission is only defined inside the separately authorized exact native Deploy.
     # An idle preflight must not fabricate a request nor read the live SQLite / trust content to calculate readiness.
@@ -398,6 +438,7 @@ def inspect(request=None,*,now=time.time):
         slot=as_state(lambda:checked_slot(wire,policy,slots,kit,parts,h,timestamp))
         stage_state="managed-publisher-proof-required"
         cold="not-proposed"
+        first_daily={"state":"not-evaluated"}
         inc={"state":"blocked","reason":"managed-publisher-proof-required"}
         console={"state":"managed-publisher-proof-required"}
         if native_hooks=="verified":
@@ -408,20 +449,27 @@ def inspect(request=None,*,now=time.time):
                 console=as_state(lambda:checked_console(op,slot,inc,kit,parts))
             if stage_state=="exact-signed-stage-found" and slot.get("state")=="exact-runtime-verified" and enrol=="verified" and (
                     inc.get("state") in {"known-untouched-v1","incomplete-cold-publication"}):
-                # The native no-write challenge itself checks actual systemd rescue, the durable hold and exact stage.
+                if inc["state"]=="known-untouched-v1":
+                    first_daily=as_state(lambda:daily_cold_inputs(parts,kit,manifest_sha,stage,slot,timestamp))
+                # Incomplete recovery is still evaluated by the original native cold journal, not this new gate.
                 with captured_modules((("gfctl_inspected_commission",parts["hooks-commission"]),)) as (cm,):
                     def cold_challenge():
                         d=cm.challenge(request,timestamp)
+                        if inc["state"]=="known-untouched-v1":
+                            need(first_daily["state"]=="exact-precold-inputs-verified",first_daily.get("reason","daily-prerequisites-missing"))
                         return {"state":"unsigned-native-cold-challenge","sha256":sha(stage.canonical(d)),
                                 "request":request,"issued":d["issued"],"expires":d["expires"]}
                     cold=as_state(cold_challenge)
         need(h==policy.host_facts() and not any(os.path.lexists(p) for p in MARKERS),"host-or-scope-changed")
+    sequence=steps(slot,inc,console,stage_state,enrol)
+    if inc.get("state")=="known-untouched-v1" and first_daily.get("state")=="blocked":
+        sequence["next"]=first_daily.get("reason","verify-daily-inputs-before-first-cold")
     return {**READ_ONLY,"result":"EXISTING_V1_READ_ONLY_PROPOSAL","source":kit["source"],"kit_sha256":manifest_sha,
             "passive":{"public_roles":roles,"enrollment":enrol,"runtime":slot,
                        "v1_restore_witness":"verify-separately-with-native-passive-plan"},
             "hooks":{"public_roles":managed,"publisher_signature":native_hooks,"stage":stage_state,"cold":cold,"installed":inc},
-            "operator":console,"sequence":steps(slot,inc,console,stage_state,enrol),
-            "daily_management":{"startup":startup_dependencies(),
+            "operator":console,"sequence":sequence,
+            "daily_management":{"startup":startup_dependencies(),"first_cold_inputs":first_daily,
                "observation":"separate-signed-monitoring-reader-and-local-producer-required",
                "lifecycle_readonly_mirror":"separate-closed-rescue-mirror-place-before-first-cold-scheduler-approval",
                "rollback_storage":"exact-per-operation-witnesses-remain-separate",

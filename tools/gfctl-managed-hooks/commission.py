@@ -210,7 +210,7 @@ def challenge(request,issued):
     return material(request,issued)[-1]
 
 
-def apply(request,confirm,*,clock=time.time,checkpoint=lambda phase:None):
+def apply(request,confirm,*,clock=time.time,checkpoint=lambda phase:None,first_publication_precondition=None):
     # The same site key used for marker enrollment signs a *different scope and namespace* permitting publication.
     raw=s.read(s.INBOX/"operator-cold.json",8192);sig=s.read(s.INBOX/"operator-cold.json.sig",2048)
     d=s.decode(raw);s.need(s.pattern(s.HEX64,confirm) and s.sha(raw)==confirm and d.get("request")==request
@@ -226,6 +226,10 @@ def apply(request,confirm,*,clock=time.time,checkpoint=lambda phase:None):
         s.need(latest==cold and int(clock())<d["expires"],"boot-or-pending-queue-changed")
         c.verify_cold_signature(raw,sig,c.COLD_KEY,uid=0)
         stable()
+        if first_publication_precondition is not None and not os.path.lexists(ctl.incomplete):
+            first_publication_precondition()  # additional unified daily-kit refusal only, never a granting path
+            stable()
+            s.need(int(clock())<d["expires"],"cold-grant-expired-during-first-publication-check")
         _publish_hooks_locked(c,ctl,code,original,is_alias,review,initial,intent,d,raw,sig,stable,clock,checkpoint,
                               legacy=s.LEGACY,alias=ALIAS)
     return {"result":"ONE_HOST_HOOKS_PUBLISHED_COLD_BOOT_REQUIRED","owner":"v1","generation":0,"request":request,
