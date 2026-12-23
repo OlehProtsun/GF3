@@ -2,7 +2,7 @@ name: R4 isolated Ubuntu scheduler diagnostic
 on:
   push:
     branches: [codex/gf3-v20-ubuntu-scheduler-probe-1223]
-    paths: [.github/workflows/r4-ubuntu-scheduler-probe.yml, tools/gfctl/lab/single_host/hosted_scheduler_probe*.py, tools/gfctl/tests/test_ubuntu_scheduler_probe.py]
+    paths: [.github/workflows/r4-ubuntu-scheduler-probe.yml, tools/gfctl/lab/single_host/hosted_scheduler_probe*.py, tools/gfctl/lab/single_host/hosted_scheduler_scope_material.py, tools/gfctl/tests/test_ubuntu_scheduler_probe.py]
 permissions:
   actions: read
   contents: read
@@ -33,7 +33,7 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted && test "$GITHUB_REPOSITORY" = OlehProtsun/GF3
           test "$GITHUB_REF" = refs/heads/codex/gf3-v20-ubuntu-scheduler-probe-1223
           test ! -e /opt/gf && test -c /dev/kvm
-          test "$(git rev-parse HEAD^)" = 421836d202288ce741a8490531d7f5115b3814a8
+          test "$(git rev-parse HEAD^)" = 2f88dfe443cf377d41ad4f18b026f5a3fe054ecf
           test "$(git -C product rev-parse HEAD)" = 7042a12d75dce734ba9f74f0d08c5b24975687b7
           test "$(git -C exact-history rev-parse HEAD)" = e9673714f685f33d0729e2d9a32725a56c428a5a
           git -C exact-history fetch --no-tags --depth=1 origin 386a4177457804024a6015316d3ec0d322f726f9
@@ -51,7 +51,7 @@ jobs:
           sudo apt-get -q update
           sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage ubuntu-keyring acl
           sudo setfacl -m "u:$(id -un):rw" -- /dev/kvm
-      - name: Observe two exact catalogue reads and no-data container scopes after a real reboot
+      - name: Read exact resource files on default and limited no-data container scopes
         run: |
           set -euo pipefail; umask 077
           /usr/bin/python3 -B tools/gfctl/lab/single_host/hosted_scheduler_probe.py probe

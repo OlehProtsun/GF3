@@ -82,4 +82,19 @@ class Probe(unittest.TestCase):
         t=inspect.getsource(g.exercise);self.assertIn("'--signal=SIGTERM','--timeout=-1'",t)
         self.assertIn("not docker('volume','ls','--quiet').strip()",t);self.assertNotIn("docker('system'",t);self.assertNotIn("stock.Control(",t)
         b=inspect.getsource(h.once);self.assertIn('reboot.shift',b);self.assertIn('attest_hypervisor',b);self.assertNotIn('baseline-only.py',b)
+class Material(unittest.TestCase):
+    def test_only_exact_id_is_normalized_and_opaque_values_are_redacted(self):
+        import hosted_scheduler_scope_material as m
+        cid='1'*64;body=('[Unit]\nDescription=libcontainer container '+cid+'\n[Scope]\nMemoryMax=1073741824\nDeviceAllow=/dev/char/1:3 rwm\nXYZ=not-for-export\n').encode();x=m.material(body,cid)
+        self.assertEqual(x['normalized_sha256'],g.q.sha(body.replace(cid.encode(),b'0'*64)));self.assertNotIn('not-for-export',str(x));self.assertIn(['[Scope]','DeviceAllow','/dev/char/1:3 rwm'],x['typed_directives']);self.assertIn(['[Unit]','Description','libcontainer container <ID>'],x['typed_directives'])
+        self.assertIsNone(m.material(body+b'# '+cid.encode(),cid)['normalized_sha256']);self.assertEqual(m.safe_value('DeviceAllow','/some/private/path rw',cid),'unclassified')
+    def test_host_fixed_schema_allows_generated_material_but_not_raw_commands(self):
+        import hosted_scheduler_scope_material as m
+        cid='1'*64;f={'mode':0o644,**m.material(('[Unit]\nDescription=libcontainer container '+cid+'\n[Scope]\nSlice=system.slice\n').encode(),cid)}
+        s=dict(kernel_scope=True,fragment_owned=True,manager_fragment=True,transient=True,keys=[],sections=[],unknown_keys=0,typed_values={},dependencies={k:g.dep_shape('') for k in g.DEPS},dropin_count=0,outside_dropin_count=0)
+        z=dict(actual_scope=s,fixed_manager_identity={k:True for k in 'Id Names ControlGroup FragmentPath Slice kernel_exact'.split()},effective_defaults={k:'no' for k in 'LoadState ActiveState SubState NeedDaemonReload Transient FailureAction SuccessAction StartLimitAction JobTimeoutAction StopWhenUnneeded RefuseManualStop RefuseManualStart Delegate IOAccounting MemoryAccounting TasksAccounting DefaultDependencies OOMPolicy UnitFileState'.split()},fragment=f,dropin_dir_mode=0o755,own_dropins=[{'file':'50-TasksMax.conf','mode':0o644,**m.material(b'[Scope]\nTasksMax=192\n',cid)}]);d=dict(kind='isolated-runtime-resource-files/1',subject=g.SUBJECT,driver='systemd/2',packages={'docker.io':'29.1.3-0ubuntu4.1','containerd':'2.2.2-0ubuntu1.2','runc':'1.4.0-0ubuntu1','systemd':'259.9-0ubuntu0.1'},real_GF3_server=False,production_authorized=False,profiles={'test_1GiB_192pids':z,'stock_zero_unspecified_pids':z});self.assertIs(h.resource_report(d),d)
+        f['typed_directives'].append(['[Scope]','ExecStart','/some/private/path']);self.assertRaises(ValueError,h.resource_report,d)
+    def test_only_dedicated_no_data_two_profile_path_runs_on_hosted_shape_branch(self):
+        import hosted_scheduler_scope_material as m
+        self.assertIn('scope_material=True',(D/'hosted_scheduler_probe_guest.py').read_text());self.assertNotIn('catalog(',inspect.getsource(m.run));self.assertNotIn('--volume',inspect.getsource(m.run));self.assertNotIn('--mount',inspect.getsource(m.run));self.assertNotIn('kill',inspect.getsource(m.run));self.assertIn('hosted_scheduler_scope_material.py',inspect.getsource(h.media));self.assertIn('resource_report(',inspect.getsource(h.once))
 if __name__=='__main__':unittest.main()

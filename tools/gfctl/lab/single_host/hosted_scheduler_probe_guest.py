@@ -125,14 +125,14 @@ def catalog(slot,im,opts):
         data=dec(future.result())
     need(q.sha(q.canon(data))==slot[4] and len(data['migrations'])==slot[5],'catalog-not-identical')
     return {'count':slot[5],'canonical':slot[4],'new_named_scope_count_observed':len(seen)}
-def verify_instance(cid,name,im,tag,state):
+def verify_instance(cid,name,im,tag,state,*,limited=True):
     need(q.match(q.H64,cid),'foreign-instance')
     [v]=dec(docker('container','inspect',cid))
     h=v['HostConfig'];c=v['Config'];s=v['State']
     need(v['Id']==cid and v['Name']=='/'+name and v['Image']==im and c['Labels'].get('gfctl.test-only')==tag and c['Entrypoint']==['/bin/sh'] and c['Cmd']==['-c',IDLE_SCRIPT] and c['User']=='1654:1654' and c['Healthcheck']['Test']==['NONE'] and
          not v.get('Mounts') and not h.get('Binds') and not c.get('Volumes') and h['NetworkMode']=='none' and not h.get('PortBindings') and not h.get('PublishAllPorts') and
          h['ReadonlyRootfs'] is True and h['Privileged'] is False and h['RestartPolicy']['Name']=='no' and h['CapDrop']==['ALL'] and
-         h['SecurityOpt']==['no-new-privileges:true'] and h['Memory']==h['MemorySwap']==1<<30 and h['PidsLimit']==192 and s['Status']==state and s['Running']==(state=='running'),'unattested-profile')
+         h['SecurityOpt']==['no-new-privileges:true'] and (h['Memory']==h['MemorySwap']==1<<30 and h['PidsLimit']==192 if limited else h['Memory']==h['MemorySwap']==0 and h['PidsLimit'] in (None,0)) and s['Status']==state and s['Running']==(state=='running'),'unattested-profile')
     if state=='exited':need(s['ExitCode']==0 and s['Pid']==0 and not s['OOMKilled'] and s['Error']=='','unattested-profile')
     if state=='running':
         # No retry of an actuator: bounded kernel-only observation that this exact PID1 will handle SIGTERM.
@@ -175,7 +175,7 @@ def scope_detail(cid,state):
             if k in FILTERS:values.setdefault(k,set()).add(classify_value(k,val.strip(),cid,pid))
     out.update(keys=sorted(keys&FILTERS),sections=sorted(sections),typed_values={k:sorted(vals) for k,vals in values.items()},unknown_keys=len(keys-FILTERS))
     return out
-def exercise(req):
+def exercise(req,*,scope_material=False):
     # Separate diagnostic scope; no v1 host, user credentials or live data mounted or used.
     need(os.geteuid()==0 and Path(__file__)==BASE/'hosted_scheduler_probe_guest.py' and q.shape(req,'scope machine uuid boot hostname')
          and req['scope']==SCOPE and q.match(q.UUID,req['uuid']) and q.match(q.UUID,req['boot']) and q.match(q.H32,req['machine']) and
@@ -198,6 +198,9 @@ def exercise(req):
     PROGRESS['driver']=drv;PROGRESS['phase']='inventory'
     pkg={p:call('/usr/bin/dpkg-query','-W','-f=${Version}',p).decode() for p in ('docker.io','containerd','runc','systemd')}
     need(all(q.match(r'[0-9][0-9A-Za-z.+:~-]{0,80}',v) for v in pkg.values()),'inventory')
+    if scope_material:
+        import hosted_scheduler_scope_material as details
+        return details.run(req,images,opts,drv,pkg)
     result={'scope':SCOPE,'subject':SUBJECT,'stock_sha':CTRL,'kernel':platform.release(),'native_packages':pkg,'cgroup_driver_version':drv,
             'catalogs':[],'states':{},'kernel_scope_witness':{},'two_distinct_containers':False,'job_negative_is_simulated':True,
             'simulated_foreign_job_refused':False,'production_authorized':False,'deployment_or_handoff_qualified':False}
@@ -244,6 +247,6 @@ def exercise(req):
     need(result['two_distinct_containers'] and not docker('container','ls','--all','--quiet').strip() and not docker('volume','ls','--quiet').strip(),'foreign-instance')
     return result
 if __name__=='__main__':
-    try:print(q.canon(exercise(q.record(sys.stdin.buffer.read(2049)))).decode(),flush=True)
+    try:print(q.canon(exercise(q.record(sys.stdin.buffer.read(2049)),scope_material=True)).decode(),flush=True)
     except Exception as fault:
         print(q.canon({'probe_stage':str(fault) if str(fault) in REASONS else 'unavailable','progress':PROGRESS,'production_authorized':False}).decode(),flush=True);sys.exit(3)

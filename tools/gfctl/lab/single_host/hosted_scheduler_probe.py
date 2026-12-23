@@ -12,7 +12,7 @@ import hosted_managed_release_media as source
 from prepare import OLD,read_blob
 
 REF='refs/heads/codex/gf3-v20-ubuntu-scheduler-probe-1223'
-BASE_COMMIT='421836d202288ce741a8490531d7f5115b3814a8'
+BASE_COMMIT='2f88dfe443cf377d41ad4f18b026f5a3fe054ecf'
 SECOND=(17451911723,310364148,'34660b468e50e9dbdb2737490e1846e69a8ee55dd5accda5b6442d3c6dc6382d',50832901780,'a6c305e15cda04aa574b07ea434327a6712d62a0')
 DIR=Path(__file__).resolve().parent
 def guard():
@@ -23,7 +23,7 @@ def guard():
     return scope.HOSTED_TEMP
 def media(d,repo,src):
     tree=d/'second-media';tree.mkdir(mode=0o700);sub=tree/'qualification';sub.mkdir(mode=0o700)
-    for name in ('qualification.py','hosted_scheduler_probe_guest.py'):h.save(sub/name,(DIR/name).read_bytes())
+    for name in ('qualification.py','hosted_scheduler_probe_guest.py','hosted_scheduler_scope_material.py'):h.save(sub/name,(DIR/name).read_bytes())
     for name,path,pin in [('stock.py','deploy/security/gf3_same_host_control.py',g.CTRL),('runtime.py','tools/gfctl/gfctl/adapters/release_runtime.py',g.RUNTIME)]:
         raw=read_blob(repo,g.SUBJECT,path,2<<20);q.need(q.sha(raw)==pin,'wrong-exact-observed-source');h.save(sub/name,raw)
     with zipfile.ZipFile(src) as z:
@@ -96,11 +96,26 @@ def once(history,out,ssh,proof,boot,nonce,name,sock,d,waitssh):
         failure=partial(json.loads(r.stdout,object_pairs_hook=g.unique));attest(proof(pf2['boot_id']))
         h.save(out/'incomplete.json',q.canon(failure))
         raise ValueError('diagnostic-'+failure['probe_stage'])
-    report=complete(json.loads(r.stdout,object_pairs_hook=g.unique));attest(proof(pf2['boot_id']))
+    report=resource_report(json.loads(r.stdout,object_pairs_hook=g.unique));attest(proof(pf2['boot_id']))
     h.save(out/'scheduler.json',q.canon(report))
-    print(q.canon({'kind':'KVM_SCHEDULER_OBSERVED','source':g.SUBJECT,'driver':report['cgroup_driver_version'],
-        'running_changes_signed_baseline':report['states']['started']['actual']['sha']!=report['states']['before']['actual']['sha'],
-        'production_authorized':False}).decode(),flush=True)
+    print(q.canon({'kind':'KVM_RUNTIME_RESOURCE_FILES_OBSERVED','source':g.SUBJECT,'driver':report['driver'],'production_authorized':False}).decode(),flush=True)
+
+def resource_report(d):
+    import hosted_scheduler_scope_material as m
+    q.need(q.shape(d,'kind subject driver packages real_GF3_server production_authorized profiles') and d['kind']=='isolated-runtime-resource-files/1' and d['subject']==g.SUBJECT and d['driver']=='systemd/2' and
+      d['real_GF3_server'] is d['production_authorized'] is False and q.shape(d['packages'],'docker.io containerd runc systemd') and d['packages']=={'docker.io':'29.1.3-0ubuntu4.1','containerd':'2.2.2-0ubuntu1.2','runc':'1.4.0-0ubuntu1','systemd':'259.9-0ubuntu0.1'} and
+      q.shape(d['profiles'],'test_1GiB_192pids stock_zero_unspecified_pids'),'unexpected-observation')
+    for p in d['profiles'].values():
+        q.need(q.shape(p,'actual_scope fixed_manager_identity effective_defaults fragment dropin_dir_mode own_dropins') and q.shape(p['fixed_manager_identity'],'Id Names ControlGroup FragmentPath Slice kernel_exact') and all(type(v) is bool for v in p['fixed_manager_identity'].values()) and
+          q.shape(p['effective_defaults'],'LoadState ActiveState SubState NeedDaemonReload Transient FailureAction SuccessAction StartLimitAction JobTimeoutAction StopWhenUnneeded RefuseManualStop RefuseManualStart Delegate IOAccounting MemoryAccounting TasksAccounting DefaultDependencies OOMPolicy UnitFileState') and all(v in {'yes','no','loaded','active','running','none','kill','stop','continue','transient','disabled','enabled','static','failed','inactive','exited','','not-reported','unclassified'} for v in p['effective_defaults'].values()) and
+          (p['dropin_dir_mode'] is None or type(p['dropin_dir_mode']) is int and 0<=p['dropin_dir_mode']<=0o777) and type(p['own_dropins']) is list and len(p['own_dropins'])<=12,'unexpected-observation')
+        check_scope(p['actual_scope'])
+        for entry in [p['fragment'],*p['own_dropins']]:
+            drop=entry is not p['fragment'];q.need(q.shape(entry,'mode bytes sha256 normalized_sha256 typed_directives'+(' file' if drop else '')) and (not drop or entry['file'] in m.RESNAMES|{'other'}) and type(entry['mode']) is int and entry['mode'] in (0o600,0o640,0o644,0o400,0o444) and type(entry['bytes']) is int and 0<entry['bytes']<=8192 and q.match(q.H64,entry['sha256']) and (entry['normalized_sha256'] is None or q.match(q.H64,entry['normalized_sha256'])) and type(entry['typed_directives']) is list and len(entry['typed_directives'])<=128,'unexpected-observation')
+            for row in entry['typed_directives']:
+                q.need(type(row) is list and len(row)==3 and row[0] in ('none','[Unit]','[Scope]','[other]') and row[1] in m.KEYS|{'other'} and type(row[2]) is str and (row[2]=='unclassified' or row[2]==m.safe_value(row[1],row[2],'0'*64) or row[1]=='Description' and row[2] in {v+'<ID>' for v in ('libcontainer container ','docker container ','Docker container ','containerd container ')}),'unexpected-observation')
+    return d
+
 def main():
     q.need(len(sys.argv)==2 and sys.argv[1] in ('inputs','probe'),'unsupported-phase')
     tmp=guard();history=Path.cwd()/'exact-history';product=Path.cwd()/'product';os.umask(0o077)
