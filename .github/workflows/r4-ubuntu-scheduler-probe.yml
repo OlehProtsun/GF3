@@ -33,7 +33,7 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted && test "$GITHUB_REPOSITORY" = OlehProtsun/GF3
           test "$GITHUB_REF" = refs/heads/codex/gf3-v20-ubuntu-scheduler-probe-1223
           test ! -e /opt/gf && test -c /dev/kvm
-          test "$(git rev-parse HEAD^)" = db83b23c9fe93920ec619cb755ac401aa1c8c6ef
+          test "$(git rev-parse HEAD^)" = 421836d202288ce741a8490531d7f5115b3814a8
           test "$(git -C product rev-parse HEAD)" = 7042a12d75dce734ba9f74f0d08c5b24975687b7
           test "$(git -C exact-history rev-parse HEAD)" = e9673714f685f33d0729e2d9a32725a56c428a5a
           git -C exact-history fetch --no-tags --depth=1 origin 386a4177457804024a6015316d3ec0d322f726f9

@@ -8,6 +8,10 @@ if __name__=='__main__':
     sys.path.insert(0,str(BASE))
 import qualification as q
 
+IDLE_SCRIPT="trap 'exit 0' TERM; n=0; while [ \"$n\" -lt 300 ]; do /bin/sleep 0.25; n=$((n+1)); done; exit 75"
+DEPS=('Requires','Wants','Requisite','BindsTo','PartOf','OnSuccess','OnFailure','Triggers','TriggeredBy','Upholds','After','Before','Conflicts','PropagatesStopTo','PropagatesReloadTo')
+SAFE_UNITS={'system.slice','-.slice','shutdown.target','basic.target','slices.target','sysinit.target','docker.service','containerd.service','network.target','network-online.target','umount.target'}
+TAGS={'not-set','yes','no','true','false','infinity','number','self-pid','self-description','system.slice','resource-scalar','unclassified'}
 SUBJECT='7042a12d75dce734ba9f74f0d08c5b24975687b7'
 CTRL='54b6035f24bb6021f87b1744b53110f154514e07d43fbcd23446cda5ef2d3df1'
 RUNTIME='0e48339c77a60fc760af243d8069903a18aa1565e6085f6643f614267688638a'
@@ -22,7 +26,7 @@ CATS=('docker_scope','docker_scope_dropin','other_transient','other_scheduler')
 FILTERS={'Slice','Description','Documentation','DefaultDependencies','Delegate','DelegateSubgroup','CPUAccounting','IOAccounting','BlockIOAccounting','MemoryAccounting','TasksAccounting','TasksMax','MemoryMax','MemorySwapMax','CPUWeight','IOWeight','AllowedCPUs','AllowedMemoryNodes','MemoryLow','MemoryMin','MemoryHigh','MemoryZSwapMax','DeviceAllow','DevicePolicy','CollectMode','KillMode','KillSignal','TimeoutStopSec','PIDs','PIDFDs','AddRef','Controller','ManagedOOMSwap','ManagedOOMMemoryPressure','MemoryOOMGroup','OOMPolicy','User','Group','Requires','Wants','Requisite','BindsTo','PartOf','OnFailure','OnSuccess','Before','After','Upholds','Conflicts','PropagatesStopTo','JobTimeoutAction','FailureAction','SuccessAction','ExecStart'}
 FAIL={'system scheduler transaction active or unknown; no ownership change':'jobs','pending or unknown at/batch job; no ownership change':'at','pending at/batch spool; no ownership change':'at','scheduler inventory changed during inspection':'race','scheduler file changed':'race','scheduler path changed during inspection':'race'}
 STEPS=('admission','images','driver','inventory','catalog90','catalog92','created','started','stopped','same_id_started','first_removed','replacement_started','all_removed')
-PROGRESS={'phase':'admission','driver':None,'successful_stock_digests':{},'last_stock_refusals':[]}
+PROGRESS={'phase':'admission','driver':None,'first_running':None,'successful_stock_digests':{},'last_stock_refusals':[]}
 REASONS={'not-attested','unsafe-inputs','native-cli','setup','inventory','foreign-instance','unattested-profile','catalog-not-identical','missing-snapshot','queue-negative','unexpected-output','timeout','out-of-room'}
 def need(v,why):
     if not v:raise ValueError(why)
@@ -125,27 +129,51 @@ def verify_instance(cid,name,im,tag,state):
     need(q.match(q.H64,cid),'foreign-instance')
     [v]=dec(docker('container','inspect',cid))
     h=v['HostConfig'];c=v['Config'];s=v['State']
-    need(v['Id']==cid and v['Name']=='/'+name and v['Image']==im and c['Labels'].get('gfctl.test-only')==tag and c['Entrypoint']==['/bin/sleep'] and c['Cmd']==['600'] and c['User']=='1654:1654' and c['Healthcheck']['Test']==['NONE'] and
+    need(v['Id']==cid and v['Name']=='/'+name and v['Image']==im and c['Labels'].get('gfctl.test-only')==tag and c['Entrypoint']==['/bin/sh'] and c['Cmd']==['-c',IDLE_SCRIPT] and c['User']=='1654:1654' and c['Healthcheck']['Test']==['NONE'] and
          not v.get('Mounts') and not h.get('Binds') and not c.get('Volumes') and h['NetworkMode']=='none' and not h.get('PortBindings') and not h.get('PublishAllPorts') and
          h['ReadonlyRootfs'] is True and h['Privileged'] is False and h['RestartPolicy']['Name']=='no' and h['CapDrop']==['ALL'] and
          h['SecurityOpt']==['no-new-privileges:true'] and h['Memory']==h['MemorySwap']==1<<30 and h['PidsLimit']==192 and s['Status']==state and s['Running']==(state=='running'),'unattested-profile')
+    if state=='exited':need(s['ExitCode']==0 and s['Pid']==0 and not s['OOMKilled'] and s['Error']=='','unattested-profile')
+    if state=='running':
+        # No retry of an actuator: bounded kernel-only observation that this exact PID1 will handle SIGTERM.
+        pid=s['Pid'];need(type(pid) is int and pid>1,'unattested-profile')
+        for _ in range(25):
+            st=dict(l.split(':',1) for l in Path('/proc',str(pid),'status').read_text('ascii').splitlines() if ':' in l)
+            if st['NSpid'].split()[-1]=='1' and st['Name'].strip() in ('sh','dash') and int(st['SigCgt'],16)&(1<<14):break
+            time.sleep(.02)
+        else:raise ValueError('unattested-profile')
     return s
+def classify_value(key,value,cid,pid):
+    if not value:return 'not-set'
+    if key=='Description' and value in {s+cid for s in ('libcontainer container ','docker container ','Docker container ','containerd container ')}:return 'self-description'
+    if key in ('PIDs','PIDFDs') and value==str(pid):return 'self-pid'
+    if value in ('yes','no','true','false','infinity','system.slice'):return value
+    if q.match(r'[0-9]{1,24}',value):return 'number'
+    if q.match(r'[0-9]{1,16}(?:[KMGT]|us|ms|s|%)',value):return 'resource-scalar'
+    return 'unclassified'
+def dep_shape(s):
+    if s is None:return {'reported':False,'known':[],'unknown':0}
+    names=set(s.split());need(len(names)<=256,'inventory')
+    return {'reported':True,'known':sorted(names&SAFE_UNITS),'unknown':len(names-SAFE_UNITS)}
 def scope_detail(cid,state):
     pid=state['Pid'];fname='docker-'+cid+'.scope';fp=TR/fname
     cgroup=Path('/proc',str(pid),'cgroup').read_text('ascii').splitlines()
-    out={'kernel_scope':any(u.endswith('/'+fname) for u in cgroup),'fragment_owned':False,'manager_fragment':False,'transient':False,'keys':[],'sections':[],'unknown_keys':0,'dropin_count':0,'outside_dropin_count':0}
+    out={'kernel_scope':any(u.endswith('/'+fname) for u in cgroup),'fragment_owned':False,'manager_fragment':False,'transient':False,'keys':[],'sections':[],'typed_values':{},'dependencies':{},'unknown_keys':0,'dropin_count':0,'outside_dropin_count':0}
     if not fp.exists():return out
     a=fp.lstat();need(stat.S_ISREG(a.st_mode) and a.st_uid==0 and not stat.S_IMODE(a.st_mode)&0o022 and a.st_nlink==1 and a.st_size<=131072 and fp.resolve(strict=True)==fp,'inventory')
-    props=call('/usr/bin/systemctl','--system','show',fname,'-p','Transient','-p','FragmentPath','-p','DropInPaths').decode().splitlines()
-    pd=dict(line.split('=',1) for line in props);need(set(pd)=={'Transient','FragmentPath','DropInPaths'},'inventory')
+    props=call('/usr/bin/systemctl','--system','show',fname,'--all',*('--property='+k for k in ('Transient','FragmentPath','DropInPaths',*DEPS))).decode().splitlines()
+    pd=dict(line.split('=',1) for line in props);need({'Transient','FragmentPath','DropInPaths'}<=set(pd)<=set(('Transient','FragmentPath','DropInPaths',*DEPS)),'inventory')
+    out['dependencies']={k:dep_shape(pd.get(k)) for k in DEPS}
     pieces=pd['DropInPaths'].split()
     out.update(fragment_owned=True,manager_fragment=pd['FragmentPath']==str(fp),transient=pd['Transient']=='yes',
                dropin_count=len(pieces),outside_dropin_count=sum(Path(z).parent!=TR/(fname+'.d') for z in pieces))
-    keys=set();sections=set()
+    keys=set();sections=set();values={}
     for line in fp.read_text('utf-8').splitlines():
         if line.startswith('['):sections.add(line if line in ('[Unit]','[Scope]') else '[other]')
-        elif line and not line.startswith(('#',';')):keys.add(line.split('=',1)[0].strip())
-    out.update(keys=sorted(keys&FILTERS),sections=sorted(sections),unknown_keys=len(keys-FILTERS))
+        elif line and not line.startswith(('#',';')):
+            k,sep,val=line.partition('=');k=k.strip();keys.add(k)
+            if k in FILTERS:values.setdefault(k,set()).add(classify_value(k,val.strip(),cid,pid))
+    out.update(keys=sorted(keys&FILTERS),sections=sorted(sections),typed_values={k:sorted(vals) for k,vals in values.items()},unknown_keys=len(keys-FILTERS))
     return out
 def exercise(req):
     # Separate diagnostic scope; no v1 host, user credentials or live data mounted or used.
@@ -197,12 +225,13 @@ def exercise(req):
     for num in (0,1):
         name=tag+'-'+str(num);im=images[num]
         PROGRESS['phase']=('created','replacement_started')[num]
-        cid=docker('container','create',*opts,'--entrypoint','/bin/sleep','--restart','no','--no-healthcheck','--label','gfctl.test-only='+tag,'--name',name,im,'600').decode().strip()
+        cid=docker('container','create',*opts,'--entrypoint','/bin/sh','--restart','no','--no-healthcheck','--label','gfctl.test-only='+tag,'--name',name,im,'-c',IDLE_SCRIPT).decode().strip()
         ident=lambda state:verify_instance(cid,name,im,tag,state)
         ident('created');need(cid not in ids,'foreign-instance');ids.append(cid)
         if num==0:mark('created')
         PROGRESS['phase']=('started','replacement_started')[num]
         docker('container','start','--',cid);s=ident('running');key=('started','replacement_started')[num];result['kernel_scope_witness'][key]=scope_detail(cid,s);mark(key)
+        if not num and 'delta' in result['states'][key]:PROGRESS['first_running']={'scope':result['kernel_scope_witness'][key],'delta':result['states'][key]['delta']}
         if num==0:
             PROGRESS['phase']='stopped'
             docker('container','stop','--signal=SIGTERM','--timeout=-1','--',cid);ident('exited');mark('stopped')

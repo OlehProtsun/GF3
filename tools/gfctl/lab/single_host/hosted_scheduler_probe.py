@@ -12,7 +12,7 @@ import hosted_managed_release_media as source
 from prepare import OLD,read_blob
 
 REF='refs/heads/codex/gf3-v20-ubuntu-scheduler-probe-1223'
-BASE_COMMIT='db83b23c9fe93920ec619cb755ac401aa1c8c6ef'
+BASE_COMMIT='421836d202288ce741a8490531d7f5115b3814a8'
 SECOND=(17451911723,310364148,'34660b468e50e9dbdb2737490e1846e69a8ee55dd5accda5b6442d3c6dc6382d',50832901780,'a6c305e15cda04aa574b07ea434327a6712d62a0')
 DIR=Path(__file__).resolve().parent
 def guard():
@@ -52,20 +52,32 @@ def complete(d):
             all(x in ('jobs','at','race','other-refused') for x in s['unavailable']) and pair(s['actual'])
             and type(s['groups']) is dict and set(s['groups'])==set(g.CATS) and all(pair(x) for x in s['groups'].values()) and sum(p['n'] for p in s['groups'].values())==s['actual']['n']
             and type(s['delta']) is dict and set(s['delta'])==set(g.CATS) and all(type(z) is list and len(z)==3 and all(integer(n,12000) for n in z) for z in s['delta'].values()),'unexpected-inventory')
-    for s in d['kernel_scope_witness'].values():
-        q.need(q.shape(s,'kernel_scope fragment_owned manager_fragment transient keys sections unknown_keys dropin_count outside_dropin_count') and all(type(s[k]) is bool for k in ('kernel_scope','fragment_owned','manager_fragment','transient'))
-            and type(s['keys']) is list and s['keys']==sorted(set(s['keys'])) and set(s['keys'])<=g.FILTERS and type(s['sections']) is list and s['sections']==sorted(set(s['sections'])) and set(s['sections'])<=set(('[Unit]','[Scope]','[other]'))
-            and all(integer(s[k],96) for k in ('unknown_keys','dropin_count','outside_dropin_count')) and s['outside_dropin_count']<=s['dropin_count'],'unexpected-scope-observation')
+    for s in d['kernel_scope_witness'].values():check_scope(s)
     return d
+def check_scope(s):
+    n=lambda v:type(v) is int and 0<=v<=256
+    fields='kernel_scope fragment_owned manager_fragment transient keys sections unknown_keys typed_values dependencies dropin_count outside_dropin_count'
+    q.need(q.shape(s,fields) and all(type(s[k]) is bool for k in ('kernel_scope','fragment_owned','manager_fragment','transient'))
+        and type(s['keys']) is list and s['keys']==sorted(set(s['keys'])) and set(s['keys'])<=g.FILTERS
+        and type(s['sections']) is list and s['sections']==sorted(set(s['sections'])) and set(s['sections'])<=set(('[Unit]','[Scope]','[other]'))
+        and all(n(s[k]) for k in ('unknown_keys','dropin_count','outside_dropin_count')) and s['outside_dropin_count']<=s['dropin_count'],'unexpected-scope-observation')
+    vals=s['typed_values'];dep=s['dependencies']
+    q.need(type(vals) is dict and set(vals)==set(s['keys']) and all(type(v) is list and v==sorted(set(v)) and set(v)<=g.TAGS for v in vals.values())
+        and type(dep) is dict and set(dep)==(set(g.DEPS) if s['fragment_owned'] else set()) and all(q.shape(d,'reported known unknown') and type(d['reported']) is bool
+        and type(d['known']) is list and d['known']==sorted(set(d['known'])) and set(d['known'])<=g.SAFE_UNITS and n(d['unknown']) for d in dep.values()),'unexpected-scope-observation')
 def partial(doc):
     q.need(q.shape(doc,'probe_stage progress production_authorized') and doc['production_authorized'] is False
         and doc['probe_stage'] in (g.REASONS|{'unavailable'}),'unexpected-partial')
     p=doc['progress']
-    q.need(q.shape(p,'phase driver successful_stock_digests last_stock_refusals') and p['phase'] in g.STEPS
+    q.need(q.shape(p,'phase driver first_running successful_stock_digests last_stock_refusals') and p['phase'] in g.STEPS
         and p['driver'] in (None,'systemd/2','cgroupfs/2','systemd/1','cgroupfs/1') and
         type(p['successful_stock_digests']) is dict and set(p['successful_stock_digests'])<=set(g.PHASES) and
         all(q.match(q.H64,x) for x in p['successful_stock_digests'].values()) and type(p['last_stock_refusals']) is list and
         len(p['last_stock_refusals'])<=12 and all(x in ('jobs','at','race','other-refused') for x in p['last_stock_refusals']),'unexpected-partial')
+    if p['first_running'] is not None:
+        x=p['first_running'];q.need(q.shape(x,'scope delta') and type(x['delta']) is dict and set(x['delta'])==set(g.CATS) and
+            all(type(v) is list and len(v)==3 and all(type(n) is int and 0<=n<=12000 for n in v) for v in x['delta'].values()),'unexpected-partial')
+        check_scope(x['scope'])
     return doc
 def once(history,out,ssh,proof,boot,nonce,name,sock,d,waitssh):
     pf=proof(boot);qmp=read_blob(history,OLD,'tools/gfctl-install/lab/side_by_side.py',512<<10)

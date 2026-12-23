@@ -58,7 +58,7 @@ class Probe(unittest.TestCase):
             cur=new if k in ('started','replacement_started','same_id_started') else rows
             e['states'][k]={'wait_ms':100,'unavailable':[],'adjacent_jobs_before':g.job_classes(b''),'adjacent_jobs_after':g.job_classes(b'No jobs running.'),'actual':g.statrow(st,cur),'groups':g.groups(st,cur),'delta':g.delta(rows,cur)}
         for k in ('started','replacement_started','same_id_started'):
-            e['kernel_scope_witness'][k]=dict(kernel_scope=True,fragment_owned=True,manager_fragment=True,transient=True,keys=['Slice'],sections=['[Scope]'],unknown_keys=0,dropin_count=0,outside_dropin_count=0)
+            e['kernel_scope_witness'][k]=dict(kernel_scope=True,fragment_owned=True,manager_fragment=True,transient=True,keys=['Slice'],sections=['[Scope]'],typed_values={'Slice':['system.slice']},dependencies={k:g.dep_shape('') for k in g.DEPS},unknown_keys=0,dropin_count=0,outside_dropin_count=0)
         self.assertEqual(h.complete(e),e)
         for edit in (lambda d:d.update(production_authorized=True),lambda d:d.update(cgroup_driver_version='/private'),lambda d:d['kernel_scope_witness']['started'].update(keys=['SecretPath']),lambda d:d['states']['started'].update(unavailable=['private text']),lambda d:d['states']['created'].update(extra=True),lambda d:d['native_packages'].update({'docker.io':'0.0'}),lambda d:d['catalogs'][0].update(canonical='1'*64)):
             b=copy.deepcopy(e);edit(b)
@@ -67,8 +67,14 @@ class Probe(unittest.TestCase):
         cid='1'*64;v=g.job_classes(f'10 gf3-guard.service start running\n11 docker-{cid}.scope stop waiting\n12 private.service start waiting\ngarbage secret field'.encode())
         self.assertEqual((v['guard'],v['docker_scope'],v['another_service'],v['other']),(1,1,1,1))
         self.assertNotIn('private',str(v));self.assertNotIn('secret',str(v));self.assertEqual(sum(g.job_classes(b'No jobs running.').values()),0)
+    def test_fixed_term_contract_and_manager_graph_without_dynamic_unit_names(self):
+        self.assertIn("trap 'exit 0' TERM",g.IDLE_SCRIPT);self.assertIn('/bin/sleep 0.25',g.IDLE_SCRIPT);self.assertNotIn('kill',g.IDLE_SCRIPT)
+        self.assertIn("st['SigCgt']",inspect.getsource(g.verify_instance));self.assertIn("s['ExitCode']==0",inspect.getsource(g.verify_instance))
+        self.assertEqual(g.dep_shape('private.service system.slice'),{'reported':True,'known':['system.slice'],'unknown':1})
+        self.assertFalse(g.dep_shape(None)['reported']);self.assertEqual(g.classify_value('Description','libcontainer container '+'a'*64,'a'*64,2),'self-description')
+        self.assertEqual(g.classify_value('PIDs','241','a'*64,241),'self-pid');self.assertEqual(g.classify_value('Description','server-secret','a'*64,8),'unclassified')
     def test_partial_evidence_fixed_value_sets_no_error_payloads(self):
-        doc={'probe_stage':'inventory','progress':{'phase':'inventory','driver':'systemd/2','successful_stock_digests':{'before':'b'*64},'last_stock_refusals':['jobs','race']},'production_authorized':False}
+        doc={'probe_stage':'inventory','progress':{'phase':'inventory','driver':'systemd/2','first_running':None,'successful_stock_digests':{'before':'b'*64},'last_stock_refusals':['jobs','race']},'production_authorized':False}
         self.assertEqual(h.partial(doc),doc)
         for bad in ({'probe_stage':'/etc/private'},{'production_authorized':True},{'progress':dict(doc['progress'],raw='/private')},{'progress':dict(doc['progress'],phase='sudo bad')}):
             with self.assertRaises(ValueError):h.partial({**doc,**bad})
