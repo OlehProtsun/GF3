@@ -21,7 +21,9 @@ WORK=Path('/var/lib/gfctl-cold-console-only-lab')
 GRUB=Path('/boot/grub/grub.cfg')
 DEFAULT=Path('/etc/systemd/system/default.target')
 TARGET='/usr/lib/systemd/system/rescue.target'
-FILES=('commission.py','manifest.py','stage.py','stock_control.py','hosted_rescue_guest.py')
+SETUP=Path('/usr/local/libexec/gfctl-v2-setup')
+STOCK_KIT=Path('/var/lib/gfctl-v2-existing-v1-kit')
+FILES=('gfctl-v2-setup','commission.py','manifest.py','stage.py','stock_control.py','hosted_rescue_guest.py')
 NS='gf3-lab-only-private-rescue-shelf-v1'
 WHO='temporary-qemu-cold-controller'
 SCOPE='DISPOSABLE_QEMU_CONSOLE_PRIVATE_FILES_ONLY_NOT_A_PRODUCTION_GRANT'
@@ -106,6 +108,24 @@ def init_product(here,hashes):
         else:raise Refused('unsafe-missing-stock-disposable-denial')
     finally:sys.path.pop(0)
     return product,control
+def native_setup_denials(expected,request):
+    # This is the actual executable at its fixed path in the attested guest's real filesystem.
+    # No marker or signed config is hidden/replaced. Placement is exclusively for this negative test.
+    need(h(read(SETUP,256<<10))==expected and stat.S_IMODE(SETUP.lstat().st_mode)==0o700
+         and not os.path.lexists(STOCK_KIT),'foreign-standard-setup-or-preexisting-kit')
+    dig='1'*64;argvs=[('inspect',),('passive-plan','--request',request),('passive-place','--request',request,'--expires','90','--confirm',dig),
+        ('stage','--request',request,'--confirm',dig),('cold-challenge','--request',request),('cold-publish','--request',request,'--confirm',dig),
+        ('cold-status','--request',request),('operator-plan',),('operator-place','--confirm',dig)]
+    for args in argvs:
+        v=subprocess.run((str(SETUP),*args),stdin=subprocess.DEVNULL,capture_output=True,timeout=8,cwd='/',
+                         env={'PATH':'/usr/bin:/bin','LC_ALL':'C','HOME':'/nonexistent'})
+        need(v.returncode==3 and len(v.stdout)<=2048 and not v.stderr,'unexpected-standard-setup-admission')
+        result=json.loads(v.stdout)
+        need(result.get('reason')=='disposable-identity-refused' and result.get('activation_authorized') is False
+             and (result.get('writes') is False if args[0]=='inspect' else result.get('phase')==args[0])
+             and not os.path.lexists(STOCK_KIT),'production-setup-did-not-refuse-disposable')
+    return len(argvs)
+
 def get_default():return run('/usr/bin/systemctl','get-default').decode().strip()
 def account():
     # Only an already locked, disposable root is eligible. No other shadow record is read/returned.
@@ -145,6 +165,9 @@ def arm(d):
              'default':default,'link':link,'root_lock':locked,'root_day':day,'mode':mode,'before':h(old),'rescue':h(new),'initial_sched':initial_sched}
     WORK.mkdir(mode=0o700);(WORK/'shelf').mkdir(mode=0o700)
     for n in FILES:initial(WORK/n,read(MEDIA/n,256<<10))
+    need(not os.path.lexists(SETUP) and not os.path.lexists(STOCK_KIT),'foreign-standard-kit-or-setup')
+    pk.write_slot(SETUP,read(MEDIA/'gfctl-v2-setup',256<<10),0o700,None)
+    native_setup_denials(d['hashes']['gfctl-v2-setup'],d['request'])
     initial(WORK/'normal-grub',old);initial(WORK/'state.json',canon(private))
     initial(WORK/'test-key',(WHO+' namespaces="'+NS+'" '+d['key']+'\n').encode())
     run('/usr/sbin/chpasswd',body=('root:'+d['password']+'\n').encode())
@@ -183,7 +206,10 @@ def guest(cmd,params):
         try:m.rescue()
         except m.s.Refused as e:need(str(e)=='persistently-closed-rescue-default-required','wrong-normal-stock-refusal')
         else:raise Refused('normal-boot-incorrectly-passed-stock-cold-gate')
-        send({'result':'LAB_ONLY_NORMAL_RETURN','boot':boot,'grub_sha256':d['before'],'original_normal_default':d['default'],'scheduler_rechecked':match(r'[a-f0-9]{64}',stock.scheduler_inventory()),
+        denied=native_setup_denials(d['hashes']['gfctl-v2-setup'],d['request'])
+        need(h(read(SETUP,256<<10))==d['hashes']['gfctl-v2-setup'],'private-standard-bootstrap-changed')
+        SETUP.unlink();sync(SETUP.parent)
+        send({'result':'LAB_ONLY_NORMAL_RETURN','fixed_setup_denied':denied,'boot':boot,'grub_sha256':d['before'],'original_normal_default':d['default'],'scheduler_rechecked':match(r'[a-f0-9]{64}',stock.scheduler_inventory()),
               'root_locked_again':True,'production_authorized':False});return
     m.rescue()
     need(os.isatty(0) and os.ttyname(0) in ('/dev/console','/dev/ttyS1') and
@@ -201,6 +227,7 @@ def guest(cmd,params):
                 'menu_sha256':intent['menu_sha256'],'scheduler_sha256':native_scheduler,
                 'publishing_boot':boot,'issued':t,'expires':t+300}
     if cmd=='challenge':
+        native_setup_denials(d['hashes']['gfctl-v2-setup'],d['request'])
         send({'result':'LAB_ONLY_COLD_CHALLENGE','facts':facts,'grant':grant(int(time.time()))});return
     if cmd in ('cut','resume'):
         need(len(params)==2 and match(r'[0-9]{10}',params[0]) and match(r'[A-Za-z0-9=+/]{100,2800}',params[1]),'bad-test-console-request')
