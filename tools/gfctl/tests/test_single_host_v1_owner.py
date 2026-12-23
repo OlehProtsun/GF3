@@ -163,7 +163,13 @@ class LaneTests(unittest.TestCase):
     def test_owner_lane_is_narrow_and_separate_from_previous_positive_data_job(self):
         cfg=(LAB/'hosted-managed.workflow.example').read_text()
         self.assertIn(OWNER_REF,cfg);self.assertNotIn(HOSTED_REF,cfg)
-        self.assertIn('actions: read',cfg);self.assertNotIn('write',cfg)
+        before_vm,vm=cfg.split('  native-owner-rehearsal:\n',1)
+        workflow,prepare=before_vm.split('  prepare-fixtures:\n',1)
+        self.assertIn('permissions:\n  contents: read\n  actions: read\njobs:\n',workflow)
+        self.assertEqual(prepare,'    permissions:\n      contents: write\n'
+                         '    uses: ./.github/workflows/r4-single-host-fixtures.yml\n')
+        self.assertIn('    needs: prepare-fixtures\n    permissions:\n      contents: read\n      actions: read\n',vm)
+        self.assertNotIn('write',workflow+vm)
         self.assertIn('runs-on: ubuntu-26.04',cfg);self.assertIn('--same-guest-owner',cfg)
         self.assertNotIn('--same-guest-data',cfg);self.assertNotIn('--same-vm-reboot',cfg)
         self.assertEqual((TOP/'.github/workflows/r4-single-host-v1-owner-rehearsal.yml').read_text(),cfg)
