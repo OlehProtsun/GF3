@@ -3,6 +3,7 @@ The test shelves below contain no v1, live app, DB, GF3 hook, release or product
 Only original product write_slot/pending/bound_files/rescue are exercised. No host bypass.
 """
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -23,7 +24,10 @@ DEFAULT=Path('/etc/systemd/system/default.target')
 TARGET='/usr/lib/systemd/system/rescue.target'
 SETUP=Path('/usr/local/libexec/gfctl-v2-setup')
 STOCK_KIT=Path('/var/lib/gfctl-v2-existing-v1-kit')
-FILES=('gfctl-v2-setup','commission.py','manifest.py','stage.py','stock_control.py','hosted_rescue_guest.py')
+ORIGINAL=Path('/var/lib/gfctl-existing-v1-owner-rehearsal-lab')
+STAGE_NS='gf3-lab-only-private-hook-stage-v1'
+BASE_MENU='582200f62900359d7e7593ba430c3d35ce10129e47842826bd585bab9b7b995a'
+FILES=('gfctl-v2-setup','gf3_release.py','gf3_prepare_release.py','commission.py','manifest.py','stage.py','stock_control.py','hosted_rescue_guest.py')
 NS='gf3-lab-only-private-rescue-shelf-v1'
 WHO='temporary-qemu-cold-controller'
 SCOPE='DISPOSABLE_QEMU_CONSOLE_PRIVATE_FILES_ONLY_NOT_A_PRODUCTION_GRANT'
@@ -140,7 +144,7 @@ def shadow_lock(row):
 
 def arm(d):
     need(Path(__file__)==MEDIA/'hosted_rescue_guest.py' and not os.path.lexists(WORK)
-         and set(d)=={'vm','machine','normal_boot','hashes','source','key','request','password'},'unknown-arm-context')
+         and set(d)=={'vm','machine','normal_boot','hashes','source','key','request','password','stage','stage_sig'},'unknown-arm-context')
     boot=attested(d['vm'],d['machine']);need(boot==d['normal_boot'] and match(r'[a-f0-9]{40}',d['source'])
         and match(r'[a-f0-9]{32}',d['request']) and match(r'ssh-ed25519 [A-Za-z0-9+/]{68}',d['key'])
         and match(r'[A-Za-z0-9]{48}',d['password']),'unbound-arm-context')
@@ -170,6 +174,20 @@ def arm(d):
     native_setup_denials(d['hashes']['gfctl-v2-setup'],d['request'])
     initial(WORK/'normal-grub',old);initial(WORK/'state.json',canon(private))
     initial(WORK/'test-key',(WHO+' namespaces="'+NS+'" '+d['key']+'\n').encode())
+    initial(WORK/'stage-key',(WHO+' namespaces="'+STAGE_NS+'" '+d['key']+'\n').encode())
+    files,op,proof=stage_files(pk,d)
+    shelf=WORK/'shelf';(shelf/'stage').mkdir(mode=0o700);(shelf/'live').mkdir(mode=0o700)
+    # Copy the actual three *original* installed v1 files that the owner rehearsal retained. Never copy back to it.
+    for role,oldsha in [('menu',BASE_MENU),('prepare',pk.s.PAYLOAD['prepare'][1]),('engine',pk.s.PAYLOAD['engine'][1])]:
+        orig=read(ORIGINAL/('legacy-'+role),256<<10);need(h(orig)==oldsha,'saved-real-v1-fixture-predecessor-changed')
+        initial(shelf/'live'/role,orig)
+    os.symlink(str(shelf/'live/menu'),shelf/'gfctl-alias');sync(shelf)
+    for lock in ('prepare.lock','deploy.lock'):initial(shelf/lock,b'')
+    with held(stock) as stable:
+        staged=pk.s._publish_stage_locked(files,op,h(proof),lambda:stage_files(pk,d)[:2],stable,lambda phase:None,
+                 staging=shelf/'stage',scope=op['scope'],terminal='LAB_ONLY_INERT_HOOKS_STAGED')
+        need(staged['readback_only'] is False and staged['scope']==op['scope'] and staged['source']==d['source']
+             and staged['install_authorized'] is staged['writer_authorized'] is False,'inert-stage-witness-mismatch')
     run('/usr/sbin/chpasswd',body=('root:'+d['password']+'\n').encode())
     run('/usr/bin/systemctl','set-default','rescue.target')
     need(DEFAULT.is_symlink() and DEFAULT.resolve(strict=True)==Path(TARGET),'persistent-rescue-default-did-not-set')
@@ -177,21 +195,67 @@ def arm(d):
     send({'result':'LAB_ONLY_NORMAL_CHECKPOINT','boot':boot,'source':d['source'],'vm':d['vm'],'grub_sha256':h(old),
           'isolated_root_console_only':True,'production_authorized':False})
 
+def lab_sig(raw,sig,key,ns):
+    need((key,ns) in ((WORK/'test-key',NS),(WORK/'stage-key',STAGE_NS)) and len(sig)<=2048
+         and read(key,512).startswith((WHO+' namespaces="'+ns+'" ').encode()),'wrong-test-signature-role')
+    with tempfile.TemporaryFile(dir=WORK/'shelf') as f:
+        f.write(sig);f.flush()
+        v=subprocess.run(('/usr/bin/ssh-keygen','-Y','verify','-I',WHO,'-n',ns,
+             '-f',str(key),'-s',f'/proc/self/fd/{f.fileno()}'),input=raw,pass_fds=(f.fileno(),),
+             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=8,cwd='/',env={'LC_ALL':'C','PATH':'/usr/bin:/bin'})
+        need(v.returncode==0,'bad-synthetic-stage-or-cold-signature')
+
+def stage_files(m,d):
+    op=d['stage'];raw=canon(op);sig=base64.b64decode(d['stage_sig'],validate=True)
+    t=op['issued'];fixed={'kind':'gf3-private-inert-stage/1','scope':'LAB_ONLY_PRIVATE_SIGNED_HOOK_BYTES',
+          'request':d['request'],'source':d['source'],'machine_sha256':h(('LAB-ONLY:'+d['machine']).encode()),
+          'boot_sha256':h(('LAB-ONLY:'+d['normal_boot']).encode()),'vm':d['vm'],'hashes':d['hashes'],
+          'issued':t,'expires':t+120,'production_authorized':False}
+    need(op==fixed and type(t) is int and t<=int(time.time())<t+120 and boot_id()==d['normal_boot'],
+         'stale-or-foreign-private-inert-stage')
+    lab_sig(raw,sig,WORK/'stage-key',STAGE_NS)
+    codes={name:read(WORK/('stock_control.py' if role=='control' else name),256<<10) for role,(name,pin) in m.s.PAYLOAD.items()}
+    files={**codes,'approval.json':raw,'approval.json.sig':sig}
+    return files,op,raw
+
+@contextlib.contextmanager
+def held(stock):
+    a=WORK/'shelf/prepare.lock';b=WORK/'shelf/deploy.lock'
+    with stock.locked(a,0) as aa,stock.locked(b,0) as bb:
+        def stable():stock.verify_held(a,aa,0);stock.verify_held(b,bb,0)
+        stable();yield stable;stable()
+
 class LabCold:
     COLD_KIND='gf3-cold-private-probe/1'
     COLD_SCOPE=SCOPE
     COLD_KEY=WORK/'test-key'
     @staticmethod
     def verify_cold_signature(raw,sig,key,uid):
-        # Distinct key/principal/namespace never accepted by the production commissioner.
-        need(uid==0 and key==WORK/'test-key' and len(sig)<=2048
-             and read(key,512).startswith((WHO+' namespaces="'+NS+'" ').encode()),'wrong-test-signature-role')
-        with tempfile.TemporaryFile(dir=WORK/'shelf') as f:
-            f.write(sig);f.flush()
-            v=subprocess.run(('/usr/bin/ssh-keygen','-Y','verify','-I',WHO,'-n',NS,
-                 '-f',str(key),'-s',f'/proc/self/fd/{f.fileno()}'),input=raw,pass_fds=(f.fileno(),),
-                 stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=8,cwd='/',env={'LC_ALL':'C','PATH':'/usr/bin:/bin'})
-            need(v.returncode==0,'bad-synthetic-cold-signature')
+        need(uid==0 and key==LabCold.COLD_KEY,'wrong-private-cold-key')
+        lab_sig(raw,sig,key,NS)
+
+def staged_inputs(m,d):
+    folder=WORK/'shelf/stage'/('request-'+d['request'])
+    op=read(folder/'approval.json',8192);sig=read(folder/'approval.json.sig',2048)
+    lab_sig(op,sig,WORK/'stage-key',STAGE_NS)
+    stage=m.s.decode(op)
+    need(stage['scope']=='LAB_ONLY_PRIVATE_SIGNED_HOOK_BYTES' and stage['production_authorized'] is False
+         and stage['request']==d['request'] and stage['source']==d['source'] and stage['vm']==d['vm']
+         and stage['hashes']==d['hashes'] and stage['machine_sha256']==h(('LAB-ONLY:'+d['machine']).encode())
+         and stage['boot_sha256']==h(('LAB-ONLY:'+d['normal_boot']).encode()),'previous-inert-stage-custody-does-not-match')
+    code={r:read(folder/name,256<<10) for r,(name,_) in m.s.PAYLOAD.items()}
+    names={m.s.PAYLOAD[r][0]:b for r,b in code.items()}
+    need(all(h(v)==d['hashes']['stock_control.py' if r=='control' else m.s.PAYLOAD[r][0]] for r,v in code.items()),
+         'stock-code-no-longer-matches-normal-signed-stage')
+    receipt=read(folder/'receipt.json',16384);rr=m.s.decode(receipt)
+    allfiles={**names,'approval.json':op,'approval.json.sig':sig}
+    need(rr=={'kind':'gf3-same-host-hook-stage/1','result':'LAB_ONLY_INERT_HOOKS_STAGED','scope':stage['scope'],
+              'request':d['request'],'approval_sha256':h(op),'machine_sha256':stage['machine_sha256'],'boot_sha256':stage['boot_sha256'],
+              'source':d['source'],'files':{k:h(v) for k,v in allfiles.items()},'writer_authorized':False,'install_authorized':False,
+              'service_start':False},'unrecognized-inert-stage-receipt')
+    m.s.checked_tree(folder,{**allfiles,'receipt.json':receipt})
+    return code
+
 
 def guest(cmd,params):
     need(Path(__file__)==WORK/'hosted_rescue_guest.py' and stat.S_IMODE(WORK.lstat().st_mode)==0o700
@@ -219,9 +283,17 @@ def guest(cmd,params):
     need(match(r'[a-f0-9]{64}',native_scheduler),'physical-scheduler-inventory-unavailable')
     facts={'boot':boot,'vm':d['vm'],'machine':d['machine'],'source':d['source'],
            'inactive_stock_services':len(m.INACTIVE),'persistent_default':'rescue.target'}
-    ledger=SimpleNamespace(incomplete=WORK/'shelf/hold',state=WORK/'shelf/unused')
+    shelf=WORK/'shelf';code=staged_inputs(m,d)
+    ledger=SimpleNamespace(incomplete=shelf/'hold',state=shelf/'state',policy=shelf/'policy',original_menu=shelf/'original-menu',
+                           entry=shelf/'entry.lock',boot_id=boot_id)
+    legacy={k:shelf/'live'/k for k in ('menu','prepare','engine','control')};alias=shelf/'gfctl-alias'
+    original=read(ORIGINAL/'legacy-menu',256<<10);need(h(original)==BASE_MENU,'lost-real-legacy-menu')
+    class Cap(LabCold):
+        MENU_WRAPPER=stock.MENU_WRAPPER
+        checked_alias=staticmethod(stock.checked_alias)
+        scheduler_inventory=staticmethod(stock.scheduler_inventory)
     intent={'kind':'gf3-one-host-publication-intent/2','request':d['request'],'review':h(canon({k:d[k] for k in ('hashes','source','vm','machine')})),
-            'menu_sha256':h(b'private-rescue-canary-not-a-legacy-menu')}
+            'menu_sha256':BASE_MENU}
     def grant(t):
         return {'kind':LabCold.COLD_KIND,'scope':SCOPE,'request':d['request'],'review':intent['review'],
                 'menu_sha256':intent['menu_sha256'],'scheduler_sha256':native_scheduler,
@@ -239,17 +311,28 @@ def guest(cmd,params):
              (not first and prior is not None and len(gs)==1 and prev[0:2]==m.bound_files(m.s.canonical(gs[0]['cold']),gs[0]['signature'].encode())[:2]
               and prev[2] is None and gs[0]['cold']['publishing_boot']!=boot and read(WORK/'boot-1',80).decode()==gs[0]['cold']['publishing_boot']),
              'old-boot-inert-receipt-not-observed')
-        gs.append({'cold':record,'signature':sig.decode('ascii')});m.write_slot(ledger.incomplete,m.s.canonical({**intent,'grants':gs}),0o600,prior)
+        review={'kind':'gf3-private-existing-v1-review/1','source':d['source'],'input_sha256':intent['review'],
+                'menu':BASE_MENU,'hooks':{k:h(v) for k,v in code.items()}}
+        initial_state={'kind':'gf3-private-existing-v1-state/1','owner':'v1','generation':0,'active':None,'requests':{},
+                       'production_authorized':False,'review':intent['review']}
+        def witness(phase):
+            if first and phase=='cold-signature':
+                # Physical process loss precisely after the second real binding write, during *stock* publish.
+                need(ledger.incomplete.is_file() and all(m.slot(legacy[k])==v for k,v in code.items())
+                     and m.slot(ledger.original_menu)==original and m.slot(legacy['menu'])==stock.MENU_WRAPPER
+                     and m.slot(ledger.state)==m.s.canonical(initial_state) and m.slot(shelf/m.BINDINGS[2]) is None,
+                     'actual-private-hook-effects-not-yet-at-interruption')
+                initial(WORK/'boot-1',boot.encode())
+                send({'result':'LAB_ONLY_PARTIAL_COMMISSION_HELD','facts':facts,'signed_slots':2,'partial_on_disk':True})
+                time.sleep(120);raise Refused('expected-physical-reset-not-observed')
+        with held(stock) as stable:
+            need(m.pending(Cap,ledger,intent)==(prior,gs,prev),'private-cold-custody-changed')
+            m._publish_hooks_locked(Cap,ledger,code,original,True,review,initial_state,intent,record,r,sig,stable,time.time,witness,
+                                    legacy=legacy,alias=alias)
         vals=m.bound_files(r,sig)
-        for i,n in enumerate(m.BINDINGS[:2] if first else m.BINDINGS):m.write_slot(WORK/'shelf'/n,vals[i],0o600,prev[i])
-        if first:
-            initial(WORK/'boot-1',boot.encode())
-            send({'result':'LAB_ONLY_PARTIAL_COMMISSION_HELD','facts':facts,'signed_slots':2,'partial_on_disk':True})
-            # The controller physically resets QEMU while this actual process is still alive.
-            time.sleep(120);raise Refused('expected-physical-reset-not-observed')
-        need(all(m.slot(WORK/'shelf'/n,8192)==v for n,v in zip(m.BINDINGS,vals)),
-             'common-product-slots-not-complete')
-        ledger.incomplete.unlink();m.s.syncdir(ledger.incomplete.parent)
+        need(not first and not os.path.lexists(ledger.incomplete) and all(m.slot(shelf/n,8192)==v for n,v in zip(m.BINDINGS,vals))
+             and m.slot(ledger.original_menu)==original and all(m.slot(legacy[k])==v for k,v in code.items()),
+             'common-product-hooks-and-slots-not-complete')
         initial(WORK/'boot-2',boot.encode())
         send({'result':'LAB_ONLY_RECOVERED_WITH_NEW_SIGNED_GRANT','facts':facts,'sealed_slots':3,'distinct_grants':2});return
     need(cmd=='normal' and not params and read(WORK/'boot-2',80).decode()==boot and

@@ -21,7 +21,9 @@ from hosted_scope import require_owner_hosted
 import qualification as q
 
 GUEST=Path(__file__).with_name('hosted_rescue_guest.py')
-PROGRAMS=('gfctl-v2-setup','commission.py','manifest.py','stage.py','stock_control.py','hosted_rescue_guest.py')
+STAGE_NS='gf3-lab-only-private-hook-stage-v1'
+BASE_MENU='582200f62900359d7e7593ba430c3d35ce10129e47842826bd585bab9b7b995a'
+PROGRAMS=('gfctl-v2-setup','gf3_release.py','gf3_prepare_release.py','commission.py','manifest.py','stage.py','stock_control.py','hosted_rescue_guest.py')
 NS='gf3-lab-only-private-rescue-shelf-v1'
 SCOPE='DISPOSABLE_QEMU_CONSOLE_PRIVATE_FILES_ONLY_NOT_A_PRODUCTION_GRANT'
 HOME='/var/lib/gfctl-cold-console-only-lab'
@@ -51,12 +53,13 @@ def media(a,checked,save):
                                   'rescue-product-checkout-not-exact')
     root=a.tree/'qualification/cold-console';root.mkdir(mode=0o700)
     for n in PROGRAMS:
-        sources={'stock_control.py':'deploy/security/gf3_same_host_control.py','gfctl-v2-setup':'tools/gfctl-existing-v1/preflight.py'}
+        sources={n:'deploy/security/'+n for n in ('gf3_release.py','gf3_prepare_release.py')}
+        sources.update({'stock_control.py':'deploy/security/gf3_same_host_control.py','gfctl-v2-setup':'tools/gfctl-existing-v1/preflight.py'})
         path=sources.get(n,'tools/gfctl-managed-hooks/'+n)
         b=GUEST.read_bytes() if n==GUEST.name else checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':'+path)
         need(0<len(b)<=256<<10,'unexpected-source-bytes-for-console-test')
         if n=='commission.py':
-            need(b'def cold_status(' in b and b'def pending(' in b and b'def rescue(' in b and b'def bound_files(' in b,
+            need(b'def cold_status(' in b and b'def pending(' in b and b'def rescue(' in b and b'def bound_files(' in b and b'def _publish_hooks_locked(' in b,
                  'product-lacks-the-cold-recovery-implementation')
         save(root/n,b)
 
@@ -148,6 +151,13 @@ def run(a,d,*,ssh,waitssh,proof,pf,attest):
     rid=secrets.token_hex(16)
     arm={'vm':pf['vm_uuid'],'machine':pf['machine_id'],'normal_boot':pf['boot_id'],'source':q.SOURCE,'hashes':hashes,
          'password':password,'key':public,'request':rid}
+    stamp=int(time.time())
+    stage={'kind':'gf3-private-inert-stage/1','scope':'LAB_ONLY_PRIVATE_SIGNED_HOOK_BYTES','request':rid,'source':q.SOURCE,
+           'machine_sha256':h(('LAB-ONLY:'+pf['machine_id']).encode()),'boot_sha256':h(('LAB-ONLY:'+pf['boot_id']).encode()),
+           'vm':pf['vm_uuid'],'hashes':hashes,'issued':stamp,'expires':stamp+120,'production_authorized':False}
+    stage_sig=subprocess.run(('/usr/bin/ssh-keygen','-Y','sign','-f',str(own),'-n',STAGE_NS,'-'),input=sigbytes(stage),
+                             capture_output=True,check=True,timeout=10).stdout
+    arm.update(stage=stage,stage_sig=base64.b64encode(stage_sig).decode())
     ds=ssh(SSH_CHECK,check=False);need(ds.returncode==0 and ds.stdout.decode().strip()==pf['boot_id'],'normal-boot-id-unavailable')
     armed=ssh_result(ssh(START+READ_IN+'/hosted_rescue_guest.py arm',limit=30,check=False,stdin=sigbytes(arm)))
     need(armed.get('result')=='LAB_ONLY_NORMAL_CHECKPOINT' and armed['source']==q.SOURCE and armed['boot']==pf['boot_id']
@@ -165,7 +175,7 @@ def run(a,d,*,ssh,waitssh,proof,pf,attest):
             wire.send((PROBE+'challenge').encode());reply=wire.row()
             g=reply['grant'];facts=reply['facts'];b=facts['boot']
             expected={'kind':'gf3-cold-private-probe/1','scope':SCOPE,'request':rid,'review':h(sigbytes({k:arm[k] for k in ('hashes','source','vm','machine')})),
-                  'menu_sha256':h(b'private-rescue-canary-not-a-legacy-menu'),'publishing_boot':b,
+                  'menu_sha256':BASE_MENU,'publishing_boot':b,
                   'scheduler_sha256':g.get('scheduler_sha256'),'issued':g['issued'],'expires':g['expires']}
             need(reply['result']=='LAB_ONLY_COLD_CHALLENGE' and g==expected and re.fullmatch(UUID,b)
                  and b not in [*boots,pf['boot_id']] and facts=={'boot':b,'vm':pf['vm_uuid'],'machine':pf['machine_id'],
@@ -198,7 +208,8 @@ def run(a,d,*,ssh,waitssh,proof,pf,attest):
             'exact_product_module_sha256':hashes['commission.py'],'restored_boot_config_sha256':armed['grub_sha256'],
             'boots':[pf['boot_id'],*boots,end],'QMP_forced_reset_during_process':True,'fresh_private_cold_grant_shas':grants,
             'original_stock_rescue_gate_passed_twice':True,'actual_fixed_standard_bootstrap_all_9_verbs_refused_on_LAB':True,'stock_production_admission_still_denied':True,
-            'exact_candidate_product_helpers_exercised':['rescue','bound_files','pending','write_slot','scheduler_inventory'],
+            'exact_candidate_product_helpers_exercised':['_publish_stage_locked','_publish_hooks_locked','rescue','bound_files','pending','write_slot','scheduler_inventory'],
+            'real_copied_v1_incumbent_menu_sha256':BASE_MENU,'actual_full_candidate_preparer_engine_control_bytes_in_private_target':True,
             'persistent_private_binding_files_before_and_after':slots,'separate_LAB_test_shelf_only':True,
             'manual_normal_target_restored':returned['original_normal_default'],'console_account_originally_locked_and_relocked':True,
             'root_SSH_password_disabled_throughout':True,'normal_SSH_restored':True,
