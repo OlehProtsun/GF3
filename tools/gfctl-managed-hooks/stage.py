@@ -253,28 +253,35 @@ def stage(confirm,*,clock=time.time,checkpoint=lambda _phase:None,request=None,p
     need(approval==confirm,'explicit-stage-confirmation-differs')
     with both_stock_locks() as stable_locks:
         need(current()==(files,op),'staged-inputs-drift-under-legacy-locks')
-        receipt={'kind':'gf3-same-host-hook-stage/1','result':STAGED,'scope':SCOPE,'request':op['request'],
-           'approval_sha256':approval,'machine_sha256':op['machine_sha256'],'boot_sha256':op['boot_sha256'],
-           'source':op['source'],'files':{k:sha(v) for k,v in sorted(files.items())},
-           'writer_authorized':False,'install_authorized':False,'service_start':False}
-        want={**files,'receipt.json':canonical(receipt)}
-        safe_dir(STAGING)
-        final=STAGING/('request-'+op['request'])
-        if os.path.lexists(final):
-            checked_tree(final,want);return {**receipt,'readback_only':True}
-        pending=STAGING/('pending-'+op['request'])
-        if os.path.lexists(pending):
-            checked_tree(pending,want)  # Partial/foreign stage is never replayed, overwritten or deleted.
-        else:
-            pending.mkdir(mode=0o700);pending.chmod(0o700);syncdir(STAGING)
-            for name,value in sorted(want.items()):put(pending/name,value)
-        syncdir(pending)
-        checkpoint('before-inert-publish')
-        need(current()==(files,op) and not os.path.lexists(final),'staged-inputs-drift-before-publication')
-        stable_locks()
-        os.rename(pending,final);syncdir(STAGING)
-        checkpoint('after-inert-publish')
-        stable_locks();checked_tree(final,want);return {**receipt,'readback_only':False}
+        return _publish_stage_locked(files,op,approval,current,stable_locks,checkpoint,staging=STAGING,scope=SCOPE,terminal=STAGED)
+
+
+def _publish_stage_locked(files,op,approval,current,stable_locks,checkpoint,*,staging,scope,terminal):
+    """Filesystem commit only. All public callers have already authenticated inputs and hold both stock locks.
+    No CLI selects a path, receipt scope, clock or test credentials; the private LAB uses its own shelf and grant.
+    """
+    receipt={'kind':'gf3-same-host-hook-stage/1','result':terminal,'scope':scope,'request':op['request'],
+       'approval_sha256':approval,'machine_sha256':op['machine_sha256'],'boot_sha256':op['boot_sha256'],
+       'source':op['source'],'files':{k:sha(v) for k,v in sorted(files.items())},
+       'writer_authorized':False,'install_authorized':False,'service_start':False}
+    want={**files,'receipt.json':canonical(receipt)}
+    safe_dir(staging)
+    final=staging/('request-'+op['request'])
+    if os.path.lexists(final):
+        checked_tree(final,want);return {**receipt,'readback_only':True}
+    pending=staging/('pending-'+op['request'])
+    if os.path.lexists(pending):
+        checked_tree(pending,want)  # Partial/foreign stage is never replayed, overwritten or deleted.
+    else:
+        pending.mkdir(mode=0o700);pending.chmod(0o700);syncdir(staging)
+        for name,value in sorted(want.items()):put(pending/name,value)
+    syncdir(pending)
+    checkpoint('before-inert-publish')
+    need(current()==(files,op) and not os.path.lexists(final),'staged-inputs-drift-before-publication')
+    stable_locks()
+    os.rename(pending,final);syncdir(staging)
+    checkpoint('after-inert-publish')
+    stable_locks();checked_tree(final,want);return {**receipt,'readback_only':False}
 
 
 def status(request):

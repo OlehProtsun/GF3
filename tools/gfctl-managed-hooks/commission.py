@@ -226,40 +226,48 @@ def apply(request,confirm,*,clock=time.time,checkpoint=lambda phase:None):
         s.need(latest==cold and int(clock())<d["expires"],"boot-or-pending-queue-changed")
         c.verify_cold_signature(raw,sig,c.COLD_KEY,uid=0)
         stable()
-        previous,grants,before=pending(c,ctl,intent)
-        grant={"cold":d,"signature":sig.decode("ascii")}
-        if grant not in grants:grants.append(grant)
-        seal=s.canonical({**intent,"grants":grants})
-        write_slot(ctl.incomplete,seal,0o600,previous)
-        checkpoint("hold")
-        write_slot(ctl.original_menu,original,0o600,None)
-        write_slot(s.LEGACY["menu"],c.MENU_WRAPPER,0o755,original)
-        if not is_alias:write_slot(ALIAS,c.MENU_WRAPPER,0o755,original)
-        checkpoint("menu")
-        for role in ("control","engine","prepare"):
-            dest=s.LEGACY[role];prior=slot(dest)
-            s.need(prior==code[role] or (prior is None if s.PAYLOAD[role][1] is None else
-                   prior is not None and s.sha(prior)==s.PAYLOAD[role][1]),"stock-writer-changed-before-publication")
-            write_slot(dest,code[role],0o644,prior)
-        ensure_lock(ctl.entry)
-        write_slot(ctl.policy,s.canonical(review),0o600,None)
-        write_slot(ctl.state,s.canonical(initial),0o600,None)
-        for name,value,prior,phase in zip(BINDINGS,bound_files(raw,sig),before,("cold-record","cold-signature","publication-receipt")):
-            dest=ctl.state.parent/name
-            s.need(slot(dest)==prior,"cold-publication-slot-changed-keep-rescue")
-            write_slot(dest,value,0o600,prior)
-            checkpoint(phase)
-        checkpoint("bound")
-        stable();rescue()
-        s.need(slot(ctl.incomplete)==seal and all(slot(ctl.state.parent/n)==v for n,v in zip(BINDINGS,bound_files(raw,sig))) and s.sha(slot(ctl.state))==s.sha(s.canonical(initial))
-           and all(slot(s.LEGACY[k])==v for k,v in code.items()) and slot(ctl.original_menu)==original
-           and slot(s.LEGACY["menu"])==c.MENU_WRAPPER and c.checked_alias(ALIAS,s.LEGACY["menu"],0,(c.MENU_WRAPPER,))==is_alias
-           and c.scheduler_inventory(rescue=True)==d["scheduler_sha256"] and ctl.boot_id()==d["publishing_boot"]
-           and d["issued"]<=int(clock())<d["expires"],"publication-readback-no-longer-stable")
-        ctl.incomplete.unlink();s.syncdir(ctl.incomplete.parent)
+        _publish_hooks_locked(c,ctl,code,original,is_alias,review,initial,intent,d,raw,sig,stable,clock,checkpoint,
+                              legacy=s.LEGACY,alias=ALIAS)
     return {"result":"ONE_HOST_HOOKS_PUBLISHED_COLD_BOOT_REQUIRED","owner":"v1","generation":0,"request":request,
             "source":review["source"],"activation_authorized":False,"service_start":False}
 
+
+def _publish_hooks_locked(c,ctl,code,original,is_alias,review,initial,intent,d,raw,sig,stable,clock,checkpoint,
+                          *,legacy,alias):
+    """Commit previously authenticated material while admitted locks are held. No authority is created here.
+    The public publisher fixes all paths, signatures, rescue checks, stock pins and clocks before this call.
+    """
+    previous,grants,before=pending(c,ctl,intent)
+    grant={"cold":d,"signature":sig.decode("ascii")}
+    if grant not in grants:grants.append(grant)
+    seal=s.canonical({**intent,"grants":grants})
+    write_slot(ctl.incomplete,seal,0o600,previous)
+    checkpoint("hold")
+    write_slot(ctl.original_menu,original,0o600,None)
+    write_slot(legacy["menu"],c.MENU_WRAPPER,0o755,original)
+    if not is_alias:write_slot(alias,c.MENU_WRAPPER,0o755,original)
+    checkpoint("menu")
+    for role in ("control","engine","prepare"):
+        dest=legacy[role];prior=slot(dest)
+        s.need(prior==code[role] or (prior is None if s.PAYLOAD[role][1] is None else
+               prior is not None and s.sha(prior)==s.PAYLOAD[role][1]),"stock-writer-changed-before-publication")
+        write_slot(dest,code[role],0o644,prior)
+    ensure_lock(ctl.entry)
+    write_slot(ctl.policy,s.canonical(review),0o600,None)
+    write_slot(ctl.state,s.canonical(initial),0o600,None)
+    for name,value,prior,phase in zip(BINDINGS,bound_files(raw,sig),before,("cold-record","cold-signature","publication-receipt")):
+        dest=ctl.state.parent/name
+        s.need(slot(dest)==prior,"cold-publication-slot-changed-keep-rescue")
+        write_slot(dest,value,0o600,prior)
+        checkpoint(phase)
+    checkpoint("bound")
+    stable();rescue()
+    s.need(slot(ctl.incomplete)==seal and all(slot(ctl.state.parent/n)==v for n,v in zip(BINDINGS,bound_files(raw,sig))) and s.sha(slot(ctl.state))==s.sha(s.canonical(initial))
+       and all(slot(legacy[k])==v for k,v in code.items()) and slot(ctl.original_menu)==original
+       and slot(legacy["menu"])==c.MENU_WRAPPER and c.checked_alias(alias,legacy["menu"],0,(c.MENU_WRAPPER,))==is_alias
+       and c.scheduler_inventory(rescue=True)==d["scheduler_sha256"] and ctl.boot_id()==d["publishing_boot"]
+       and d["issued"]<=int(clock())<d["expires"],"publication-readback-no-longer-stable")
+    ctl.incomplete.unlink();s.syncdir(ctl.incomplete.parent)
 
 def cold_status(request):
     """Read-only crash disposition from the physical slots, not from a last-line/exit code.
