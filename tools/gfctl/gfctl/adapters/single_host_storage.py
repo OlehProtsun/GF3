@@ -103,6 +103,19 @@ def _idle(ctrl):
     return st
 
 
+def usage(ctrl):
+    """Fixed observation only. No write role, catalog provisioning, mutation plan or clearance implied."""
+    from gfctl.adapters.single_host_storage_usage import collect
+    with ctrl.app_locks() as fds:
+        state = _idle(ctrl)
+        workload = obs.inventory()  # Bind /data to the actual incumbent, not merely a similarly named directory.
+        volume = obs.volume()
+        report = collect(volume, ctrl.state.parent)
+        ctrl._app_locks_held(fds)
+        need(ctrl.load() == state and obs.volume().identity == volume.identity and obs.inventory() == workload)
+        return report
+
+
 def view(ctrl):
     with ctrl.app_locks() as fds:
         _idle(ctrl)
@@ -111,10 +124,12 @@ def view(ctrl):
             op._idle(cat,b,src,hold)
             d=cat.read()
             sid=None if d["current"] is None else cat.exact(d,d["current"],src,rehash=False)["producer"]
+            # No separate lock acquisition or implicit mkdir after the bound namespace check.
+            items=cat.inspect_locked(d,src,registered_limit=256)
             same()
-        # Catalog.inspect holds the same existing catalog lock; never re-acquire it while inside _locked().
-        # All stock locks remain held, and the controlled root/entries were checked first.
-        return {"scan":sid,"items":Catalog(b.root).inspect(),"paths":{"cache":str(ROOT)}}
+            candidates=[r for r in items if r["selectable"]]
+            return {"scan":sid,"items":items,"paths":{"cache":str(ROOT)},
+                    "candidate_count":len(candidates),"candidate_allocated_bytes":sum(r["allocated_bytes"] for r in candidates)}
 
 
 def scan(ctrl):

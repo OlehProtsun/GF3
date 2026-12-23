@@ -23,7 +23,7 @@ from gfctl.adapters.storage_cleanup import Receipt, position
 from gfctl.contracts import digest
 from gfctl.core.lab import Blocked, Recovery, atomic_json, private_path, read_private
 from gfctl.core.locks import ORDER, acquire
-from gfctl.core.storage_objects import Catalog, OID, SID, fdlockdir, mount_id, need
+from gfctl.core.storage_objects import Catalog, EvidenceUnavailable, OID, SID, fdlockdir, mount_id, need
 from gfctl.core.storage_scan import filesystem
 
 
@@ -160,6 +160,17 @@ class ExactCacheLease:
                 row.get("ingress_sha256")==ctrl.current_v2_ingress()==self.ingress)
 
 
+@contextmanager
+def _evidence(reason):
+    # Fixed identifier to the operator; never expose arbitrary subprocess, path or SQL errors.
+    try:
+        yield
+    except (Recovery, EvidenceUnavailable):
+        raise
+    except (*FAIL, sqlite3.Error, subprocess.SubprocessError) as fault:
+        raise EvidenceUnavailable(reason) from fault
+
+
 @dataclass(frozen=True)
 class StockProtection:
     """Compose the real stock and sealing readers, under the broker's locks.
@@ -183,29 +194,32 @@ class StockProtection:
              (type(self.lease) is ExactCacheLease and self.lease.owns(self.control,b,before))) and before["generation"]==b.generation
              and b.boot==self.control.boot_id(),"stock release control is not idle/current")
         self.control.maintenance_idle()
-        workload=self.control.workload()
-        need(hexid(workload,64),"no healthy incumbent GF3 and proxy workload")
-        need(type(self.backup) is ExistingBackup,"no separately enrolled existing backup reader")
-        source=self.backup._bound()
-        need(source.machine_sha256==b.machine
-             and source.realm==("installed-single-host" if b.realm=="managed-single-host" else "synthetic-lab"),
-             "different backup enrollment or authority")
-        inventory=self.backup.candidates()
-        need(inventory["state"]=="present" and inventory["snapshots"],"no latest committed complete local backup")
-        latest=inventory["snapshots"][0]
-        captured=epoch(latest["created_at"])
-        need(captured is not None and 0<=time.time()-captured<=3*3600,"latest complete backup is overdue or unknown")
-        # Freeze the actual sealed member inodes around the existing full
-        # review; equal replacement bytes are not the same protected set.
-        path=self.backup._root(latest["snapshot_id"])
-        def observed_members():
-            return _stamps(path,source.volume_inode[0],source.volume_owner)
-        members=observed_members()
-        plan=self.backup.review(latest["snapshot_id"],latest["manifest_sha256"])["plan"]
-        need(observed_members()==members,"sealed backup members changed while checking protection")
-        sealed=digest({"bytes":plan["data"]["members"],"inodes":members})
-        need(type(self.signed_local_images) is VerifiedImageReader,"no separately verified retained release reader")
-        images=self.signed_local_images.read(b,workload)
+        with _evidence("fresh-workload-health"):
+            workload=self.control.workload()
+            need(hexid(workload,64),"no healthy incumbent GF3 and proxy workload")
+        with _evidence("sealed-backup-members"):
+            need(type(self.backup) is ExistingBackup,"no separately enrolled existing backup reader")
+            source=self.backup._bound()
+            need(source.machine_sha256==b.machine
+                 and source.realm==("installed-single-host" if b.realm=="managed-single-host" else "synthetic-lab"),
+                 "different backup enrollment or authority")
+            inventory=self.backup.candidates()
+            need(inventory["state"]=="present" and inventory["snapshots"],"no latest committed complete local backup")
+            latest=inventory["snapshots"][0]
+            captured=epoch(latest["created_at"])
+            need(captured is not None and 0<=time.time()-captured<=3*3600,"latest complete backup is overdue or unknown")
+            # Freeze the actual sealed member inodes around the existing full
+            # review; equal replacement bytes are not the same protected set.
+            path=self.backup._root(latest["snapshot_id"])
+            def observed_members():
+                return _stamps(path,source.volume_inode[0],source.volume_owner)
+            members=observed_members()
+            plan=self.backup.review(latest["snapshot_id"],latest["manifest_sha256"])["plan"]
+            need(observed_members()==members,"sealed backup members changed while checking protection")
+            sealed=digest({"bytes":plan["data"]["members"],"inodes":members})
+        with _evidence("signed-local-images"):
+            need(type(self.signed_local_images) is VerifiedImageReader,"no separately verified retained release reader")
+            images=self.signed_local_images.read(b,workload)
         self.control.maintenance_idle()
         end=time.monotonic_ns()
         binding=digest(b.current())
@@ -332,7 +346,7 @@ class CacheCleanup:
             p=self._observe(b)
             need(type(p) is ProtectedState,"protected-state provider is not admitted or unavailable")
             return p.stable(b,time.monotonic_ns())
-        except Recovery:
+        except (Recovery, EvidenceUnavailable):
             raise
         except (*FAIL,sqlite3.Error,subprocess.SubprocessError) as exc:
             raise Blocked("no verified fresh healthy incumbent, complete local backup or signed retained images") from exc

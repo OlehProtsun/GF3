@@ -16,3 +16,27 @@ Acquisition order remains prepare → deploy → registered local locks. The con
 ## Test evidence and limits
 
 Native Linux acceptance removed one synthetic expired cache on a private tmpfs. For one recorded run: **11,403,264 allocated B**, **11,350,016 B** actual increase in available space, **−1** net free inode because the operation created durable receipts. Ten protected inode/SHA pairs (including a live approved cache, unregistered object, SQLite/GIF/legacy manifest and v1 tooling) remained unchanged. The native PTY confirmed the exact object; release guards were evaluated from real, namespace-verified OpenSSH signatures over **synthetic** OCI bytes plus **simulated** Docker projections. Real SQLite/GIF/manifest checks, kernel flocks, quarantine/unlink, disk accounting and durable journals were not mocked. Missing signed platform retention, v1/stale generation, wrong confirmation, cold-ingress drift or ambiguous interrupt fail closed. These tests are not a production enrollment, native Docker/Ubuntu whole-system qualification or a real BX11 operation.
+
+## Existing-v1 operator workflow
+
+Open the installed v2 operator as the currently commissioned owner, then **S → V**.
+This does not create an analysis object. It groups the actual local capacity by filesystem
+and reports protected regular-file allocations for SQLite, SQLite sidecars, GF3 media,
+the application's automatic and manual backup shelves, v2 local points, and the persisted
+system journal. Missing permissions, unstable directories and scan limits yield unknown or
+partial results, not an assumed zero. The bounded metadata scan (up to 2,400 entries,
+5 nested directory levels, 2 seconds of scan budget) does not follow symlinks, cross
+nested mounts, read file contents or inspect Docker layer stores, secrets or remote repositories.
+Hardlinks are counted once within each category. Categories may share data; their sum
+is not a cleanup target. The mounted filesystem's used space includes other data, metadata,
+and potentially shared/COW blocks. No sizing of BX11 or offsite proof is inferred.
+
+The usage read does not require the separate signed **Storage write role**. Listing the
+cache requires the pre-existing validated cache enrollment. If it is unavailable the menu
+explicitly reports the candidate total as unknown. C only reviews an individually selected
+row from this exact listing (its number or full object ID). It checks the signed Storage
+capabilities, full/recent automatic v1 bundle and active/rollback images before offering
+confirmation. A cache's allocated bytes are not a guarantee of how many free bytes will
+become available. The final **I** receipt reports the exact item, available bytes before/after,
+net difference and inode difference. The net includes receipt writes and concurrent filesystem
+usage. Do not retry an uncertain cleanup. No broad prune, journal vacuum, or backup deletion.

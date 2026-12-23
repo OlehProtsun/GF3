@@ -106,32 +106,40 @@ class Catalog:
     def inspect(self):
         if not self.home.exists():return []
         with self.lock(),self.dirs() as (src,hold):
-            d=self.read();out=[]
-            for key,raw in list(sorted(d["items"].items()))[:128]:
-                ok=False;reason="Unknown object: unavailable or identity changed."
+            return self.inspect_locked(self.read(),src)
+
+    def inspect_locked(self,d,src,*,registered_limit=128):
+        """Read through an already validated catalog directory descriptor; never provision/relock it here."""
+        need(type(registered_limit) is int and 1<=registered_limit<=256,"bounded catalog inventory required")
+        out=[]; now=int(time.time())
+        for key in sorted(d["items"])[:registered_limit]:
+            ok=False;reason="Unknown object: unavailable or identity changed."
+            sz=alloc=age=None
+            safe_id=key if OID.fullmatch(key) else "view-invalid-"+hashlib.sha256(key.encode("utf-8","surrogatepass")).hexdigest()[:10]
+            try:
+                row=self.exact(d,key,src,rehash=False)
+                need(type(row["created"]) is type(row["expires"]) is int and 0<row["created"]<=now
+                     and row["created"]<=row["expires"]<=row["created"]+31*86400,"invalid cache retention")
+                ok=key!=d["current"] and row["expires"]<=now
+                reason="Completed, expired, superseded private analysis cache; no active reference." if ok else "Still current or within its retention period."
+                x=row["identity"];sz=x[2];alloc=512*x[5];age=now-row["created"]
+            except (KeyError,ValueError,TypeError,Blocked,OSError):pass
+            out.append({"id":safe_id,"label":"gfctl analysis cache "+safe_id[-8:],"category":"gfctl-temp","source":"worker-provenance",
+                "status":"recommended" if ok else "protected" if age is not None else "unknown","reason":reason,
+                "logical_bytes":sz,"allocated_bytes":alloc,"age_seconds":age,"recoverable":ok,"selectable":ok})
+        # Unknown files left by failed publication, hardlinks or external tooling never acquire ownership from their location.
+        with os.scandir(src) as entries:
+            for i,entry in enumerate(entries):
+                if i>=128:break
+                if entry.name in d["items"]:continue
                 try:
-                    row=self.exact(d,key,src,rehash=False)
-                    ok=key!=d["current"] and row["expires"]<=time.time()
-                    reason="Completed, expired, superseded private analysis cache; no active reference." if ok else "Still current or within its retention period."
-                except (KeyError,ValueError,TypeError,Blocked,OSError):pass
-                x=raw.get("identity",[]);sz=x[2] if len(x)==6 else None;alloc=512*x[5] if len(x)==6 else None
-                out.append({"id":key,"label":"gfctl analysis cache "+key[-8:],"category":"gfctl-temp","source":"worker-provenance",
-                    "status":"recommended" if ok else "protected" if "current" in reason else "unknown","reason":reason,
-                    "logical_bytes":sz,"allocated_bytes":alloc,"age_seconds":max(0,int(time.time())-int(raw.get("created",time.time()))),
-                    "recoverable":ok,"selectable":ok})
-            # Unknown files left by failed publication, hardlinks or external tooling never acquire ownership from their location.
-            with os.scandir(src) as entries:
-                for i,entry in enumerate(entries):
-                    if i>=128:break
-                    if entry.name in d["items"]:continue
-                    try:
-                        s=entry.stat(follow_symlinks=False);tok="view-private-"+hashlib.sha256(str((s.st_dev,s.st_ino)).encode("ascii")).hexdigest()[:10]
-                        out.append({"id":tok,"category":"gfctl-temp","label":"Unregistered private entry / "+tok[-8:],"source":"metadata-only",
-                          "status":"unknown","reason":"No authenticated completed producer record. Never selectable, regardless of age or location.",
-                          "allocated_bytes":s.st_blocks*512 if stat.S_ISREG(s.st_mode) else None,"logical_bytes":s.st_size if stat.S_ISREG(s.st_mode) else None,
-                          "age_seconds":None,"recoverable":False,"selectable":False})
-                    except OSError:pass
-            return out
+                    s=entry.stat(follow_symlinks=False);tok="view-private-"+hashlib.sha256(str((s.st_dev,s.st_ino)).encode("ascii")).hexdigest()[:10]
+                    out.append({"id":tok,"category":"gfctl-temp","label":"Unregistered private entry / "+tok[-8:],"source":"metadata-only",
+                      "status":"unknown","reason":"No authenticated completed producer record. Never selectable, regardless of age or location.",
+                      "allocated_bytes":s.st_blocks*512 if stat.S_ISREG(s.st_mode) else None,"logical_bytes":s.st_size if stat.S_ISREG(s.st_mode) else None,
+                      "age_seconds":None,"recoverable":False,"selectable":False})
+                except OSError:pass
+        return out
     def resolve(self,d,keys,src):
         need(type(keys) is list and 1<=len(keys)<=16 and keys==sorted(set(keys)) and all(type(k) is str and OID.fullmatch(k) for k in keys),"review 1 to 16 distinct exact gfctl object IDs")
         rows=[self.exact(d,k,src,rehash=False) for k in keys]

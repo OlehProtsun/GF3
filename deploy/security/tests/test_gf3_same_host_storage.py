@@ -137,6 +137,17 @@ class One(unittest.TestCase):
         self.assertEqual(end["state"],"complete")
         self.assertEqual(self.fingerprint(),self.before)
 
+    def test_missing_latest_v1_members_and_retained_images_have_distinct_refusal(self):
+        with patch.object(self.backup,"candidates",return_value={"state":"empty","snapshots":[]}):
+            with self.assertRaises(c.EvidenceUnavailable) as missing:self.plan()
+            self.assertEqual(missing.exception.reason_code,"sealed-backup-members")
+        self.img.local[self.img.resolved[0][1]][6]=[]
+        with self.assertRaises(c.EvidenceUnavailable) as missing:self.plan()
+        self.assertEqual(missing.exception.reason_code,"signed-local-images")
+        self.assertEqual(self.fingerprint(),self.before)
+        self.assertTrue((self.catalog.objects/self.stale).is_file())
+        self.assertIsNone(self.control.load()["active"])
+
     def test_ingress_drift_stops_unlink_and_prevents_reuse(self):
         r=self.plan(); req=r["control"]["request"]
         self.control.ingress=lambda:"c"*64
