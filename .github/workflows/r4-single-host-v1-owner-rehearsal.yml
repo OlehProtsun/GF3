@@ -71,7 +71,7 @@ jobs:
           /usr/bin/python3 -B -m unittest discover -v -s product/tools/gfctl-existing-v1/tests -p test_preflight.py
           /usr/bin/python3 -B product/tools/gfctl-existing-v1/build.py --repo product --revision "$TOOL_SOURCE" --wheels "$w/wheels" --out "$w/unsigned-kit"
           cmp "$w/gfctl-live-r4.pyz" "$w/unsigned-kit/gfctl-live-r4.pyz"
-          GFCTL_TEST_BACKUP_PRODUCT="$PWD/product" GFCTL_NATIVE_HISTORIC="$RUNNER_TEMP/gfctl-rehearsal-original-OCIs/native.zip" GFCTL_NATIVE_CONSUMER="$RUNNER_TEMP/gfctl-rehearsal-original-OCIs/compatible.zip" GFCTL_NATIVE_HISTORY="$PWD/exact-history" PYTHONPATH="$PWD/product/tools/gfctl" /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p 'test_native_managed*.py'
+          GFCTL_TEST_BACKUP_PRODUCT="$PWD/product" GFCTL_NATIVE_MEDIA_KIT="$w/unsigned-kit" GFCTL_NATIVE_HISTORIC="$RUNNER_TEMP/gfctl-rehearsal-original-OCIs/native.zip" GFCTL_NATIVE_CONSUMER="$RUNNER_TEMP/gfctl-rehearsal-original-OCIs/compatible.zip" GFCTL_NATIVE_HISTORY="$PWD/exact-history" PYTHONPATH="$PWD/product/tools/gfctl" /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p 'test_native_managed*.py'
           PYTHONPATH="$PWD/product/tools/gfctl" /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p 'test_single_host_v1_native_lifecycle.py'
           /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p 'test_existing_v1_physical_cold_lab.py'
       - name: Retain unsigned exact-source installation material for audit

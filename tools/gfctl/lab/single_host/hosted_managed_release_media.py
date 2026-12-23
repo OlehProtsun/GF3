@@ -26,6 +26,18 @@ def inputs():
                    ('compatible',(*lit.NEW_EVIDENCE,lit.NEW_RUN,lit.CONTROL)),(lit.COMPAT,(*lit.NEW_OCI,lit.NEW_RUN,lit.CONTROL)),
                    (lit.TWO,lit.ORIGINAL[lit.TWO])]:
         download(wr,p,wr/(name+'.zip'))
+def fixed_product_media(repo,target,checked,save):
+    """Read only the exact immutable product revision; independently exercisable before KVM."""
+    engine=checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':deploy/security/gf3_release.py')
+    save(target/'locked-effect-engine.py',engine);save(target/'effect-engine-sha256',q.sha(engine).encode())
+    mirror=checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':tools/gfctl-existing-v1/mirror.py')
+    q.need(0<len(mirror)<=32768 and q.sha(mirror)=='3a1a733e32f9ca850d116d42058c957845972f6484e61df308ad2efc5380be84','missing-exact-candidate-readonly-boot-helper')
+    save(target/'workload-mirror.py',mirror)
+    for name,filename,exact in (('startup_enroll.py','startup-enroll.py','73463696b455090a52085fdcd3b811c4a7449120b99f4660b732df31eb2cf866'),
+                                ('transactions.py','setup-transactions.py','e48c229e72f5abcb46aa1dd5b8e8fc1465ed59eede344b2fc307b6a7853d9281')):
+        code=checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':tools/gfctl-existing-v1/'+name)
+        q.need(500<=len(code)<=128<<10 and q.sha(code)==exact,'missing-exact-pre-cold-commission-helpers');save(target/filename,code)
+
 def media(a,state,checked,save):
     base=require_owner_hosted();stage=base/'gfctl-rehearsal-original-OCIs';qual=a.tree/'qualification';target=qual/'managed-fixtures'
     q.need(qual==base/'gf3-r4-v1-qualification-kvm/second-media/qualification' and stage==stage.resolve(strict=True),'wrong-private-hosted-release-site')
@@ -47,15 +59,7 @@ def media(a,state,checked,save):
     q.need(0<len(pool)<80000 and all(re.fullmatch(b'[0-9a-f]{40}',n) for n in pool),'unbound-source-object-list')
     raw=checked('/usr/bin/git','-C',history,'pack-objects','--stdout','--threads=1','--no-reuse-delta',body=b'\n'.join(sorted(pool))+b'\n',timeout=200)
     q.need(len(raw)<90<<20,'oversize-exact-source-pack');save(target/'qualified-release.pack',raw);save(target/'pack-sha256',q.sha(raw).encode())
-    repo=Path.cwd()/'product';engine=checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':deploy/security/gf3_release.py')
-    save(target/'locked-effect-engine.py',engine);save(target/'effect-engine-sha256',q.sha(engine).encode())
-    mirror=checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':tools/gfctl-existing-v1/mirror.py')
-    q.need(0<len(mirror)<=32768 and q.sha(mirror)=='3a1a733e32f9ca850d116d42058c957845972f6484e61df308ad2efc5380be84','missing-exact-candidate-readonly-boot-helper')
-    save(target/'workload-mirror.py',mirror)
-    for name,filename,exact in (('startup_enroll.py','startup-enroll.py','73463696b455090a52085fdcd3b811c4a7449120b99f4660b732df31eb2cf866'),
-                                ('transactions.py','setup-transactions.py','e48c229e72f5abcb46aa1dd5b8e8fc1465ed59eede344b2fc307b6a7853d9281')):
-        code=checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':tools/gfctl-existing-v1/'+name)
-        q.need(500<=len(code)<=128<<10 and q.sha(code)==exact,'missing-exact-pre-cold-commission-helpers');save(target/filename,code)
+    fixed_product_media(Path.cwd()/'product',target,checked,save)
     signer=state/'managed-release-test';q.need(not os.path.lexists(signer),'new-disposable-release-role-required')
     checked('/usr/bin/openssl','genpkey','-algorithm','ED25519','-out',signer)
     save(qual/'keys/managed-release.pem',checked('/usr/bin/openssl','pkey','-in',signer,'-pubout'))

@@ -59,6 +59,14 @@ class RealApprovals(unittest.TestCase):
         return perm.bound(raw,hosted.lab_sign(self.p,owner_role,raw),hosted.lab_sign(self.p,console_role,raw),self.keys[authority],
             where=self.where if where is None else where,witness=self.w if w is None else w,passive=self.pas if pas is None else pas,
             passive_keys=[self.keys['hyp'],self.keys['passive']],facts=self.b if b is None else b,now=NOW if now is None else now)
+    def test_precommission_two_named_scopes_pass_only_without_a_writer_and_with_real_owner_and_console(self):
+        for verb in ('enroll-existing-data','prepare-readonly-view'):
+            g={**self.g,'verb':verb,'action':None,'approval':None,'reviewed_issued':None}
+            self.assertEqual(self.approve(g),g)
+            for changes in ({'action':'activate-v2'},{'verb':'other-enrollment'},{'production_authorized':True}):
+                with self.assertRaises(ValueError):self.approve({**g,**changes})
+            for bad in ({'console_role':'owner'},{'owner_role':'foreign'}):
+                with self.assertRaises(ValueError):self.approve(g,**bad)
     def test_exact_independent_role_and_console_signatures(self):
         self.assertEqual(self.approve(),self.g)
         for kw in ({'owner_role':'foreign'},{'console_role':'owner'},{'console_role':'passive'},

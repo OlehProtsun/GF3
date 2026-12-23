@@ -35,8 +35,8 @@ CLIENT_SHA="8556a69da111a060d6df046c5e4cc552aa2fccf806b9e6e70de24d6d55e04b82"
 LIVE_DOCKER_SOCKET=Path("/run/docker.sock")
 OLD_HEALTH='{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}'
 HEALTH='{{$health := index .State "Health"}}{{if eq $health nil}}none{{else}}{{$health.Status}}{{end}}'
-# Exact byte hash from both reviewed c7a and 3fe; refresh with the final product pin.
-MANAGED_CONTROL_SHA="c7c9f718c47c78df6b9658bf7d4897ea4596a3d8830b16c19f81a6e50ca97cba"
+# The dashboard and owner separately verify the same immutable product Control.
+MANAGED_CONTROL_SHA=q.CONTROL_SHA
 MANAGED_CONTROL=q.MEDIA/"qualification"/"inputs"/"gf3_same_host_control.py"
 MANAGED_DENIED=b"GF3 same-host control: disposable LAB cannot enroll the same-host adapter\n"
 MANAGED_ABSENT=tuple(Path(p) for p in ("/etc/gfctl/same-host-release-review.json",

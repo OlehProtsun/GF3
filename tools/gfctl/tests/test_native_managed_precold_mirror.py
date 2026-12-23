@@ -1,5 +1,5 @@
 """Real full stock inventory, real signatures and explicit separation of the two boot phases."""
-import ast,base64,importlib.util,os,sys,tempfile,unittest
+import ast,base64,importlib.util,io,json,os,sys,tempfile,unittest,zipfile
 from pathlib import Path
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[3];D=ROOT/'tools/gfctl/lab/single_host';sys.path.insert(0,str(D))
@@ -89,3 +89,47 @@ class Scheduler(unittest.TestCase):
             (subtree/'alias.service').symlink_to(target)
             with self.assertRaisesRegex(c.Refused,'untrusted same-host control directory'):
                 c._scheduler_inventory_rows(**{**args,'roots':(subtree,)})
+
+
+@unittest.skipUnless(os.environ.get('GFCTL_TEST_BACKUP_PRODUCT') and os.environ.get('GFCTL_NATIVE_MEDIA_KIT'),'needs exact product checkout and independently built kit')
+class ExactStockMedia(unittest.TestCase):
+    def test_dashboard_and_managed_readers_accept_only_identical_exact_built_bytes(self):
+        import hosted_dashboard as dashboard,hosted_dashboard_guest as viewer,hosted_managed_release_media as releases
+        import managed_target_entry as native,hosted_owner_contract as contract
+        repo=Path(os.environ['GFCTL_TEST_BACKUP_PRODUCT']).resolve();kit=Path(os.environ['GFCTL_NATIVE_MEDIA_KIT']).resolve()
+        source=lambda p:hosted.checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':'+p)
+        self.assertEqual(hosted.checked('/usr/bin/git','-C',repo,'rev-parse','HEAD').decode().strip(),q.SOURCE)
+        idx=(kit/'kit.json').read_bytes();self.assertEqual(q.sha(idx),'c91772d942b93dcae65b2d41f1b40f3eeec4dce56ec40137ff33d3288093aa2b')
+        record=json.loads(idx);self.assertEqual(record['source'],q.SOURCE)
+        self.assertEqual(record['tree'],hosted.checked('/usr/bin/git','-C',repo,'rev-parse',q.SOURCE+'^{tree}').decode().strip())
+        files={i['name']:i for i in record['members'].values()}
+        self.assertEqual(set(files)|{'kit.json'},{e.name for e in kit.iterdir()});self.assertEqual(len(files),15)
+        for n,i in files.items():
+            f=kit/n;self.assertTrue(f.is_file() and not f.is_symlink() and f.name==n)
+            b=f.read_bytes();self.assertEqual((len(b),q.sha(b)),(i['bytes'],i['sha256']))
+        control=source('deploy/security/gf3_same_host_control.py')
+        self.assertEqual(control,(kit/'gf3_same_host_control.py').read_bytes())
+        self.assertEqual({q.sha(control),contract.CONTROL_SHA,viewer.MANAGED_CONTROL_SHA,dashboard.MANAGED_CONTROL_SHA},{q.CONTROL_SHA})
+        ap=(kit/'gfctl-live-r4.pyz').read_bytes();self.assertEqual((q.sha(ap),len(ap)),(q.BUNDLE,q.BUNDLE_BYTES))
+        with zipfile.ZipFile(io.BytesIO(ap)) as app:
+            client=source('tools/gfctl-live-placement/client.py')
+            self.assertEqual(app.read('assets/client.py'),client);self.assertEqual(q.sha(client),viewer.CLIENT_SHA)
+            reader=source('tools/gfctl/gfctl/core/migrations.py')
+            with zipfile.ZipFile(io.BytesIO(app.read('wheels/gfctl-2.0.0-py3-none-any.whl'))) as wheel:
+                self.assertEqual(wheel.read('gfctl/core/migrations.py'),reader)
+            self.assertEqual(q.sha(reader),native.PINNED_SCHEMA_READER)
+        # Native host preparers; this is actual media assembly, not fabricated KVM or a guest grant.
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);tree=root/'tree';inputs=tree/'qualification/inputs';pub=tree/'qualification/keys';keys=root/'keys'
+            inputs.mkdir(parents=True);pub.mkdir();keys.mkdir(mode=0o700)
+            with self.assertRaisesRegex(ValueError,'exact-stock-managed-control-required'):
+                dashboard.media(tree,keys,hosted.checked,hosted.save,control+b'# changed\n')
+            self.assertEqual(list(keys.iterdir()),[]);self.assertEqual(list(inputs.iterdir()),[])
+            dashboard.media(tree,keys,hosted.checked,hosted.save,control)
+            self.assertEqual((inputs/'gf3_same_host_control.py').read_bytes(),control)
+            self.assertEqual((tree/'qualification/hosted_dashboard_guest.py').read_bytes(),(D/'hosted_dashboard_guest.py').read_bytes())
+            self.assertNotEqual((pub/'dashboard.pem').read_bytes(),(pub/'dashboard-reader.pub').read_bytes())
+            stage=root/'stage';stage.mkdir();releases.fixed_product_media(repo,stage,hosted.checked,hosted.save)
+            for out,n in (('locked-effect-engine.py','gf3_release.py'),('workload-mirror.py','mirror.py'),('startup-enroll.py','startup_enroll.py'),('setup-transactions.py','transactions.py')):
+                self.assertEqual((stage/out).read_bytes(),(kit/n).read_bytes())
+            self.assertEqual((stage/'effect-engine-sha256').read_bytes(),files['gf3_release.py']['sha256'].encode('ascii'))

@@ -10,13 +10,13 @@ SWITCHES = {'activate-v2', 'return-v1'}
 TTY = {'v1-menu', 'v1-backup', 'v2-menu', 'v2-backup', 'v2-restore-trial','v2-stage-release-inputs','v2-deploy-ef92','v2-deploy-compatible',
        'v2-rollback-compatible','v2-refuse-incompatible','v2-write-canary','v2-storage-stage','v2-storage-clean',
        'v2-lifecycle-restart','v2-lifecycle-pair'}
-OPERATIONS = {'prepare-readonly-view', 'publish', 'plan', 'apply', 'arm-terminal', 'reconcile-no-command', 'test-stale-lease'}
+OPERATIONS = {'enroll-existing-data','prepare-readonly-view', 'publish', 'plan', 'apply', 'arm-terminal', 'reconcile-no-command', 'test-stale-lease'}
 DENIAL = {'production_authorized': False, 'canonical_ci_authorized': False,
           'release_effect_authorized': False, 'same_host_lab_only': True}
 GRANT_FIELDS = ('kind scope product test_issuer_only issued expires verb action request approval reviewed_issued '
                 'witness_sha256 machine_sha256 boot_sha256 vm_uuid console_sha256 programs_sha256 '
                 'basis_sha256 stale_boot stale_generation ' + ' '.join(DENIAL))
-CONTROL_SHA = '54b6035f24bb6021f87b1744b53110f154514e07d43fbcd23446cda5ef2d3df1'
+CONTROL_SHA = q.CONTROL_SHA
 
 
 def console(hostkey_sha, boot_uid):
