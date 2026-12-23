@@ -33,22 +33,33 @@ def need(v,why="managed GF3 lifecycle state was not verified"):
     w.need(v,why)
 
 
-def startup_qualification(q,expected,pub):
+def startup_record(pub):
+    """Only the committed, existing publisher key and startup namespace; no local-derived schema or rootfs."""
     key=trusted_file(STARTUP_KEY,512)
     w.images._match_existing_key(key,pub,STARTUP_PRINCIPAL,STARTUP_NS,
                                  "gf3-hook-publisher","gf3-same-host-managed-hooks-publisher-v1")
     raw=trusted_file(STARTUP/"qualification.json",16384)
     w.images._signed_bytes(raw,key,trusted_file(STARTUP/"qualification.json.sig",8192),STARTUP_NS,STARTUP_PRINCIPAL)
-    d=w.json_bytes(raw);a=q["image"]
+    d=w.json_bytes(raw)
     need(type(d) is dict and d.keys()==STARTUP_FIELDS and d["kind"]=="gf3-startup-observed-qualification/1"
-         and d["normal"]=="observed-existing-enrolled-volume-verify-only" and w.stock.exact(d["before"],40)
-         and all(w.stock.exact(d[n],64) for n in ("before_schema","before_history"))
-         and (d["target"],d["release_tree"],d["expected_schema"],d["expected_history"])==
-             (a["release"],q["source_tree"],q["schema_sha256"],expected)
-         and all(d[n]==a[k] for n,k in (("release_image_id","runtime_image_id"),("platform_digest","platform_digest"),
-                 ("config_digest","config_digest"),("id_semantics","id_semantics"),("rootfs_sha256","rootfs_chain_sha256"))),
+         and d["normal"]=="observed-existing-enrolled-volume-verify-only"
+         and all(w.stock.exact(d[k],40) for k in ("before","target","release_tree"))
+         and all(w.stock.exact(d[k],64) for k in ("before_schema","expected_schema","before_history","expected_history","rootfs_sha256")))
+    # Startup's installed producer emits bare 64-hex (gf3_same_host_control.read_startup_site),
+    # whereas the OCI source requires an algorithm-qualified digest. Never accept another prefix/algorithm.
+    image={"release":d["target"],"runtime_image_id":d["release_image_id"],"id_semantics":d["id_semantics"],
+           "platform_digest":d["platform_digest"],"config_digest":d["config_digest"],
+           "rootfs_chain_sha256":"sha256:"+d["rootfs_sha256"]}
+    w.images.evidence(image)
+    return d,image,w.sha(raw)
+
+
+def startup_qualification(q,expected,pub):
+    d,image,mark=startup_record(pub)
+    need(q["image"]==image and (q["source_tree"],q["schema_sha256"],expected)==
+         (d["release_tree"],d["expected_schema"],d["expected_history"]),
          "no exact independently qualified verify-only startup for this release")
-    return w.sha(raw)
+    return mark
 
 
 def _persisted_marker_mounts(host):

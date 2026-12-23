@@ -249,9 +249,16 @@ def main(wheels):
     write(root/"run/witness/owner",b"v1")
     code,_=pty_command(root,shell)
     assert code==3
-    for wrong in (["/bin/sh","-c","exec gfctl-v2 --deploy"],):
-        code,_=pty_command(root,wrong)
-        assert code==3
+    # Exact readonly option still requires an authorized v2 operator. No virtual proof,
+    # receipt, output signature or fallback, even when opened at a real installed PTY.
+    blocked="Пропозицію не сформовано".encode()
+    code,proposal_screen=pty_command(root,["/usr/local/bin/gfctl-v2","--lifecycle-proposal"])
+    assert code==3 and blocked in proposal_screen and b"UNSIGNED_LIFECYCLE" not in proposal_screen
+    for wrong in (["/bin/sh","-c","exec gfctl-v2 --deploy"],
+                  ["/usr/local/bin/gfctl-v2","--lifecycle-proposal","--apply"],
+                  ["/usr/local/bin/gfctl-v2","--lifecycle-proposal=/tmp/other"]):
+        code,refused=pty_command(root,wrong)
+        assert code==3 and blocked not in refused and b"GFCTL_OPERATOR_NOT_ADMITTED" in refused
     original=sp.run(["/usr/sbin/chroot",str(root),"/usr/local/bin/gfctl"],env=ENV,capture_output=True,check=True)
     assert b"ORIGINAL_V1_FIXTURE" in original.stdout
     write(root/"run/witness/owner",b"v2")
@@ -290,7 +297,7 @@ def main(wheels):
         "result":"PASS","prefix":"gfctl-v2 then literal 11 then Escape or default Enter","short_command_bound":True,"interrupted_command_publication_recovered":True,"foreign_command_refused":True,"verified_runtime_files":len(hashes),
         "wheel_pins":len(pins),"typed_site_signature_verified":True,"idempotent_installer":True,
         "distinct_signature_namespace_enforced":True,"unknown_runtime_refused":True,"withdrawal_refused":True,
-        "v1_kept":True,"argument_refused":True,"unproven_lifecycle_effect_refused":True,"review_calls":2,"stock_apply_calls":0,"visible_action_shortcuts":9,"readonly_observer_navigation":True,"sizes":["80x24","120x36"],"deploy_reconnect":reconnect}))
+        "v1_kept":True,"argument_refused":True,"unsigned_proposal_option_no_v1_or_extra_arguments":True,"unproven_lifecycle_effect_refused":True,"review_calls":2,"stock_apply_calls":0,"visible_action_shortcuts":9,"readonly_observer_navigation":True,"sizes":["80x24","120x36"],"deploy_reconnect":reconnect}))
 
 
 if __name__=="__main__":

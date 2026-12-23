@@ -15,6 +15,7 @@ from gfctl.adapters import single_host_observation as obs
 from gfctl.adapters.installed_identity import trusted_file
 from gfctl.core import backup as data
 from gfctl.core import backup_fs as fs
+from gfctl.core.lab import Blocked
 
 ACTION = "backup-local"
 FORMAT = "gfctl-v2-same-host-local-data/1"
@@ -41,7 +42,12 @@ def open_controller():
     need(hashlib.sha256(raw).hexdigest() == registry["sha256"]["control"])
     gate = ModuleType("_gfctl_reviewed_local_backup_gate")
     gate.__file__ = str(stock.GATE)
-    exec(compile(raw, gate.__file__, "exec", dont_inherit=True), gate.__dict__)
+    try:
+        exec(compile(raw, gate.__file__, "exec", dont_inherit=True), gate.__dict__)
+    except SystemExit:
+        # A reviewed but CLI-only/incompatible artifact must fail closed, not terminate a Textual worker or the operator.
+        # Never try a different path, parser, legacy shell, or simulated authority.
+        raise Blocked("reviewed same-host Control cannot provide the installed authority") from None
     ctrl = gate.Control()
     ctrl.reviewed_tools()
     return ctrl

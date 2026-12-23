@@ -67,6 +67,12 @@ def _signed_source(review, *, blob, key, publisher, now, spec=None):
                               "gf3-hook-publisher", "gf3-same-host-managed-hooks-publisher-v1")
     images._signed_bytes(raw, key, sig, NS, PRINCIPAL)
     doc = json_bytes(raw)
+    hist,size,chain=source_inputs(doc,review,blob,now,spec)
+    return doc,hist,size,chain,sha(raw),sha(sig)
+
+
+def source_inputs(doc,review,blob,now,spec):
+    """Pure corroboration of inputs. This function does not check or replace the necessary source signature."""
     need(type(doc) is dict and doc.keys() == CLAIM and all(type(doc[k]) is type(v) and doc[k] == v for k,v in spec.items())
          and doc["write_authorized"] is False and doc["control_review"] == review
          and stock.exact(review,64) and stock.exact(doc["machine"],64)
@@ -91,7 +97,7 @@ def _signed_source(review, *, blob, key, publisher, now, spec=None):
     cat = json_bytes(compiled)
     ids = ef._catalog(cat)
     need(cat["hasRuntimeSeed"] is False, "compiled release enables an unreviewed runtime seed")
-    return doc, ef.history_stamp(ids), len(platform), chain, sha(raw), sha(sig)
+    return ef.history_stamp(ids), len(platform), chain
 
 
 def _at(path, cap):

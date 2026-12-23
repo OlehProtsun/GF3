@@ -192,7 +192,8 @@ def checked_command(*, allow_absent=False):
 def clean_terminal():
     need(sys.platform == "linux" and os.getuid() == os.geteuid() == 0 and
          sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode and
-         all(os.isatty(fd) for fd in (0, 1, 2)) and len(sys.argv) == 1 and Path(__file__) in (ENTRY, ALIAS) and checked_command())
+         all(os.isatty(fd) for fd in (0, 1, 2)) and sys.argv[1:] in ([],["--lifecycle-proposal"])
+         and Path(__file__) in (ENTRY, ALIAS) and checked_command())
     term = os.environ.get("TERM", "")
     need(term in {"xterm", "xterm-color", "xterm-256color", "screen", "screen-256color",
                   "tmux", "tmux-256color", "linux", "vt100", "foot", "alacritty"})
@@ -216,11 +217,29 @@ def main():
         need(read(ENTRY, 32768, 0o700) == entry and inspect()[0] == original)
     still_current()
     sys.path.append(str(runtime))  # stdlib first; -I -S excludes site, cwd and PYTHONPATH
-    from gfctl.tui.single_host_deploy import run_managed
     from gfctl.core.lab import Blocked
     try:
+        if sys.argv[1:]==["--lifecycle-proposal"]:
+            mod="lib/gfctl/adapters/single_host_lifecycle_proposal.py"
+            need(mod in meta["library_hashes"])
+            from gfctl.adapters import single_host_lifecycle_proposal as proposer
+            need(Path(proposer.__file__)==slot/mod)
+            from gfctl.adapters import single_host_deploy as stock
+            try:
+                view=stock.status()
+                need(view["owner"]=="v2" and view["active"] is None)
+                result=proposer.collect()
+                still_current()
+            except Exception:
+                raise Blocked("no complete independent lifecycle preparation facts") from None
+            print(json.dumps(result,sort_keys=True,separators=(",",":"),allow_nan=False))
+            return 0
+        from gfctl.tui.single_host_deploy import run_managed
         return run_managed(still_current)
     except Blocked:
+        if sys.argv[1:]==["--lifecycle-proposal"]:
+            print("Пропозицію не сформовано. Перевірте власника v2, підписану startup-кваліфікацію, OCI/CI/EF та стан запущеного контейнера. Нічого не підписано чи застосовано.",file=sys.stderr)
+            return 3
         print("Керування v2 не підтверджено. Якщо власник v1, вийдіть і відкрийте звичайний сеанс gfctl.", file=sys.stderr)
         return 3
 
