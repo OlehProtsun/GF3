@@ -259,6 +259,118 @@ def critical_path(name, build_inputs=False):
                                   or path in {"nuget.config", "global.json"})))
 
 
+# Only the accepted, no-schema-change v1 handover. The reviewed tool kit and the
+# deployable application are distinct Git objects. The final target SHA is bound
+# by detached operator approval, not embedded in its own commit.
+FIRST_SOURCE = "1a8d5da3f2a1e874bba2a8e59232fee01cec880f"
+FIRST_MIGRATIONS = "a9e55199cd6af8a3f0c021a7aa9deb6865433b1c"
+FIRST_KIND = "gf3-single-host-first-transition/1"
+FIRST_USED = "first-transition-consumed.json"
+FIRST_PINNED = {
+    "DataAccessLayer/DataAccessLayer.csproj": "1714c115cb6d6b448ed5ff050a5bc9362e18e913",
+    "DataAccessLayer/Gf3LegacyMigrationSources.targets": "a3d5aa57407c92f91d94c9c149333e1c382eeb2e",
+    "DataAccessLayer/Models/DataBaseContext/Extensions.cs": "b5523dfa1fcedc031bd79c04b8cd17aa7e21ac1d",
+    "GF3.Tests/GfctlV2MigrationTests.cs": "e8bdc76d61b37ec0515bd6dead582b177a8b27f5",
+    "GF3.WebApi/Infrastructure/DatabaseMigrationStartup.cs": "9a3e42cb36674effc3d1a533ff4e4e4918d1f46b",
+    "GF3.WebApi/Infrastructure/GfctlEfCatalog.cs": "cbb97171d42b63a6aefa8a372beeca18735759bf",
+    "GF3.WebApi/Infrastructure/GfctlV2Startup.cs": "9dde80c12b914a470995d2948175538a6f8b14f7",
+    "GF3.WebApi/Program.cs": "8af1a34d6ef1c25b139487c81c61499a22e05db3",
+}
+FIRST_HOOKS = {"prepare": HELPER_PATH, "engine": ENGINE_PATH, "control": "deploy/security/gf3_same_host_control.py"}
+FIRST_TEST = "deploy/security/tests/test_first_transition.py"
+
+
+def first_transition_delta(git, before, target):
+    """Also used offline; never accepts a path filter, input manifest, or candidate-supplied code."""
+    release.require(before == FIRST_SOURCE and release.SHA.fullmatch(target) and before != target,
+                    "first transition must begin at the exact reviewed v1 release")
+    git("merge-base", "--is-ancestor", before, target)
+    tree = git("rev-parse", "--verify", target + "^{tree}").strip()
+    release.require(release.SHA.fullmatch(tree) and all(
+        git("rev-parse", "--verify", rev + ":DataAccessLayer/Migrations").strip() == FIRST_MIGRATIONS
+        for rev in (before, target)), "first transition changes the EF migration tree")
+    parts = git("diff", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff", "-z", before, target, "--").split("\0")
+    release.require(parts[-1] == "" and len(parts) % 2 == 1, "invalid first-transition Git delta")
+    allowed = set(FIRST_PINNED) | set(FIRST_HOOKS.values()) | {FIRST_TEST}
+    changes = []
+    for header, path in zip(parts[:-1:2], parts[1::2], strict=True):
+        m = re.fullmatch(r":(000000|100644) (100644) ([0-9a-f]{40}) ([0-9a-f]{40}) ([AM])", header)
+        release.require(m is not None and path in allowed, "unreviewed first-transition path, status or mode")
+        old, new, ob, nb, status = m.groups()
+        release.require((status == "A") == (old == "000000") == (ob == "0" * 40) and nb != "0" * 40
+                        and FIRST_PINNED.get(path, nb) == nb, "unexpected first-transition Git blob")
+        changes.append(dict(path=path, status=status, old_mode=old, new_mode=new, old_blob=ob, new_blob=nb))
+    release.require(len(changes) == len(allowed) and {r["path"] for r in changes} == allowed,
+                    "incomplete first-transition Git delta")
+    return dict(kind=FIRST_KIND, before=before, target=target, target_tree=tree, migrations_tree=FIRST_MIGRATIONS,
+                changes=sorted(changes, key=lambda x: x["path"]))
+
+
+def first_transition_required(current, target):
+    return current == FIRST_SOURCE and current != target and bool(release.git(
+        "diff", "--name-only", "--no-ext-diff", "--no-renames", "-z", current, target, "--", FIRST_HOOKS["control"]))
+
+
+def first_transition_grant(current, target, ci, control, module, request):
+    delta = first_transition_delta(release.git, current, target)
+    state, row = control._owned(request)
+    release.require(state["owner"] == "v2" and row["action"] == "deploy" and row["target"] == target
+                    and row["generation"] == state["generation"] and row["status"] in {"running","live-intent"}
+                    and row.get("ingress_sha256") == control.current_v2_ingress(), "first transition requires active v2 [11]")
+    # Source code must also match the independently enrolled, sealed installer.
+    _, hooks = control.reviewed_tools()
+    for role, name in FIRST_HOOKS.items():
+        raw = hooks[role]
+        target_bytes = release.git("cat-file", "blob", f"{target}:{name}").encode("utf-8", "surrogateescape")
+        release.require(target_bytes == raw,
+                        "first-transition hook differs from installed reviewed bytes")
+    machine = module.sealed_read(control.machine, control.uid, 64).decode("ascii").strip()
+    release.require(re.fullmatch(r"[a-f0-9]{32}", machine) and len(ci) == 2 and all(positive_number(x) for x in ci),
+                    "no current host or canonical CI for first transition")
+    raw = module.sealed_read(release.STARTUP_ROOT / "first-transition.json", control.uid, 16384, private=True)
+    sig = module.sealed_read(release.STARTUP_ROOT / "first-transition.json.sig", control.uid, 8192)
+    module.verify_first_approval(raw, sig, uid=control.uid)
+    d = module.decode(raw)
+    now = int(control.now())
+    release.require(type(d) is dict and type(d.get("issued")) is int and type(d.get("expires")) is int
+                    and 0 < d["issued"] <= now < d["expires"] <= d["issued"] + 86400,
+                    "first-transition approval expired or invalid")
+    expected = {**delta, "machine_sha256": hashlib.sha256(("gf3-same-host-release-v1:" + machine).encode()).hexdigest(),
+                "ci": {"run": ci[0], "attempt": ci[1]}, "issued": d["issued"], "expires": d["expires"]}
+    release.require(module.canonical(expected) + b"\n" == raw, "first-transition approval does not match exact release")
+    release.require(not os.path.lexists(release.STATE / FIRST_USED), "first-transition approval already consumed")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def first_transition_prepare(current, target, expected_ci):
+    release.require(_CONTROL_SESSION is not None and expected_ci is not None,
+                    "first transition requires the installed v2 [11] with current canonical CI")
+    control, module, request, _ = _CONTROL_SESSION
+    def state():
+        snapshot = maintenance_state(target, live=True)
+        release.require(snapshot[0] == current and snapshot[-1] == expected_ci, "first-transition release or CI changed")
+        return snapshot, first_transition_grant(current, target, expected_ci, control, module, request)
+    with release.lock(DEPLOY_LOCK):
+        reviewed, grant = state()
+        release.maintenance_tool(target, Path(__file__).absolute())
+    with candidate(target, reviewed[4]) as source:
+        release.require(engine("preflight", source, target) == 0, "first-transition managed preflight failed")
+    print(f"One-time, same-schema handover: {current} -> {target}. CI {expected_ci[0]}/{expected_ci[1]}. "
+          "Traffic will be fenced for a verified full backup and read-only health. No live EF migration.", flush=True)
+    if not confirm(target):
+        return 0
+    with release.lock(DEPLOY_LOCK) as held:
+        release.require(state() == (reviewed, grant), "first-transition inputs changed after review")
+        bundle = Path(tempfile.mkdtemp(prefix=f"maintenance-{target[:12]}-", dir=release.STATE))
+        nonce = secrets.token_hex(32)
+        control_write_intent(held, target)
+        release.store(bundle / "capability.json", dict(kind=FIRST_KIND, nonce=nonce, target=target, before=current,
+                      request=request, grant=grant, review=review_digest(reviewed), expires=int(control.now())+180))
+        sync_directory(bundle)
+        sync_directory(release.STATE)
+    return engine("maintenance-deploy", bundle, target, nonce)
+
+
 def changed_paths(before, target):
     try:
         release.git("merge-base", "--is-ancestor", before, target)
@@ -374,6 +486,9 @@ def prepare(check_only, expected_target=None, expected_ci=None):
         release.require(expected_target is None or target == expected_target, "PROD2 tip differs from the reviewed request")
         migrations = release.git("diff", "--no-ext-diff", "--no-renames", "--diff-filter=A", "--name-only", "-z",
                                  current, target, "--", "DataAccessLayer/Migrations").split("\0")
+    if first_transition_required(current, target):
+        release.require(not check_only, "use the separately signed installed first-transition request")
+        return first_transition_prepare(current, target, expected_ci)
     if any(re.fullmatch(r"DataAccessLayer/Migrations/[0-9]{14}_[A-Za-z][A-Za-z0-9_]*(?:\.Designer)?\.cs", name)
            for name in migrations):
         if check_only:

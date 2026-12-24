@@ -260,6 +260,10 @@ def verify_site_signature(raw, sig, key, *, uid, principal, namespace, role="sit
     site_prefix=(f'gf3-hook-{role} namespaces="gf3-same-host-managed-hooks-{role}-v1" ssh-ed25519 ').encode("ascii")
     require(site.startswith(site_prefix) and site[len(site_prefix):] == authority[len(prefix):],
             "purpose-specific signer is not the previously enrolled local site authority")
+    _verify_purpose_signature(raw, sig, authority, principal, namespace)
+
+
+def _verify_purpose_signature(raw, sig, authority, principal, namespace):
     with ExitStack() as stack:
         fds=[]
         for source in (authority, sig):
@@ -269,6 +273,27 @@ def verify_site_signature(raw, sig, key, *, uid, principal, namespace, role="sit
                                 input=raw,pass_fds=tuple(fds),timeout=10,cwd="/",stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL,env={"HOME":"/nonexistent","LC_ALL":"C","PATH":os.defpath})
         require(result.returncode == 0, "local site signature is not authorized")
+
+
+
+def verify_first_approval(raw, sig, *, uid):
+    """Reuse the enrolled managed approval public key, never an externally supplied trust file."""
+    key = STARTUP_KEY.parent / "approval"
+    enrolled = sealed_read(key, uid, 512)
+    prefix = b'gf3-hook-approval namespaces="gf3-same-host-managed-hooks-stage-approval-v1" ssh-ed25519 '
+    principal, namespace = "gf3-first-transition-approval", "gf3-single-host-first-transition-v1"
+    require(enrolled.startswith(prefix) and re.fullmatch(rb"[A-Za-z0-9+/]{68}\n", enrolled[len(prefix):])
+            and sig.startswith(b"-----BEGIN SSH SIGNATURE-----\n"), "invalid enrolled first-transition approval key")
+    pub = enrolled[len(prefix):]
+    keys = {pub}
+    for role in ("site", "publisher"):
+        material = sealed_read(key.parent / role, uid, 512)
+        pin = (f'gf3-hook-{role} namespaces="gf3-same-host-managed-hooks-{role}-v1" ssh-ed25519 ').encode("ascii")
+        require(material.startswith(pin) and re.fullmatch(rb"[A-Za-z0-9+/]{68}\n", material[len(pin):])
+                and material[len(pin):] not in keys, "first-transition approval, site and publisher must be separate")
+        keys.add(material[len(pin):])
+    authority = (principal + ' namespaces="' + namespace + '" ssh-ed25519 ').encode("ascii") + pub
+    _verify_purpose_signature(raw, sig, authority, principal, namespace)
 
 
 def verify_cold_signature(raw, sig, key, *, uid):
