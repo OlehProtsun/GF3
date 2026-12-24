@@ -140,10 +140,16 @@ def main():
     subjects={k:image(k,p,s,w) for k,p,s in (("v1",old,BASE),("v2",repo,a.target),("next",child,nxt))}
     legacy,dll_hash=old_catalog(subjects["v1"],repo/path,w)
     new=current_catalog(subjects["v2"]["image"]);after=current_catalog(subjects["next"]["image"])
-    need(legacy==new==after and len(legacy["migrations"])==90 and legacy["hasRuntimeSeed"] is False,"actual compiled migrations differ, or runtime seeding is enabled")
+    from compiled_contract import compare, h
+    candidates=(legacy,new,after)
+    diagnostic={"status":"not-qualified","scope":"raw observations only","canonical_raw_sha256":[h(v) for v in candidates],
+                "row_counts":[len(v["migrations"]) for v in candidates],"runtime_seed":[v.get("hasRuntimeSeed") for v in candidates]}
+    target_report=w/"ef-catalog-contract.json";target_report.write_text(json.dumps(diagnostic,sort_keys=True)+"\n")
+    proof=compare(legacy,new,after,repo,tool,a.target)
+    target_report.write_text(json.dumps({**diagnostic,"status":"qualified","proof":proof},sort_keys=True)+"\n")
     doc=dict(kind="GF3_FIRST_LAB_OCI/1",scope="isolated hosted VM; NOT release or production authorization",subjects=subjects,
-             compiled_sha256=digest(json.dumps(legacy,sort_keys=True,separators=(",",":")).encode()),ids=[m["id"] for m in legacy["migrations"]],
+             compiled_sha256=h(new),legacy_compiled_sha256=h(legacy),compiled_contract_sha256=file_digest(target_report),ids=[m["id"] for m in legacy["migrations"]],
              old_data_access_assembly_sha256=dll_hash,fixture_zip_sha256=FIXTURE_DIGEST)
     (w/"subjects.json").write_text(json.dumps(doc,sort_keys=True,indent=2)+"\n")
-    print("Three actual OCI images have identical 90-entry compiled EF catalogs, including the legacy runtime assembly.")
+    print("Three actual OCI images qualified. The raw legacy catalog is distinct; all 90 enrolled target rows, the original raw LF subject and the exact previously verified 330 safe separators match.")
 if __name__=="__main__":main()

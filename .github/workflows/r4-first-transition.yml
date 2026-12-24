@@ -109,6 +109,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/first-evidence"
           printf '%s\n' "LAB ONLY. No positive PROD2 admission; no production installer/signers. Frozen source $LEGACY, APP $APP, TOOL $TOOL, Actions $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT." > "$RUNNER_TEMP/first-evidence/scope.txt"
+          if test -f "$RUNNER_TEMP/first-physical/ef-catalog-contract.json"; then cp "$RUNNER_TEMP/first-physical/ef-catalog-contract.json" "$RUNNER_TEMP/first-evidence/ef-catalog-contract.json"; fi
           if test -f "$RUNNER_TEMP/first-physical/subjects.json"; then cp "$RUNNER_TEMP/first-physical/subjects.json" "$RUNNER_TEMP/first-evidence/subjects.json"; fi
           if sudo test -f "/var/lib/gfctl-first-lab-$GITHUB_RUN_ID/steps.jsonl"; then sudo cat "/var/lib/gfctl-first-lab-$GITHUB_RUN_ID/steps.jsonl" > "$RUNNER_TEMP/first-evidence/steps.jsonl"; fi
           (cd "$RUNNER_TEMP/first-evidence" && sha256sum ./*.txt ./*.json* 2>/dev/null > checksums || sha256sum ./scope.txt > checksums)
