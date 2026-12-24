@@ -121,6 +121,11 @@ def terminal_argv(pf,d):
 
 
 class Pty:
+    """Real separate SSH PTY; constructor initializes its optional close observer.
+
+    A deliberate local drain-only test fixture constructed without SSH must
+    explicitly disable the observer, never fabricate a session identity.
+    """
     def __init__(self,argv,closed_notice=None):
         self.closed_notice=closed_notice;self.scope_notified=False
         self.master,slave=pty.openpty()

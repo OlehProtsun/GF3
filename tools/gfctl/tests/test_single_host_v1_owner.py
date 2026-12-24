@@ -145,6 +145,10 @@ class LaneTests(unittest.TestCase):
     @unittest.skipUnless(hasattr(os, 'openpty'), 'requires an actual PTY')
     def test_terminal_close_drains_output_before_reaping_child(self):
         terminal = driver.Pty.__new__(driver.Pty)
+        # This real local pipe-drain child has no SSH scope. Explicitly initialize
+        # the optional observer fields that the normal constructor would set.
+        terminal.closed_notice = None
+        terminal.scope_notified = False
         terminal.master, slave = os.openpty()
         try:
             terminal.proc = subprocess.Popen(
