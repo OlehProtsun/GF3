@@ -221,7 +221,7 @@ COLD_NAMESPACE = "gf3-same-host-operator-commission-v1"
 COLD_PRINCIPAL = "gf3-operator-cold"
 COLD_KEY = Path("/etc/gfctl-v2-managed-hooks/trust/operator-cold")
 LEGACY_ALIAS = Path("/usr/local/bin/gfctl")
-COLD_KIND = "gf3-same-host-cold-commission/2"
+COLD_KIND = "gf3-same-host-cold-commission/3"
 COLD_SCOPE = "full-v1-entry;interactive-operators-only;no-deferred-writers"
 SCHED_DIRS = tuple(Path(p) for p in (
     "/etc/systemd/system", "/usr/local/lib/systemd/system", "/usr/lib/systemd/system", "/run/systemd/system",
@@ -282,7 +282,7 @@ SYSTEM_SLICE = Path('/sys/fs/cgroup/system.slice')
 DOCKER_SOCKET = Path('/run/docker.sock')
 DOCKER_GROUP = re.compile(r'docker-([0-9a-f]{64})\.scope')
 COMPOSE_SERVICES = {'/gf3-gf3-app-1':'gf3-app','/gf3-nginx-1':'nginx'}
-SCHEDULER_PROFILE = 'gf3-same-host-scheduler/2'
+SCHEDULER_PROFILE = 'gf3-same-host-scheduler/3'
 # Measured on the stock Ubuntu 26.04 Docker/systemd pair. A differing or future
 # normalized fragment or drop-in is unsupported, never automatically trusted.
 # KVM 51340141868, artifact 17665926025, exact ZIP SHA256 310746a8f9b03c296baee3c6ce0a280317dc1c7385f6c0d9d56da93037cba74b.
@@ -425,18 +425,107 @@ def _stable_scheduler_rows(raw,*,rescue):
     return [row for row in raw if row[0] not in omitted]
 
 
+def _mount_rows(raw):
+    require(0<len(raw)<=2<<20 and raw.endswith(b'\n'),'unbounded runtime mount observation')
+    for line in raw.splitlines():
+        head,sep,tail=line.partition(b' - ');fields=head.split(b' ');suffix=tail.split(b' ')
+        require(sep and len(fields)>=6 and fields[0].isdigit() and fields[1].isdigit() and
+                re.fullmatch(rb'[0-9]+:[0-9]+',fields[2]) and len(suffix)>=3,'unknown runtime mount observation')
+        yield int(fields[0]),tuple(map(int,fields[2].split(b':'))),fields[3],fields[4],suffix[0]
+
+
+def _transient_mount_guard(raw):
+    # /run itself is ordinarily a tmpfs. The protected unit lookup subtree
+    # must not be a separate mount (including a same-device bind mount).
+    root=os.fsencode(TRANSIENT);parent=os.fsencode(TRANSIENT.parent)
+    for _,_,_,mount,_ in _mount_rows(raw):
+        require(mount not in (root,parent) and not mount.startswith(root+b'/'),'substituted transient runtime mount')
+
+
+def _cgroup_mount_guard(raw):
+    parent=os.fsencode(SYSTEM_SLICE.parent);child=os.fsencode(SYSTEM_SLICE);candidates=[]
+    for mid,dev,source,mount,typ in _mount_rows(raw):
+        require(mount!=child and not mount.startswith(child+b'/'),'substituted system slice mount')
+        if mount==parent:candidates.append((mid,dev,source,typ))
+    require(len(candidates)==1 and candidates[0][2:]==(b'/',b'cgroup2'),'actual system cgroup2 mount required')
+    return candidates[0][:2]
+
+
+def _runtime_dir_identity(path,*,stable_contents=False):
+    before=path.lstat()
+    fd=os.open(path,os.O_PATH|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        actual=os.fstat(fd)
+        identity=lambda a:stamp(a) if stable_contents else stamp(a)[:5]
+        require(stat.S_ISDIR(actual.st_mode) and identity(before)==identity(actual)==identity(path.lstat()),
+                'runtime directory identity changed')
+        with Path('/proc/self/fdinfo',str(fd)).open('rb') as f:raw=f.read(8193)
+        ids=[line.split(':',1)[1].strip() for line in raw.decode('ascii').splitlines() if line.startswith('mnt_id:')]
+        require(0<len(raw)<=8192 and len(ids)==1 and ids[0].isdigit(),'unknown runtime directory mount identity')
+        return actual,int(ids[0])
+    finally:os.close(fd)
+
+
+def _transient_root_custody(*, uid=0, gid=0):
+    # Defaults are the real fixed root owner. Private filesystem tests bind
+    # these parameters directly, never through an operator input or argv.
+    trusted_directory(TRANSIENT.parent,uid)
+    with Path('/proc/self/mountinfo').open('rb') as f:_transient_mount_guard(f.read((2<<20)+1))
+    parents=[_runtime_dir_identity(p) for p in TRANSIENT.parents]
+    require(len(parents)>=2 and parents[0][1]==parents[1][1] and
+            all(a.st_uid in (0,uid) and not a.st_mode&0o022 for a,_ in parents),
+            'untrusted transient runtime parent custody')
+    # Only the real immediate parent stamp is needed when absence is signed:
+    # appearance/removal during admission must not be hidden by that absence.
+    ancestors=tuple((stamp(a)[:5],mount) for a,mount in parents)
+    try:root=TRANSIENT.lstat()
+    except FileNotFoundError:return ancestors,None,stamp(parents[0][0])
+    actual,mount=_runtime_dir_identity(TRANSIENT,stable_contents=True)
+    require(stamp(actual)==stamp(root) and stat.S_IMODE(actual.st_mode)==0o755 and
+            actual.st_uid==uid and actual.st_gid==gid and mount==parents[0][1] and
+            actual.st_dev==parents[0][0].st_dev,'untrusted transient runtime root')
+    return ancestors,(stamp(actual),mount),None
+
+
+def _empty_docker_kernel_scopes(*, uid=0):
+    # Unlike a missing cgroup root, this is a positive observation of the
+    # actual system slice during closed rescue commissioning.
+    trusted_directory(SYSTEM_SLICE,uid)
+    with Path('/proc/self/mountinfo').open('rb') as f:mid,dev=_cgroup_mount_guard(f.read((2<<20)+1))
+    parent,pmid=_runtime_dir_identity(SYSTEM_SLICE.parent);actual,smid=_runtime_dir_identity(SYSTEM_SLICE,stable_contents=True)
+    require(pmid==smid==mid and (os.major(parent.st_dev),os.minor(parent.st_dev))==dev and
+            actual.st_dev==parent.st_dev and actual.st_uid==uid and
+            not any(DOCKER_GROUP.fullmatch(p.name) for p in SYSTEM_SLICE.iterdir()) and
+            stamp(actual)==stamp(SYSTEM_SLICE.lstat()),'unknown or live kernel groups with absent transient root')
+    return stamp(parent)[:5],stamp(actual),mid,dev
+
+
 def scheduler_inventory(*, uid=0, roots=SCHED_DIRS, at_spools=AT_SPOOLS, jobs=EMPTY_JOBS, rescue=False):
     return scheduler_profile_digest(_scheduler_inventory_rows(uid=uid,roots=roots,at_spools=at_spools,jobs=jobs,rescue=rescue))
 
 
 def _scheduler_inventory_rows(*, uid=0, roots=SCHED_DIRS, at_spools=AT_SPOOLS, jobs=EMPTY_JOBS, rescue=False):
     present=TRANSIENT in roots
-    mark=lambda:stamp(TRANSIENT.lstat()) if os.path.lexists(TRANSIENT) else None
-    before=mark() if present else None
+    before=_transient_root_custody() if present else None
     raw=scheduler_raw_observation_rows(uid=uid,roots=roots,at_spools=at_spools,jobs=jobs,rescue=rescue)
-    rows=_stable_scheduler_rows(raw,rescue=rescue) if present else raw
-    if rows is not raw:_quiet_scheduler(at_spools,jobs,rescue=rescue)  # attest the queue again after the live cross-checks
-    require(not present or before==mark(),'transient unit directory changed during admission')
+    if not present:return raw
+    rows=_stable_scheduler_rows(raw,rescue=rescue)
+    path=str(TRANSIENT);root_rows=[r for r in raw if r[0]==path]
+    require(len(root_rows)==1,'missing or repeated transient runtime root')
+    # Real Ubuntu 26.04, systemd 259.9 (KVM run 51608229879, artifact
+    # 17778171466) proved the exact sole difference: absent in rescue and
+    # directory 0755 in normal. unit_make_transient creates it lazily.
+    # Sign the lookup slot, never fictitious files or an omitted child.
+    missing=before[1] is None
+    if missing:
+        require(rescue and root_rows==[[path,'absent']] and not any(TRANSIENT in Path(r[0]).parents for r in raw),
+                'absent transient root outside closed rescue or with child observations')
+        kernel=_empty_docker_kernel_scopes()
+    else:require(root_rows==[[path,'directory',0o755]],'transient runtime root observation differs')
+    rows=[[path,'transient-root-slot/1',0o755] if row[0]==path else row for row in rows]
+    _quiet_scheduler(at_spools,jobs,rescue=rescue)  # after the actual runtime and scope cross-checks
+    if missing:require(kernel==_empty_docker_kernel_scopes(),'closed rescue kernel view changed during admission')
+    require(before==_transient_root_custody(),'transient unit directory changed during admission')
     return rows
 
 

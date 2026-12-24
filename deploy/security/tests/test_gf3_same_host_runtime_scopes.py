@@ -12,9 +12,22 @@ except (ImportError,AttributeError):c=None
 class RuntimeScopes(unittest.TestCase):
     def setUp(self):
         self.stack=ExitStack();self.addCleanup(self.stack.close)
-        self.root=Path(self.stack.enter_context(tempfile.TemporaryDirectory(dir="/run" if os.geteuid()==0 and os.stat(tempfile.gettempdir()).st_mode&0o022 else None)));self.tr=self.root/'units';self.slice=self.root/'kernel';self.at=self.root/'at';self.static=self.root/'static';self.sock=self.root/'docker.sock'
-        for p in (self.tr,self.slice,self.at,self.static):p.mkdir(mode=0o755)
+        self.root=Path(self.stack.enter_context(tempfile.TemporaryDirectory(dir=("/run" if os.stat(tempfile.gettempdir()).st_mode&0o022 else tempfile.gettempdir()) if os.geteuid()==0 else Path.home())));self.tr=self.root/'units';self.slice=self.root/'kernel';self.at=self.root/'at';self.static=self.root/'static';self.sock=self.root/'docker.sock'
+        for p in (self.tr,self.slice,self.at,self.static):p.mkdir(mode=0o755);p.chmod(0o755)
         self.stack.enter_context(patch.object(c,'TRANSIENT',self.tr));self.stack.enter_context(patch.object(c,'SYSTEM_SLICE',self.slice))
+        if os.geteuid()!=0:
+            # Exercise the actual custody checks on an independently owned private
+            # test tree, never changing the fixed production root defaults.
+            custody=c._transient_root_custody;kernel=c._empty_docker_kernel_scopes
+            self.stack.enter_context(patch.object(c,'_transient_root_custody',lambda:custody(uid=os.geteuid(),gid=os.getegid())))
+            self.stack.enter_context(patch.object(c,'_empty_docker_kernel_scopes',lambda:kernel(uid=os.geteuid())))
+        # The private directory is not a real cgroup mount. Bind just the
+        # exact mount witness for the filesystem unit tests; stock mount
+        # validation itself is separately exercised by literal kernel rows.
+        self.cgroup_guard=c._cgroup_mount_guard
+        st,mid=c._runtime_dir_identity(self.slice.parent)
+        self.cgroup_pin=(mid,(os.major(st.st_dev),os.minor(st.st_dev)))
+        self.stack.enter_context(patch.object(c,'_cgroup_mount_guard',return_value=self.cgroup_pin))
         self.stack.enter_context(patch.object(c,'DOCKER_SOCKET',self.sock));os.mknod(self.sock,stat.S_IFSOCK|0o660);self.sock.chmod(0o660)
         self.apps={};self.managers={};self.pids={};self.calls=[];self.info=self.root/'daemon';self.gate=self.static/'gfctl-stock.timer';self.gate.write_text('[Timer]\nOnBootSec=5min\n')
         self.real_proc=c._scope_process;self.stack.enter_context(patch.object(c,'_scope_query',self.query));self.stack.enter_context(patch.object(c,'_scope_process',self.proc));self.token=b'0'*64
@@ -43,10 +56,77 @@ class RuntimeScopes(unittest.TestCase):
     def auth(self,**flags):return c.scheduler_inventory(**(self.flags|flags))
     def raw(self):return c.scheduler_raw_observation_rows(**self.flags)
     def test_domain_and_raw_separate_no_docker_in_rescue_and_all_foreign_jobs_denied(self):
-        rows=self.raw();self.assertEqual(self.auth(rescue=True),c.scheduler_profile_digest(rows));self.assertNotEqual(c.digest(rows),self.auth());self.assertEqual(self.calls,[])
+        rows=self.raw();projected=[[str(self.tr),'transient-root-slot/1',0o755] if row[0]==str(self.tr) else row for row in rows]
+        self.assertEqual(self.auth(rescue=True),c.scheduler_profile_digest(projected))
+        self.assertNotEqual(c.digest(rows),self.auth());self.assertNotEqual(c.digest(['gf3-same-host-scheduler/2',projected]),self.auth());self.assertEqual(self.calls,[])
         for jobs in (('/usr/bin/printf','11 docker-x.scope start running\n'),('/usr/bin/printf','7 old-v1.service start waiting\n')):
             with self.assertRaisesRegex(c.Refused,'scheduler transaction'):self.auth(jobs=jobs)
         (self.at/'a100').write_text('never executed');self.assertRaisesRegex(c.Refused,'at/batch',self.auth);self.assertEqual(self.calls,[])
+    def test_only_absent_closed_rescue_root_equals_exact_real_normal_slot(self):
+        normal=self.auth();raw_normal=self.raw();self.tr.rmdir()
+        self.assertIn([str(self.tr),'absent'],self.raw())
+        self.assertIn([str(self.tr),'directory',0o755],raw_normal);self.assertNotEqual(self.raw(),raw_normal)
+        self.assertEqual(self.auth(rescue=True),normal)
+        self.assertRaisesRegex(c.Refused,'outside closed rescue',self.auth)
+        # A seemingly absent tree cannot hide a live runtime group or a queued job.
+        child=self.slice/('docker-'+'a'*64+'.scope');child.mkdir()
+        self.assertRaisesRegex(c.Refused,'unpaired',self.auth,rescue=True);child.rmdir()
+        with self.assertRaisesRegex(c.Refused,'scheduler transaction'):
+            self.auth(rescue=True,jobs=('/usr/bin/printf','80 old.service start waiting\n'))
+        self.slice.rmdir()
+        with self.assertRaises((c.Refused,OSError)):self.auth(rescue=True)
+        self.slice.mkdir();self.tr.mkdir(mode=0o755);self.tr.chmod(0o755)
+        self.assertEqual(self.auth(rescue=True),normal)
+        self.tr.rmdir()
+        with patch.object(c,'_cgroup_mount_guard',return_value=(self.cgroup_pin[0]+1,self.cgroup_pin[1])):
+            self.assertRaisesRegex(c.Refused,'unknown or live kernel groups',self.auth,rescue=True)
+    def test_wrong_root_type_mode_or_owner_never_gets_the_slot(self):
+        for mode in (0o700,0o775,0o1755,0o2755):
+            self.tr.chmod(mode);self.assertRaises((c.Refused,OSError),self.auth,rescue=True)
+        self.tr.chmod(0o755)
+        if os.geteuid()==0:
+            for uid,gid in ((0,1234),(1234,0)):
+                try:os.chown(self.tr,uid,gid)
+                except OSError:continue  # a one-ID user namespace cannot map foreign IDs
+                try:self.assertRaises(c.Refused,self.auth,rescue=True)
+                finally:os.chown(self.tr,0,0)
+        self.tr.rmdir();self.tr.symlink_to(self.static,target_is_directory=True)
+        self.assertRaises((c.Refused,OSError),self.auth,rescue=True)
+        self.tr.unlink();self.tr.write_text('not a directory')
+        self.assertRaises((c.Refused,OSError),self.auth,rescue=True)
+        self.tr.unlink();self.tr.mkdir(mode=0o755)
+    def test_absence_aba_parent_change_and_final_queue_refuse_without_replay(self):
+        self.tr.rmdir();scan=c.scheduler_raw_observation_rows
+        def aba(**kw):
+            rows=scan(**kw);self.tr.mkdir();self.tr.rmdir();return rows
+        with patch.object(c,'scheduler_raw_observation_rows',side_effect=aba):
+            self.assertRaisesRegex(c.Refused,'directory changed during admission',self.auth,rescue=True)
+        quiet=c._quiet_scheduler;hits=[]
+        def changed(at,jobs,*,rescue):
+            hits.append(1)
+            if len(hits)==2:jobs=('/usr/bin/printf','80 old.service start waiting\n')
+            return quiet(at,jobs,rescue=rescue)
+        with patch.object(c,'_quiet_scheduler',side_effect=changed):
+            self.assertRaisesRegex(c.Refused,'scheduler transaction',self.auth,rescue=True)
+        self.assertEqual(len(hits),2)
+    def test_same_filesystem_bind_mount_and_descendant_substitution_refused(self):
+        def row(n,path):return (str(n)+' 1 0:42 / '+str(path)+' rw - tmpfs tmpfs rw\n').encode()
+        valid=row(1,self.root.parent)+row(2,self.root.parent/'unrelated')
+        c._transient_mount_guard(valid)
+        for target in (self.tr,self.tr/'unexpected.service',self.tr/'unexpected.d'/'child',self.tr.parent):
+            with self.assertRaisesRegex(c.Refused,'substituted transient runtime mount'):
+                c._transient_mount_guard(valid+row(3,target))
+        with self.assertRaises(c.Refused):c._transient_mount_guard(b'malformed\n')
+    def test_cgroup_mount_requires_one_real_cgroup2_root_and_no_slice_bind(self):
+        def row(n,root,path,typ):
+            return (f"{n} 1 0:42 {root} {path} rw - {typ} {typ} rw\n").encode()
+        parent=self.slice.parent
+        valid=row(41,'/',parent,'cgroup2')
+        self.assertEqual(self.cgroup_guard(valid),(41,(0,42)))
+        for bad in (row(42,'/',parent,'tmpfs'),row(42,'/foreign',parent,'cgroup2'),
+                    row(42,'/',parent.parent,'cgroup2'),valid+row(43,'/',parent,'cgroup2'),
+                    valid+row(44,'/',self.slice,'cgroup2'),valid+row(44,'/',self.slice/'docker-a.scope','cgroup2')):
+            with self.assertRaises(c.Refused):self.cgroup_guard(bad)
     def test_unknown_static_timer_or_policy_drifts_even_without_docker(self):
         a=self.auth();self.gate.write_text('[Timer]\nOnBootSec=2min\n');self.assertNotEqual(self.auth(),a)
         (self.tr/'unscheduled-unknown.service').write_text('[Unit]\n');self.assertNotEqual(self.auth(),a)

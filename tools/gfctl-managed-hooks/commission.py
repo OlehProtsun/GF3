@@ -27,13 +27,15 @@ INACTIVE=("ssh.service","ssh.socket","sshd.service","systemd-user-sessions.servi
           "cron.service","atd.service","gf3-guard.timer","gfctl-offsite-backup.timer",
           "docker.socket","docker.service","containerd.service","multi-user.target","graphical.target")
 SCOPE="full-v1-entry;interactive-operators-only;no-deferred-writers"
-STOCK_COLD_KIND="gf3-same-host-cold-commission/2"
+STOCK_COLD_KIND="gf3-same-host-cold-commission/3"
+STOCK_SCHEDULER_PROFILE="gf3-same-host-scheduler/3"
 
 
 def require_stock_scheduler_profile(c):
     # The standalone publisher may be handed a previously signed, older stage. Never issue or
     # acknowledge a grant using the old scanner, even on a rescue boot without transient scopes.
-    s.need(getattr(c,"COLD_KIND",None)==STOCK_COLD_KIND and callable(getattr(c,"scheduler_profile_digest",None)),
+    s.need(getattr(c,"COLD_KIND",None)==STOCK_COLD_KIND and getattr(c,"SCHEDULER_PROFILE",None)==STOCK_SCHEDULER_PROFILE
+           and callable(getattr(c,"scheduler_profile_digest",None)),
            "staged-control-lacks-current-scheduler-profile")
 
 

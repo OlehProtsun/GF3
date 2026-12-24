@@ -114,10 +114,13 @@ class CommissionTest(unittest.TestCase):
         plan=publish.challenge(RID,self.t);c=self.c;ctl=c.Control()
         rows=c._scheduler_inventory_rows(roots=(self.scheduler,),at_spools=(self.q,),jobs=("/usr/bin/true",),rescue=True)
         old={**plan,"kind":"gf3-same-host-cold-commission/1"};old_raw=c.digest(rows)
-        self.assertEqual(plan["kind"],"gf3-same-host-cold-commission/2")
+        old_v2=c.digest(["gf3-same-host-scheduler/2",rows])
+        old2={**plan,"kind":"gf3-same-host-cold-commission/2","scheduler_sha256":old_v2}
+        self.assertEqual(plan["kind"],"gf3-same-host-cold-commission/3")
         self.assertEqual(plan["scheduler_sha256"],c.scheduler_profile_digest(rows))
-        self.assertNotEqual(plan["scheduler_sha256"],old_raw)
-        for discarded in (old,{**plan,"scheduler_sha256":old_raw},{**old,"scheduler_sha256":old_raw}):
+        self.assertNotEqual(plan["scheduler_sha256"],old_raw);self.assertNotEqual(plan["scheduler_sha256"],old_v2)
+        for discarded in (old,old2,{**plan,"scheduler_sha256":old_v2},{**plan,"kind":old2["kind"]},
+                          {**plan,"scheduler_sha256":old_raw},{**old,"scheduler_sha256":old_raw}):
             confirm=self.seal_cold(discarded)
             proof=self.fx.inbox/"operator-cold.json"
             c.verify_cold_signature(proof.read_bytes(),proof.with_suffix(".json.sig").read_bytes(),self.key,uid=0)
@@ -129,19 +132,20 @@ class CommissionTest(unittest.TestCase):
         self.verify_unchanged()
 
     def test_validly_signed_legacy_grant_in_retained_hold_is_not_resealed_or_replayed(self):
-        # A real process has fsynced the intent and exited. A correct site signature for /1 is still not /2.
+        # A real process has fsynced the intent and exited. Correct site signatures for /1 or /2 are not /3.
         self.interrupted("hold");c=self.c;ctl=c.Control();path=ctl.incomplete
         partial=s.decode(path.read_bytes());self.assertEqual(len(partial["grants"]),1)
-        old={**partial["grants"][0]["cold"],"kind":"gf3-same-host-cold-commission/1"}
+        original=partial["grants"][0]["cold"]
         rows=c._scheduler_inventory_rows(roots=(self.scheduler,),at_spools=(self.q,),jobs=("/usr/bin/true",),rescue=True)
-        old["scheduler_sha256"]=c.digest(rows)
-        self.seal_cold(old);proof=self.fx.inbox/"operator-cold.json";sig=proof.with_suffix(".json.sig").read_bytes()
-        c.verify_cold_signature(s.canonical(old),sig,self.key,uid=0)
-        partial["grants"]=[{"cold":old,"signature":sig.decode("ascii")}]
-        path.write_bytes(s.canonical(partial));before=(path.stat().st_ino,path.stat().st_mtime_ns,path.read_bytes())
-        with self.assertRaisesRegex(s.Refused,"unknown-prior-cold-grant"):publish.challenge(RID,self.t)
-        with self.assertRaisesRegex(s.Refused,"keep-rescue"):publish.cold_status(RID)
-        self.assertEqual(before,(path.stat().st_ino,path.stat().st_mtime_ns,path.read_bytes()))
+        for version,old_digest in ((1,c.digest(rows)),(2,c.digest(["gf3-same-host-scheduler/2",rows]))):
+            old={**original,"kind":f"gf3-same-host-cold-commission/{version}","scheduler_sha256":old_digest}
+            self.seal_cold(old);proof=self.fx.inbox/"operator-cold.json";sig=proof.with_suffix(".json.sig").read_bytes()
+            c.verify_cold_signature(s.canonical(old),sig,self.key,uid=0)
+            partial["grants"]=[{"cold":old,"signature":sig.decode("ascii")}]
+            path.write_bytes(s.canonical(partial));before=(path.stat().st_ino,path.stat().st_mtime_ns,path.read_bytes())
+            with self.assertRaisesRegex(s.Refused,"unknown-prior-cold-grant"):publish.challenge(RID,self.t)
+            with self.assertRaisesRegex(s.Refused,"keep-rescue"):publish.cold_status(RID)
+            self.assertEqual(before,(path.stat().st_ino,path.stat().st_mtime_ns,path.read_bytes()))
         self.assertEqual(self.fx.leg["menu"].read_bytes(),self.original)
         self.assertFalse(any(os.path.lexists(p) for p in (ctl.state,ctl.original_menu,self.fx.leg["control"],
                                                             *(ctl.state.parent/n for n in publish.BINDINGS))))
@@ -150,13 +154,15 @@ class CommissionTest(unittest.TestCase):
     def test_current_standalone_publisher_refuses_an_older_staged_control_for_challenge_and_exit(self):
         # Mixed installer/stage is not compatibility. Keep the fixture stock slots untouched, including in readback.
         load=publish.load_reviewed_control
-        def obsolete(raw,origin):
-            c=load(raw,origin);c.COLD_KIND="gf3-same-host-cold-commission/1";return c
-        with patch.object(publish,"load_reviewed_control",side_effect=obsolete):
-            with self.assertRaisesRegex(s.Refused,"staged-control-lacks-current-scheduler-profile"):
-                publish.challenge(RID,self.t)
-            with self.assertRaisesRegex(s.Refused,"staged-control-lacks-current-scheduler-profile"):
-                publish.cold_status(RID)
+        for version,profile in ((1,1),(2,2),(3,2)):
+            def obsolete(raw,origin):
+                c=load(raw,origin);c.COLD_KIND=f"gf3-same-host-cold-commission/{version}"
+                c.SCHEDULER_PROFILE=f"gf3-same-host-scheduler/{profile}";return c
+            with patch.object(publish,"load_reviewed_control",side_effect=obsolete):
+                with self.assertRaisesRegex(s.Refused,"staged-control-lacks-current-scheduler-profile"):
+                    publish.challenge(RID,self.t)
+                with self.assertRaisesRegex(s.Refused,"staged-control-lacks-current-scheduler-profile"):
+                    publish.cold_status(RID)
         self.assertFalse(os.path.lexists(self.c.Control().incomplete));self.verify_unchanged()
 
     def verify_unchanged(self):
