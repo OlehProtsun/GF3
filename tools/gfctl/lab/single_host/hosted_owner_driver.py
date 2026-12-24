@@ -432,6 +432,18 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
     checkpoint('pre-owner-boot-view-observed',checks=cold_checks,observed=first_boot_view,approved=mirror['files'],prepared_boot=mirror['prepared_boot'])
     q.need(all(cold_checks.values()),'pre-commissioned-boot-view-not-reopened-before-owner-switch')
     checkpoint('cold-boot',**boot1)
+    if getattr(a,'rescue_only',False):
+        # The independent physical rescue component needs the actual original v1
+        # files retained by publish and an actual verified normal cold boot, not
+        # a fictitious completed daily-operation handover or an EF92 deployment.
+        t,p=refresh();attest(current);b=ask('basis')
+        validate_context(current,t,p,b,before,prg)
+        q.need(restored_scheduler(b['scheduler_sha256'],fresh_basis,mirror) and check(now_state(),'v1',0)==s,
+               'rescue-prefix-verified-v1-custody-differs')
+        return {'kind':'LAB_NATIVE_EXISTING_V1_RESCUE_PREFIX/1','source':q.SOURCE,
+                'vm_uuid':current['vm_uuid'],'owner':'v1','generation':0,'owner_terminal':False,
+                'actual_existing_v1_originals_retained':True,'signed_publication':True,'boot_mirror':first_boot_view,
+                'cold_boot':boot1,'same_incumbent_data':True,'stock_default_refused':True,**perm.DENIAL}
     # A real systemd transaction occupies the queue; the synthetic command never reads/mutates GF3.
     task='sudo -n /usr/bin/systemd-run --quiet --collect --no-block --property=Type=oneshot --unit='+UNIT+' /usr/bin/sleep 120'
     q.need(ssh(task,limit=5,check=False).returncode==0,'cannot-stage-inert-LAB-pending-job')

@@ -445,6 +445,14 @@ def main():
     except Exception as e:
         # Never publish exception details, remote stdout, bootstrap inputs, account facts, or credentials.
         code=str(e) if isinstance(e,(Refused,)) and match(r'[a-z-]{1,90}',str(e)) else 'stock-gate-or-local-operation-refused'
-        send({'result':'LAB_ONLY_COLD_REFUSED','reason':code});return 3
+        known={'hosted_rescue_guest.py':'guest','commission.py':'commission','stock_control.py':'control',
+               'stage.py':'stage','manifest.py':'manifest','gfctl-v2-setup':'setup'}
+        tb=e.__traceback__;site=None
+        while tb:
+            frame=tb.tb_frame.f_code;name=known.get(Path(frame.co_filename).name)
+            if name and frame.co_name not in ('need','require','refuse','__init__') and 1<=tb.tb_lineno<=10000:
+                site={'module':name,'line':tb.tb_lineno}
+            tb=tb.tb_next
+        send({'result':'LAB_ONLY_COLD_REFUSED','reason':code,'site':site});return 3
 
 if __name__=='__main__':raise SystemExit(main())

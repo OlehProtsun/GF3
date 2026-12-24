@@ -431,7 +431,11 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None,epoch=None):
                  attest=lambda p:qw.attest_hypervisor(qmp,p,p["port"]),refresh=lambda:write_facts("facts"),
                  post_view_facts=lambda:write_facts("facts",post_view=True),reboot_once=epoch.reboot_once,
                  rebind=rebind_owner,first=first,data_basis=data_basis,sign=lab_sign,save=save)
-            save(a.out/"lab-existing-v1-owner-terminal.json",q.canon(owner))
+            if a.rescue_only:
+                q.need(owner["kind"]=="LAB_NATIVE_EXISTING_V1_RESCUE_PREFIX/1" and owner["owner_terminal"] is False,
+                       "invalid-separate-rescue-prefix")
+                save(a.out/"lab-existing-v1-rescue-prefix.json",q.canon(owner))
+            else:save(a.out/"lab-existing-v1-owner-terminal.json",q.canon(owner))
             if a.physical_rescue:
                 import hosted_rescue
                 post,report=hosted_rescue.run(a,d,ssh=ssh,waitssh=waitssh,proof=proof,pf=pf,attest=lambda p:qw.attest_hypervisor(qmp,p,p["port"]),save=save,
@@ -454,7 +458,10 @@ def main():
     ap.add_argument("--same-guest-data",action="store_true",help="qualify separate QMP-signed copy/cache effects in their own test shelf; does not transfer v1 control")
     ap.add_argument("--same-guest-owner",action="store_true",help="separate disposable owner-transfer rehearsal; no canonical release authority")
     ap.add_argument("--physical-rescue",action="store_true",help="original COM1 with private local transport for the isolated physical qualification shelf; not stock enrollment")
+    ap.add_argument("--rescue-only",action="store_true",help="separate native existing-v1 rescue component; never a daily-operations owner terminal")
     a=ap.parse_args();os.umask(0o077)
+    from hosted_scope import require_rescue_lane
+    require_rescue_lane(a.rescue_only,a.same_guest_owner,a.physical_rescue)
     q.need(not a.physical_rescue or a.same_guest_owner,"rescue-only-with-isolated-owner-test")
     if a.same_guest_owner:
         from hosted_scope import require_owner_hosted

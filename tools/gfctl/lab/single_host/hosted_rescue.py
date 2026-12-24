@@ -36,6 +36,65 @@ TAG=b'GF3_RESCUE_RESULT '
 UUID=r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}'
 def need(ok,key):
     if not ok:raise ValueError(key)
+class RescueRefused(ValueError):
+    def __init__(self,row):
+        reason=row.get('reason') if isinstance(row,dict) else None
+        self.reason=reason if isinstance(reason,str) and re.fullmatch(r'[a-z-]{1,70}',reason) else 'refused'
+        site=row.get('site') if isinstance(row,dict) else None
+        self.site=site if valid_site(site,('guest','commission','control','stage','manifest','setup')) else None
+        super().__init__('lab-physical-rescue-'+self.reason)
+
+def valid_site(site,roles):
+    return (type(site) is dict and set(site)=={'module','line'} and site['module'] in roles
+            and type(site['line']) is int and 1<=site['line']<=10000)
+
+def failure_site(e,known):
+    tb=e.__traceback__;found=None
+    while tb:
+        code=tb.tb_frame.f_code
+        role=known.get(Path(code.co_filename).name)
+        if role and code.co_name not in ('need','require','refuse','__init__'):
+            found={'module':role,'line':tb.tb_lineno}
+        tb=tb.tb_next
+    return found if valid_site(found,tuple(known.values())) else None
+
+class RescueProgress:
+    # Each receipt marks only an already observed original gate; "transmitted"
+    # and "reset-ack" deliberately never assert the next OS has booted.
+    PHASES=('normal-topology','arm','serial-peer','first-reboot-request',
+            'cut-console','cut-ssh-negative','cut-challenge','cut-action','cut-reset-ack',
+            'resume-console','resume-ssh-negative','resume-challenge','resume-action',
+            'restore-normal-config','normal-reboot-transmitted','normal-pinned-ssh',
+            'normal-topology-returned','normal-stock-readback')
+    def __init__(self,a,pf,save):
+        self.a=a;self.save=save;self.vm=pf['vm_uuid'];self.phase=None;self.index=0
+    def begin(self,phase):
+        need(self.phase is None and self.index<len(self.PHASES) and self.PHASES[self.index]==phase,
+             'unknown-rescue-diagnostic-phase')
+        self.phase=phase
+    def _row(self,status,phase,**fields):
+        row={'kind':'LAB_PHYSICAL_RESCUE_STEP/1','source_sha':q.SOURCE,'vm_uuid':self.vm,
+             'phase':phase,'status':status,'production_authorized':False,**fields}
+        tag=phase if status=='observed' else 'refused'
+        self.save(self.a.out/('lab-physical-rescue-step-'+tag+'.json'),q.canon(row))
+    def complete(self):
+        need(self.phase is not None,'missing-rescue-diagnostic-phase')
+        self._row('observed',self.phase);self.index+=1;self.phase=None
+    def refuse(self,e):
+        category=('pinned-ssh-timeout' if type(e) is TimeoutError and str(e)=='No pinned SSH response' else
+                  'timeout' if isinstance(e,(TimeoutError,subprocess.TimeoutExpired)) else
+                  'console-milestone-timeout' if type(e) is ValueError and str(e)=='bounded-console-milestone-not-observed' else
+                  'guest-refusal' if isinstance(e,RescueRefused) else
+                  'process-failed' if isinstance(e,subprocess.CalledProcessError) else
+                  'value-gate' if isinstance(e,ValueError) else
+                  'io' if isinstance(e,OSError) else 'other')
+        site=failure_site(e,{'hosted_rescue.py':'rescue','hosted_owner_transport.py':'owner-transport',
+                             'hosted.py':'hosted','controller.py':'history-controller'})
+        fields={'category':category,'site':site}
+        if isinstance(e,RescueRefused):fields.update(guest_reason=e.reason,guest_site=e.site)
+        # A diagnostic is not causality, permission, retry or an effect readback.
+        self._row('refused',self.phase or 'between-observations',**fields)
+
 def sigbytes(doc):return json.dumps(doc,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode()+b'\n'
 def h(b):return hashlib.sha256(b).hexdigest()
 
@@ -128,10 +187,13 @@ class Wire:
         o=json.loads(val.split(TAG,1)[1])
         need(isinstance(o,dict),'untyped-rescue-console-reply')
         if o.get('result')=='LAB_ONLY_COLD_REFUSED':
-            what=o.get('reason')
-            raise ValueError('lab-physical-rescue-'+(what if isinstance(what,str) and re.fullmatch(r'[a-z-]{1,70}',what) else 'refused'))
+            raise RescueRefused(o)
         return o
 def ssh_result(result):
+    if result.returncode==3 and 1<=len(result.stdout)<=16384 and result.stdout.startswith(TAG):
+        try:row=json.loads(result.stdout[len(TAG):])
+        except (ValueError,TypeError):row=None
+        if type(row) is dict and row.get('result')=='LAB_ONLY_COLD_REFUSED':raise RescueRefused(row)
     need(result.returncode==0 and len(result.stdout)<=16384 and result.stdout.startswith(TAG),'native-SSH-cold-step-refused')
     return json.loads(result.stdout[len(TAG):])
 
@@ -157,7 +219,16 @@ def run(a,d,*,ssh,waitssh,proof,pf,attest,save,reboot_once,rescue_probe):
          str(pf.get('qmp_path'))==str(d/'qmp') and q.match('[a-f0-9]{40}',q.SOURCE)
          and pf['accel']=='KVM' and pf['egress_denied'] is True and pf['shared_mounts']==0
          and pf['guest_address']=='192.0.2.15' and pf['port']==54911,'not-the-isolated-owner-KVM')
+    progress=RescueProgress(a,pf,save)
+    try:return _run(a,d,ssh=ssh,waitssh=waitssh,proof=proof,pf=pf,attest=attest,save=save,
+                    reboot_once=reboot_once,rescue_probe=rescue_probe,progress=progress)
+    except Exception as e:
+        progress.refuse(e);raise
+
+def _run(a,d,*,ssh,waitssh,proof,pf,attest,save,reboot_once,rescue_probe,progress):
+    progress.begin('normal-topology')
     before=proof(pf['boot_id']);need(before==pf,'pre-rescue-topology-changed');attest(before)
+    progress.complete();progress.begin('arm')
     own=d/'test-authority/rescue-console-ephemeral';need(not os.path.lexists(own),'disposable-rescue-role-already-exists')
     subprocess.run(('/usr/bin/ssh-keygen','-q','-t','ed25519','-N','','-f',str(own)),stdin=subprocess.DEVNULL,
                    capture_output=True,check=True,timeout=10)
@@ -182,15 +253,21 @@ def run(a,d,*,ssh,waitssh,proof,pf,attest,save,reboot_once,rescue_probe):
                for k in ('normal_scheduler_sha256','normal_raw_scheduler_sha256','normal_workload_sha256','cmdline_sha256','console_sha256'))
          and armed['isolated_root_console_only'] is True and armed['production_authorized'] is False,
          'disposable-rescue-not-armed')
+    progress.complete();progress.begin('serial-peer')
     sock,pid=process_sock(d,d/'rescue.serial')
     grants=[];signed_schedulers=[];boots=[];slots=[]
     with sock:
         wire=Wire(sock);attest(pf)
+        progress.complete();progress.begin('first-reboot-request')
         reboot=reboot_once(pf,limit=15,rescue=True);need(reboot.returncode in (0,255),'first-disposable-reboot-refused')
+        progress.complete()
         for action,outcome in [('cut','LAB_ONLY_PARTIAL_COMMISSION_HELD'),('resume','LAB_ONLY_RECOVERED_WITH_NEW_SIGNED_GRANT')]:
+            progress.begin(action+'-console')
             wire.enter(password);attest(pf)
+            progress.complete();progress.begin(action+'-ssh-negative')
             remote=rescue_probe()
             need(remote.returncode==255 and not remote.stdout,'SSH-must-be-unavailable-in-rescue')
+            progress.complete();progress.begin(action+'-challenge')
             wire.send((PROBE+'challenge').encode());reply=wire.row()
             g=reply['grant'];facts=reply['facts'];b=facts['boot']
             need(facts['scheduler_domain']=='gf3-same-host-scheduler/2','wrong-signed-test-cold-domain')
@@ -207,21 +284,29 @@ def run(a,d,*,ssh,waitssh,proof,pf,attest,save,reboot_once,rescue_probe):
             sig=subprocess.run(('/usr/bin/ssh-keygen','-Y','sign','-f',str(own),'-n',NS,'-'),input=raw,
                              capture_output=True,check=True,timeout=10).stdout
             need(sig.startswith(b'-----BEGIN SSH SIGNATURE-----') and len(sig)<2048,'failed-disposable-cold-signature')
+            progress.complete();progress.begin(action+'-action')
             wire.send((PROBE+action+' '+str(g['issued'])+' ').encode()+base64.b64encode(sig));record=wire.row()
             need(record['result']==outcome and record['facts']==facts,'wrong-test-slot-outcome')
             grants.append(h(raw));signed_schedulers.append(g['scheduler_sha256']);boots.append(b)
             if action=='cut':
                 need(record.get('partial_on_disk') is True and record.get('signed_slots')==2,'cut-did-not-leave-two-real-slots')
-                slots.append(2);reset_same_vm(d,pf,attest,pid)
+                slots.append(2)
+                progress.complete();progress.begin('cut-reset-ack')
+                reset_same_vm(d,pf,attest,pid);progress.complete()
             else:
                 need(record.get('sealed_slots')==3 and record.get('distinct_grants')==2,'recovery-not-durable')
-                slots.append(3)
+                slots.append(3);progress.complete()
+        progress.begin('restore-normal-config')
         wire.send((PROBE+'normal').encode());done=wire.row()
         need(done=={'result':'LAB_ONLY_RESTORED_EXACT_PREVIOUS_BOOT','boot':boots[-1],'production_authorized':False},'default-or-root-lock-not-restored')
+        progress.complete();progress.begin('normal-reboot-transmitted')
         wire.send(b'/usr/bin/systemctl reboot')
+    progress.complete();progress.begin('normal-pinned-ssh')
     end=waitssh(pf['boot_id']);need(end not in [pf['boot_id'],*boots],'normal-boot-not-distinct')
+    progress.complete();progress.begin('normal-topology-returned')
     after=proof(end);attest(after)
     need(pf.keys()==after.keys() and all(pf[k]==after[k] for k in pf if k!='boot_id'),'native-after-rescue-topology-drift')
+    progress.complete();progress.begin('normal-stock-readback')
     normal=ssh(START+HOME+'/hosted_rescue_guest.py check-normal',check=False,limit=90)
     refusal=safe_profile_refusal(normal,signed_schedulers[-1])
     if refusal is not None:
@@ -233,6 +318,7 @@ def run(a,d,*,ssh,waitssh,proof,pf,attest,save,reboot_once,rescue_probe):
          and returned['fixed_setup_denied']==15 and returned['scheduler_rechecked'] is True and all(returned[k]==armed[k] for k in
                  ('scheduler_domain','normal_scheduler_sha256','normal_raw_scheduler_sha256','normal_workload_sha256','cmdline_sha256','console_sha256'))
          and returned['grub_sha256']==armed['grub_sha256'] and returned['production_authorized'] is False,'original-normal-boot-not-confirmed')
+    progress.complete()
     return after,{'kind':'GFCTL_PHYSICAL_KVM_COLD_RESUME_AND_NORMAL_RETURN_LAB_ONLY/1','source_sha':q.SOURCE,
             'exact_product_module_sha256':hashes['commission.py'],'restored_boot_config_sha256':armed['grub_sha256'],'restored_complete_scheduler_sha256':returned['normal_raw_scheduler_sha256'],
             'restored_scheduler_authority_sha256':returned['normal_scheduler_sha256'],'scheduler_domain':returned['scheduler_domain'],

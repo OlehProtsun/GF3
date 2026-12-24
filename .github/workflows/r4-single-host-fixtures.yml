@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   prepare:
-    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-v20-lab-managed-qualification-1223'
+    if: github.repository == 'OlehProtsun/GF3' && (github.ref == 'refs/heads/codex/gf3-v20-lab-managed-qualification-1223' || github.ref == 'refs/heads/codex/gf3-v20-lab-rescue-only-1224')
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     permissions:

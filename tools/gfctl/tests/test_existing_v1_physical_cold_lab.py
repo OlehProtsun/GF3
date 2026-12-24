@@ -129,6 +129,64 @@ class LabShape(unittest.TestCase):
                             with self.assertRaisesRegex(guest.Refused,'unexpected-standard-setup-admission'):
                                 guest.native_setup_denials(guest.h(b'kit identity'),'3'*32)
                             self.assertEqual(seen[-1],allowed)
+    def test_rescue_component_lane_is_distinct_and_not_a_complete_owner_run(self):
+        import hosted_scope as scope
+        for ref in (scope.RESCUE_REF,scope.OWNER_REF,scope.HOSTED_REF,'refs/heads/PROD2'):
+            for isolate in (False,True):
+                for owner in (False,True):
+                    for physical in (False,True):
+                        with patch.dict(os.environ,{'GITHUB_REF':ref},clear=True):
+                            if isolate==(ref==scope.RESCUE_REF) and (not isolate or owner and physical):
+                                scope.require_rescue_lane(isolate,owner,physical)
+                            else:
+                                with self.assertRaises(ValueError):scope.require_rescue_lane(isolate,owner,physical)
+        root=spot.parents[3]
+        cfg=(root/'.github/workflows/r4-existing-v1-physical-rescue-only.yml').read_text()
+        self.assertIn('branches: [codex/gf3-v20-lab-rescue-only-1224]',cfg)
+        self.assertIn(' --same-guest-owner --physical-rescue --rescue-only',cfg)
+        self.assertIn('test ! -e "$RUNNER_TEMP/gf3-r4-v1-owner-receipts/lab-existing-v1-owner-terminal.json"',cfg)
+        self.assertIn('test -s "$RUNNER_TEMP/gf3-r4-v1-owner-receipts/lab-existing-v1-rescue-prefix.json"',cfg)
+        self.assertIn('test -s "$RUNNER_TEMP/gf3-r4-v1-owner-receipts/lab-physical-rescue-terminal.json"',cfg)
+        self.assertIn('TOOL_SOURCE: '+drv.q.SOURCE,cfg)
+        self.assertNotIn('workflow_dispatch',cfg)
+    def test_rescue_progress_never_invents_next_boot_or_replays(self):
+        docs={}
+        def save(path,data):
+            self.assertNotIn(path,docs)
+            docs[path]=json.loads(data)
+        a=SimpleNamespace(out=Path('/component-receipts'));state=drv.RescueProgress(a,{'vm_uuid':'fixture'},save)
+        with self.assertRaises(ValueError):state.begin('normal-pinned-ssh')
+        for phase in state.PHASES:
+            state.begin(phase)
+            if phase=='normal-pinned-ssh':break
+            state.complete()
+        state.refuse(TimeoutError('No pinned SSH response'))
+        transmitted=docs[a.out/'lab-physical-rescue-step-normal-reboot-transmitted.json']
+        self.assertEqual(transmitted['status'],'observed')
+        refused=docs[a.out/'lab-physical-rescue-step-refused.json']
+        self.assertEqual((refused['phase'],refused['category']),('normal-pinned-ssh','pinned-ssh-timeout'))
+        self.assertIs(refused['production_authorized'],False)
+        self.assertNotIn(a.out/'lab-physical-rescue-step-normal-pinned-ssh.json',docs)
+        for tag in ('normal-topology-returned','normal-stock-readback'):
+            self.assertNotIn(a.out/('lab-physical-rescue-step-'+tag+'.json'),docs)
+    def test_ssh_guest_refusal_type_does_not_accept_or_export_raw_data(self):
+        f=lambda obj:SimpleNamespace(returncode=3,stdout=drv.TAG+drv.sigbytes(obj))
+        row={'result':'LAB_ONLY_COLD_REFUSED','reason':'actual-gate-blocked','site':{'module':'commission','line':1234}}
+        with self.assertRaises(drv.RescueRefused) as cm:drv.ssh_result(f(row))
+        self.assertEqual((cm.exception.reason,cm.exception.site),('actual-gate-blocked',row['site']))
+        for bad in (dict(row,site={'module':'/private/path','line':42}),dict(row,site={'module':'guest','line':True}),
+                    dict(row,site={'module':'control','line':900000}),dict(row,site={'module':'stage','line':1,'raw':'secret'})):
+            with self.assertRaises(drv.RescueRefused) as cm:drv.ssh_result(f(bad))
+            self.assertIsNone(cm.exception.site)
+        with self.assertRaises(ValueError):drv.ssh_result(SimpleNamespace(returncode=255,stdout=b'private raw data'))
+    def test_unknown_failure_category_does_not_publish_exception_text(self):
+        docs=[];state=drv.RescueProgress(SimpleNamespace(out=Path('/component-receipts')),{'vm_uuid':'fixture'},
+                                        lambda p,data:docs.append(json.loads(data)))
+        state.begin('normal-topology')
+        try:raise RuntimeError('private arbitrary error text')
+        except RuntimeError as err:state.refuse(err)
+        self.assertEqual(docs[0]['category'],'other')
+        self.assertNotIn('private arbitrary',str(docs))
     def test_signing_bytes_and_scope_cannot_be_a_production_cold_grant(self):
         obj={'scope':guest.SCOPE,'request':'3'*32,'machine':'5'*32}
         self.assertEqual(drv.sigbytes(obj),guest.canon(obj));self.assertEqual(guest.NS,drv.NS)

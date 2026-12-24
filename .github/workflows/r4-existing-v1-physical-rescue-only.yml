@@ -1,0 +1,145 @@
+# Scope: one separately reviewed disposable KVM; no production authority or canonical CI.
+name: R4 isolated existing-v1 physical rescue component
+on:
+  push:
+    branches: [codex/gf3-v20-lab-rescue-only-1224]
+    paths: [.github/workflows/r4-existing-v1-physical-rescue-only.yml, .github/workflows/r4-single-host-fixtures.yml, tools/gfctl/lab/single_host/**, tools/gfctl/tests/test_native_managed_precold_mirror.py]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  prepare-fixtures:
+    permissions:
+      contents: write
+    uses: ./.github/workflows/r4-single-host-fixtures.yml
+  native-rescue-component:
+    needs: prepare-fixtures
+    permissions:
+      contents: read
+      actions: read
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-v20-lab-rescue-only-1224'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 100
+    env:
+      TOOL_SOURCE: 3118387c43ea69e5d39e3c5beee9bbd81329d0a4
+      HARNESS_SOURCE: e9673714f685f33d0729e2d9a32725a56c428a5a
+      V1_SOURCE: 386a4177457804024a6015316d3ec0d322f726f9
+      R3_SOURCE: 3da3c9d10177e75ceeb9508dcecfe7fd06049492
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 3118387c43ea69e5d39e3c5beee9bbd81329d0a4
+          path: product
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: e9673714f685f33d0729e2d9a32725a56c428a5a
+          path: exact-history
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require actual disposable runner and exact durable source
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted && test "$GITHUB_REPOSITORY" = OlehProtsun/GF3
+          test "$GITHUB_REF" = refs/heads/codex/gf3-v20-lab-rescue-only-1224
+          test ! -e /opt/gf && test -c /dev/kvm
+          test "$(git -C product rev-parse HEAD)" = "$TOOL_SOURCE"
+          test "$(git -C exact-history rev-parse HEAD)" = "$HARNESS_SOURCE"
+          git -C exact-history fetch --no-tags --depth=1 origin "$R3_SOURCE" "$V1_SOURCE" 864b7e52e410a47165103f9fb4256c3a7e7787ee e65a767ad7c58d983484375073a958bd944f6a93 4967efe8d66d1e5d27022ff944c54cdd83cb47d1 059cd0030a23e64272cb2af1235b8bfd46d2ab89 1f82a51cee51824bad63267abf14a879340bdbd6
+          git -C exact-history cat-file -e "$R3_SOURCE^{tree}"
+          git -C exact-history cat-file -e "$V1_SOURCE:tools/gfctl-install/lab/v1-menu.gz"
+      - name: Build and verify exact unsigned installation material
+        run: |
+          set -euo pipefail; umask 077
+          w="$RUNNER_TEMP/r4-v1-qualification-prep"; mkdir -m700 "$w" "$w/wheels"
+          python3 -m pip --isolated --disable-pip-version-check download --no-deps --only-binary=:all: --require-hashes --dest "$w/wheels" -r product/tools/gfctl/requirements-tui.lock
+          test "$(find "$w/wheels" -maxdepth 1 -name '*.whl' -type f | wc -l)" = 9
+          python3 -B product/tools/gfctl-live-placement/build.py --repo product --revision "$TOOL_SOURCE" --wheels "$w/wheels" --out "$w/gfctl-live-r4.pyz"
+          test "$(wc -c <"$w/gfctl-live-r4.pyz")" = 2995851
+          printf '%s  %s\n' 1604178ad6c3fa018ab0acf897a67d64fa3a1024620969c565c0b5ed0bea7e83 "$w/gfctl-live-r4.pyz" | sha256sum --check
+          /usr/bin/python3 -B product/tools/gfctl-existing-v1/build.py --repo product --revision "$TOOL_SOURCE" --wheels "$w/wheels" --out "$w/unsigned-kit"
+          cmp "$w/gfctl-live-r4.pyz" "$w/unsigned-kit/gfctl-live-r4.pyz"
+          PYTHONPATH="$PWD/product/tools/gfctl" /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p test_native_managed_ingress_trace.py
+      - name: Retain unsigned exact-source installation material for audit
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-gfctl-rescue-only-unsigned-kit-3118387-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/r4-v1-qualification-prep/unsigned-kit/
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/r4-pinned-original-oci
+          key: r4-original-lab-fixtures-${{ hashFiles('tools/gfctl/lab/single_host/hosted-fixture-archives.json') }}
+          fail-on-cache-miss: true
+      - name: Stage only the exact synthetic R3 artifacts for the first read-only media
+        run: |
+          set -euo pipefail; umask 077
+          /usr/bin/python3 -B tools/gfctl/lab/single_host/hosted_original_oci.py
+          /usr/bin/python3 -B tools/gfctl/lab/single_host/hosted_r3_inputs.py --history exact-history
+          /usr/bin/python3 -B tools/gfctl/lab/single_host/hosted_managed_release_media.py
+      - name: Prepare the protected second-media tree
+        run: |
+          set -euo pipefail; umask 077
+          w="$RUNNER_TEMP/r4-v1-qualification-prep"
+          git -C exact-history show "$V1_SOURCE:tools/gfctl-install/lab/pinned_nginx.py" > "$w/pinned_nginx.py"
+          test "$(git -C exact-history rev-parse "$V1_SOURCE:tools/gfctl-install/lab/pinned_nginx.py")" = "$(git hash-object "$w/pinned_nginx.py")"
+          python3 -I -S -B -c 'from pathlib import Path; import runpy,sys; runpy.run_path(sys.argv[1])["obtain"](Path(sys.argv[2]))' "$w/pinned_nginx.py" "$w/nginx.oci.tar"
+          python3 -I -B tools/gfctl/lab/single_host/prepare.py --product product --history exact-history --candidate "$TOOL_SOURCE" --nginx-oci "$w/nginx.oci.tar" --out "$w/v1-tree"
+      - name: Verify the owner contract against exact synthetic LAB inputs
+        run: |
+          set -euo pipefail; umask 077
+          w="$RUNNER_TEMP/r4-v1-qualification-prep"
+          GFCTL_TEST_SYNTHETIC_GOLDEN="$RUNNER_TEMP/gf3-r3-hosted-input/17376136643.zip" GFCTL_TEST_BACKUP_PRODUCT="$PWD/product" /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p test_single_host_v1_owner.py
+          /usr/bin/python3 -B -m unittest discover -v -s product/tools/gfctl-existing-v1/tests -p test_preflight.py
+          GFCTL_TEST_BACKUP_PRODUCT="$PWD/product" GFCTL_NATIVE_MEDIA_KIT="$w/unsigned-kit" GFCTL_NATIVE_HISTORIC="$RUNNER_TEMP/gfctl-rehearsal-original-OCIs/native.zip" GFCTL_NATIVE_CONSUMER="$RUNNER_TEMP/gfctl-rehearsal-original-OCIs/compatible.zip" GFCTL_NATIVE_HISTORY="$PWD/exact-history" PYTHONPATH="$PWD/product/tools/gfctl" /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p 'test_native_managed*.py'
+          PYTHONPATH="$PWD/product/tools/gfctl" /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p 'test_single_host_v1_native_lifecycle.py'
+          /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p 'test_existing_v1_physical_cold_lab.py'
+      - name: Make real KVM and official host utilities available on this disposable runner only
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted && test -c /dev/kvm && test ! -e /opt/gf
+          sudo apt-get -q update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage ubuntu-keyring acl python3-pyte
+          sudo setfacl -m "u:$(id -un):rw" -- /dev/kvm
+          w="$RUNNER_TEMP/r4-v1-qualification-prep"
+          (
+            cd "$w"
+            curl --fail --silent --show-error --proto '=https' --max-time 60 \
+              --output sqlite3_3.46.1-9ubuntu0.5_amd64.deb \
+              https://archive.ubuntu.com/ubuntu/pool/main/s/sqlite3/sqlite3_3.46.1-9ubuntu0.5_amd64.deb
+            printf '%s  %s\n' 0acf2352d42894024134a20f354aa39392ed59467fea11dd47efe527284b964c sqlite3_3.46.1-9ubuntu0.5_amd64.deb | sha256sum --check
+            dpkg-deb -x sqlite3_3.46.1-9ubuntu0.5_amd64.deb sqlite
+          )
+      - name: Prove the actual read-only ISO login metadata without displaying any fixture value
+        run: |
+          set -euo pipefail; umask 077
+          GFCTL_NATIVE_HISTORY="$PWD/exact-history" /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p test_hosted_restore_auth_media.py
+      - name: Prove the independent physical rescue component on a real existing-v1 guest
+        run: |
+          set -euo pipefail; umask 077
+          w="$RUNNER_TEMP/r4-v1-qualification-prep"
+          /usr/bin/python3 -B tools/gfctl/lab/single_host/hosted.py --history exact-history --prepared "$w/v1-tree" --bundle "$w/gfctl-live-r4.pyz" --out "$RUNNER_TEMP/gf3-r4-v1-owner-receipts" --dashboard --same-guest-owner --physical-rescue --rescue-only
+          test ! -e "$RUNNER_TEMP/gf3-r4-v1-owner-receipts/lab-existing-v1-owner-terminal.json"
+          test -s "$RUNNER_TEMP/gf3-r4-v1-owner-receipts/lab-existing-v1-rescue-prefix.json"
+          test -s "$RUNNER_TEMP/gf3-r4-v1-owner-receipts/passive-terminal.json"
+          test -s "$RUNNER_TEMP/gf3-r4-v1-owner-receipts/lab-physical-rescue-terminal.json"
+      - name: Retain sanitized ownership and passive enrollment receipts only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-gfctl-existing-v1-lab-rescue-only-3118387-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/gf3-r4-v1-owner-receipts/lab-owner-step-*.json
+            ${{ runner.temp }}/gf3-r4-v1-owner-receipts/lab-existing-v1-rescue-prefix.json
+            ${{ runner.temp }}/gf3-r4-v1-owner-receipts/lab-physical-rescue-step-*.json
+            ${{ runner.temp }}/gf3-r4-v1-owner-receipts/lab-physical-rescue-terminal.json
+            ${{ runner.temp }}/gf3-r4-v1-owner-receipts/lab-physical-rescue-scheduler-diagnostic.json
+            ${{ runner.temp }}/gf3-r4-v1-owner-receipts/lab-dashboard-terminal.json
+            ${{ runner.temp }}/gf3-r4-v1-owner-receipts/lab-dashboard-blocked.json
+            ${{ runner.temp }}/gf3-r4-v1-owner-receipts/passive-terminal.json
+          retention-days: 7
+          if-no-files-found: warn

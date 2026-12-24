@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from hosted_scope import HOSTED_REPO, HOSTED_TEMP, OWNER_REF, require_owner_hosted
+from hosted_scope import HOSTED_REPO, HOSTED_TEMP, OWNER_REF, RESCUE_REF, require_owner_hosted
 from prepare import need
 
 ORIGINALS = {int(key): tuple(pin) for key, pin in
@@ -50,7 +50,7 @@ def gh_api(root, path, *, destination=None):
 def prepare():
     need(os.geteuid() != 0 and os.environ.get("GITHUB_ACTIONS") == "true" and
          os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.environ.get("GITHUB_REPOSITORY") == HOSTED_REPO and
-         os.environ.get("GITHUB_REF") == OWNER_REF and os.environ.get("RUNNER_TEMP") == str(HOSTED_TEMP)
+         os.environ.get("GITHUB_REF") in (OWNER_REF,RESCUE_REF) and os.environ.get("RUNNER_TEMP") == str(HOSTED_TEMP)
          and not Path("/opt/gf").exists(), "requires-isolated-hosted-fixture-preparation")
     destination = HOSTED_TEMP / STAGED
     names = {f"artifact-{key}.zip": pin for key, pin in ORIGINALS.items()}
