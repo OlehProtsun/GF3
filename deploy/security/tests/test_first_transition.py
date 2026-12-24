@@ -102,7 +102,7 @@ class FirstTests(ContextTest):
             s=(p.FIRST_SOURCE,"active","manifest","approval",b"env",None,("net","cidr","volume"),CI)
             for mod, key, mock in [(p,"_CONTROL_SESSION",(control,object(),"1"*32,7)),(r,"STATE",store),
                     (r,"lock",lambda *a,**kw:nullcontext(held)),(p,"maintenance_state",lambda *a,**kw:s),
-                    (p,"first_transition_grant",lambda *a:"3"*64),(r,"maintenance_tool",Mock()),
+                    (p,"first_transition_grant",lambda *a:("3"*64,NOW+37)),(r,"maintenance_tool",Mock()),
                     (p,"candidate",lambda *a:nullcontext(store)),(p,"sync_directory",lambda path:None)]:
                 stack.enter_context(patch.object(mod,key,mock))
             engine=stack.enter_context(patch.object(p,"engine",return_value=0))
@@ -115,6 +115,7 @@ class FirstTests(ContextTest):
             self.assertEqual((action,target),("maintenance-deploy",TARGET))
             permit=json.loads((bundle/"capability.json").read_bytes())
             self.assertEqual((permit["nonce"],permit["target"],permit["grant"]),(nonce,TARGET,"3"*64))
+            self.assertEqual(permit["expires"],NOW+37)  # signed approval expires before the normal 180-second cap
             confirm.assert_called_once_with(TARGET);no_approve.assert_not_called()
             control.effect.assert_called_once_with("1"*32,6,TARGET,prepare_fd=7)
     def test_ordinary_next_release_does_not_read_first_transition_approval(self):
@@ -129,6 +130,12 @@ class FirstTests(ContextTest):
             ordinary.assert_called_once_with(False,TARGET,next_target,expected_ci=CI)
             first.assert_not_called()
     def test_slow_staging_expires_capability_before_spend_or_live_approval(self):
+        self.refuses_at_expiry(cap=180,signed=900,advance="clone",expected="expired before spend")
+    def test_signed_approval_expires_during_final_site_proof_before_spend(self):
+        self.refuses_at_expiry(cap=37,signed=37,advance="final-proof",expected="expired before spend")
+    def test_capability_cannot_extend_a_still_valid_shorter_signed_grant(self):
+        self.refuses_at_expiry(cap=180,signed=37,advance=None,expected="exceeds its signed deadline")
+    def refuses_at_expiry(self, *, cap, signed, advance, expected):
         with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
             store=Path(root);bundle=store/"request";bundle.mkdir();request="2"*32;nonce="1"*64
             clock=[NOW];control=Mock(now=lambda:clock[0]);mod=SimpleNamespace(Control=lambda:control,REQ_ENV="FIRST_FIXTURE")
@@ -136,14 +143,19 @@ class FirstTests(ContextTest):
             s=(p.FIRST_SOURCE,"active","manifest",("approval",None,"pin"),b"env",None,baseline,ci)
             helper=SimpleNamespace(__file__=str(HERE/"gf3_prepare_release.py"), FIRST_KIND=p.FIRST_KIND,
                 FIRST_SOURCE=p.FIRST_SOURCE,FIRST_USED=p.FIRST_USED,maintenance_state=lambda *a,**kw:s,
-                first_transition_grant=lambda *a:"3"*64,review_digest=lambda x:"review",candidate=lambda *a:nullcontext(store),
+                first_transition_grant=lambda *a:("3"*64,NOW+signed),review_digest=lambda x:"review",candidate=lambda *a:nullcontext(store),
                 approve=Mock(side_effect=AssertionError))
             control.stock_preparer.return_value=helper
             profile=dict(target=TARGET,schema="a",before_schema="a",expected_history="b",before_history="b",release_image_id="image")
             tool=Mock();tool.migration_ids.return_value=("example",);tool.MEDIA_DIRECTORY="communication-gifs"
-            for key,fn in [("same_host_module",lambda:mod),("startup_proof",lambda *a:profile),("STATE",store),
+            proof_calls=[]
+            def proof(stage):
+                proof_calls.append(stage)
+                if advance=="final-proof" and len(proof_calls)==2:clock[0]=NOW+signed
+                return profile
+            for key,fn in [("same_host_module",lambda:mod),("startup_proof",proof),("STATE",store),
                     ("maintenance_tool",lambda *a:tool),("maintenance_database",lambda v:store/"data"/"SQLite.db"),
-                    ("verify_profile_image",lambda *_:None),("first_restore_clone",lambda *a:clock.__setitem__(0,NOW+180)),
+                    ("verify_profile_image",lambda *_:None),("first_restore_clone",lambda *a:clock.__setitem__(0,NOW+cap) if advance=="clone" else None),
                     ("preflight",lambda *a:None),("stage_bundle",lambda *a:None),("snapshot",lambda *a:None),
                     ("maintenance_cutover",Mock(side_effect=AssertionError))]:
                 stack.enter_context(patch.object(r,key,fn))
@@ -151,8 +163,8 @@ class FirstTests(ContextTest):
             stack.enter_context(patch.dict(os.environ,{"FIRST_FIXTURE":request}))
             spend=stack.enter_context(patch.object(r,"first_consume",side_effect=AssertionError))
             permit=dict(kind=p.FIRST_KIND,nonce=nonce,target=TARGET,before=p.FIRST_SOURCE,request=request,
-                        grant="3"*64,review="review",expires=NOW+180)
-            with self.assertRaisesRegex(r.ReleaseError,"expired before spend"):r.first_transition_deploy(bundle,TARGET,nonce,permit)
+                        grant="3"*64,review="review",expires=NOW+cap)
+            with self.assertRaisesRegex(r.ReleaseError,expected):r.first_transition_deploy(bundle,TARGET,nonce,permit)
             self.assertFalse((store/p.FIRST_USED).exists())
             spend.assert_not_called();helper.approve.assert_not_called()
     def test_journal_requires_exact_old_release_before_stopping_anything(self):
@@ -297,7 +309,7 @@ class SignedTests(ContextTest):
     def check(self,ci=CI):
         return p.first_transition_grant(p.FIRST_SOURCE,TARGET,ci,self.control,c,"f"*32)
     def test_genuine_detached_approval_and_single_use_file(self):
-        self.sign();self.assertEqual(self.check(),hashlib.sha256(self.raw.read_bytes()).hexdigest())
+        self.sign();self.assertEqual(self.check(),(hashlib.sha256(self.raw.read_bytes()).hexdigest(),self.doc["expires"]))
         # Actual O_EXCL and fsync. Host ownership check is exercised on root runs.
         with patch.object(r,"safe_path",side_effect=lambda path,private: self.assertEqual(path,self.state)):
             r.first_consume(self.state/p.FIRST_USED,{"test":"consumed"})

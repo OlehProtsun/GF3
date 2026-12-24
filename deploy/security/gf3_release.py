@@ -1538,11 +1538,13 @@ def first_transition_deploy(bundle, target, nonce, permit):
             "unrecognized first-transition authorization")
     def admitted():
         r = helper.maintenance_state(target, live=True)
-        require(r[0] == helper.FIRST_SOURCE and helper.review_digest(r) == permit["review"]
-                and helper.first_transition_grant(r[0], target, r[-1], control, module, request) == permit["grant"],
-                "first-transition exact release, canonical CI or approvals changed")
-        return r
-    reviewed = admitted()
+        require(r[0] == helper.FIRST_SOURCE and helper.review_digest(r) == permit["review"],
+                "first-transition exact release or canonical CI changed")
+        grant, signed_until = helper.first_transition_grant(r[0], target, r[-1], control, module, request)
+        require(grant == permit["grant"] and permit["expires"] <= signed_until,
+                "first-transition approval changed or capability exceeds its signed deadline")
+        return r, signed_until
+    reviewed, signed_until = admitted()
     before, _, _, approval, env, _, baseline, *_ = reviewed
     tool = maintenance_tool(target, Path(helper.__file__).absolute())
     ids = tool.migration_ids(git, before)
@@ -1568,11 +1570,12 @@ def first_transition_deploy(bundle, target, nonce, permit):
     store(previous/"baseline.json", baseline)
     store(previous/"release.json", {"sha": before})
     store(candidate/"release.json", {"sha": target, "previous": str(previous), "baseline": baseline, "maintenance": str(bundle)})
-    require(admitted() == reviewed, "first-transition state changed during preparation")
+    require(admitted() == (reviewed, signed_until), "first-transition state changed during preparation")
     require(startup_proof("before") == p, "first-transition startup authority changed")
     # Persist a one-shot receipt BEFORE the first change to live approval/traffic.
     # Any ambiguous interruption requires visible recovery; it never re-arms a grant.
-    require(int(control.now()) < permit["expires"], "first-transition capability expired before spend; inspect original request")
+    require(int(control.now()) < min(permit["expires"], signed_until),
+            "first-transition authorization expired before spend; inspect original request")
     first_consume(STATE / helper.FIRST_USED, {"request": request, "before": before, "target": target,
                   "grant_sha256": permit["grant"], "ci": list(reviewed[-1]), "transaction": bundle.name})
     os.replace(bundle/"capability.json", bundle/"capability-consumed.json")
