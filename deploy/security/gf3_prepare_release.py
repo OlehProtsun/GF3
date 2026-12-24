@@ -275,6 +275,7 @@ FIRST_PINNED = {
     "GF3.WebApi/Infrastructure/GfctlEfCatalog.cs": "cbb97171d42b63a6aefa8a372beeca18735759bf",
     "GF3.WebApi/Infrastructure/GfctlV2Startup.cs": "9dde80c12b914a470995d2948175538a6f8b14f7",
     "GF3.WebApi/Program.cs": "8af1a34d6ef1c25b139487c81c61499a22e05db3",
+    "deploy/security/tests/rehearse_release.py": "3a66ed9308ba6f3be9b0be586045feea6664da33",
 }
 FIRST_HOOKS = {"prepare": HELPER_PATH, "engine": ENGINE_PATH, "control": "deploy/security/gf3_same_host_control.py"}
 FIRST_TEST = "deploy/security/tests/test_first_transition.py"

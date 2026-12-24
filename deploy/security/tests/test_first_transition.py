@@ -53,7 +53,7 @@ class FirstTests(ContextTest):
         return p.first_transition_delta(self.git,p.FIRST_SOURCE,TARGET)
     def test_exact_canonical_delta_is_total_and_sorted(self):
         d=self.delta()
-        self.assertEqual(len(d["changes"]),12)
+        self.assertEqual(len(d["changes"]),13)
         self.assertEqual([x["path"] for x in d["changes"]],sorted(self.git.rows))
         self.assertEqual((d["before"],d["target"],d["migrations_tree"]),(p.FIRST_SOURCE,TARGET,p.FIRST_MIGRATIONS))
         for x in d["changes"]:
@@ -71,6 +71,16 @@ class FirstTests(ContextTest):
         with self.assertRaises(r.ReleaseError):self.delta()
         self.git.rows["deploy/security/extra.py"]=[":000000","100644","0"*40,"f"*40,"A"]
         with self.assertRaises(r.ReleaseError):self.delta()
+    def test_only_exact_historical_ci_rehearsal_is_admitted(self):
+        path = "deploy/security/tests/rehearse_release.py"
+        self.assertEqual(p.FIRST_PINNED[path], "3a66ed9308ba6f3be9b0be586045feea6664da33")
+        for changed in ("different-blob", "missing", "extra-sibling"):
+            git = GitRows()
+            if changed == "different-blob": git.rows[path][3] = "f"*40
+            elif changed == "missing": del git.rows[path]
+            else: git.rows[path+".other"] = list(git.rows[path])
+            with self.subTest(changed=changed), self.assertRaises(r.ReleaseError):
+                p.first_transition_delta(git, p.FIRST_SOURCE, TARGET)
     def test_wrong_qualified_blob_or_partial_z_input_refused(self):
         self.git.rows[next(iter(p.FIRST_PINNED))][3]="8"*40
         with self.assertRaises(r.ReleaseError):self.delta()
