@@ -151,7 +151,7 @@ def safe_profile_refusal(result,expected):
                      all(re.fullmatch(r'[0-9a-f]{64}',e[k]) for k in ('path_sha256','row_sha256')) for e in samples),'unrecognized-cross-boot-diagnostic')
         return o
     except (ValueError,TypeError,KeyError):return None
-def run(a,d,*,ssh,waitssh,proof,pf,attest,save):
+def run(a,d,*,ssh,waitssh,proof,pf,attest,save,reboot_once,rescue_probe):
     temp=require_owner_hosted()
     need(d==temp/'gf3-r4-v1-qualification-kvm' and getattr(a,'same_guest_owner',False) and
          str(pf.get('qmp_path'))==str(d/'qmp') and q.match('[a-f0-9]{40}',q.SOURCE)
@@ -186,10 +186,10 @@ def run(a,d,*,ssh,waitssh,proof,pf,attest,save):
     grants=[];signed_schedulers=[];boots=[];slots=[]
     with sock:
         wire=Wire(sock);attest(pf)
-        reboot=ssh('sudo -n /usr/bin/systemctl reboot',limit=15,check=False);need(reboot.returncode in (0,255),'first-disposable-reboot-refused')
+        reboot=reboot_once(pf,limit=15,rescue=True);need(reboot.returncode in (0,255),'first-disposable-reboot-refused')
         for action,outcome in [('cut','LAB_ONLY_PARTIAL_COMMISSION_HELD'),('resume','LAB_ONLY_RECOVERED_WITH_NEW_SIGNED_GRANT')]:
             wire.enter(password);attest(pf)
-            remote=ssh(SSH_CHECK,limit=9,check=False)
+            remote=rescue_probe()
             need(remote.returncode==255 and not remote.stdout,'SSH-must-be-unavailable-in-rescue')
             wire.send((PROBE+'challenge').encode());reply=wire.row()
             g=reply['grant'];facts=reply['facts'];b=facts['boot']

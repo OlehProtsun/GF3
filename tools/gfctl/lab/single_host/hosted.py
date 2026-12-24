@@ -104,6 +104,24 @@ def boot_adapter(raw,pinned_home,*,rescue=False,owner_restore_auth=False):
                 try:vm.wait(25)
                 except subprocess.TimeoutExpired:vm.kill();vm.wait(10)
 '''
+    if owner_restore_auth:
+        old_callback="            callback(ssh, proof, b1, nonce, name, q, d, waitssh)\n"
+        q.need(extra.count(old_callback)==1,"unknown-owner-transport-callback")
+        extra=extra.replace(old_callback,'''            from hosted_owner_transport import OwnerEpoch
+            raw_ssh,raw_wait=ssh,waitssh
+            def cold_wait_and_readback(old):
+                nonlocal ssh
+                previous=ssh;ssh=raw_ssh
+                try:
+                    new=raw_wait(old)
+                    return new,proof(new)
+                finally:ssh=previous
+            with OwnerEpoch(d,pr,raw_ssh,cold_wait_and_readback) as epoch:
+                # The historical nested proof/fields closure reads this same ssh cell.
+                # All ordinary calls, including facts, now use the same validated master.
+                ssh=epoch.command
+                callback(ssh, proof, b1, nonce, name, q, d, epoch.waitssh, epoch)
+''',1)
     code="\n\n".join(funcs.values())+"\n\ndef boot(d,second,callback):\n    mode='single-host-v1-qualification'\n    slots={'v1':second}\n    expected_extra={}\n"+preserved+extra
     env={**globals(),**defs,"H":pinned_home}
     exec(compile(code,"reviewed-e967-v1-boot-prefix","exec"),env)
@@ -247,7 +265,8 @@ def witness_clock_ready(ssh,issued,expires):
         time.sleep(.15)
     raise ValueError("lab-witness-clock-not-ready")
 
-def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None):
+def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None,epoch=None):
+    q.need(not getattr(a,"same_guest_owner",False) or (epoch is not None and ssh==epoch.command and waitssh==epoch.waitssh),"lab-owner-mux-required")
     pf=proof(boot);slot=a.tree/"qualification";inv=a.tree/"inventory.json"
     digest=q.sha(inv.read_bytes());identity={"vm_uuid":pf["vm_uuid"],"hostname":name,"boot_id":boot,"inventory_sha256":digest}
     qmp=read_blob(a.history,OLD,"tools/gfctl-install/lab/side_by_side.py",512<<10)
@@ -410,12 +429,13 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None):
                 pf=identity_proof;boot=pf["boot_id"];identity={**identity,"boot_id":boot}
             owner=hosted_owner_driver.run(a,keys,d,ssh=ssh,waitssh=waitssh,proof=proof,pf=pf,
                  attest=lambda p:qw.attest_hypervisor(qmp,p,p["port"]),refresh=lambda:write_facts("facts"),
-                 post_view_facts=lambda:write_facts("facts",post_view=True),
+                 post_view_facts=lambda:write_facts("facts",post_view=True),reboot_once=epoch.reboot_once,
                  rebind=rebind_owner,first=first,data_basis=data_basis,sign=lab_sign,save=save)
             save(a.out/"lab-existing-v1-owner-terminal.json",q.canon(owner))
             if a.physical_rescue:
                 import hosted_rescue
-                post,report=hosted_rescue.run(a,d,ssh=ssh,waitssh=waitssh,proof=proof,pf=pf,attest=lambda p:qw.attest_hypervisor(qmp,p,p["port"]),save=save)
+                post,report=hosted_rescue.run(a,d,ssh=ssh,waitssh=waitssh,proof=proof,pf=pf,attest=lambda p:qw.attest_hypervisor(qmp,p,p["port"]),save=save,
+                    reboot_once=epoch.reboot_once,rescue_probe=epoch.rescue_probe)
                 rebind_owner(post);save(a.out/"lab-physical-rescue-terminal.json",q.canon(report))
             break  # Keeps the installed passive runtime selected; its old withdrawal review no longer applies.
     save(a.out/"passive-terminal.json",q.canon({"kind":"gfctl-synthetic-passive-existing-v1/1","source":q.SOURCE,

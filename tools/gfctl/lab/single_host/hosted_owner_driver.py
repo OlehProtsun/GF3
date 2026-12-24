@@ -189,7 +189,7 @@ def bounded_guest_doc(verb,response):
     q.need(all(v.get(k) is flag for k,flag in perm.DENIAL.items()),'untrusted-guest-managed-scope')
     return v
 
-def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,rebind,first,data_basis,sign,save):
+def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_once,rebind,first,data_basis,sign,save):
     current=pf
     prg=program_digest(a.tree/'qualification')
     def ask(verb,wire=None,expect=None,*,pre_cold=False):
@@ -277,7 +277,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,rebind,fi
     def reboot(expected,generation,previous,excluded_run):
         nonlocal current
         start=time.monotonic()
-        current,ack=hosted_reboot.shift(ssh,waitssh,proof,current,attest)
+        current,ack=hosted_reboot.shift(ssh,waitssh,proof,current,attest,reboot_once=reboot_once)
         rebind(current)
         last=None;runid=None
         while time.monotonic()-start<550:

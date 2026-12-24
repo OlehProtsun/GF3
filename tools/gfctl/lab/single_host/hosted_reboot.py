@@ -36,11 +36,11 @@ def mount_proof(out,dest):
            'fixed-reboot-media-not-read-only')
 
 
-def shift(ssh,waitssh,proof,first,attest,*,sleep=time.sleep):
+def shift(ssh,waitssh,proof,first,attest,*,sleep=time.sleep,reboot_once=None):
     # A transport close is not proof of reboot. Never dispatch a second request.
     old=first['boot_id'];q.need(q.match(q.UUID,old),'invalid-pre-reboot-kernel-id')
     attest(first);boot_bytes(ssh(GET_BOOT,limit=8,check=False),old)
-    try:r=ssh(REBOOT,limit=20,check=False)
+    try:r=ssh(REBOOT,limit=20,check=False) if reboot_once is None else reboot_once(first,limit=20)
     except subprocess.TimeoutExpired:ack='transport-timeout'
     else:
         q.need(r.returncode in (0,255),'reboot-request-explicitly-refused')
