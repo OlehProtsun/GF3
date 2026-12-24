@@ -1,4 +1,4 @@
-import os, stat, subprocess, sys, unittest
+import copy, json, os, stat, subprocess, sys, unittest
 from types import SimpleNamespace as NS
 from pathlib import Path
 from unittest.mock import patch, Mock
@@ -47,7 +47,7 @@ class TransportProbe(unittest.TestCase):
         doc=Path(g.__file__).read_text()
         self.assertIn('s._scheduler_inventory_rows()',doc);self.assertIn("frame.f_code is s._quiet_scheduler.__code__",doc)
         self.assertNotIn('s._quiet_scheduler=',doc);self.assertNotIn('setattr(s,',doc)
-        self.assertIn("'/bin/sleep'",doc);self.assertIn("g.image(g.SLOTS[0],q.FIRST/'application.oci.tar')",doc)
+        self.assertIn("'/bin/sleep'",doc);self.assertIn("src=q.FIRST/'application.oci.tar';g.integrity(src,slot[1])",doc)
         self.assertNotIn('docker.sock:/',doc);self.assertEqual(g.NEG,'gfctl-ssh-probe-pending.service')
     def test_scheduler_job_requires_exact_presence_and_stock_denial(self):
         class Refused(Exception):pass
@@ -55,9 +55,38 @@ class TransportProbe(unittest.TestCase):
             ('2 another.service start running',Refused('system scheduler transaction active or unknown; no ownership change'),False),
             ('2 '+g.NEG+' start running',Refused('different'),False),('2 '+g.NEG+' start running',None,False)):
             s=Mock();s.EMPTY_JOBS=['list'];s.Refused=Refused;s._scheduler_inventory_rows.side_effect=exc
-            with patch.object(g,'stock',return_value=s),patch.object(g.q,'query',side_effect=['not-found',line]),patch.object(g.g,'call'):
+            with patch.object(g,'stock',return_value=s),patch.object(g,'native',side_effect=[b'not-found\n',b'',line.encode()]):
                 if ok:self.assertEqual(g.negative(),{'observed_job':True,'stock_refused':True})
                 else:self.assertRaises(ValueError,g.negative)
+    def test_same_protected_container_under_missing_and_empty_tmpfs(self):
+        from test_ubuntu_ssh_probe_inspect import C,IMAGE,LABEL,config
+        for empty in ('absent',None,{}):
+            d=config()
+            if empty!='absent':d['HostConfig']['Tmpfs']=empty
+            g.confirm_inert(json.dumps([d]).encode(),C,IMAGE,LABEL,'created',d['Config']['Env'])
+        negatives=[('HostConfig','Tmpfs',{'/x':'rw'}),('HostConfig','Binds',['/host:/x']),('HostConfig','Binds',''),
+            ('HostConfig','Mounts',[{}]),('HostConfig','PublishAllPorts',True),('HostConfig','PortBindings',{'80/tcp':[]}),
+            ('HostConfig','NetworkMode','host'),('HostConfig','Privileged',True),('HostConfig','ReadonlyRootfs',False),
+            ('HostConfig','CapDrop',[]),('HostConfig','SecurityOpt',[]),('Config','Volumes',{'/data':{}}),('Config','Env',['SECRET=not-authorized']),
+            ('Config','Entrypoint',['dotnet']),('State','Pid',42),(None,'Mounts',[{'Destination':'/data'}])]
+        for part,key,v in negatives:
+            d=config();area=d[part] if part else d;area[key]=v
+            self.assertRaises(ValueError,g.confirm_inert,json.dumps([d]).encode(),C,IMAGE,LABEL,'created',config()['Config']['Env'])
+        for part,k in [('HostConfig','Binds'),('HostConfig','PortBindings'),('HostConfig','ReadonlyRootfs'),('Config','Env'),(None,'Mounts')]:
+            d=config();del (d[part] if part else d)[k]
+            self.assertRaises(ValueError,g.confirm_inert,json.dumps([d]).encode(),C,IMAGE,LABEL,'created',config()['Config']['Env'])
+        d=config();d['State'].update(Status='running',Running=True,Pid=4);g.confirm_inert(json.dumps([d]).encode(),C,IMAGE,LABEL,'running',d['Config']['Env'])
+    def test_bounded_cli_errors_only(self):
+        from qualification import canon
+        for rc,err,cat in [(1,b'map has no entry for key "Tmpfs" PRIVATE','template-key'),(125,b'Error: permission denied /private','denied'),(1,b'secret long command','other')]:
+            with patch.object(g.subprocess,'run',return_value=subprocess.CompletedProcess([],rc,b'private payload',err)):
+                with self.assertRaises(g.NativeCLI) as e:g.native('inspect-created','/usr/bin/docker')
+            d=e.exception.detail;self.assertTrue(g.cli_detail(d));self.assertEqual(d,dict(blocked='native-cli',stage='inspect-created',rc=rc,category=cat))
+            call=Mock(return_value=subprocess.CompletedProcess([],3,canon(d)+b'\n',b'admin secret'))
+            with self.assertRaises(h.ProbeCLI) as got:h.ask(call,'setup',P,N,'kernel',limit=30)
+            self.assertEqual(call.call_count,1);self.assertEqual(got.exception.detail,d)
+        for k,v in [('stage','free-form value'),('rc',True),('rc',999),('category','private stderr'),('extra','private')]:
+            self.assertFalse(g.cli_detail({**d,k:v}))
     def test_workflow_only_own_branch(self):
         wf=(Path(__file__).resolve().parents[3]/'.github/workflows/r4-ubuntu-ssh-session-probe.yml').read_text()
         self.assertIn(h.BRANCH,wf);self.assertIn(h.PARENT,wf);self.assertIn(g.PRODUCT,wf)

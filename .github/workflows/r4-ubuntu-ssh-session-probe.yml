@@ -2,7 +2,7 @@ name: R4 isolated Ubuntu SSH session proof
 on:
   push:
     branches: [codex/gf3-v20-ubuntu-ssh-session-probe-1224]
-    paths: [.github/workflows/r4-ubuntu-ssh-session-probe.yml, tools/gfctl/lab/single_host/hosted_ssh_session_probe*.py, tools/gfctl/tests/test_ubuntu_ssh_session_probe.py]
+    paths: [.github/workflows/r4-ubuntu-ssh-session-probe.yml, tools/gfctl/lab/single_host/hosted_ssh_session_probe*.py, tools/gfctl/tests/test_ubuntu_ssh_session_probe.py, tools/gfctl/tests/test_ubuntu_ssh_probe_inspect.py]
 permissions:
   actions: read
   contents: read
@@ -65,13 +65,13 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted && test "$GITHUB_REPOSITORY" = OlehProtsun/GF3
           test "$GITHUB_REF" = refs/heads/codex/gf3-v20-ubuntu-ssh-session-probe-1224
           test ! -e /opt/gf && test -c /dev/kvm
-          test "$(git rev-parse HEAD^)" = fc7bccdc27519d5729d280b0575e32a76705e7dc
+          test "$(git rev-parse HEAD^)" = 15a088ce3ae2ae8ce89ad2d3dd55aedbb8e2697b
           test "$(git -C product rev-parse HEAD)" = 3118387c43ea69e5d39e3c5beee9bbd81329d0a4
           test "$(git -C exact-history rev-parse HEAD)" = e9673714f685f33d0729e2d9a32725a56c428a5a
           git -C exact-history fetch --no-tags --depth=1 origin 386a4177457804024a6015316d3ec0d322f726f9
           git -C exact-history cat-file -e 386a4177457804024a6015316d3ec0d322f726f9:tools/gfctl-install/lab/side_by_side.py
       - name: Check connection isolation, strict refusals and evidence bounds
-        run: /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p test_ubuntu_ssh_session_probe.py
+        run: /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p 'test_ubuntu_ssh*.py'
       - name: Restore only the exact current-run immutable OCI ZIP
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:

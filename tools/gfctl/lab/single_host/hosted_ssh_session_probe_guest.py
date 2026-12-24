@@ -46,28 +46,66 @@ def count_sessions():
     rows=[json.loads(line) for line in out.splitlines()];this=re.fullmatch(r'0::/user\.slice/user-[0-9]+\.slice/session-([0-9]+)\.scope\n',Path('/proc/self/cgroup').read_text('ascii'))
     check(this is not None and 0<len(rows)<256 and all(r.get('MESSAGE_ID')==SESSION_START for r in rows) and any(r.get('SESSION_ID')==this[1] for r in rows),'session-journal')
     return len(rows)
+STAGES={'container-list','volume-list','package-docker','package-systemd','package-ssh','docker-driver','image-load','image-list','image-inspect',
+        'container-create','inspect-created','container-start','inspect-running','negative-presence','negative-submit','negative-queue'}
+CATEGORIES={'timeout','unavailable','output-limit','template-key','missing-executable','daemon','option','mount','denied','conflict','other'}
+class NativeCLI(Exception):
+    def __init__(self,stage,rc,category):self.detail={'blocked':'native-cli','stage':stage,'rc':rc,'category':category}
+def cli_detail(d):
+    return q.shape(d,'blocked stage rc category') and d['blocked']=='native-cli' and type(d['stage']) is str and d['stage'] in STAGES and type(d['category']) is str and d['category'] in CATEGORIES and (
+       d['rc'] is None and d['category'] in ('timeout','unavailable') or type(d['rc']) is int and -255<=d['rc']<=255 and (d['rc']!=0 or d['category']=='output-limit') and d['category'] not in ('timeout','unavailable'))
+def native(stage,*args,limit=35):
+    check(stage in STAGES,'input')
+    try:r=subprocess.run(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=q.ENV,cwd='/',timeout=limit,check=False)
+    except subprocess.TimeoutExpired:raise NativeCLI(stage,None,'timeout') from None
+    except OSError:raise NativeCLI(stage,None,'unavailable') from None
+    if r.returncode or len(r.stdout)>8<<20 or len(r.stderr)>65536:
+        err=r.stderr[:65536].lower();cat='output-limit' if len(r.stdout)>8<<20 or len(r.stderr)>65536 else 'other'
+        if cat=='other':
+            for key,needles in [('template-key',(b'no entry for key',b'error executing template')),('missing-executable',(b'executable file not found',b'stat /bin/sleep')),
+                ('daemon',(b'cannot connect to the docker daemon',b'failed to connect to',b'is the docker daemon running')),('option',(b'unknown flag',b'unknown shorthand flag')),
+                ('mount',(b'invalid mount config',)),('denied',(b'permission denied',b'operation not permitted')),('conflict',(b'conflict.',))]:
+                if any(v in err for v in needles):cat=key;break
+        raise NativeCLI(stage,r.returncode if -255<=r.returncode<=255 else None,cat if -255<=r.returncode<=255 else 'unavailable')
+    return r.stdout
+def docker(stage,*args,limit=35):return native(stage,*g.DOCKER,*args,limit=limit)
+def confirm_inert(raw,cid,im,label,state,expected_env):
+    # Raw inspect is read locally for the one authenticated synthetic container only, never persisted/exported.
+    # In the exact Moby schema empty Tmpfs is omitted. Positive no-mount, network and privilege proofs remain mandatory.
+    try:
+        docs=json.loads(raw,object_pairs_hook=g.unique);check(type(docs) is list and len(docs)==1,'inert-config')
+        v=docs[0];h=v['HostConfig'];c=v['Config'];s=v['State'];labels=c['Labels'];policy=h['RestartPolicy']
+        check(v['Id']==cid and v['Image']==im and v['Name']=='/gf3-gf3-app-1' and c['Entrypoint']==['/bin/sleep'] and c['Cmd']==['600'] and c['User']=='1654:1654'
+            and type(expected_env) is list and c['Env']==expected_env and labels.get('gfctl.test-only')==label and labels.get('com.docker.compose.project')=='gf3'
+            and labels.get('com.docker.compose.service')=='gf3-app' and c['Healthcheck']['Test']==['NONE'] and c.get('Volumes') in (None,{})
+            and v['Mounts']==[] and h['Binds'] in (None,[]) and h.get('Mounts') in (None,[]) and h.get('Tmpfs') in (None,{})
+            and h['NetworkMode']=='none' and h['PortBindings'] in (None,{}) and h['PublishAllPorts'] is False
+            and h['ReadonlyRootfs'] is True and h['Privileged'] is False and h['CapDrop']==['ALL'] and h['SecurityOpt']==['no-new-privileges:true']
+            and policy['Name']=='no' and h['Memory']==h['MemorySwap']==1<<30 and h['PidsLimit']==192
+            and s['Status']==state and s['Running'] is (state=='running') and type(s['Pid']) is int and (s['Pid']>1 if state=='running' else s['Pid']==0),'inert-config')
+    except (KeyError,TypeError,AttributeError,json.JSONDecodeError):raise ValueError('inert-config') from None
 def setup(name):
-    check(not g.docker('container','ls','--all','--quiet').strip() and not g.docker('volume','ls','--quiet').strip(),'foreign-containers')
-    pkg={p:g.call('/usr/bin/dpkg-query','-W','-f=${Version}',p).decode() for p in ('docker.io','systemd','openssh-server')}
+    check(not docker('container-list','container','ls','--all','--quiet').strip() and not docker('volume-list','volume','ls','--quiet').strip(),'foreign-containers')
+    pkg={p:native(stage,'/usr/bin/dpkg-query','-W','-f=${Version}',p).decode() for p,stage in [('docker.io','package-docker'),('systemd','package-systemd'),('openssh-server','package-ssh')]}
     check(pkg['systemd']=='259.9-0ubuntu0.1' and pkg['docker.io']=='29.1.3-0ubuntu4.1' and re.fullmatch(r'1:10\.2p1-[a-zA-Z0-9.~+:-]{1,48}',pkg['openssh-server']) and
-          g.docker('info','--format','{{.CgroupDriver}}/{{.CgroupVersion}}').decode().strip()=='systemd/2' and platform.release()=='7.0.0-48-generic','guest-version')
-    im=g.image(g.SLOTS[0],q.FIRST/'application.oci.tar')
+          docker('docker-driver','info','--format','{{.CgroupDriver}}/{{.CgroupVersion}}').decode().strip()=='systemd/2' and platform.release()=='7.0.0-48-generic','guest-version')
+    # Identical immutable original source/image checks to g.image, but give each native command its own safe failure stage.
+    slot=g.SLOTS[0];src=q.FIRST/'application.oci.tar';g.integrity(src,slot[1]);docker('image-load','image','load','--quiet','--input',str(src),limit=240)
+    seen=set(docker('image-list','image','ls','--all','--quiet','--no-trunc').decode().splitlines())&{'sha256:'+slot[i] for i in (2,3)}
+    check(len(seen)==1,'unsafe-inputs');im=next(iter(seen));[image]=g.dec(docker('image-inspect','image','inspect',im))
+    cfg=image['Config'];check(image['Id']==im and image['Os']=='linux' and image['Architecture']=='amd64' and cfg['Labels']['org.opencontainers.image.revision']==slot[0] and
+        cfg['User']=='app' and cfg['Entrypoint']==['dotnet','WebApi.dll'] and not cfg.get('Volumes') and type(cfg['Env']) is list and len(cfg['Env'])<=128
+        and all(type(e) is str and len(e)<=8192 for e in cfg['Env']),'unsafe-inputs')
     args=iter(g.options(q.read(ROOT/'runtime.py',131072)));opts=[]
     for a in args:
         if a=='--tmpfs':next(args);continue
         opts.append(a)
     label='probe-'+name[-8:]
-    cid=g.docker('container','create',*opts,'--entrypoint','/bin/sleep','--restart','no','--no-healthcheck','--label','gfctl.test-only='+label,
+    cid=docker('container-create','container','create',*opts,'--entrypoint','/bin/sleep','--restart','no','--no-healthcheck','--label','gfctl.test-only='+label,
         '--label','com.docker.compose.project=gf3','--label','com.docker.compose.service=gf3-app','--name','gf3-gf3-app-1',im,'600').decode().strip()
     check(q.match(q.H64,cid),'inert-identity')
-    fields=['.Id','.Image','.Config.Entrypoint','.Config.Cmd','.Config.User','.Mounts','.HostConfig.NetworkMode','.HostConfig.ReadonlyRootfs','.HostConfig.Privileged','.HostConfig.CapDrop',
-        '.HostConfig.SecurityOpt','.HostConfig.Binds','.HostConfig.Tmpfs','.HostConfig.PortBindings','.HostConfig.RestartPolicy.Name','(index .Config.Labels "gfctl.test-only")','.State.Status']
-    fmt='['+','.join('{{json '+v+'}}' for v in fields)+']'
-    def confirm(state):
-        row=json.loads(g.docker('inspect','--format',fmt,'--',cid))
-        check(row[:11]==[cid,im,['/bin/sleep'],['600'],'1654:1654',[],'none',True,False,['ALL'],['no-new-privileges:true']] and
-             not any(row[11:14]) and row[14:]==['no',label,state],'inert-config')
-    confirm('created');g.docker('container','start','--',cid);confirm('running')
+    def confirm(state):confirm_inert(docker('inspect-'+state,'container','inspect','--',cid),cid,im,label,state,cfg['Env'])
+    confirm('created');docker('container-start','container','start','--',cid);confirm('running')
     return {'inert_no_data':True,'kernel':platform.release(),'packages':pkg}
 def sample():
     s=stock()
@@ -85,10 +123,10 @@ def sample():
 def negative():
     s=stock()
     # Deliberately queue only our inert, no-network systemd job; no GF3 controller operation is submitted.
-    check(q.query('/usr/bin/systemctl','show','-p','LoadState','--value',NEG)=='not-found','negative-preexisting')
-    g.call('/usr/bin/systemd-run','--quiet','--collect','--no-block','--property=Type=oneshot','--property=PrivateNetwork=yes',
+    check(native('negative-presence','/usr/bin/systemctl','show','-p','LoadState','--value',NEG).decode('ascii').strip()=='not-found','negative-preexisting')
+    native('negative-submit','/usr/bin/systemd-run','--quiet','--collect','--no-block','--property=Type=oneshot','--property=PrivateNetwork=yes',
         '--property=NoNewPrivileges=yes','--property=ProtectSystem=strict','--unit='+NEG,'/usr/bin/sleep','120')
-    lines=q.query(*s.EMPTY_JOBS).splitlines()
+    lines=native('negative-queue',*s.EMPTY_JOBS).decode('ascii').splitlines()
     check(any(re.fullmatch(r'\s*[0-9]+\s+'+re.escape(NEG)+r'\s+start\s+(running|waiting)\s*',line) for line in lines),'negative-job-unseen')
     try:s._scheduler_inventory_rows()
     except s.Refused as e:
@@ -131,6 +169,8 @@ def main():
     raise ValueError('input')
 if __name__=='__main__':
     try:emit(main())
+    except NativeCLI as e:
+        check(cli_detail(e.detail),'invalid-cli-detail');emit(e.detail);sys.exit(3)
     except Exception as e:
         allowed={'guest-attestation','guest-media','stock-bytes','session-cgroup','session-owner','session-journal','foreign-containers','guest-version','inert-identity','inert-config','inert-scope','unexpected-profile','queue-or-stamp','negative-preexisting','negative-job-unseen','wrong-negative','unknown-queued-job-accepted','session-count','not-a-tty','input','stock-refused-0','stock-refused-1','stock-refused-2','unsafe-inputs','native-cli','witness-input'}
         emit({'blocked':str(e) if str(e) in allowed else 'guest-prerequisite'});sys.exit(3)

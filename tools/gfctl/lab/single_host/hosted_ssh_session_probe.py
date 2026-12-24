@@ -13,7 +13,7 @@ import hosted_ssh_session_probe_transport as transport
 from prepare import OLD,read_blob
 
 DIR=Path(__file__).resolve().parent
-PARENT='fc7bccdc27519d5729d280b0575e32a76705e7dc'
+PARENT='15a088ce3ae2ae8ce89ad2d3dd55aedbb8e2697b'
 BRANCH='refs/heads/codex/gf3-v20-ubuntu-ssh-session-probe-1224'
 NAME='gf3-ssh-session-probe'
 PREFIX='sudo -n /usr/bin/python3 -I -S -B /run/gfctl-v1-fixture/qualification/hosted_ssh_session_probe_guest.py'
@@ -29,10 +29,18 @@ def obj(raw,want):
 def entry(mode,pf,name):
     require(mode in guest.MODES and q.match(q.UUID,pf['vm_uuid']) and q.match(q.H32,pf['machine_id']) and q.match(q.UUID,pf['boot_id']) and q.match(r'gf3ev-adoption-[a-f0-9]{8}',name),'command-identity')
     return ' '.join((PREFIX,mode,pf['vm_uuid'],pf['machine_id'],pf['boot_id'],name))
+class ProbeCLI(Exception):
+    def __init__(self,detail):self.detail=detail
+
 def ask(call,mode,pf,name,want,*,limit=15,stdin=None):
     r=call(entry(mode,pf,name),limit=limit,check=False,stdin=stdin)
     if r.returncode:
-        # Only known fixed guest refusal enums, no raw stderr or command.
+        # Exact safe metadata only. Never place raw stderr, command, argument or container document into a receipt.
+        try:detail=obj(r.stdout,'blocked stage rc category')
+        except Exception:detail=None
+        if detail is not None:
+            if guest.cli_detail(detail):raise ProbeCLI(detail)
+            raise ValueError('guest-refused')
         try:
             label=obj(r.stdout,'blocked')['blocked'];require(re.fullmatch(r'[a-z][a-z-0-9]{0,40}',label) and label in GUEST_CAUSES,'invalid-refusal')
         except Exception:raise ValueError('guest-refused') from None
@@ -152,7 +160,9 @@ def main():
             'unexpected-direct-fallback','negative-created-new-session','negative-not-confirmed','no-stale-socket',
             'ssh-private-directory','ssh-master-unavailable','ssh-master-check','environment-not-pinned'}
         reason=str(e) if str(e) in allowed else 'unavailable'
-        h.save(out/'incomplete.json',q.canon({'phase':PROGRESS,'reason':reason,'production_authorized':False}))
+        failure={'phase':PROGRESS,'reason':reason,'production_authorized':False}
+        if isinstance(e,ProbeCLI) and guest.cli_detail(e.detail):failure.update(reason='guest-native-cli',detail=e.detail)
+        h.save(out/'incomplete.json',q.canon(failure))
         raise ValueError('isolated-probe-incomplete') from None
 if __name__=='__main__':
     try:main()
