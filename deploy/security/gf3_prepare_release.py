@@ -37,6 +37,7 @@ APPROVAL = Path("/etc/gfctl/approved-release.conf")
 MAINTENANCE_REVIEW = Path("/etc/gfctl/maintenance-review.json")
 MAINTENANCE_TOOLING_REVIEW = Path("/etc/gfctl/maintenance-tooling-review.json")
 DEPLOY_LOCK = Path("/run/lock/gf3-prod-deploy.lock")
+_CONTROL_SESSION = None  # Populated only by main while it owns the existing stock prepare lock.
 SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 ALLOWED_ORIGINS = {
     f"{scheme}{REPOSITORY.lower()}{suffix}"
@@ -78,6 +79,26 @@ def github(path, **query):
             return json.load(response)
     except (URLError, OSError, ValueError, UnicodeError):
         raise release.ReleaseError("GitHub CI verification unavailable") from None
+
+
+def public_tip():
+    # The TUI discovers one canonical branch through an ordinary public read.
+    # No git fetch, credentials, proxy, redirects, owner-supplied URL or ref.
+    request = Request(f"https://api.github.com/repos/{REPOSITORY}/git/ref/heads/{BRANCH}",
+                      headers={"Accept": "application/vnd.github+json", "User-Agent": "gf3-prod2",
+                               "X-GitHub-Api-Version": "2022-11-28", "Cache-Control": "no-cache"})
+    try:
+        with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=15) as response:
+            raw = response.read(16385)
+        release.require(0 < len(raw) <= 16384, "Canonical PROD2 branch response is not bounded")
+        doc = json.loads(raw)
+        target = doc.get("object") if type(doc) is dict and doc.get("ref") == REF else None
+        release.require(type(target) is dict and target.get("type") == "commit"
+                        and type(target.get("sha")) is str and release.SHA.fullmatch(target["sha"]),
+                        "Canonical PROD2 branch identity is invalid")
+        return target["sha"]
+    except (URLError, OSError, ValueError, UnicodeError):
+        raise release.ReleaseError("Canonical PROD2 branch read is unavailable") from None
 
 
 def github_rows(document, key):
@@ -271,8 +292,13 @@ def changed_paths(before, target):
 
 def engine(*arguments):
     # Keep the engine's own stage, Git audit and rollback diagnostics on the operator's terminal.
+    params = {}
+    if _CONTROL_SESSION is not None:
+        _, module, request, fd = _CONTROL_SESSION
+        # The child retains this same open file description if SSH or the parent process disappears.
+        params = {"env": {**release.ENV, module.REQ_ENV: request, module.FD_ENV: str(fd)}, "pass_fds": (fd,)}
     with subprocess.Popen(("/usr/bin/python3", "-I", str(ENGINE), *map(str, arguments)),
-                          env=release.ENV, start_new_session=True, stdin=subprocess.DEVNULL) as process:
+                          start_new_session=True, stdin=subprocess.DEVNULL, **({"env": release.ENV} | params)) as process:
         interrupted = False
         while True:
             try:
@@ -339,11 +365,13 @@ def confirm(sha):
         return False
 
 
-def prepare(check_only):
+def prepare(check_only, expected_target=None, expected_ci=None):
+    stock_options = {"expected_ci": expected_ci} if expected_ci is not None else {}
     with release.lock(DEPLOY_LOCK):
         release.no_active_maintenance()
         current = check_checkout()
         target = fetch_tip()
+        release.require(expected_target is None or target == expected_target, "PROD2 tip differs from the reviewed request")
         migrations = release.git("diff", "--no-ext-diff", "--no-renames", "--diff-filter=A", "--name-only", "-z",
                                  current, target, "--", "DataAccessLayer/Migrations").split("\0")
     if any(re.fullmatch(r"DataAccessLayer/Migrations/[0-9]{14}_[A-Za-z][A-Za-z0-9_]*(?:\.Designer)?\.cs", name)
@@ -363,11 +391,11 @@ def prepare(check_only):
             print(f"Pending migrations ({len(target_ids) - len(before_ids)}): {', '.join(target_ids[len(before_ids):])}")
             print(f"PROD2 {target} passed maintenance preflight. Interactive rehearsal and approval are required.")
             return 0
-        return maintenance_rehearse(target, deploy=True)
-    return prepare_ordinary(check_only, current, target)
+        return maintenance_rehearse(target, deploy=True, **stock_options)
+    return prepare_ordinary(check_only, current, target, **stock_options)
 
 
-def prepare_ordinary(check_only, initial_current, initial_target):
+def prepare_ordinary(check_only, initial_current, initial_target, *, expected_ci=None):
     with release.lock(DEPLOY_LOCK):
         current = check_checkout()
         bundle, manifest = active_release()
@@ -385,6 +413,7 @@ def prepare_ordinary(check_only, initial_current, initial_target):
         verify_health(current, baseline, approval[2])
         rollback = rollback_status(manifest)
     ci = verify_ci(target)
+    release.require(expected_ci is None or ci == expected_ci, "Canonical CI run/attempt differs from the reviewed request")
     with candidate(target, environment) as worktree:
         release.require(engine("preflight", worktree, target) == 0, "Release engine preflight failed")
 
@@ -405,7 +434,7 @@ def prepare_ordinary(check_only, initial_current, initial_target):
         print("Deployment declined.")
         return 0
 
-    with release.lock(DEPLOY_LOCK):
+    with release.lock(DEPLOY_LOCK) as held:
         release.require(check_checkout() == current and active_release() == (bundle, manifest),
                         "Production release changed after review")
         release.require(read_approval() == approval and source_env() == environment,
@@ -416,6 +445,7 @@ def prepare_ordinary(check_only, initial_current, initial_target):
         release.require(fetch_tip() == target, "Remote PROD2 tip changed after review")
         # Fetch is a Git write; check local state again before committing the approval.
         release.require(check_checkout() == current, "Production checkout changed after review")
+        control_write_intent(held, target)
         approve(approval, target)
 
     status = engine("deploy", target, approval[2])
@@ -477,7 +507,7 @@ def maintenance_changes(tool, current, target, review, live):
     return paths, before_ids, target_ids, columns
 
 
-def maintenance_rehearse(target, deploy=False):
+def maintenance_rehearse(target, deploy=False, *, expected_ci=None):
     release.require(sys.stdin.isatty() and release.SHA.fullmatch(target),
                     "Maintenance rehearsal requires an interactive terminal and the full target SHA")
     def state():
@@ -491,6 +521,8 @@ def maintenance_rehearse(target, deploy=False):
         if target != tool.WORKFLOW_RELEASE_BASELINE:
             reviewed_baselines += (tool.WORKFLOW_DIRECT_BASELINE,)
         reviewed = state()
+        release.require(expected_ci is None or reviewed[-1] == expected_ci,
+                        "Canonical CI run/attempt differs from the reviewed maintenance request")
         current, _, _, _, environment, review, baseline, *_ = reviewed
         reviewed_transition = current in reviewed_baselines
         try:
@@ -567,8 +599,9 @@ def maintenance_rehearse(target, deploy=False):
         release.require(input("Enter the full target SHA to authorize live migration: ").strip() == target,
                         "Maintenance deployment SHA confirmation did not match")
         nonce = secrets.token_hex(32)
-        with release.lock(DEPLOY_LOCK):
+        with release.lock(DEPLOY_LOCK) as held:
             release.require(state() == reviewed, "Maintenance review changed before deployment")
+            control_write_intent(held, target)
             release.store(bundle / "capability.json", {"nonce": nonce, "target": target, "before": current,
                           "review": review_digest(reviewed), "image": audit["image"],
                           "migrations": release.migration_fingerprint(release.ROOT, target),
@@ -579,12 +612,69 @@ def maintenance_rehearse(target, deploy=False):
     return 0
 
 
+def control_write_intent(held, target):
+    if _CONTROL_SESSION is not None:
+        control, _, request, prepare_fd = _CONTROL_SESSION
+        control.effect(request, held.fileno(), target, prepare_fd=prepare_fd)
+
+
+def run_preparer(options, *, expected_ci=None):
+    if options.maintenance_rehearse is not None:
+        release.safe_path(release.RUNTIME / "state/guard.lock", private=True)
+        return maintenance_rehearse(options.maintenance_rehearse)
+    if expected_ci is not None:
+        return prepare(options.check_only, options.same_host_deploy, expected_ci)
+    return prepare(options.check_only, options.same_host_deploy)
+
+
+def controlled_preparer(options, module, lock_handle):
+    global _CONTROL_SESSION
+    control = module.Control()
+    managed = options.same_host_deploy is not None
+    expected_ci = None
+    with release.lock(DEPLOY_LOCK) as held:
+        if managed:
+            # This admits only an exact request reviewed separately from the native stock TTY prompt.
+            release.require(sys.stdin.isatty(), "Same-host deployment requires the native interactive confirmation")
+            created, receipt = control.apply("deploy", options.request, options.issued, options.confirm,
+                                            target=options.same_host_deploy, prepare_fd=lock_handle.fileno(),
+                                            deploy_fd=held.fileno())
+            if not created:
+                print(json.dumps({"request": options.request, "receipt": receipt, "replayed_readback": True}))
+                return 0 if receipt["status"] in {"release-completed", "no-live-intent"} else 3
+            request = options.request
+            expected_ci = tuple(receipt["approved_ci"])
+        else:
+            request = control.legacy("legacy-prepare", held.fileno(), lock_handle.fileno())
+    _CONTROL_SESSION = (control, module, request, lock_handle.fileno())
+    result = 1
+    try:
+        result = run_preparer(options, expected_ci=expected_ci)
+    finally:
+        _CONTROL_SESSION = None
+        with release.lock(DEPLOY_LOCK) as held:
+            receipt = control.finish(request, held.fileno(), success=result == 0)
+        if managed:
+            print(json.dumps({"request": request, "receipt": receipt, "replayed_readback": False}), flush=True)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check-only", action="store_true", help="Verify CI and preflight without approving or deploying")
     mode.add_argument("--maintenance-rehearse", metavar="SHA", help="Rehearse an explicitly reviewed migration on a copy")
+    mode.add_argument("--same-host-deploy", metavar="SHA", help="Run the reviewed same-host deploy request")
+    parser.add_argument("--request")
+    parser.add_argument("--issued", type=int)
+    parser.add_argument("--confirm")
     options = parser.parse_args()
+    control = None
+    review_args = (options.request, options.issued, options.confirm)
+    if ((options.same_host_deploy is None and any(x is not None for x in review_args))
+            or (options.same_host_deploy is not None and
+                (release.SHA.fullmatch(options.same_host_deploy) is None or any(x is None for x in review_args)))):
+        parser.error("--same-host-deploy requires an exact SHA and all of --request, --issued and --confirm")
     os.umask(0o077)
     signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
     release.ENV.update(PATH=SYSTEM_PATH, HOME="/root")
@@ -594,14 +684,24 @@ def main():
         release.safe_path(ENGINE)
         release.safe_path(release.ROOT)
         release.safe_path(release.STATE, private=True)
-        with release.lock(release.STATE / "gfctl-prepare.lock"):
-            if options.maintenance_rehearse is not None:
-                release.safe_path(release.RUNTIME / "state/guard.lock", private=True)
-                return maintenance_rehearse(options.maintenance_rehearse)
-            return prepare(options.check_only)
+        # Intake precedes any blocking stock lock: an old waiter cannot become a new generation.
+        control = release.same_host_module()
+        if control is None:
+            release.require(options.same_host_deploy is None, "No reviewed same-host control is installed")
+            with release.lock(release.STATE / "gfctl-prepare.lock"):
+                return run_preparer(options)
+        if options.same_host_deploy is not None:
+            # This route has an exact boot/generation/expiry/ledger approval. Never issue a v1 ticket.
+            with release.lock(release.STATE / "gfctl-prepare.lock") as held:
+                return controlled_preparer(options, control, held)
+        owner = control.Control()
+        with owner.legacy_session(os.environ, terminal=all(os.isatty(fd) for fd in (0,1,2))):
+            with release.lock(release.STATE / "gfctl-prepare.lock") as held:
+                return controlled_preparer(options, control, held)
     except (release.ReleaseError, OSError, ValueError, KeyError, AttributeError, TypeError,
             subprocess.TimeoutExpired, sqlite3.Error, EOFError, KeyboardInterrupt) as error:
-        detail = str(error) if isinstance(error, release.ReleaseError) else f"{type(error).__name__}; inspect local release state"
+        known = isinstance(error, release.ReleaseError) or (control is not None and isinstance(error, control.Refused))
+        detail = str(error) if known else f"{type(error).__name__}; inspect local release state"
         print(f"GF3 deployment preparation: {detail}", file=sys.stderr)
         return 1
 

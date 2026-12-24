@@ -1,0 +1,137 @@
+<Project>
+  <!-- These twelve old SQL operations were enrolled from CRLF source. Their exact raw
+       Git bytes are pinned below; no other (including future) source is ever rewritten.
+       The qualification in 50838116632 compared the real old and new assemblies:
+       all 330 differing line separators are outside quoted SQL values/identifiers. -->
+  <PropertyGroup>
+    <Gf3LegacyMigrationTargetLoaded>true</Gf3LegacyMigrationTargetLoaded>
+  </PropertyGroup>
+  <ItemGroup>
+    <_Gf3EnrolledSqlSource Include="20260318143000_AddAvailabilityGroupMemberDisplayOrder.cs" GitBytesSha256="03c9ae26932f569276357adf92929702accd3b98d7635258d844c87304a3197b" />
+    <_Gf3EnrolledSqlSource Include="20260318170000_AddScheduleEmployeeDisplayOrder.cs" GitBytesSha256="653ca4e1a54d24651af3c6b8fa335fb49d397d8ac67161b5d6d3f76d0bcbfe74" />
+    <_Gf3EnrolledSqlSource Include="20260404120000_AllowAvailabilityGroupDayNotes.cs" GitBytesSha256="4613a49066ad7ce6cb9dc241608a0e2df14e9d187ba6a5fec5f6b1d1a3fbf467" />
+    <_Gf3EnrolledSqlSource Include="20260501090000_AddManagerManualShiftSwaps.cs" GitBytesSha256="8998bdab96f7ee100ed7a6ba1038c433a81f0d3911b8f896fcaf40dc7f75bcc0" />
+    <_Gf3EnrolledSqlSource Include="20260625200214_AddPersistentShiftSwapHistory.cs" GitBytesSha256="e1e10e2f85bfaefb9bf5d0ded0289b6a415bac0c49d680d3fc674c4c3a569ef9" />
+    <_Gf3EnrolledSqlSource Include="20260716120000_ProtectBootstrapManager.cs" GitBytesSha256="5ea4988f5d9b53ea6721a853ef8d07de7ce66f4bb70d0c409b583e7697af2d34" />
+    <_Gf3EnrolledSqlSource Include="20260809120532_AddManagerGraphFillColorBinds.cs" GitBytesSha256="475388ab0c3bba02bf21bd497761138ba342df50959a25cb1c8a9707d2f4e629" />
+    <_Gf3EnrolledSqlSource Include="20260819145856_AddScheduleVersionControl.cs" GitBytesSha256="05a37381094172205d325e92e21f06698f4af8160355211f1489063ad6941e1f" />
+    <_Gf3EnrolledSqlSource Include="20261019193512_TrackAvailabilityNotificationEvents.cs" GitBytesSha256="42f7b1c6ad989a573f101012f8299170b50096c19af1565ffcf18a1e09c7d20b" />
+    <_Gf3EnrolledSqlSource Include="20261029193000_ReservePendingClaimOffer.cs" GitBytesSha256="171f99c9c3e047237ccd67b9eee6fbcd9b485b9cf3be4f3ddcafc308c18efabc" />
+    <_Gf3EnrolledSqlSource Include="20261126170000_ExpandManagerNotepad.cs" GitBytesSha256="cc50be2ec745e2079caf34e63adfbbd43fae73e94d16cd8594cc829b1389b914" />
+    <_Gf3EnrolledSqlSource Include="20261218190000_AddScheduleModificationEvents.cs" GitBytesSha256="41dc1406d830d82d35d8f381113f0d6c12c83f8cc8a492152af4e2a140cece79" />
+  </ItemGroup>
+
+  <UsingTask TaskName="Gf3MaterializeEnrolledSources"
+             TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <ProjectDirectory ParameterType="System.String" Required="true" />
+      <IntermediateDirectory ParameterType="System.String" Required="true" />
+      <Legacy ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <Sources ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <Originals ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
+      <Copies ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Linq" />
+      <Using Namespace="System.Security.Cryptography" />
+      <Using Namespace="Microsoft.Build.Utilities" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var project = Path.GetFullPath(ProjectDirectory);
+        var pathComparer = Path.DirectorySeparatorChar == '\\' ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var declared = Sources.ToDictionary(x => Path.GetFullPath(Path.Combine(project, x.ItemSpec)), x => x, pathComparer);
+        var original = new List<Microsoft.Build.Framework.ITaskItem>();
+        var copies = new List<Microsoft.Build.Framework.ITaskItem>();
+        // MSBuild still supplies backslash-separated relative properties on Unix.
+        // TaskItem.FullPath normalizes separators; the filesystem API does not.
+        var intermediate = IntermediateDirectory.Replace((char)92, Path.DirectorySeparatorChar);
+        var outDir = Path.GetFullPath(Path.Combine(project, intermediate, "gf3-enrolled-migrations"));
+        var sourceDir = Path.Combine(project, "Migrations");
+        var pathComparison = Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (outDir.StartsWith(sourceDir + Path.DirectorySeparatorChar, pathComparison))
+            throw new InvalidDataException("Intermediate outputs must not be within the migration source tree.");
+        if (Legacy.Length != 12 || Legacy.Select(x => x.ItemSpec).Distinct(StringComparer.Ordinal).Count() != 12)
+            throw new InvalidDataException("Incomplete/duplicate fixed legacy EF source roster.");
+        Directory.CreateDirectory(outDir);
+        // Preserve the original C# encoding, BOM, whitespace and all non-EOL bytes.
+        // No SQL string is parsed or normalized here. A changed historical source
+        // is refused before its compilation and goes through ordinary source review.
+        foreach (var spec in Legacy)
+        {
+            var name = spec.ItemSpec;
+            if (Path.GetFileName(name) != name || !name.EndsWith(".cs", StringComparison.Ordinal))
+                throw new InvalidDataException("Unexpected legacy filename.");
+            var file = Path.Combine(sourceDir, name);
+            Microsoft.Build.Framework.ITaskItem item;
+            if (!declared.TryGetValue(file, out item)) throw new InvalidDataException("Missing legacy compiler input: " + name);
+            var input = File.ReadAllBytes(file);
+            using (var lf = new MemoryStream(input.Length))
+            using (var enrolled = new MemoryStream(input.Length + 1024))
+            {
+                bool sawCrLf = false, sawLf = false;
+                for (int i = 0; i < input.Length; ++i)
+                {
+                    byte b = input[i];
+                    if (b == 13)
+                    {
+                        if (i + 1 >= input.Length || input[i + 1] != 10)
+                            throw new InvalidDataException("Unexpected standalone CR in immutable source: " + name);
+                        sawCrLf = true;
+                        b = input[++i];
+                    }
+                    else if (b == 10) sawLf = true;
+                    if (sawCrLf && sawLf)
+                        throw new InvalidDataException("Mixed line endings in immutable source: " + name);
+                    lf.WriteByte(b);
+                    if (b == 10) enrolled.WriteByte(13);
+                    enrolled.WriteByte(b);
+                }
+                string id;
+                using (var sha = SHA256.Create())
+                    id = BitConverter.ToString(sha.ComputeHash(lf.ToArray())).Replace("-", "").ToLowerInvariant();
+                if (id != spec.GetMetadata("GitBytesSha256"))
+                    throw new InvalidDataException("Immutable historical Git source changed: " + name);
+                var output = Path.Combine(outDir, name);
+                var bytes = enrolled.ToArray();
+                if (!File.Exists(output) || !bytes.SequenceEqual(File.ReadAllBytes(output)))
+                {
+                    var tmp = output + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    try
+                    {
+                        File.WriteAllBytes(tmp, bytes);
+                        if (File.Exists(output)) File.Replace(tmp, output, null);
+                        else File.Move(tmp, output);
+                    }
+                    finally { if (File.Exists(tmp)) File.Delete(tmp); }
+                }
+                var replacement = new TaskItem(output);
+                item.CopyMetadataTo(replacement);
+                replacement.SetMetadata("Link", "Migrations/" + name);
+                if (!pathComparer.Equals(output, replacement.GetMetadata("FullPath")) || !File.Exists(replacement.GetMetadata("FullPath")))
+                    throw new InvalidDataException("Compiler item does not resolve to its materialized path: " + name);
+                original.Add(item);
+                copies.Add(replacement);
+            }
+        }
+        Originals = original.ToArray();
+        Copies = copies.ToArray();
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="Gf3MaterializeLegacyEfCompilerInputs" BeforeTargets="CoreCompile">
+    <Gf3MaterializeEnrolledSources ProjectDirectory="$(MSBuildProjectDirectory)"
+                                   IntermediateDirectory="$(IntermediateOutputPath)"
+                                   Sources="@(Compile)" Legacy="@(_Gf3EnrolledSqlSource)">
+      <Output TaskParameter="Originals" ItemName="_Gf3OriginalLegacyCs" />
+      <Output TaskParameter="Copies" ItemName="_Gf3EnrolledLegacyCs" />
+    </Gf3MaterializeEnrolledSources>
+    <ItemGroup>
+      <Compile Remove="@(_Gf3OriginalLegacyCs)" />
+      <Compile Include="@(_Gf3EnrolledLegacyCs)" />
+      <FileWrites Include="@(_Gf3EnrolledLegacyCs)" />
+    </ItemGroup>
+  </Target>
+</Project>
