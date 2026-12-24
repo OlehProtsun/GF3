@@ -209,4 +209,113 @@ class PostView(unittest.TestCase):
         self.assertLess(header.index('no-full-post-view-precommission-custody'),header.index("pub = op('publish')"))
         self.assertIn('validate_context(current, t, p, fresh_basis, before, prg)',header)
 
+class OwnClosureAndBasis(unittest.TestCase):
+    BOOT="bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\n"
+    MASTER="session-1.scope"
+    OWN="session-42.scope"
+
+    def test_exact_pty_identity_and_marker(self):
+        cgroup="0::/user.slice/user-1000.slice/session-42.scope\n"
+        props="Name=gfctl-lab\nService=sshd\nRemote=yes\nScope=session-42.scope\nUser=1000\nState=active"
+        digest=boundary.scope_digest(self.BOOT,self.OWN)
+        self.assertEqual(boundary.session_digest(cgroup,props,self.BOOT),digest)
+        for bad in (props.replace("gfctl-lab","other"),props.replace("sshd","login"),props.replace("yes","no"),
+                    props.replace("1000","0"),props.replace("active","closing"),props.replace("42","43"),props+"\nState=active"):
+            with self.assertRaises(ValueError):boundary.session_digest(cgroup,bad,self.BOOT)
+        marker=b"LAB_PTY_SCOPE_"+digest.encode()+b"_END"
+        self.assertEqual(boundary.terminal_scope(b"prefix\r\n"+marker),digest)
+        for raw in (b"",marker+marker,marker.replace(b"_END",b"_BAD")):
+            with self.assertRaises(ValueError):boundary.terminal_scope(raw)
+
+    def test_own_absence_requires_all_three_positive_master_sources(self):
+        master=boundary.scope_digest(self.BOOT,self.MASTER);own=boundary.scope_digest(self.BOOT,self.OWN)
+        rows=[["1 1000 gfctl-lab tty"],[self.MASTER],[self.MASTER]]
+        self.assertTrue(boundary.session_absent(self.BOOT,master,own,*rows))
+        for i,extra in enumerate(("42 1000 gfctl-lab pts","session-42.scope.d","session-42.scope")):
+            observed=[r[:] for r in rows];observed[i].append(extra)
+            self.assertFalse(boundary.session_absent(self.BOOT,master,own,*observed))
+            absent=[r[:] for r in rows];absent[i]=[]
+            with self.assertRaises(ValueError):boundary.session_absent(self.BOOT,master,own,*absent)
+        with self.assertRaises(ValueError):boundary.session_absent(self.BOOT,master,master,*rows)
+
+    def test_only_exact_known_scope_waits_boundedly_no_retry_unknown(self):
+        target="a"*64;boot="b"*64;clock=[0.];calls=[]
+        def sleep(n):clock[0]+=n
+        def read(sid):
+            calls.append(sid)
+            return {"kind":boundary.CLOSURE_KIND,"sid":sid,"boot_sha256":boot,"absent":len(calls)==3}
+        boundary.await_own_closure(read,target,boot,lambda:clock[0],sleep)
+        self.assertEqual(calls,[target]*3)
+        for bad in ({"absent":None},{"boot_sha256":"c"*64},{"sid":"c"*64},{"kind":"wrong"}):
+            calls=[]
+            def invalid(sid):
+                calls.append(sid)
+                return {**{"kind":boundary.CLOSURE_KIND,"sid":sid,"boot_sha256":boot,"absent":False},**bad}
+            with self.assertRaises(ValueError):boundary.await_own_closure(invalid,target,boot,lambda:clock[0],sleep)
+            self.assertEqual(calls,[target])
+        clock[:]=[0.];calls=[]
+        def unfinished(sid):
+            calls.append(sid)
+            return {"kind":boundary.CLOSURE_KIND,"sid":sid,"boot_sha256":boot,"absent":False}
+        with self.assertRaisesRegex(ValueError,"closure-timeout"):boundary.await_own_closure(unfinished,target,boot,lambda:clock[0],sleep)
+        self.assertEqual(len(calls),24)
+        calls=[]
+        def refused(sid):calls.append(sid);raise ValueError("unknown-queue")
+        with self.assertRaisesRegex(ValueError,"unknown-queue"):boundary.await_own_closure(refused,target,boot,lambda:clock[0],sleep)
+        self.assertEqual(calls,[target])
+
+    def test_basis_diagnostic_exact_field_hashes_null_not_equal_and_no_raw(self):
+        import qualification as q
+        a={k:"never-publish-secret" for k in boundary.BASIS_FIELDS}
+        a["scheduler_sha256"]="a"*64
+        report=boundary.basis_report(a,None)
+        self.assertEqual(report["fields"]["workload"],q.sha(q.canon(a["workload"])))
+        self.assertEqual(set(boundary.basis_delta(report,report)["field_state"].values()),{"same"})
+        b={**a,"scheduler_sha256":None,"workload":{"secret":"not-public"}}
+        result=boundary.basis_delta(report,boundary.basis_report(b,"sc-q-f-2-0-0-0-0"))
+        self.assertEqual(result["field_state"]["scheduler_sha256"],"observed-null")
+        self.assertEqual(result["field_state"]["workload"],"changed")
+        self.assertEqual(result["observed_scheduler_refusal"],"sc-q-f-2-0-0-0-0")
+        self.assertEqual(boundary.basis_delta(boundary.basis_report(b,"sc-q-f-2-0-0-0-0"),report)["field_state"]["scheduler_sha256"],"expected-null")
+        self.assertNotIn("secret",json.dumps(result))
+        self.assertFalse(result["production_authorized"])
+        for bad in ({**report,"fields":{**report["fields"],"workload":"unhashed-secret"}},{**report,"scheduler_refusal":"sc-unclassified"},
+                    {"fields":{**report["fields"],"scheduler_sha256":None},"scheduler_refusal":None},
+                    {"fields":{**report["fields"],"unknown":"a"*64},"scheduler_refusal":None}):
+            with self.assertRaises(ValueError):boundary.basis_delta(report,bad)
+
+    def test_signed_basis_report_exactly_matches_original_inspect_field_names(self):
+        import hosted_owner_contract as perm
+        tree=ast.parse((D/"hosted_owner_guest.py").read_text(encoding="utf-8"))
+        inspect=next(x for x in tree.body if isinstance(x,ast.FunctionDef) and x.name=="inspect")
+        doc=next(x.value for x in inspect.body if isinstance(x,ast.Return))
+        self.assertIsInstance(doc,ast.Dict)
+        self.assertEqual({k.value for k in doc.keys if isinstance(k,ast.Constant)}|set(perm.DENIAL),boundary.BASIS_FIELDS)
+
+    def test_notice_only_after_clean_exit_or_explicit_negative_cut(self):
+        import hosted_owner_driver as driver
+        target="a"*64;raw=b"LAB_PTY_SCOPE_"+target.encode()+b"_END"
+        calls=[]
+        pt=driver.Pty.__new__(driver.Pty)
+        pt.closed_notice=lambda sid:calls.append(sid);pt.scope_notified=False
+        pt.raw=raw;pt.master=77
+        pt.proc=SimpleNamespace(poll=lambda:0,wait=lambda **_:None,returncode=0,kill=lambda:None)
+        pt.ok()
+        self.assertEqual(calls,[target])
+        pt.proc.returncode=3
+        with self.assertRaises(ValueError):pt.ok()
+        self.assertEqual(calls,[target])
+        with self.assertRaisesRegex(ValueError,"closure-duplicate"):pt.notice_closure()
+        self.assertEqual(calls,[target])
+        # Fresh separate PTY instance, genuine explicit negative cut path.
+        second=driver.Pty.__new__(driver.Pty)
+        second.closed_notice=pt.closed_notice;second.scope_notified=False;second.raw=raw
+        second.proc=pt.proc;second.master=77
+        second.cut()
+        self.assertEqual(calls,[target,target])
+        pt.proc.poll=lambda:None
+        with patch.object(driver.os,"close"):
+            pt.__exit__(None,None,None)
+        self.assertEqual(calls,[target,target])  # uncertain cleanup not registered as a normal close
+
 if __name__=='__main__':unittest.main()

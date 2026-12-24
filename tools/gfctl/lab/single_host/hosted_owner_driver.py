@@ -121,7 +121,8 @@ def terminal_argv(pf,d):
 
 
 class Pty:
-    def __init__(self,argv):
+    def __init__(self,argv,closed_notice=None):
+        self.closed_notice=closed_notice;self.scope_notified=False
         self.master,slave=pty.openpty()
         try:
             fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',36,120,0,0))
@@ -136,9 +137,15 @@ class Pty:
     def __enter__(self):return self
     def __exit__(self,*args):
         os.close(self.master)
-        if self.proc.poll() is None:self.cut()
-    def cut(self):
+        if self.proc.poll() is None:self.cut(observe=False)
+    def cut(self,*,observe=True):
         self.proc.kill();self.proc.wait(timeout=10)
+        if observe:self.notice_closure()
+    def notice_closure(self):
+        if self.closed_notice is None:return
+        q.need(not self.scope_notified,'lab-own-pty-closure-duplicate')
+        self.scope_notified=True
+        self.closed_notice(boundary.terminal_scope(self.raw))
     def boundary_counts(self):
         rows=re.findall(rb'LAB_PTY_BOUNDARY_READY_([0-9]{1,2})_([0-9]{1,2})_END',self.raw)
         q.need(len(rows)==1 and 0<=int(rows[0][1])<=int(rows[0][0])<=16,'unverified-pty-precheck-receipt')
@@ -179,6 +186,7 @@ class Pty:
             try:self.proc.wait(timeout=max(0,deadline-time.monotonic()))
             except subprocess.TimeoutExpired:raise ValueError('lab-owner-terminal-close-timeout') from None
         q.need(self.proc.returncode==0,'lab-owner-terminal-not-closed-cleanly')
+        self.notice_closure()
 
 
 def bounded_guest_doc(verb,response):
@@ -192,10 +200,10 @@ def bounded_guest_doc(verb,response):
 def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_once,rebind,first,data_basis,sign,save):
     current=pf
     prg=program_digest(a.tree/'qualification')
-    def ask(verb,wire=None,expect=None,*,pre_cold=False):
-        q.need(verb in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','operation','storage-readback','mirror-readback','release-readback','release-diagnostic','stage-readback','canary-readback','refused-readback','rollback-readback'),'unexpected-managed-LAB-command')
+    def ask(verb,wire=None,expect=None,*,pre_cold=False,expected_report=None,operation=None):
+        q.need(verb in ('basis','observe-basis','pty-closed','status','guard','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','operation','storage-readback','mirror-readback','release-readback','release-diagnostic','stage-readback','canary-readback','refused-readback','rollback-readback'),'unexpected-managed-LAB-command')
         q.need(not pre_cold or (verb=='operation' and wire and set(q.record(wire)) in ({'grant','owner_signature','console_signature','mirror_signature'},{'grant','owner_signature','console_signature','startup_signature'})),'invalid-long-pre-cold-window')
-        r=ssh(SCRIPT+verb,stdin=wire,limit=95 if pre_cold else 50,check=False)
+        r=ssh(SCRIPT+verb,stdin=wire,limit=3 if verb=='pty-closed' else 95 if pre_cold else 50,check=False)
         v=bounded_guest_doc(verb,r.stdout)
         if expect is not None:
             q.need(r.returncode==3 and v['kind']=='LAB_OWNER_REFUSED' and v['reason']==expect,
@@ -205,8 +213,29 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
             if q.match(EFFECT_SITE,site):
                 raise ValueError('lab-owner-guest-'+site)
             reason=v.get('reason')
+            if reason=='owner-basis-boot-ip-code-or-ledger-drift' and expected_report is not None and r.returncode==3:
+                try:
+                    comparison=boundary.basis_delta(expected_report,v['basis_report'])
+                    checkpoint('owner-basis-refused',operation=operation,comparison=comparison)
+                except Exception:pass  # retain original refusal; never request another observation
             raise ValueError('lab-owner-'+reason if q.match(r'[A-Za-z0-9-]{1,82}',reason) else 'native-LAB-owner-refused')
         return v
+    pending_scope=None;closed_count=0
+    def remember_scope(sid):
+        nonlocal pending_scope
+        q.need(pending_scope is None and q.match(q.H64,sid),'lab-own-pty-closure-unresolved')
+        pending_scope=(sid,q.local_binding('boot',current['boot_id']))
+    def owner_pty(argv):return Pty(argv,closed_notice=remember_scope)
+    def drain_scope():
+        nonlocal pending_scope,closed_count
+        if pending_scope is None:return
+        sid,boot=pending_scope
+        q.need(boot==q.local_binding('boot',current['boot_id']),'lab-own-pty-closure-different-boot')
+        refresh()
+        boundary.await_own_closure(lambda h:ask('pty-closed',(h+'\n').encode('ascii')),sid,boot)
+        closed_count+=1
+        checkpoint('own-pty-closed-'+str(closed_count),same_boot=True,own_scope_absent=True,admission_authorized=False)
+        pending_scope=None
     def now_state():
         refresh();return ask('status')
     t,p=refresh();attest(current);initial=ask('basis');before=initial['workload']
@@ -217,7 +246,11 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
            and initial['ledger_sha256'] is initial['publication_sha256'] is None,
            'independent-incumbent-identity-not-reproduced-by-owner-LAB')
     def issue(verb,request=None,action=None,review=None,stale=None):
-        t,p=refresh();attest(current);basis=ask('basis')
+        drain_scope()
+        t,p=refresh();attest(current);observation=ask('observe-basis')
+        q.need(observation['kind']==boundary.BASIS_KIND,'lab-owner-basis-observation-shape')
+        basis=observation['basis'];report=boundary.checked_report(observation['report'])
+        q.need(report==boundary.basis_report(basis,report['scheduler_refusal']),'lab-owner-basis-observation-shape')
         c=validate_context(current,t,p,basis,before,prg);now=int(time.time())
         expiry=min(now+(90 if verb in ('arm-terminal','enroll-existing-data','prepare-readonly-view') else 65),t['expires'],p['expires'])
         q.need(now+(76 if verb in ('enroll-existing-data','prepare-readonly-view') or action in ('v2-lifecycle-pair','v2-lifecycle-restart') else 27)<=expiry,'insufficient-isolated-owner-grant-window')
@@ -240,9 +273,11 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
         if action in rel.KINDS:sigs['release_signature']=sign(keys,'managed-release-test',q.canon(rel.binding(g,basis)))
         if action in life.RING:sigs['lifecycle_signature']=sign(keys,'managed-lifecycle-test',q.canon(life.binding(g,basis)))
         if action in storage.ACTIONS:sigs['storage_signature']=sign(keys,'managed-storage-test',raw)
-        return q.canon({k:base64.b64encode(b).decode('ascii') for k,b in sigs.items()})
+        return q.canon({k:base64.b64encode(b).decode('ascii') for k,b in sigs.items()}),report,{'verb':verb,'action':action,'request':g['request']}
     def op(verb,request=None,action=None,review=None,stale=None,*,denial=None):
-        return ask('operation',issue(verb,request,action,review,stale),denial,pre_cold=verb in ('enroll-existing-data','prepare-readonly-view'))
+        wire,report,operation=issue(verb,request,action,review,stale)
+        return ask('operation',wire,denial,pre_cold=verb in ('enroll-existing-data','prepare-readonly-view'),
+                   expected_report=report,operation=operation)
     def check(state,owner,generation):
         q.need(state['kind']=='LAB_EXISTING_V1_OWNER_STATUS/1' and state['owner']==owner and state['generation']==generation
                and state['active'] is None and state['boot']==current['boot_id'] and state['workload']==before
@@ -276,6 +311,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
         refresh();return ask('guard')
     def reboot(expected,generation,previous,excluded_run):
         nonlocal current
+        drain_scope()
         start=time.monotonic()
         current,ack=hosted_reboot.shift(ssh,waitssh,proof,current,attest,reboot_once=reboot_once)
         rebind(current)
@@ -370,7 +406,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
         time.sleep(2)
     else:raise ValueError('scheduler-inventory-did-not-return-to-approved-LAB-baseline')
     rid=arm('v1-menu')
-    with Pty(terminal_argv(current,d)) as session:
+    with owner_pty(terminal_argv(current,d)) as session:
         session.wait('LAB_V1_TERMINAL_LEASE_HELD','LAB v1:')
         plan('activate-v2',secrets.token_hex(16),denial='stock-lock-held')
         session.cut()
@@ -390,7 +426,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
     checkpoint('v2-legacy-ingress-refused')
     arm('v2-menu')
     checkpoint('v2-terminal-armed')
-    with Pty(terminal_argv(current,d)) as session:
+    with owner_pty(terminal_argv(current,d)) as session:
         session.wait('LAB_V2_TERMINAL_LEASE_HELD','Власник керування','gfctl v2')
         plan('return-v1',secrets.token_hex(16),denial='stock-lock-held')
         checkpoint('v2-terminal-live-lock-refused')
@@ -399,7 +435,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
                unsupported_actions_disabled=True)
     backup_request=arm('v2-backup')
     checkpoint('v2-initial-backup-armed',request=backup_request)
-    with Pty(terminal_argv(current,d)) as session:
+    with owner_pty(terminal_argv(current,d)) as session:
         session.wait('LAB_V2_TERMINAL_LEASE_HELD','Власник керування','gfctl v2')
         checkpoint('v2-initial-backup-pty-ready',request=backup_request,pty=session.boundary_counts())
         session.send(b'b')
@@ -421,7 +457,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
     checkpoint('v2-physical-backup',backup=copied)
     restore_request=arm('v2-restore-trial')
     try:
-        with Pty(terminal_argv(current,d)) as session:
+        with owner_pty(terminal_argv(current,d)) as session:
             session.wait('LAB_V2_TERMINAL_LEASE_HELD','Власник керування','gfctl v2')
             session.send(b'i');session.wait('Номер завершеної копії')
             session.send(backup_request.encode()+b'\n');session.wait('LAB_V2_RESTORE_REVIEW '+backup_request,'Введіть RESTORE')
@@ -456,10 +492,10 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
                (not same_data or new['data_sha256']==before['data_sha256']) and (not new_media or new['data_sha256']!=before['data_sha256']),
                'unreviewed-native-effect-on-real-incumbent')
         before=new
-    deployed,canary,latest=exercise(arm,current,d,Pty,terminal_argv,checkpoint,refresh,ask,advance)
-    storage=storage_driver.exercise(arm,current,d,Pty,terminal_argv,checkpoint,refresh,ask)
-    rolled=roll(arm,current,d,Pty,terminal_argv,checkpoint,refresh,ask,advance,canary)
-    app=lifecycle_driver.exercise(arm,current,d,Pty,terminal_argv,checkpoint,refresh,ask)
+    deployed,canary,latest=exercise(arm,current,d,owner_pty,terminal_argv,checkpoint,refresh,ask,advance)
+    storage=storage_driver.exercise(arm,current,d,owner_pty,terminal_argv,checkpoint,refresh,ask)
+    rolled=roll(arm,current,d,owner_pty,terminal_argv,checkpoint,refresh,ask,advance,canary)
+    app=lifecycle_driver.exercise(arm,current,d,owner_pty,terminal_argv,checkpoint,refresh,ask)
     preboot2=check(now_state(),'v2',1)
     original_view=ask('mirror-readback')
     _,_,boot2=reboot('v2',1,preboot2,guard)
@@ -471,7 +507,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
            [new_view['source_dev'],new_view['source_ino']]==[before['volume']['mount_device'],before['volume']['mount_inode']],
            'native-readonly-volume-view-did-not-autostart-or-changed-custody')
     checkpoint('managed-reboot',**boot2,backup_reopened_after_reboot=True,boot_mirror=new_view)
-    fresh_app=lifecycle_driver.exercise(arm,current,d,Pty,terminal_argv,checkpoint,refresh,ask,postboot=True)
+    fresh_app=lifecycle_driver.exercise(arm,current,d,owner_pty,terminal_argv,checkpoint,refresh,ask,postboot=True)
     q.need(fresh_app['postboot'] is True and fresh_app['boot']==new_view['boot'] and set(fresh_app['actions'])=={'app-restart'},
            'no-fresh-effective-installed-lifecycle-operation-after-reboot')
     old=(s['boot'],s['generation'])
@@ -480,7 +516,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
     op('arm-terminal',secrets.token_hex(16),'v2-menu',denial='other-installed-owner-controls-this-host')
     arm('v1-backup')
     checkpoint('v1-return-backup-armed')
-    with Pty(terminal_argv(current,d)) as session:
+    with owner_pty(terminal_argv(current,d)) as session:
         session.wait('LAB_V1_TERMINAL_LEASE_HELD')
         checkpoint('v1-return-backup-lease-held')
         session.wait('LAB_V1_ORIGINAL_BACKUP_EXIT');session.ok()
@@ -495,7 +531,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
     # Finish with real ambiguity, not a forged ledger row. A harmless selection
     # is journaled as command-possible, then the SSH transport is cut.
     ambiguity=arm('v1-menu')
-    with Pty(terminal_argv(current,d)) as session:
+    with owner_pty(terminal_argv(current,d)) as session:
         session.wait('LAB_V1_TERMINAL_LEASE_HELD')
         session.send(b's\n');session.wait('LAB_V1_SELECTION_JOURNALED');session.cut()
     close_end=time.monotonic()+35

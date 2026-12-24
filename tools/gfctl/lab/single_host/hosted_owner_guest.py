@@ -648,6 +648,8 @@ def read_terminal_guard(stock,ct,where,w,p,keys):
     # before the first terminal admission. No pending queue, authority or effect gets retried.
     import hosted_pty_boundary as boundary
     n,closed=boundary.pre_terminal(stock)
+    sid=boundary.own_session(q.query,Path('/proc/sys/kernel/random/boot_id').read_text('ascii'))
+    print('LAB_PTY_SCOPE_'+sid+'_END',flush=True)
     print(f'LAB_PTY_BOUNDARY_READY_{n}_{closed}_END',flush=True)
     doc=q.record(q.read(ARM,16384).removesuffix(b'\n'));basis=inspect(where,w,stock)
     g,*_=get_grant(doc,where,w,p,keys,basis)
@@ -733,13 +735,26 @@ def backup_found(where):
 
 def run():
     q.need(Path(__file__)==SELF and sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode
-           and len(sys.argv)==2 and sys.argv[1] in ('basis','post-view-basis','status','guard','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','storage-readback','mirror-readback','release-readback','release-diagnostic','stage-readback','canary-readback','rollback-readback','refused-readback','terminal','operation'),'fixed-guest-owner-command-only')
+           and len(sys.argv)==2 and sys.argv[1] in ('basis','observe-basis','pty-closed','post-view-basis','status','guard','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','storage-readback','mirror-readback','release-readback','release-diagnostic','stage-readback','canary-readback','rollback-readback','refused-readback','terminal','operation'),'fixed-guest-owner-command-only')
     stock=control_code()
     where,w,p,keys=q.admission()
     q.need(p['verb']=='facts','fresh-independent-hypervisor-facts-required')
     ct=control(stock,where,w)
     verb=sys.argv[1]
     if verb=='basis':return inspect(where,w,stock)
+    if verb=='observe-basis':
+        import hosted_pty_boundary as boundary
+        reasons=[];b=inspect(where,w,stock,scheduler_diagnostic=reasons)
+        return {'kind':boundary.BASIS_KIND,'basis':b,'report':boundary.basis_report(b,reasons[0] if reasons else None),**perm.DENIAL}
+    if verb=='pty-closed':
+        import hosted_pty_boundary as boundary
+        import re
+        line=sys.stdin.buffer.read(66)
+        q.need(re.fullmatch(rb'[a-f0-9]{64}\n',line) is not None,'lab-own-pty-identity-unverified')
+        sid=line.decode('ascii').strip()
+        boot=Path('/proc/sys/kernel/random/boot_id').read_text('ascii')
+        return {'kind':boundary.CLOSURE_KIND,'sid':sid,'boot_sha256':where['boot_sha256'],
+                'absent':boundary.observed_absence(q.query,boot,sid),**perm.DENIAL}
     if verb=='post-view-basis':
         import hosted_pty_boundary as boundary
         reasons=[];b=inspect(where,w,stock,scheduler_diagnostic=reasons)
@@ -787,8 +802,15 @@ def run():
     if verb=='terminal':return read_terminal_guard(stock,ct,where,w,p,keys)
     raw=sys.stdin.buffer.read(16385)
     q.need(0<len(raw)<=16384,'bounded-one-LAB-control-envelope')
-    doc=q.record(raw);basis=inspect(where,w,stock)
-    g,payload,sig,console=get_grant(doc,where,w,p,keys,basis)
+    doc=q.record(raw);reasons=[];basis=inspect(where,w,stock,scheduler_diagnostic=reasons)
+    try:g,payload,sig,console=get_grant(doc,where,w,p,keys,basis)
+    except ValueError as fault:
+        if str(fault)=='owner-basis-boot-ip-code-or-ledger-drift':
+            try:
+                import hosted_pty_boundary as boundary
+                fault.lab_basis_report=boundary.basis_report(basis,reasons[0] if reasons else None)
+            except Exception:pass  # No diagnostic must replace the exact original refusal.
+        raise
     if g['verb'] in ('enroll-existing-data','prepare-readonly-view'):
         import hosted_precold_mirror as mirror
         return mirror.prepare(stock,ct,g,where,w,p,keys,basis)
@@ -901,6 +923,8 @@ if __name__=='__main__':
         if type(result) is int:sys.exit(result)
         print(q.canon(result).decode('ascii'))
     except (ValueError,TypeError,AttributeError,KeyError,OSError,RuntimeError,ImportError,EOFError,sqlite3.Error,subprocess.SubprocessError) as fault:
-        print(q.canon({'kind':'LAB_OWNER_REFUSED','reason':refusal_reason(fault),'effect_site':fault_site(fault),
-                       **perm.DENIAL}).decode('ascii'))
+        result={'kind':'LAB_OWNER_REFUSED','reason':refusal_reason(fault),'effect_site':fault_site(fault),**perm.DENIAL}
+        if result['reason']=='owner-basis-boot-ip-code-or-ledger-drift' and hasattr(fault,'lab_basis_report'):
+            result['basis_report']=fault.lab_basis_report
+        print(q.canon(result).decode('ascii'))
         sys.exit(3)

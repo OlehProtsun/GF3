@@ -188,3 +188,123 @@ def custody_observation(basis,expected,reason):
           (reason=='sc-unclassified' or re.fullmatch(PATTERN,reason))),'lab-owner-post-view-invalid-observation')
     return {'scheduler_present':present,'scheduler_matches_mirror':observed==expected,'scheduler_refusal':reason,
             'publication_absent':basis['publication_sha256'] is None,'ledger_absent':basis['ledger_sha256'] is None}
+
+# Physically proven independent-session closure, not scheduler admission.
+SESSION_MARKER=rb"LAB_PTY_SCOPE_([a-f0-9]{64})_END"
+SCOPE_LINE=re.compile(r"session-([1-9][0-9]{0,9})\.scope(?:\.d)?")
+BOOT_LINE=re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\n")
+CLOSURE_KIND="LAB_OWN_PTY_CLOSURE/1"
+
+
+def scope_digest(boot,scope):
+    import qualification as q
+    check(BOOT_LINE.fullmatch(boot) and SCOPE_LINE.fullmatch(scope),"lab-own-pty-identity")
+    return q.sha((boot+scope).encode("ascii"))
+
+
+def session_digest(cgroup,properties,boot):
+    m=re.fullmatch(r"0::/user\.slice/user-([0-9]+)\.slice/session-([1-9][0-9]{0,9})\.scope\n",cgroup)
+    check(m is not None,"lab-own-pty-identity")
+    uid,sid=m.groups();pairs=[p.split("=",1) for p in properties.splitlines()]
+    check(len(pairs)==6 and all(len(row)==2 for row in pairs),"lab-own-pty-identity")
+    props=dict(pairs)
+    check(props.get("State") in ("online","active") and props=={"State":props["State"],"Scope":"session-"+sid+".scope",
+          "User":uid,"Name":"gfctl-lab","Service":"sshd","Remote":"yes"},"lab-own-pty-identity")
+    return scope_digest(boot,props["Scope"])
+
+
+def own_session(query,boot):
+    raw=Path("/proc/self/cgroup").read_text("ascii")
+    m=re.fullmatch(r"0::/user\.slice/user-([0-9]+)\.slice/session-([1-9][0-9]{0,9})\.scope\n",raw)
+    check(m is not None,"lab-own-pty-identity")
+    return session_digest(raw,query("/usr/bin/loginctl","show-session",m[2],"-p","Name","-p","Service",
+                    "-p","Remote","-p","Scope","-p","User","-p","State"),boot)
+
+
+def session_absent(boot,master,target,logind,transient,physical):
+    check(re.fullmatch(r"[a-f0-9]{64}",target) and re.fullmatch(r"[a-f0-9]{64}",master) and
+          master!=target and all(len(x)<n for x,n in ((logind,96),(transient,256),(physical,128))),
+          "lab-own-pty-absence-unverified")
+    names=[]
+    for row in logind:
+        cols=row.split();check(bool(cols) and re.fullmatch(r"[A-Za-z0-9]{1,16}",cols[0]),"lab-own-pty-absence-unverified")
+        if cols[0].isdigit():names.append("session-"+cols[0]+".scope")
+    # Positive same-master visibility in every source makes an unavailable/empty inventory
+    # distinguishable from the genuine disappearance of the known separate PTY.
+    inventories=[]
+    for source in (names,transient,physical):
+        entries={scope_digest(boot,"session-"+m[1]+".scope") for x in source if (m:=SCOPE_LINE.fullmatch(x))}
+        check(master in entries,"lab-own-pty-absence-unverified")
+        inventories.append(entries)
+    return all(target not in entries for entries in inventories)
+
+
+def observed_absence(query,boot,target):
+    master=own_session(query,boot)
+    logind=query("/usr/bin/loginctl","list-sessions","--no-legend","--no-pager").splitlines()
+    transient=list(Path("/run/systemd/transient").iterdir())
+    users=Path("/sys/fs/cgroup/user.slice")
+    check(users.is_dir() and not users.is_symlink(),"lab-own-pty-absence-unverified")
+    slices=list(users.glob("user-*.slice"));check(len(slices)<64,"lab-own-pty-absence-unverified")
+    physical=[]
+    for u in slices:
+        check(not u.is_symlink() and u.is_dir() and re.fullmatch(r"user-[0-9]+\.slice",u.name),"lab-own-pty-absence-unverified")
+        physical.extend(u.glob("session-*.scope"))
+        check(len(physical)<128,"lab-own-pty-absence-unverified")
+    return session_absent(boot,master,target,logind,[x.name for x in transient],[x.name for x in physical])
+
+
+def terminal_scope(raw):
+    scopes=re.findall(SESSION_MARKER,raw)
+    check(len(scopes)==1,"lab-own-pty-identity-unverified")
+    return scopes[0].decode("ascii")
+
+
+def await_own_closure(read,sid,boot,now=time.monotonic,sleep=time.sleep):
+    deadline=now()+6.
+    for _ in range(24):
+        check(now()<deadline,"lab-own-pty-closure-timeout")
+        row=read(sid)
+        check(type(row) is dict and row.get("kind")==CLOSURE_KIND and row.get("sid")==sid and
+              row.get("boot_sha256")==boot and type(row.get("absent")) is bool,
+              "lab-own-pty-absence-unverified")
+        check(now()<deadline,"lab-own-pty-closure-timeout")
+        if row["absent"]:return
+        sleep(min(.25,deadline-now()))
+    raise ValueError("lab-own-pty-closure-timeout")
+
+
+BASIS_KIND="LAB_OWNER_SIGNING_BASIS_READBACK/1"
+BASIS_FIELDS={"kind","source","console","programs_sha256","layout_sha256","dashboard_marker_sha256",
+              "storage_challenge_sha256","scheduler_sha256","scheduler_domain","startup_identity_sha256",
+              "workload","ledger_sha256","publication_sha256","menu_journal_sha256","stock_production_entry_denied",
+              "production_authorized","canonical_ci_authorized","release_effect_authorized","same_host_lab_only"}
+
+
+def basis_report(basis,reason):
+    # Only canonical per-field hashes or actual null; never raw workload, console,
+    # ledger, paths, credentials or scheduler rows. Signature still covers full basis.
+    import qualification as q
+    check(type(basis) is dict and set(basis)==BASIS_FIELDS,"lab-owner-basis-observation-shape")
+    vector={k:q.sha(q.canon(v)) if v is not None else None for k,v in basis.items()}
+    return checked_report({"fields":vector,"scheduler_refusal":reason})
+
+
+def checked_report(row):
+    check(type(row) is dict and set(row)=={"fields","scheduler_refusal"} and type(row["fields"]) is dict and
+          set(row["fields"])==BASIS_FIELDS and all(v is None or (type(v) is str and re.fullmatch(r"[a-f0-9]{64}",v)) for v in row["fields"].values()),
+          "lab-owner-basis-observation-shape")
+    reason=row["scheduler_refusal"]
+    check((row["fields"]["scheduler_sha256"] is not None and reason is None) or
+          (row["fields"]["scheduler_sha256"] is None and type(reason) is str and
+           (reason=="sc-unclassified" or re.fullmatch(PATTERN,reason))),"lab-owner-basis-observation-shape")
+    return row
+
+
+def basis_delta(expected,observed):
+    a=checked_report(expected);b=checked_report(observed);states={}
+    for k in sorted(BASIS_FIELDS):
+        old,new=a["fields"][k],b["fields"][k]
+        states[k]="same" if old==new else "expected-null" if old is None else "observed-null" if new is None else "changed"
+    return {"field_state":states,"expected_scheduler_refusal":a["scheduler_refusal"],"observed_scheduler_refusal":b["scheduler_refusal"],
+            "complete":False,"contains_raw_output":False,"production_authorized":False}
