@@ -55,13 +55,16 @@ def make_ca():
         "-addext","subjectAltName=DNS:"+DOMAIN,"-keyout",R/"privkey.pem","-out",R/"fullchain.pem",timeout=30)
     (R/"fullchain.pem").chmod(0o644)
 def init(meta,tool,product,pyz):
-    runtime_source();need(not R.exists() and not connected(),"runner port or isolated directory occupied")
+    runtime_source();need(not R.exists() and not os.path.lexists("/opt/gf") and not connected(),"runner port or isolated directory occupied")
     for p in ("/etc/systemd/system/gf3-guard.service","/etc/systemd/system/gf3-guard.timer","/etc/gfctl-disposable.json"):
         need(not os.path.lexists(p),"foreign GF3 marker/unit")
     need(not dk("ps","-aq").strip() and subprocess_bad("docker","volume","inspect",VOL) and subprocess_bad("docker","network","inspect",NET),"not an empty disposable Docker engine")
     m=data(meta/"subjects.json");need(m["subjects"]["v1"]["revision"]==BASE and git(product,"rev-parse","HEAD")==m["subjects"]["v2"]["revision"] and len(m["ids"])==90,"wrong pinned subjects")
     mkdir(R);write(R/"LAB-ONLY.json",dict(kind="DISPOSABLE_UNAUTHORIZED_PRODUCTION/1",run=os.environ["GITHUB_RUN_ID"],marker=secrets.token_hex(32)))
     write(Path("/etc/gfctl-disposable.json"),dict(test_only=True,release_eligible=False))
+    marker_dir=Path("/opt/gf");mkdir(marker_dir)
+    write(marker_dir/".gfctl-first-lab-cwd",("inert-guard-cwd:"+os.environ["GITHUB_RUN_ID"]+":"+digest((R/"LAB-ONLY.json").read_bytes())+"\n").encode())
+    runtime_source()
     for p in (R/"keys",STATE,BIN,REG,TRUST,R/"acme",R/"acme/.well-known",R/"acme/.well-known/acme-challenge"):mkdir(p)
     for p in (R/"acme",R/"acme/.well-known",R/"acme/.well-known/acme-challenge"):p.chmod(0o755)
     cmd("git","init","--bare",MIRROR);s=m["subjects"]
@@ -77,7 +80,12 @@ def init(meta,tool,product,pyz):
     for name in ("gf3-guard.service","gf3-guard.timer"):
         shutil.copyfile(sec/name,Path("/etc/systemd/system")/name);(Path("/etc/systemd/system")/name).chmod(0o644)
     cmd("systemctl","daemon-reload")
-    for k in ("nginx","state","logs"):mkdir(SRC/"deploy/security/runtime"/k)
+    # These three directories exist in 1a8d5da. Verify only the original .gitkeep, do not
+    # replace working paths or silently accept anything from another installation.
+    for k in ("nginx","state","logs"):
+        rel="deploy/security/runtime/"+k;node=SRC/rel;keep=node/".gitkeep"
+        need(node.is_dir() and not node.is_symlink() and list(node.iterdir())==[keep] and keep.is_file() and not keep.is_symlink()
+             and localgit("hash-object",str(keep))==localgit("rev-parse",BASE+":"+rel+"/.gitkeep"),"foreign files in baseline runtime tree")
     write(SRC/"deploy/security/runtime/state/guard.lock",b"");write(STATE/"gfctl-prepare.lock",b"");write(STATE/"deploy.lock",b"");write(STATE/"gfctl-operator-entry.lock",b"")
     shutil.copyfile(pyz,BIN/"gfctl-live-r4.pyz");(BIN/"gfctl-live-r4.pyz").chmod(0o555)
     write(META,{**m,"tool":git(tool,"rev-parse","HEAD"),"lab_ci":[int(os.environ["GITHUB_RUN_ID"]),int(os.environ["GITHUB_RUN_ATTEMPT"])],
@@ -111,7 +119,16 @@ def init(meta,tool,product,pyz):
     cur=STATE/("release-"+BASE[:12]+"-LABv1");mkdir(cur);r.save_compose(cur,cfg);shutil.copyfile(SRC/"deploy/.env",cur/"deploy.env");write(cur/"guard-enabled",b"")
     write(cur/"release.json",{"sha":BASE});r.activate(cur)
     dk(*r.compose_args(),"-f",cur/"compose.json","up","-d","--no-build","--pull","never","--wait","--wait-timeout","120",timeout=150)
-    cmd("systemctl","enable","--now","gf3-guard.timer");r.verify_web(cur)
+    cmd("systemctl","enable","--now","gf3-guard.timer")
+    # No canonical active manifest is installed in this standalone test. Verify the unit's own
+    # ExecCondition deliberately skips it, without a drop-in, masking, fake success or real feed contact.
+    cmd("systemctl","start","gf3-guard.service")
+    facts=dict(x.split("=",1) for x in cmd("systemctl","show","gf3-guard.service","--property=Result,ActiveState,ExecMainStartTimestampMonotonic").decode().splitlines())
+    need(facts["ActiveState"]=="inactive" and facts["Result"] in ("success","exec-condition") and facts["ExecMainStartTimestampMonotonic"]=="0"
+         and not os.path.lexists("/var/lib/gf3-deploy"),"stock scheduled Guard did not intentionally skip the disposable fixture")
+    append("natural-guard-scope",fixture="inert test WorkingDirectory, no canonical active manifest",timer_enabled=True,stock_ExecCondition="skipped",systemd_result=facts["Result"],
+           real_postreboot_guard_requalified=False,transaction_guard="real stock algorithm and three bounded offline fixture feeds")
+    r.verify_web(cur)
     need(r.container("gf3-app")["Image"]==s["v1"]["image"] and len(r.container("gf3-app")["Mounts"])==1,"not real unmodified v1 baseline")
     write(R/"approved-release.conf",("APPROVED_SHA="+BASE+"\nNGINX_IMAGE="+NGINX+"\n").encode())
     before=database_basis();need(before["ef"]==m["ids"] and before["checks"]==["ok",0],"baseline DB not exact EF90")

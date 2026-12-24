@@ -19,10 +19,30 @@ def cmd(*args, capture=True, timeout=90, env=None, data=None):
 def git(tree,*args):return cmd("git","-c","safe.directory="+str(tree),"-c","core.hooksPath=/dev/null","-C",tree,*args).decode().rstrip("\n")
 def digest(b):return hashlib.sha256(b).hexdigest()
 def h(raw): return re.fullmatch(r"[a-f0-9]{40}",raw)
+def guard_workdir_ok():
+    # A stock unit sets WorkingDirectory before it evaluates ExecCondition. Only an empty-disposable
+    # run may create this inert CWD; a checkout, unknown inode/marker, or production state is refused.
+    import stat
+    p=Path("/opt/gf")
+    if not os.path.lexists(p):return True
+    rid=os.environ.get("GITHUB_RUN_ID","")
+    if not re.fullmatch(r"[1-9][0-9]{0,15}",rid):return False
+    marker=p/".gfctl-first-lab-cwd"
+    owner=Path("/var/lib/gfctl-first-lab-"+rid)/"LAB-ONLY.json"
+    try:
+        s=p.lstat();o=owner.lstat();a=marker.lstat()
+        if not (stat.S_ISDIR(s.st_mode) and s.st_uid==0 and stat.S_IMODE(s.st_mode)==0o700 and
+                list(p.iterdir())==[marker] and all(stat.S_ISREG(x.st_mode) and x.st_nlink==1 and x.st_uid==0 and
+                stat.S_IMODE(x.st_mode)==0o600 and 0<x.st_size<1024 for x in (a,o))):return False
+        raw=owner.read_bytes();doc=json.loads(raw)
+        return (doc.get("kind")=="DISPOSABLE_UNAUTHORIZED_PRODUCTION/1" and doc.get("run")==rid and
+                marker.read_bytes()==("inert-guard-cwd:"+rid+":"+digest(raw)+"\n").encode())
+    except (OSError,ValueError,TypeError):return False
+
 def check_host():
     need(os.environ.get("GITHUB_REPOSITORY")=="OlehProtsun/GF3" and os.environ.get("GITHUB_REF")==REF and
          os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and os.environ.get("GITHUB_EVENT_NAME")=="push" and
-         os.uname().nodename not in ("gf-prod-01","gf-prod-01.local") and not Path("/opt/gf").exists() and
+         os.uname().nodename not in ("gf-prod-01","gf-prod-01.local") and guard_workdir_ok() and
          not Path("/var/lib/gf3-deploy").exists() and not Path("/etc/gfctl").exists() and
          os.environ.get("DOCKER_HOST","unix:///var/run/docker.sock")=="unix:///var/run/docker.sock","not an uncommissioned hosted LAB runner")
     endpoint=json.loads(cmd("docker","context","inspect"))[0]["Endpoints"]["docker"]["Host"]
