@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import socket
 import stat
 import struct
@@ -33,6 +34,9 @@ START='sudo -n /usr/bin/python3 '+ARG+' '
 PROBE='/usr/bin/python3 '+ARG+' '+HOME+'/hosted_rescue_guest.py '
 SSH_CHECK='/usr/bin/cat /proc/sys/kernel/random/boot_id'
 TAG=b'GF3_RESCUE_RESULT '
+PROMPT=rb'(?:root@[^\r\n]{1,130}|(?:ba)?sh-[0-9.]+|\(repair filesystem\))[^\r\n]{0,72}#[ \r\n]*'
+REBOOT_RESULT=rb'(?:^|[\r\n])GF3_R4_REBOOT_RC_([0-9]{1,3})_END[\r\n]+'
+NORMAL_REBOOT=b"/usr/bin/systemctl reboot; /usr/bin/printf 'GF3_R4_REBOOT_RC_%d_END\\n' \"$?\""
 UUID=r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}'
 def need(ok,key):
     if not ok:raise ValueError(key)
@@ -64,7 +68,7 @@ class RescueProgress:
     PHASES=('normal-topology','arm','serial-peer','first-reboot-request',
             'cut-console','cut-ssh-negative','cut-challenge','cut-action','cut-reset-ack',
             'resume-console','resume-ssh-negative','resume-challenge','resume-action',
-            'restore-normal-config','normal-reboot-transmitted','normal-pinned-ssh',
+            'restore-normal-config','normal-console-ready','normal-reboot-transmitted','normal-guest-reset','normal-pinned-ssh',
             'normal-topology-returned','normal-stock-readback')
     def __init__(self,a,pf,save):
         self.a=a;self.save=save;self.vm=pf['vm_uuid'];self.phase=None;self.index=0
@@ -77,9 +81,12 @@ class RescueProgress:
              'phase':phase,'status':status,'production_authorized':False,**fields}
         tag=phase if status=='observed' else 'refused'
         self.save(self.a.out/('lab-physical-rescue-step-'+tag+'.json'),q.canon(row))
-    def complete(self):
-        need(self.phase is not None,'missing-rescue-diagnostic-phase')
-        self._row('observed',self.phase);self.index+=1;self.phase=None
+    def complete(self,**fields):
+        valid=(set(fields)=={'guest_reset','command_rc'} and fields['guest_reset'] is True and
+               (fields['command_rc'] is None or type(fields['command_rc']) is int and fields['command_rc']==0)
+               if self.phase=='normal-guest-reset' else not fields)
+        need(self.phase is not None and valid,'missing-rescue-diagnostic-phase')
+        self._row('observed',self.phase,**fields);self.index+=1;self.phase=None
     def refuse(self,e):
         category=('pinned-ssh-timeout' if type(e) is TimeoutError and str(e)=='No pinned SSH response' else
                   'timeout' if isinstance(e,(TimeoutError,subprocess.TimeoutExpired)) else
@@ -91,9 +98,19 @@ class RescueProgress:
         site=failure_site(e,{'hosted_rescue.py':'rescue','hosted_owner_transport.py':'owner-transport',
                              'hosted.py':'hosted','controller.py':'history-controller'})
         fields={'category':category,'site':site}
+        if isinstance(e,RebootRefused):
+            fields.update(category=e.category,command_rc=e.rc)
         if isinstance(e,RescueRefused):fields.update(guest_reason=e.reason,guest_site=e.site)
         # A diagnostic is not causality, permission, retry or an effect readback.
         self._row('refused',self.phase or 'between-observations',**fields)
+
+class RebootRefused(ValueError):
+    CATEGORIES=('command-refused','unexpected-qmp-reset','unexpected-qmp-event','qmp-closed',
+                'serial-closed','invalid-qmp-event','guest-reset-timeout','qmp-preexisting-event')
+    def __init__(self,category,rc=None):
+        need(category in self.CATEGORIES and (rc is None or type(rc) is int and 0<=rc<=255),'invalid-reboot-diagnostic')
+        self.category=category;self.rc=rc
+        super().__init__('lab-normal-reboot-'+category)
 
 def sigbytes(doc):return json.dumps(doc,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode()+b'\n'
 def h(b):return hashlib.sha256(b).hexdigest()
@@ -181,7 +198,7 @@ class Wire:
         # Wait for the password prompt, never inject secrets into a shell or the normal login prompt.
         self.match(rb'(?:Give root password|Enter root password)[^\r\n]{0,100}:\s*|(?:Give root password|Enter root password)[^\x00]{0,240}?\):\s*',140)
         self.send(password.encode())
-        self.match(rb'(?:root@[^\r\n]{1,130}|(?:ba)?sh-[0-9.]+|\(repair filesystem\))[^\r\n]{0,72}#[ \r\n]*',20)
+        self.match(PROMPT,20)
     def row(self):
         val=self.match(rb'(?:^|[\r\n])GF3_RESCUE_RESULT (\{[^\r\n]{1,8192}\})[\r\n]+',25)
         o=json.loads(val.split(TAG,1)[1])
@@ -189,6 +206,66 @@ class Wire:
         if o.get('result')=='LAB_ONLY_COLD_REFUSED':
             raise RescueRefused(o)
         return o
+def await_guest_reset(qmp,serial,*,timeout=60):
+    # A single already-transmitted command, no control requests here. Keep the
+    # actual serial chardev connected and drained until independent QMP RESET.
+    until=time.monotonic()+timeout;pending=b'';tty=b'';total=0;rc=None
+    while time.monotonic()<until:
+        ready,_,_=select.select((serial,qmp),(),(),min(1,max(0,until-time.monotonic())))
+        if serial in ready:
+            raw=serial.recv(16384)
+            if not raw:raise RebootRefused('serial-closed',rc)
+            total+=len(raw);need(total<2<<20,'unbounded-normal-console-observation')
+            tty+=raw
+            mark=re.search(REBOOT_RESULT,tty)
+            if mark:
+                value=int(mark[1])
+                need(value<=255 and rc is None,'invalid-normal-command-return')
+                rc=value
+                if rc:raise RebootRefused('command-refused',rc)
+                tty=tty[mark.end():]
+            tty=tty[-4096:]
+        if qmp in ready:
+            raw=qmp.recv(16384)
+            if not raw:raise RebootRefused('qmp-closed',rc)
+            pending+=raw;need(len(pending)<=65536,'unbounded-normal-qmp-event')
+            while b'\n' in pending:
+                line,pending=pending.split(b'\n',1)
+                try:event=json.loads(line)
+                except (ValueError,TypeError):raise RebootRefused('invalid-qmp-event',rc) from None
+                if not isinstance(event,dict) or 'event' not in event:raise RebootRefused('invalid-qmp-event',rc)
+                if event['event']!='RESET':raise RebootRefused('unexpected-qmp-event',rc)
+                data=event.get('data')
+                if type(data) is not dict or set(data)!={'guest','reason'} or data['guest'] is not True or data['reason']!='guest-reset':
+                    raise RebootRefused('unexpected-qmp-reset',rc)
+                return {'guest_reset':True,'command_rc':rc}
+    raise RebootRefused('guest-reset-timeout',rc)
+
+def normal_reboot(wire,d,pf,attest,serial_pid,progress):
+    progress.begin('normal-console-ready')
+    wire.match(PROMPT,20);attest(pf)
+    sock,pid=process_sock(d,d/'qmp')
+    with sock:
+        need(pid==serial_pid,'cold-console-and-qmp-are-not-the-same-qemu')
+        with sock.makefile('rwb',buffering=0) as f:
+            def data():
+                line=f.readline(65537);need(0<len(line)<=65536,'unbounded-qmp-reply');return json.loads(line)
+            need('QMP' in data(),'no-qmp-greeting')
+            def query(verb,tag):
+                f.write(sigbytes({'execute':verb,'id':tag}))
+                result=data()
+                need(result.get('id')==tag and 'return' in result and 'error' not in result,
+                     'normal-reboot-qmp-observation-refused')
+                return result['return']
+            query('qmp_capabilities',1);v=query('query-uuid',2);k=query('query-kvm',3);st=query('query-status',4)
+            need(v['UUID'].lower()==pf['vm_uuid'] and k.get('enabled') is k.get('present') is True
+                 and st.get('running') is True and st.get('status')=='running','wrong-normal-reboot-qmp-peer')
+            if select.select((sock,),(),(),0)[0]:raise RebootRefused('qmp-preexisting-event')
+            progress.complete();progress.begin('normal-reboot-transmitted')
+            wire.send(NORMAL_REBOOT);progress.complete()
+            progress.begin('normal-guest-reset')
+            progress.complete(**await_guest_reset(sock,wire.sock))
+
 def ssh_result(result):
     if result.returncode==3 and 1<=len(result.stdout)<=16384 and result.stdout.startswith(TAG):
         try:row=json.loads(result.stdout[len(TAG):])
@@ -299,9 +376,9 @@ def _run(a,d,*,ssh,waitssh,proof,pf,attest,save,reboot_once,rescue_probe,progres
         progress.begin('restore-normal-config')
         wire.send((PROBE+'normal').encode());done=wire.row()
         need(done=={'result':'LAB_ONLY_RESTORED_EXACT_PREVIOUS_BOOT','boot':boots[-1],'production_authorized':False},'default-or-root-lock-not-restored')
-        progress.complete();progress.begin('normal-reboot-transmitted')
-        wire.send(b'/usr/bin/systemctl reboot')
-    progress.complete();progress.begin('normal-pinned-ssh')
+        progress.complete()
+        normal_reboot(wire,d,pf,attest,pid,progress)
+    progress.begin('normal-pinned-ssh')
     end=waitssh(pf['boot_id']);need(end not in [pf['boot_id'],*boots],'normal-boot-not-distinct')
     progress.complete();progress.begin('normal-topology-returned')
     after=proof(end);attest(after)

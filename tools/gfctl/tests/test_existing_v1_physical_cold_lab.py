@@ -184,7 +184,10 @@ class LabShape(unittest.TestCase):
         for phase in state.PHASES:
             state.begin(phase)
             if phase=='normal-pinned-ssh':break
-            state.complete()
+            if phase=='normal-guest-reset':
+                with self.assertRaises(ValueError):state.complete()
+                state.complete(guest_reset=True,command_rc=None)
+            else:state.complete()
         state.refuse(TimeoutError('No pinned SSH response'))
         transmitted=docs[a.out/'lab-physical-rescue-step-normal-reboot-transmitted.json']
         self.assertEqual(transmitted['status'],'observed')
@@ -194,6 +197,57 @@ class LabShape(unittest.TestCase):
         self.assertNotIn(a.out/'lab-physical-rescue-step-normal-pinned-ssh.json',docs)
         for tag in ('normal-topology-returned','normal-stock-readback'):
             self.assertNotIn(a.out/('lab-physical-rescue-step-'+tag+'.json'),docs)
+    def test_normal_reboot_requires_fresh_guest_reset_not_command_ack_or_host_reset(self):
+        def observe(line,event=None,*,timeout=.10):
+            a,b=socket.socketpair();c,d=socket.socketpair()
+            with a,b,c,d:
+                if line:b.sendall(line)
+                if event:d.sendall(drv.sigbytes(event))
+                return drv.await_guest_reset(c,a,timeout=timeout)
+        guest_reset={'event':'RESET','data':{'guest':True,'reason':'guest-reset'}}
+        line=b'\r\nGF3_R4_REBOOT_RC_0_END\r\n'
+        self.assertEqual(observe(line,guest_reset),{'guest_reset':True,'command_rc':0})
+        self.assertEqual(observe(None,guest_reset),{'guest_reset':True,'command_rc':None})
+        for sample,event,category in ((line,None,'guest-reset-timeout'),
+            (b'\r\nGF3_R4_REBOOT_RC_1_END\r\n',guest_reset,'command-refused'),
+            (line,{'event':'RESET','data':{'guest':False,'reason':'host-qmp-system-reset'}},'unexpected-qmp-reset'),
+            (line,{'event':'RESET','data':{'guest':1,'reason':'guest-reset'}},'unexpected-qmp-reset'),
+            (line,{'event':'SHUTDOWN','data':{'guest':True,'reason':'guest-shutdown'}},'unexpected-qmp-event')):
+            with self.subTest(category=category),self.assertRaises(drv.RebootRefused) as cm:observe(sample,event)
+            self.assertEqual(cm.exception.category,category)
+        self.assertNotIn(b'\n',drv.NORMAL_REBOOT);self.assertNotIn(b'\r',drv.NORMAL_REBOOT)
+        self.assertEqual(drv.NORMAL_REBOOT.count(b'/usr/bin/systemctl reboot'),1)
+        self.assertNotIn(b'--force',drv.NORMAL_REBOOT)
+    def test_normal_reboot_uses_only_bound_read_queries_and_single_console_dispatch(self):
+        vm='a9e3b901-521f-4000-8423-783f401bb26a';docs=[];queries=[];commands=[]
+        phase=drv.RescueProgress(SimpleNamespace(out=Path('/component')),{'vm_uuid':vm},lambda p,data:docs.append(json.loads(data)))
+        for tag in phase.PHASES:
+            if tag=='normal-console-ready':break
+            phase.begin(tag);phase.complete()
+        a,b=socket.socketpair();c,d=socket.socketpair()
+        for item in (a,b,c,d):item.settimeout(3)
+        def local():
+            with d,b:
+                d.sendall(drv.sigbytes({'QMP':{}}))
+                with d.makefile('rb',buffering=0) as f:
+                    for value in ({},{'UUID':vm},{'present':True,'enabled':True},{'running':True,'status':'running'}):
+                        row=json.loads(f.readline());queries.append(row['execute'])
+                        d.sendall(drv.sigbytes({'return':value,'id':row['id']}))
+                    commands.append(b.recv(4096))
+                    b.sendall(b'\r\nGF3_R4_REBOOT_RC_0_END\r\n')
+                    d.sendall(drv.sigbytes({'event':'RESET','data':{'guest':True,'reason':'guest-reset'}}))
+                    # Preserve both peers until the single observation completes.
+                    try:b.recv(1)
+                    except TimeoutError:pass
+        b.sendall(b'\r\nroot@gf3ev-adoption-deadbeef:~# ')
+        t=threading.Thread(target=local);t.start()
+        with a,c,patch.object(drv,'process_sock',return_value=(c,77)):
+            drv.normal_reboot(drv.Wire(a),Path('/component'),{'vm_uuid':vm},lambda p:None,77,phase)
+        t.join(4);self.assertFalse(t.is_alive())
+        self.assertEqual(queries,['qmp_capabilities','query-uuid','query-kvm','query-status'])
+        self.assertEqual(commands,[drv.NORMAL_REBOOT+b'\r'])
+        self.assertEqual([x['phase'] for x in docs[-3:]],['normal-console-ready','normal-reboot-transmitted','normal-guest-reset'])
+        self.assertIs(docs[-1]['guest_reset'],True);self.assertEqual(docs[-1]['command_rc'],0)
     def test_ssh_guest_refusal_type_does_not_accept_or_export_raw_data(self):
         f=lambda obj:SimpleNamespace(returncode=3,stdout=drv.TAG+drv.sigbytes(obj))
         row={'result':'LAB_ONLY_COLD_REFUSED','reason':'actual-gate-blocked','site':{'module':'commission','line':1234}}
