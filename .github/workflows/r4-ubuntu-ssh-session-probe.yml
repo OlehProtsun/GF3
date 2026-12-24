@@ -1,0 +1,106 @@
+name: R4 isolated Ubuntu SSH session proof
+on:
+  push:
+    branches: [codex/gf3-v20-ubuntu-ssh-session-probe-1224]
+    paths: [.github/workflows/r4-ubuntu-ssh-session-probe.yml, tools/gfctl/lab/single_host/hosted_ssh_session_probe*.py, tools/gfctl/tests/test_ubuntu_ssh_session_probe.py]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  fetch-original:
+    # Draft-release visibility requires write-class contents access; no checkout, no repository code, only two fixed GETs.
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-v20-ubuntu-ssh-session-probe-1224'
+    permissions:
+      contents: write
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    steps:
+      - name: Fetch only the exact existing unpublished fixture without signing, publishing or changing it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail; umask 077
+          test "$RUNNER_ENVIRONMENT" = github-hosted && test "$GITHUB_REPOSITORY" = OlehProtsun/GF3
+          test "$GITHUB_REF" = refs/heads/codex/gf3-v20-ubuntu-ssh-session-probe-1224
+          gh api --method GET repos/OlehProtsun/GF3/releases/495276429 | jq -e '
+            .id == 495276429 and .draft == true and .published_at == null and .target_commitish == "7c821472cf701d36727e6ba4287c6a665e3c0c14" and
+            ([.assets[] | select(.id==930639922 and .name=="artifact-17447070793.zip" and .state=="uploaded" and .size==310364744 and .digest=="sha256:02804ec3fee9eeecd1b5ec2fd2b7cef2ba028e2a0eea9995174ec26c59b48bc8")] | length)==1' >/dev/null
+          mkdir -m 700 "$RUNNER_TEMP/ssh-probe-input"
+          z="$RUNNER_TEMP/ssh-probe-input/original.zip"
+          gh api --method GET -H 'Accept: application/octet-stream' repos/OlehProtsun/GF3/releases/assets/930639922 > "$z"
+          test "$(wc -c < "$z")" = 310364744
+          printf '%s  %s\n' 02804ec3fee9eeecd1b5ec2fd2b7cef2ba028e2a0eea9995174ec26c59b48bc8 "$z" | sha256sum --strict -c
+      - name: Save only the immutable original OCI ZIP to this isolated branch and run
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          key: ssh-probe-original-02804ec3-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ssh-probe-input/original.zip
+  ubuntu-transport:
+    needs: fetch-original
+    permissions:
+      actions: read
+      contents: read
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gf3-v20-ubuntu-ssh-session-probe-1224'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 23
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 3118387c43ea69e5d39e3c5beee9bbd81329d0a4
+          path: product
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: e9673714f685f33d0729e2d9a32725a56c428a5a
+          path: exact-history
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require exact isolated branch and original boot and hypervisor attestor
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted && test "$GITHUB_REPOSITORY" = OlehProtsun/GF3
+          test "$GITHUB_REF" = refs/heads/codex/gf3-v20-ubuntu-ssh-session-probe-1224
+          test ! -e /opt/gf && test -c /dev/kvm
+          test "$(git rev-parse HEAD^)" = fc7bccdc27519d5729d280b0575e32a76705e7dc
+          test "$(git -C product rev-parse HEAD)" = 3118387c43ea69e5d39e3c5beee9bbd81329d0a4
+          test "$(git -C exact-history rev-parse HEAD)" = e9673714f685f33d0729e2d9a32725a56c428a5a
+          git -C exact-history fetch --no-tags --depth=1 origin 386a4177457804024a6015316d3ec0d322f726f9
+          git -C exact-history cat-file -e 386a4177457804024a6015316d3ec0d322f726f9:tools/gfctl-install/lab/side_by_side.py
+      - name: Check connection isolation, strict refusals and evidence bounds
+        run: /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p test_ubuntu_ssh_session_probe.py
+      - name: Restore only the exact current-run immutable OCI ZIP
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          key: ssh-probe-original-02804ec3-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ssh-probe-input/original.zip
+          fail-on-cache-miss: true
+      - name: Rehash and stage only the original inert OCI, never a database or credentials
+        run: /usr/bin/python3 -B tools/gfctl/lab/single_host/hosted_ssh_session_probe.py inputs
+      - name: Prepare signed Canonical KVM tooling on disposable runner
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted && test -c /dev/kvm && test ! -e /opt/gf
+          sudo apt-get -q update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage ubuntu-keyring acl
+          sudo setfacl -m "u:$(id -un):rw" -- /dev/kvm
+      - name: Verify ordinary sessions, true SSH cut and deny unknown queue in real isolated Ubuntu VM
+        run: |
+          set -euo pipefail; umask 077
+          /usr/bin/python3 -B tools/gfctl/lab/single_host/hosted_ssh_session_probe.py probe
+          test -s "$RUNNER_TEMP/gf3-ssh-session-probe/result.json"
+      - name: Retain only fixed typed observations
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r4-gf3-ubuntu-ssh-session-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/gf3-ssh-session-probe/isolation.json
+            ${{ runner.temp }}/gf3-ssh-session-probe/stable.json
+            ${{ runner.temp }}/gf3-ssh-session-probe/result.json
+            ${{ runner.temp }}/gf3-ssh-session-probe/incomplete.json
+          retention-days: 7
+          if-no-files-found: warn

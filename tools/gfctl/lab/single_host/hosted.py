@@ -39,7 +39,7 @@ V1_PROFILE="1a8d5da3f2a1e874bba2a8e59232fee01cec880f"
 DIR=Path(__file__).resolve().parent
 
 
-def boot_adapter(raw,pinned_home,*,rescue=False):
+def boot_adapter(raw,pinned_home,*,rescue=False,ssh_probe_oci_only=False):
     """Use only immutable, reviewed setup prefix and real QMP proof; omit every historical mode and main guard."""
     q.need(q.sha(raw)==NATIVE_SECTION,"wrong-tested-hosted-boot-source")
     text=raw.decode("utf8");body=ast.parse(raw).body
@@ -53,6 +53,10 @@ def boot_adapter(raw,pinned_home,*,rescue=False):
     preserved=src[start:stop]
     q.need("qemu-system-x86_64" in preserved and "b1=waitssh();pr=proof(b1)" in preserved and
            "guest_install_debs.py" in preserved and "side_by_side.py" not in preserved and "kvm_installed_qualification.py" not in preserved,"wrong-boot-prefix-only")
+    if ssh_probe_oci_only:
+        from hosted_ssh_session_probe_media import first_media_only
+        q.need(not rescue, 'incompatible-ssh-probe-boot-mode')
+        preserved=first_media_only(preserved)
     if rescue:
         import hosted_rescue
         preserved=hosted_rescue.serial_args(preserved)
