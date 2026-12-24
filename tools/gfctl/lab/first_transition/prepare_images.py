@@ -1,0 +1,129 @@
+"""Build three exact SQLite/GF3 subjects in a disposable hosted VM. Nothing is published."""
+import argparse, hashlib, io, json, os, re, shutil, subprocess as sp, tempfile, zipfile
+from pathlib import Path
+
+BASE = "1a8d5da3f2a1e874bba2a8e59232fee01cec880f"
+FROZEN = "65ce1ad6c5b8ead42ca1fd8e53b3329f2e110d5f"
+MIGRATIONS = "a9e55199cd6af8a3f0c021a7aa9deb6865433b1c"
+FIXTURE_RUN, FIXTURE_ID, FIXTURE_SIZE = 51613364173,17778803467,879682
+FIXTURE_DIGEST = "4dab7c683effca46844b5a90b4dae25210fd32c2a017c3bc3a2ceff954703c5c"
+ASSET = "FrontEnd/public/gfctl-next-lab.txt"; ASSET_BYTES=b"Disposable next release: installed gfctl v2 daily deploy.\n"
+REF="refs/heads/codex/gf3-v20-lab-first-transition-1224"
+def need(ok,msg):
+    if not ok: raise ValueError(msg)
+def cmd(*args, capture=True, timeout=90, env=None, data=None):
+    k=dict(input=data,timeout=timeout,check=True)
+    if env is not None:k["env"]=env
+    if capture:k["stdout"]=sp.PIPE
+    return sp.run([str(x) for x in args],**k).stdout if capture else sp.run([str(x) for x in args],**k)
+def git(tree,*args):return cmd("git","-c","safe.directory="+str(tree),"-c","core.hooksPath=/dev/null","-C",tree,*args).decode().rstrip("\n")
+def digest(b):return hashlib.sha256(b).hexdigest()
+def h(raw): return re.fullmatch(r"[a-f0-9]{40}",raw)
+def check_host():
+    need(os.environ.get("GITHUB_REPOSITORY")=="OlehProtsun/GF3" and os.environ.get("GITHUB_REF")==REF and
+         os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and os.environ.get("GITHUB_EVENT_NAME")=="push" and
+         os.uname().nodename not in ("gf-prod-01","gf-prod-01.local") and not Path("/opt/gf").exists() and
+         not Path("/var/lib/gf3-deploy").exists() and not Path("/etc/gfctl").exists() and
+         os.environ.get("DOCKER_HOST","unix:///var/run/docker.sock")=="unix:///var/run/docker.sock","not an uncommissioned hosted LAB runner")
+    endpoint=json.loads(cmd("docker","context","inspect"))[0]["Endpoints"]["docker"]["Host"]
+    need(endpoint=="unix:///var/run/docker.sock" and
+         cmd("docker","info","--format","{{.DockerRootDir}}").strip()==b"/var/lib/docker","unexpected Docker daemon")
+def fixture(archive,out):
+    need(len(archive)==FIXTURE_SIZE and digest(archive)==FIXTURE_DIGEST,"wrong official synthetic fixture ZIP")
+    with zipfile.ZipFile(io.BytesIO(archive)) as z:
+        want={"employee-hero/prefixes/prefix-1.db":"SQLite.db",
+              "employee-hero/communication-gifs/aabbccddeeff00112233445566778899.gif":"aabbccddeeff00112233445566778899.gif"}
+        for k,v in want.items():
+            items=[i for i in z.infolist() if i.filename==k];need(len(items)==1 and 0<items[0].file_size<12<<20,"missing or oversized synthetic member")
+            raw=z.read(items[0]);(out/v).write_bytes(raw)
+def make_child(repo,child):
+    cmd("git","-C",repo,"worktree","add","--detach",child,"HEAD")
+    a=child/ASSET;need(not a.exists(),"child asset already exists");a.write_bytes(ASSET_BYTES)
+    cmd("git","-C",child,"add","--",ASSET)
+    env={**os.environ,"GIT_AUTHOR_DATE":"2026-12-24T21:59:00Z","GIT_COMMITTER_DATE":"2026-12-24T21:59:00Z"}
+    cmd("git","-C",child,"-c","core.hooksPath=/dev/null","-c","user.name=GF3 Isolated LAB","-c","user.email=lab@example.invalid",
+        "commit","--no-gpg-sign","-m","Exercise an ordinary asset-only successor in the isolated lab",env=env)
+    revision=git(child,"rev-parse","HEAD")
+    need(git(child,"diff","--name-status","HEAD^","HEAD")=="A\t"+ASSET and git(child,"rev-parse","HEAD^")==git(repo,"rev-parse","HEAD"),"wrong test-only next release")
+    return revision
+def image(name,repo,rev,out):
+    # OCI archive provenance: both config and platform digest, executable image id and layers must agree.
+    # No registry publication. docker buildx exporter + docker load keep default containerd OCI identities.
+    archive=out/(name+".oci")
+    tag="gf3-first-lab:"+name
+    cmd("docker","buildx","build","--platform=linux/amd64","--provenance=false","--label","org.opencontainers.image.revision="+rev,
+        "--build-arg","GF3_BUILD_ID="+rev,"-t",tag,"--output",f"type=oci,oci-mediatypes=true,dest={archive}",repo,capture=False,timeout=1500)
+    import tarfile
+    with tarfile.open(archive,mode="r") as t:
+        def read(n,limit=1<<20):
+            member=t.getmember(n);need(member.isfile() and 0<member.size<limit,"invalid OCI metadata");return t.extractfile(member).read()
+        def blob(d):
+            need(re.fullmatch("sha256:[a-f0-9]{64}",d),"bad OCI digest")
+            b=read("blobs/sha256/"+d[7:],4<<20);need(digest(b)==d[7:],"wrong OCI blob");return json.loads(b)
+        index=json.loads(read("index.json"))
+        while True:
+            ds=index["manifests"];need(len(ds)==1,"non-unique OCI subject")
+            descriptor=ds[0];man=blob(descriptor["digest"])
+            if "config" in man:break
+            index=man
+        platform=descriptor["digest"];conf=man["config"]["digest"];c=blob(conf)
+        need(c["architecture"]=="amd64" and c["os"]=="linux" and c["config"]["Labels"]["org.opencontainers.image.revision"]==rev,"wrong actual OCI label")
+    cmd("docker","load","--input",archive,timeout=180);inspect=None
+    for target in (tag,platform,conf):
+        r=sp.run(["docker","image","inspect",target],capture_output=True,timeout=20)
+        if r.returncode==0:
+            row=json.loads(r.stdout)[0]
+            if row["Id"] in (platform,conf) and (row["Config"].get("Labels") or {}).get("org.opencontainers.image.revision")==rev:inspect=row;break
+    need(inspect and inspect["RootFS"]["Layers"]==c["rootfs"]["diff_ids"] and inspect["Config"]["User"]=="app","imported OCI differs from source")
+    return dict(revision=rev,tree=git(repo,"rev-parse","HEAD^{tree}"),image=inspect["Id"],config=conf,platform=platform,
+                semantics="descriptor-platform-id" if inspect["Id"]==platform else "config-id-match",
+                layers=digest(json.dumps(inspect["RootFS"]["Layers"],separators=(",",":")).encode()),archive_sha256=file_digest(archive))
+def file_digest(p):
+    d=hashlib.sha256()
+    with open(p,"rb") as f:
+        for chunk in iter(lambda:f.read(4<<20),b""):d.update(chunk)
+    return d.hexdigest()
+def old_catalog(old,source,w):
+    # The OLD binary has no evidence CLI. Execute an out-of-process lab-only reader against
+    # the exact /app DLLs from the actual old OCI, not against a rebuilt baseline project.
+    work=w/"reader";work.mkdir(); binaries=work/"original";binaries.mkdir()
+    ident=cmd("docker","create","--network","none","--entrypoint","/bin/true",old["image"]).decode().strip()
+    try:cmd("docker","cp",ident+":/app/.",binaries,timeout=80)
+    finally:cmd("docker","rm",ident)
+    original=source.read_text();needle='DataAccessLayer.Models.DataBaseContext.Extensions.ConfigureSqlite(options, "Data Source=:memory:");'
+    need(original.count(needle)==1,"unreviewed EF reader source");(work/"GfctlEfCatalog.cs").write_text(original.replace(needle,'options.UseSqlite("Data Source=:memory:");'))
+    (work/"Program.cs").write_text("WebApi.Infrastructure.GfctlEfCatalog.WriteIsolatedCatalog();\n")
+    refs=["DataAccessLayer","Microsoft.Data.Sqlite","Microsoft.EntityFrameworkCore","Microsoft.EntityFrameworkCore.Relational",
+          "Microsoft.EntityFrameworkCore.Abstractions","Microsoft.EntityFrameworkCore.Sqlite"]
+    xml=''.join(f'<Reference Include="{n}"><HintPath>original/{n}.dll</HintPath><Private>false</Private></Reference>' for n in refs)
+    project='<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><OutputType>Exe</OutputType><RestoreIgnoreFailedSources>true</RestoreIgnoreFailedSources></PropertyGroup><ItemGroup><Compile Remove="original/**/*.cs"/><FrameworkReference Include="Microsoft.AspNetCore.App"/>'+xml+'</ItemGroup></Project>'
+    (work/"Reader.csproj").write_text(project);(work/"NuGet.Config").write_text('<configuration><packageSources><clear/></packageSources></configuration>')
+    cmd("dotnet","build",work/"Reader.csproj","-p:NuGetAudit=false","-c","Release","-o",work/"result",capture=False,timeout=180)
+    reader=work/"result/Reader.dll";reader.chmod(0o444)
+    reading=cmd("docker","run","--rm","--pull","never","--network","none","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges",
+                "--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=32m","--entrypoint","dotnet","--mount",f"type=bind,src={reader},dst=/app/Reader.dll,readonly",
+                old["image"],"exec","--runtimeconfig","/app/WebApi.runtimeconfig.json","--depsfile","/app/WebApi.deps.json","/app/Reader.dll",timeout=120)
+    return json.loads(reading),file_digest(binaries/"DataAccessLayer.dll")
+def current_catalog(image_id):
+    return json.loads(cmd("docker","run","--rm","--pull","never","--network","none","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges",
+        "--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=32m","-e","ASPNETCORE_ENVIRONMENT=GfctlEvidenceLab","-e","DOTNET_ENVIRONMENT=GfctlEvidenceLab",image_id,"--gfctl-v2-inspect-ef",timeout=120))
+def main():
+    parser=argparse.ArgumentParser()
+    for a in ("product","tool","old","out","fixture","target","tool-sha"):parser.add_argument("--"+a,required=True)
+    a=parser.parse_args(); check_host()
+    repo,tool,old,w=map(lambda x:Path(x).resolve(),(a.product,a.tool,a.old,a.out));w.mkdir(mode=0o700)
+    for path,sha in ((old,BASE),(repo,a.target),(tool,a.tool_sha)):
+        need(h(sha) and git(path,"rev-parse","HEAD")==sha and not git(path,"status","--porcelain"),"wrong/dirty fixed checkout")
+    need(git(repo,"merge-base",BASE,a.target)==BASE and git(repo,"rev-parse",BASE+":DataAccessLayer/Migrations")==git(repo,"rev-parse","HEAD:DataAccessLayer/Migrations")==MIGRATIONS,"changed EF migration tree or ancestry")
+    path="GF3.WebApi/Infrastructure/GfctlEfCatalog.cs";need(git(repo,"rev-parse",a.target+":"+path)==git(tool,"rev-parse",FROZEN+":"+path),"runtime catalog reader is not checkpoint code")
+    fixture(Path(a.fixture).read_bytes(),w);child=w/"child-src";nxt=make_child(repo,child)
+    subjects={k:image(k,p,s,w) for k,p,s in (("v1",old,BASE),("v2",repo,a.target),("next",child,nxt))}
+    legacy,dll_hash=old_catalog(subjects["v1"],repo/path,w)
+    new=current_catalog(subjects["v2"]["image"]);after=current_catalog(subjects["next"]["image"])
+    need(legacy==new==after and len(legacy["migrations"])==90 and legacy["hasRuntimeSeed"] is False,"actual compiled migrations differ, or runtime seeding is enabled")
+    doc=dict(kind="GF3_FIRST_LAB_OCI/1",scope="isolated hosted VM; NOT release or production authorization",subjects=subjects,
+             compiled_sha256=digest(json.dumps(legacy,sort_keys=True,separators=(",",":")).encode()),ids=[m["id"] for m in legacy["migrations"]],
+             old_data_access_assembly_sha256=dll_hash,fixture_zip_sha256=FIXTURE_DIGEST)
+    (w/"subjects.json").write_text(json.dumps(doc,sort_keys=True,indent=2)+"\n")
+    print("Three actual OCI images have identical 90-entry compiled EF catalogs, including the legacy runtime assembly.")
+if __name__=="__main__":main()

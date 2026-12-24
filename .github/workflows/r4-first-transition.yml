@@ -1,0 +1,121 @@
+name: GF3 isolated exact first transition
+on:
+  push:
+    branches: [codex/gf3-v20-lab-first-transition-1224]
+permissions:
+  contents: read
+  actions: read
+env:
+  APP: 98be2cf29dfe5a274873d6406b6c4e6c7bd5e64e
+  TOOL: 67594dee8084f9d20f14523b3b697d2c1a5252cc
+  LEGACY: 1a8d5da3f2a1e874bba2a8e59232fee01cec880f
+  GF3_BRIDGE_LAB: retained-synthetic-only
+jobs:
+  exact:
+    if: github.repository == 'OlehProtsun/GF3' && github.event_name == 'push' && github.ref == 'refs/heads/codex/gf3-v20-lab-first-transition-1224'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.APP }}
+          fetch-depth: 0
+          path: application
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.TOOL }}
+          fetch-depth: 0
+          path: tool
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.LEGACY }}
+          path: legacy
+          persist-credentials: false
+      - name: Fetch digest-pinned synthetic qualification fixture only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/OlehProtsun/GF3/actions/artifacts/17778803467/zip > "$RUNNER_TEMP/fixture.zip"
+          echo "4dab7c683effca46844b5a90b4dae25210fd32c2a017c3bc3a2ceff954703c5c  $RUNNER_TEMP/fixture.zip" | sha256sum --check
+      - name: Build exact signed-placement payload locally without owner keys
+        run: |
+          set -euo pipefail
+          test "$(git -C tool rev-parse HEAD)" = "$TOOL"
+          test "$(git -C application rev-parse HEAD)" = "$APP"
+          test "$(git -C legacy rev-parse HEAD)" = "$LEGACY"
+          test "$(git -C application rev-parse HEAD^{tree})" = 4255a54a707da5851c69a78ee701f7bc1efee07f
+          test "$(git -C tool rev-parse HEAD^{tree})" = 5ef7c715b3c46189979629972e2628f595d75a90
+          python3 -m pip --isolated download --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r tool/tools/gfctl/requirements-tui.lock -d "$RUNNER_TEMP/wheels"
+          python3 -B tool/tools/gfctl-live-placement/build.py --repo "$GITHUB_WORKSPACE/tool" --revision "$TOOL" --wheels "$RUNNER_TEMP/wheels" --out "$RUNNER_TEMP/gfctl-live-r4.pyz"
+          echo "5f47cc33b37e06c828327c6c64c02dd56c1e3385522fc7fe86c3f2973160da6f  $RUNNER_TEMP/gfctl-live-r4.pyz" | sha256sum --check
+          command -v dotnet && dotnet --list-sdks
+          dotnet --list-sdks | grep '^10[.]' >/dev/null
+          command -v nft >/dev/null || { sudo apt-get -o Acquire::Retries=3 update && sudo apt-get install -y --no-install-recommends nftables; }
+      - name: Prepare local-only standard disposable Docker image store
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(hostname)" != gf-prod-01
+          test ! -e /opt/gf && test ! -e /etc/gfctl && test ! -e /var/lib/gf3-deploy
+          test -z "$(docker ps -aq)" && test "$(docker context inspect -f '{{.Endpoints.docker.Host}}')" = unix:///var/run/docker.sock
+          # Releases support the actual OCI instance descriptor, not a local tag guessed after docker load.
+          if ! docker info -f '{{json .DriverStatus}}' | grep -q 'io.containerd.snapshotter.v1'; then
+            sudo /usr/bin/python3 -I -S -B - <<'PY'
+          import json, os, stat
+          from pathlib import Path
+          p=Path('/etc/docker/daemon.json')
+          if p.exists():
+              st=p.lstat()
+              assert stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode & 0o022 and st.st_nlink==1
+              x=json.loads(p.read_bytes())
+          else:x={}
+          assert isinstance(x,dict) and isinstance(x.get('features',{}),dict)
+          x.setdefault('features',{})['containerd-snapshotter']=True
+          p.parent.mkdir(parents=True,exist_ok=True)
+          q=p.with_name('gfctl-lab-daemon-next.json')
+          with q.open('x') as out:json.dump(x,out)
+          q.chmod(0o644);os.replace(q,p)
+          PY
+            sudo systemctl restart docker
+          fi
+          docker info -f '{{json .DriverStatus}}'
+          docker buildx create --use --name gf3-first-lab-builder --driver docker-container
+          docker buildx inspect --bootstrap
+      - name: Build three original OCI subjects and compare actual old and new compiled EF90
+        run: |
+          set -euo pipefail
+          python3 -B harness/tools/gfctl/lab/first_transition/prepare_images.py \
+            --product "$GITHUB_WORKSPACE/application" --old "$GITHUB_WORKSPACE/legacy" --tool "$GITHUB_WORKSPACE/tool" \
+            --target "$APP" --tool-sha "$TOOL" --out "$RUNNER_TEMP/first-physical" --fixture "$RUNNER_TEMP/fixture.zip"
+          docker buildx rm gf3-first-lab-builder
+      - name: Real local TUI first 11, normal second 11, preserved data and negative downgrade
+        run: |
+          set -euo pipefail
+          sudo env GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GF3_BRIDGE_LAB="$GF3_BRIDGE_LAB" \
+            /usr/bin/python3 -I -S -B "$GITHUB_WORKSPACE/harness/tools/gfctl/lab/first_transition/driver.py" \
+            "$RUNNER_TEMP/first-physical" "$GITHUB_WORKSPACE/tool" "$GITHUB_WORKSPACE/application" "$RUNNER_TEMP/gfctl-live-r4.pyz"
+      - name: Export only bounded LAB witnesses, never DBs, credentials or signatures
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/first-evidence"
+          printf '%s\n' "LAB ONLY. No positive PROD2 admission; no production installer/signers. Frozen source $LEGACY, APP $APP, TOOL $TOOL, Actions $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT." > "$RUNNER_TEMP/first-evidence/scope.txt"
+          if test -f "$RUNNER_TEMP/first-physical/subjects.json"; then cp "$RUNNER_TEMP/first-physical/subjects.json" "$RUNNER_TEMP/first-evidence/subjects.json"; fi
+          if sudo test -f "/var/lib/gfctl-first-lab-$GITHUB_RUN_ID/steps.jsonl"; then sudo cat "/var/lib/gfctl-first-lab-$GITHUB_RUN_ID/steps.jsonl" > "$RUNNER_TEMP/first-evidence/steps.jsonl"; fi
+          (cd "$RUNNER_TEMP/first-evidence" && sha256sum ./*.txt ./*.json* 2>/dev/null > checksums || sha256sum ./scope.txt > checksums)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: isolated-first-transition-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/first-evidence
+          if-no-files-found: error
+          retention-days: 30
