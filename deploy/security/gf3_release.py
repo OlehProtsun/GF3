@@ -1530,7 +1530,7 @@ def first_transition_deploy(bundle, target, nonce, permit):
     request = os.environ.get(module.REQ_ENV)
     require(set(permit) == {"kind","nonce","target","before","request","grant","review","expires"}
             and permit["nonce"] == nonce and permit["target"] == target and permit["request"] == request
-            and type(permit["expires"]) is int and int(control.now()) <= permit["expires"] <= int(control.now())+180,
+            and type(permit["expires"]) is int and int(control.now()) < permit["expires"] <= int(control.now())+180,
             "first-transition capability is invalid or expired")
     helper = control.stock_preparer()
     helper.release = sys.modules[__name__]
@@ -1572,6 +1572,7 @@ def first_transition_deploy(bundle, target, nonce, permit):
     require(startup_proof("before") == p, "first-transition startup authority changed")
     # Persist a one-shot receipt BEFORE the first change to live approval/traffic.
     # Any ambiguous interruption requires visible recovery; it never re-arms a grant.
+    require(int(control.now()) < permit["expires"], "first-transition capability expired before spend; inspect original request")
     first_consume(STATE / helper.FIRST_USED, {"request": request, "before": before, "target": target,
                   "grant_sha256": permit["grant"], "ci": list(reviewed[-1]), "transaction": bundle.name})
     os.replace(bundle/"capability.json", bundle/"capability-consumed.json")
