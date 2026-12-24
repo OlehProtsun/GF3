@@ -14,21 +14,38 @@ def exercise(arm,current,d,Pty,terminal_argv,checkpoint,refresh,ask,*,postboot=F
     chosen={'v2-lifecycle-restart':('app-restart',)} if postboot else app.RING
     for grant,actions in chosen.items():
         rid=arm(grant)
-        with Pty(terminal_argv(current,d)) as session:
-            session.wait("LAB_V2_TERMINAL_LEASE_HELD","gfctl v2","Власник керування")
-            for action in actions:
-                sub=app.sid(rid,action);verb=action[4:].upper();start=time.monotonic()
-                session.send(b"a")
-                session.wait("Контейнер зупинено." if action=="app-start" else "Контейнер працює.",
-                             "Вибір дії відкриває перевірку")
-                session.send(KEY[action])
-                session.wait("Запит: "+sub,"Введіть "+verb)
-                session.send((verb+"\n").encode("ascii"))
-                session.wait(verb+": виконання підтверджено квитанцією.", "LAB_LIFECYCLE_ENTER_TO_CLOSE_"+action.upper(),limit=115)
-                session.send(b"\n")
-                session.wait("LAB_APP_CONFIRMED_"+action.upper())
-                accepted[action]={"request":sub,"seconds":round(time.monotonic()-start,3)}
-            session.send(b"q");session.ok()
+        session=None
+        prefix="postboot-" if postboot else ""
+        checkpoint(prefix+grant+"-armed",arm=rid,actions=list(actions),confirmation_sent=False)
+        try:
+            with Pty(terminal_argv(current,d)) as session:
+                session.wait("LAB_V2_TERMINAL_LEASE_HELD","gfctl v2","Власник керування")
+                for action in actions:
+                    sub=app.sid(rid,action);verb=action[4:].upper();start=time.monotonic()
+                    session.send(b"a")
+                    session.wait("Контейнер зупинено." if action=="app-start" else "Контейнер працює.",
+                                 "Вибір дії відкриває перевірку")
+                    session.send(KEY[action])
+                    session.wait("Запит: "+sub,"Введіть "+verb)
+                    checkpoint(prefix+action+"-confirmation-boundary",request=sub,preview_observed=True,
+                               confirmation_sent=False,completed=False)
+                    session.send((verb+"\n").encode("ascii"))
+                    checkpoint(prefix+action+"-confirmation-transmitted",request=sub,
+                               confirmation_sent=True,completed=False)
+                    session.wait(verb+": виконання підтверджено квитанцією.", "LAB_LIFECYCLE_ENTER_TO_CLOSE_"+action.upper(),limit=115)
+                    session.send(b"\n")
+                    session.wait("LAB_APP_CONFIRMED_"+action.upper())
+                    accepted[action]={"request":sub,"seconds":round(time.monotonic()-start,3)}
+                    checkpoint(prefix+action+"-terminal-acknowledged",request=sub,
+                               terminal_acknowledged=True,independently_verified=False)
+                session.send(b"q");session.ok()
+        except Exception:
+            # No SSH reconnect, status request or replay after a possibly admitted effect.
+            try:
+                diag=app.parse_failure(session.raw,rid,actions) if session is not None else None
+                if diag is not None:checkpoint(prefix+grant+"-refusal",diagnostic=diag)
+            except Exception:pass  # Never replace the original outcome.
+            raise
         refresh();after=ask("status")
         q.need(after["owner"]=="v2" and after["boot"]==current["boot_id"] and after["generation"]==before["generation"]
                and after["entry_idle"] is True and after["active"] is None and after["workload"]==before["workload"]

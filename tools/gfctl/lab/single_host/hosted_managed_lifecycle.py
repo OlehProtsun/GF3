@@ -32,6 +32,131 @@ def check(ok):
     q.need(ok,"native-managed-lifecycle-physical-proof-unavailable")
 
 
+# Diagnostics are LAB-only; no exception text, process output or alternate policy is admitted.
+FAILURE_SITES={"hosted_managed_lifecycle.py":"lifecycle","single_host_lifecycle.py":"app-native",
+               "single_host_lifecycle_control.py":"app-control","single_host_lifecycle_admission.py":"app-proof",
+               "single_host_lifecycle_cold.py":"app-cold","single_host_lifecycle_workload.py":"app-workload",
+               "single_host_rollback.py":"rollback","hosted_owner_guest.py":"owner",
+               "control.py":"stock-control","backup.py":"backup","backup_fs.py":"backup-fs"}
+FAILURE_PHASES=("entry","admit","status","plan","apply","receipt","review","terminal")
+COLD_PHASES={"source_view":"source-view","scratch_budget":"scratch-capacity","no_holders":"holders",
+             "_cold_database":"sqlite-wal","copy_hash":"copy-hash","inspect":"cold-seal"}
+PROOF_PHASES=("unknown","before","after")
+
+LEDGER_STATES=("unknown","not-admitted","running","live-intent","lifecycle-completed","refused-before-live-intent")
+
+
+def failure_site(fault):
+    return failure_context(fault)[0]
+
+
+def failure_context(fault):
+    site=proof=cold="unknown"
+    # Preserve the specific caller instead of reporting only a shared check/need wrapper.
+    for _ in range(4):
+        t=fault.__traceback__
+        while t is not None:
+            code=t.tb_frame.f_code
+            name=Path(code.co_filename).name
+            label=FAILURE_SITES.get(name)
+            if label and code.co_name not in ("check","need","require") and 0<t.tb_lineno<10000:
+                site=label+"-"+str(t.tb_lineno)
+            if name=="single_host_lifecycle_cold.py" and code.co_name in COLD_PHASES:
+                cold=COLD_PHASES[code.co_name]
+            if name=="hosted_managed_lifecycle.py" and code.co_name=="evidence":
+                phase=t.tb_frame.f_locals.get("phase")
+                if phase in ("before","after"):proof=phase
+            t=t.tb_next
+        if fault.__cause__ is None:break
+        fault=fault.__cause__
+    return site,proof,cold
+
+
+class FailureTrace:
+    """Diagnostic proxy for actual callbacks swallowed by the stock plain-terminal review.
+
+    The original exception is re-raised to the stock TUI. A finite, read-only
+    receipt is emitted only on terminal refusal; it is not an admission or retry.
+    """
+    def __init__(self,ct,g):
+        self.ct=ct;self.actions=RING[g["action"]];self.lease=g["request"]
+        self.boot_sha256=g["boot_sha256"]
+        self.worker=None;self.action=self.actions[0];self.fault=None;self.emitted=False;self.reviewing=False
+
+    def begin(self,action):
+        check(action in self.actions)
+        self.action=action;self.fault=None;self.reviewing=True
+
+    def finish_review(self):self.reviewing=False
+
+    def call(self,phase,fn,*args,**kwargs):
+        try:return fn(*args,**kwargs)
+        except (Exception,KeyboardInterrupt) as fault:
+            try:
+                if self.fault is None:self.fault=(phase,*failure_context(fault))
+            except Exception:pass
+            raise
+
+    def admit(self):return self.call("admit",self.worker.admit)
+    def status(self):
+        if not self.reviewing and len(self.worker.applied)<len(self.actions):
+            following=self.actions[len(self.worker.applied)]
+            if following!=self.action:self.action=following;self.fault=None
+        return self.call("status",self.worker.status)
+    def plan(self,action):return self.call("plan",self.worker.plan,action)
+    def apply(self,envelope,word):return self.call("apply",self.worker.apply,envelope,word)
+    def inspect_request(self,rid):return self.call("receipt",self.worker.inspect_request,rid)
+
+    def ledger(self):
+        # Do not open the data volume, query Docker, reconcile or perform any
+        # operation here. Only the original immutable control readback is used.
+        if self.worker is None:return "unknown"
+        rid=sid(self.lease,self.action)
+        try:
+            root=self.ct.load();boot=self.ct.boot_id()
+            if (root["owner"]!="v2" or root["generation"]!=self.worker.generation or
+                    q.local_binding("boot",boot)!=self.boot_sha256):return "unknown"
+            row=root["requests"].get(rid)
+            if row is None:return "not-admitted" if root["active"] is None else "unknown"
+            if (row["action"]!=self.action or row["generation"]!=root["generation"] or
+                    row["boot"]!=boot or root["active"] not in (None,rid)):
+                return "unknown"
+            status=row["status"]
+            if status in ("running","live-intent") and root["active"]==rid:return status
+            if status in ("lifecycle-completed","refused-before-live-intent") and root["active"] is None:return status
+            return "unknown"
+        except Exception:return "unknown"
+
+    def emit(self,phase,fault=None):
+        if self.emitted:return
+        self.emitted=True
+        try:
+            kind,site,proof,cold=self.fault or (phase,*(failure_context(fault) if fault is not None else ("unknown",)*3))
+            print("LAB_LIFECYCLE_REFUSAL "+q.canon({"kind":"LAB_NATIVE_LIFECYCLE_REFUSAL/1",
+                  "action":self.action,"request":sid(self.lease,self.action),"phase":kind,
+                  "site":site,"proof_phase":proof,"cold_phase":cold,"ledger":self.ledger(),"complete":False,
+                  "contains_raw_output":False,"production_authorized":False}).decode("ascii")+" END",flush=True)
+        except Exception:pass  # Diagnostics must not replace the original refusal.
+
+
+def parse_failure(raw,lease,actions):
+    import re
+    rows=re.findall(rb"LAB_LIFECYCLE_REFUSAL ([\x20-\x7e]{1,512}) END",raw)
+    if len(rows)!=1:return None
+    try:
+        row=q.record(rows[0]);act=row["action"]
+        check(set(row)=={"kind","action","request","phase","site","proof_phase","cold_phase","ledger","complete","contains_raw_output","production_authorized"}
+              and row["kind"]=="LAB_NATIVE_LIFECYCLE_REFUSAL/1" and act in actions
+              and row["request"]==sid(lease,act) and row["phase"] in FAILURE_PHASES
+              and row["proof_phase"] in PROOF_PHASES and row["cold_phase"] in {"unknown",*COLD_PHASES.values()}
+              and row["ledger"] in LEDGER_STATES and
+              (row["site"]=="unknown" or (type(row["site"]) is str and
+               any(re.fullmatch(re.escape(k)+r"-[1-9][0-9]{0,3}",row["site"]) for k in FAILURE_SITES.values())))
+              and row["complete"] is row["contains_raw_output"] is row["production_authorized"] is False)
+        return row
+    except Exception:return None
+
+
 def sid(lease,action):
     check(q.match(q.H32,lease) and action in ("app-start","app-stop","app-restart"))
     return q.sha(q.canon({"kind":"gfctl-isolated-app-lifecycle-request/1","arm":lease,"action":action}))[:32]
@@ -270,8 +395,12 @@ def run(ct,g,where,w,p,keys,observed):
     check(Path(__file__)==q.MEDIA/"qualification/hosted_managed_lifecycle.py" and
           all(os.isatty(fd) for fd in (0,1,2)) and os.geteuid()==os.getuid()==0
           and g["action"] in RING and ct.load()["active"] is None)
-    worker=Lab(ct,g,where,w,p,keys,observed)
-    session=AppSession(worker.generation,worker.admit,ct.load,lambda:worker,LAB_CAPTION)
+    trace=FailureTrace(ct,g)
+    try:worker=trace.call("entry",Lab,ct,g,where,w,p,keys,observed)
+    except (Exception,KeyboardInterrupt) as fault:
+        trace.emit("entry",fault);raise
+    trace.worker=worker
+    session=AppSession(worker.generation,trace.admit,ct.load,lambda:trace,LAB_CAPTION)
     class OnlyApplication(ManagedConsole):
         TITLE="GF3 v2 · Ізольований LAB"
         def _draw(self):
@@ -287,16 +416,21 @@ def run(ct,g,where,w,p,keys,observed):
         def action_review(self): return
         def action_deploy_receipt(self): return
         def _operator_dialog(self,kind,*,inspect,action=None):
-            if (self.busy or kind!="Application" or inspect or action not in worker.status()["can_review_actions"]):return
+            if (self.busy or kind!="Application" or inspect or action not in trace.status()["can_review_actions"]):return
+            trace.begin(action)
             self.busy=True; self._draw()
             with self.suspend():
                 code=review_at_terminal(session,action)
+                if not (code==0 and worker.applied and worker.applied[-1]==action):trace.emit("review")
                 check(code==0 and worker.applied and worker.applied[-1]==action)
                 input("LAB_LIFECYCLE_ENTER_TO_CLOSE_"+action.upper()+": ")
-            self.ownership=ct.load();self.busy=False;self.note="LAB_APP_CONFIRMED_"+action.upper();self._draw()
-    panel=OnlyApplication(ct.load(),worker.admit);panel.run()
-    check(worker.applied==list(worker.seq) and ct.load()["active"] is None and owner.side(where)==observed
-          and worker.current()["state"]=="running")
-    for action,rid in worker.receipts.items():
-        check(worker.inspect_request(rid)=={"request":rid,"action":action,"status":"lifecycle-completed"})
+            self.ownership=ct.load();self.busy=False;self.note="LAB_APP_CONFIRMED_"+action.upper();self._draw();trace.finish_review()
+    try:
+        panel=OnlyApplication(ct.load(),trace.admit);panel.run()
+        check(worker.applied==list(worker.seq) and ct.load()["active"] is None and owner.side(where)==observed
+              and worker.current()["state"]=="running")
+        for action,rid in worker.receipts.items():
+            check(worker.inspect_request(rid)=={"request":rid,"action":action,"status":"lifecycle-completed"})
+    except (Exception,KeyboardInterrupt) as fault:
+        trace.emit("terminal",fault);raise
     return 0
