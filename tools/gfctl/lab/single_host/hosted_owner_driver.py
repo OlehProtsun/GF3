@@ -17,12 +17,13 @@ import qualification as q
 import hosted_owner_contract as perm
 import hosted_owner_guest as guest
 import hosted_reboot
+import hosted_pty_boundary as boundary
 from hosted_scope import require_owner_hosted
 
 
 SCRIPT='sudo -n /usr/bin/python3 -I -S -B '+str(guest.SELF)+' '
 TERM='sudo -n /usr/local/bin/gfctl'
-EFFECT_SITE=r'[a-z-]{2,28}-(?:[0-9]{1,4}|unknown)|canary-(?:login|mode|upload|list|gif)-[0-9]{1,3}-http-[0-9]{1,3}'
+EFFECT_SITE=boundary.PATTERN+r'|[a-z-]{2,28}-(?:[0-9]{1,4}|unknown)|canary-(?:login|mode|upload|list|gif)-[0-9]{1,3}-http-[0-9]{1,3}'
 UNIT='gfctl-owner-lab-pending.service'
 
 
@@ -44,7 +45,7 @@ def media(a,state,checked,save):
     reader=checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':tools/gfctl/gfctl/core/migrations.py')
     q.need(q.sha(reader)==guest.native.PINNED_SCHEMA_READER,'owner-test-requires-exact-schema-reader')
     f=folder/'managed-fixtures';f.mkdir(mode=0o700);save(f/'migrations-reader.py',reader)
-    for n in ('managed_target_entry.py','managed_target_fixtures.py','hosted_owner_guest.py','hosted_owner_contract.py','hosted_managed_restore.py','hosted_managed_release.py','hosted_managed_ingress_trace.py',
+    for n in ('managed_target_entry.py','managed_target_fixtures.py','hosted_owner_guest.py','hosted_owner_contract.py','hosted_managed_restore.py','hosted_managed_release.py','hosted_managed_ingress_trace.py','hosted_pty_boundary.py',
               'hosted_managed_release_inputs.py','hosted_precold_mirror.py','hosted_managed_lifecycle.py','hosted_managed_canary.py'):
         save(folder/n,(Path(__file__).parent/n).read_bytes())
     key=state/'managed-owner-test'
@@ -138,6 +139,10 @@ class Pty:
         if self.proc.poll() is None:self.cut()
     def cut(self):
         self.proc.kill();self.proc.wait(timeout=10)
+    def boundary_counts(self):
+        rows=re.findall(rb'LAB_PTY_BOUNDARY_READY_([0-9]{1,2})_([0-9]{1,2})_END',self.raw)
+        q.need(len(rows)==1 and 0<=int(rows[0][1])<=int(rows[0][0])<=16,'unverified-pty-precheck-receipt')
+        return {'observed_sessions':int(rows[0][0]),'observed_closing_then_absent':int(rows[0][1])}
     def send(self,b):os.write(self.master,b)
     def wait(self,*labels,limit=35):
         end=time.monotonic()+limit
@@ -387,10 +392,13 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
     checkpoint('v2-owner',activation=activation,ssh_textual_present=True,competing_v1_refused=True,
                unsupported_actions_disabled=True)
     backup_request=arm('v2-backup')
+    checkpoint('v2-initial-backup-armed',request=backup_request)
     with Pty(terminal_argv(current,d)) as session:
         session.wait('LAB_V2_TERMINAL_LEASE_HELD','Власник керування','gfctl v2')
+        checkpoint('v2-initial-backup-pty-ready',request=backup_request,pty=session.boundary_counts())
         session.send(b'b')
         session.wait('LAB_V2_BACKUP_REVIEW '+backup_request,'Введіть BACKUP')
+        checkpoint('v2-initial-backup-confirmation-boundary',request=backup_request,confirmation_may_be_sent=True)
         session.send(b'BACKUP\n')
         session.wait('LAB_V2_BACKUP_PUBLISHED_AND_REOPENED','LAB_V2_BACKUP_ENTER_TO_CLOSE',limit=49)
         session.send(b'\n')

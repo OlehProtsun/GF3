@@ -56,7 +56,7 @@ FENCE = b'#!/usr/bin/python3 -I\nimport sys\nprint("LAB_LEGACY_RELEASE_ENTRY_CLO
 # LAB scope never leaves a known raw release entry executable. Preserve the full legacy bytes separately.
 INSTALLED = {**ORIGINAL, 'menu':q.sha(WRAPPER),'prepare':q.sha(FENCE),'engine':q.sha(FENCE)}
 MODULES = ('qualification.py','hosted_owner_contract.py','hosted_owner_guest.py','hosted_dashboard_guest.py',
-           'managed_backup_witness.py','managed_target_fixtures.py','managed_target_entry.py','hosted_managed_restore.py','hosted_managed_release.py','hosted_managed_ingress_trace.py',
+           'managed_backup_witness.py','managed_target_fixtures.py','managed_target_entry.py','hosted_managed_restore.py','hosted_managed_release.py','hosted_managed_ingress_trace.py','hosted_pty_boundary.py',
            'hosted_managed_release_inputs.py','hosted_precold_mirror.py','hosted_managed_storage.py','hosted_managed_lifecycle.py','hosted_managed_canary.py')
 
 def control_code():
@@ -513,6 +513,9 @@ _FAULT_FILES={'hosted_precold_mirror.py':'pre-cold-mirror','hosted_managed_relea
     'single_host_lifecycle_admission.py':'app-proof','managed_backup_witness.py':'point','gf3_release.py':'stock-release',
     'locked-effect-engine.py':'stock-effects','workload-mirror.py':'workload-mirror','mirror.py':'workload-mirror'}
 def fault_site(fault):
+    import hosted_pty_boundary as boundary
+    safe=boundary.refusal(fault)
+    if safe is not None:return safe
     if isinstance(fault, ValueError) and q.match(r'canary-(login|mode|upload|list|gif)-[0-9]{1,3}-http-[0-9]{1,3}',str(fault)):
         return str(fault)
     site=None;t=fault.__traceback__
@@ -643,6 +646,11 @@ def v2_terminal(stock,ct,g,where,w,p,keys,observed):
 
 def read_terminal_guard(stock,ct,where,w,p,keys):
     q.need(all(os.isatty(x) for x in (0,1,2)) and os.getuid()==os.geteuid()==0,'LAB-terminal-requires-actual-root-pty')
+    # A new SSH connection owns a real PAM session. Observe prior closing sessions here,
+    # before the first terminal admission. No pending queue, authority or effect gets retried.
+    import hosted_pty_boundary as boundary
+    n,closed=boundary.pre_terminal(stock)
+    print(f'LAB_PTY_BOUNDARY_READY_{n}_{closed}_END',flush=True)
     doc=q.record(q.read(ARM,16384).removesuffix(b'\n'));basis=inspect(where,w,stock)
     g,*_=get_grant(doc,where,w,p,keys,basis)
     q.need(g['verb']=='arm-terminal' and not os.path.lexists(STORE/('terminal-used-'+g['request'])),

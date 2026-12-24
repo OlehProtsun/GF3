@@ -25,10 +25,15 @@ class Trace(unittest.TestCase):
 
     def test_terminal_preserves_canary_http_refusal_in_non_textual_guest_json(self):
         from hosted_owner_driver import Pty
-        terminal=SimpleNamespace(screen=SimpleNamespace(display=[]),
-                                 raw=b'{"effect_site":"canary-upload-22-http-400","kind":"LAB_OWNER_REFUSED"}\n')
-        with self.assertRaisesRegex(ValueError,'^lab-owner-terminal-canary-upload-22-http-400$'):
-            Pty.wait(terminal,'LAB_MESSAGE_READ_BACK')
+        for tag in ('canary-upload-22-http-400','sc-q-i-1-0-0-0-0','sc-q-h-failed','sc-dir-stamp'):
+            for wire in ('{"effect_site":"'+tag+'","kind":"LAB_OWNER_REFUSED"}\n','LAB_NATIVE_REFUSED '+tag+' END\r\n'):
+                terminal=SimpleNamespace(screen=SimpleNamespace(display=[]),raw=wire.encode())
+                with self.subTest(tag=tag),self.assertRaisesRegex(ValueError,'^lab-owner-terminal-'+tag+'$'):
+                    Pty.wait(terminal,'LAB_MESSAGE_READ_BACK')
+        marker=b'LAB_PTY_BOUNDARY_READY_2_1_END\r\n'
+        self.assertEqual(Pty.boundary_counts(SimpleNamespace(raw=marker)),{'observed_sessions':2,'observed_closing_then_absent':1})
+        for raw in (b'',marker+marker,marker.replace(b'2_1',b'1_2')):
+            with self.assertRaisesRegex(ValueError,'unverified-pty-precheck-receipt'):Pty.boundary_counts(SimpleNamespace(raw=raw))
 
     def test_canary_http_refusal_uses_attested_container_and_exports_only_status(self):
         import hosted_managed_canary as canary
