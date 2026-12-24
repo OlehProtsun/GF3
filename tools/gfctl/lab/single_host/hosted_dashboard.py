@@ -131,6 +131,16 @@ def exercise(a,keys,d,pf,iden,generation,ssh,sign):
     denial=admin("manage-refusal")
     q.need(denial=={"kind":"LAB_STOCK_MANAGED_STATUS_DENIED","source":q.SOURCE,"control_sha256":MANAGED_CONTROL_SHA,
                      "reason":"disposable-identity","ownership_transferred":False,"mutation_authorized":False},"unproven-stock-managed-denial")
+    if getattr(a,'rescue_only',False):
+        # The signed disposable marker is a mandatory owner basis predicate.
+        # This separate rescue diagnostic does NOT repeat the already-proven
+        # dashboard UI or create its ephemeral reader PAM/logind sessions.
+        from hosted_scope import require_rescue_lane
+        require_rescue_lane(True,a.same_guest_owner,a.physical_rescue)
+        return {'kind':'LAB_RESCUE_DASHBOARD_MARKER_ONLY/1','source':q.SOURCE,
+                'signed_reader_enrolled':True,'stock_managed_status':denial,
+                'dashboard_ui_exercised':False,'direct_reader_sessions':0,
+                'production_authorized':False,'mutation_authorized':False}
     text=ssh_base(pf,d,keys,tty=False);tty=ssh_base(pf,d,keys,tty=True)
     def ask(action,success=True):
         q.need(action in ("stock-refusal","status","dashboard","deploy"),"foreign-lab-view-test-verb")

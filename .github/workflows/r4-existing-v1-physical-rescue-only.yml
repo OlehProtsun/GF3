@@ -124,6 +124,8 @@ jobs:
           w="$RUNNER_TEMP/r4-v1-qualification-prep"
           /usr/bin/python3 -B tools/gfctl/lab/single_host/hosted.py --history exact-history --prepared "$w/v1-tree" --bundle "$w/gfctl-live-r4.pyz" --out "$RUNNER_TEMP/gf3-r4-v1-owner-receipts" --dashboard --same-guest-owner --physical-rescue --rescue-only
           test ! -e "$RUNNER_TEMP/gf3-r4-v1-owner-receipts/lab-existing-v1-owner-terminal.json"
+          test ! -e "$RUNNER_TEMP/gf3-r4-v1-owner-receipts/lab-dashboard-terminal.json"
+          test -s "$RUNNER_TEMP/gf3-r4-v1-owner-receipts/lab-rescue-dashboard-marker.json"
           test -s "$RUNNER_TEMP/gf3-r4-v1-owner-receipts/lab-existing-v1-rescue-prefix.json"
           test -s "$RUNNER_TEMP/gf3-r4-v1-owner-receipts/passive-terminal.json"
           test -s "$RUNNER_TEMP/gf3-r4-v1-owner-receipts/lab-physical-rescue-terminal.json"
@@ -138,7 +140,7 @@ jobs:
             ${{ runner.temp }}/gf3-r4-v1-owner-receipts/lab-physical-rescue-step-*.json
             ${{ runner.temp }}/gf3-r4-v1-owner-receipts/lab-physical-rescue-terminal.json
             ${{ runner.temp }}/gf3-r4-v1-owner-receipts/lab-physical-rescue-scheduler-diagnostic.json
-            ${{ runner.temp }}/gf3-r4-v1-owner-receipts/lab-dashboard-terminal.json
+            ${{ runner.temp }}/gf3-r4-v1-owner-receipts/lab-rescue-dashboard-marker.json
             ${{ runner.temp }}/gf3-r4-v1-owner-receipts/lab-dashboard-blocked.json
             ${{ runner.temp }}/gf3-r4-v1-owner-receipts/passive-terminal.json
           retention-days: 7

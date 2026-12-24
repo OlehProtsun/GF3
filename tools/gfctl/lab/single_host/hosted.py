@@ -389,7 +389,12 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None,epoch=None):
                 q.need(all(stable[k]==first[k] for k in ("app","app_image","nginx","nginx_image","database","legacy","gif_sha","release"))
                       and stable["https"] is stable["sole_live_consumer"] is True and guest("row")==base_row,
                       "reader-changed-existing-v1")
-                save(a.out/"lab-dashboard-terminal.json",q.canon({**view,"existing_v1_unchanged":True}))
+                if a.rescue_only:
+                    q.need(view["kind"]=="LAB_RESCUE_DASHBOARD_MARKER_ONLY/1" and view["signed_reader_enrolled"] is True
+                           and view["dashboard_ui_exercised"] is False and view["direct_reader_sessions"]==0,
+                           "unexpected-rescue-only-dashboard-evidence")
+                    save(a.out/"lab-rescue-dashboard-marker.json",q.canon({**view,"existing_v1_unchanged":True}))
+                else:save(a.out/"lab-dashboard-terminal.json",q.canon({**view,"existing_v1_unchanged":True}))
             except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError,ImportError,subprocess.SubprocessError) as fault:
                 # Withdraw the passive tool even if this separate viewer exercise refuses.
                 dashboard_error=str(fault) if q.match(r"[a-z0-9-]{1,90}",str(fault)) else "unavailable-read-only-lab-dashboard"

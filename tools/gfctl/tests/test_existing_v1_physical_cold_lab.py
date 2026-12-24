@@ -145,10 +145,35 @@ class LabShape(unittest.TestCase):
         self.assertIn('branches: [codex/gf3-v20-lab-rescue-only-1224]',cfg)
         self.assertIn(' --same-guest-owner --physical-rescue --rescue-only',cfg)
         self.assertIn('test ! -e "$RUNNER_TEMP/gf3-r4-v1-owner-receipts/lab-existing-v1-owner-terminal.json"',cfg)
+        self.assertIn('test ! -e "$RUNNER_TEMP/gf3-r4-v1-owner-receipts/lab-dashboard-terminal.json"',cfg)
+        self.assertIn('test -s "$RUNNER_TEMP/gf3-r4-v1-owner-receipts/lab-rescue-dashboard-marker.json"',cfg)
         self.assertIn('test -s "$RUNNER_TEMP/gf3-r4-v1-owner-receipts/lab-existing-v1-rescue-prefix.json"',cfg)
         self.assertIn('test -s "$RUNNER_TEMP/gf3-r4-v1-owner-receipts/lab-physical-rescue-terminal.json"',cfg)
         self.assertIn('TOOL_SOURCE: '+drv.q.SOURCE,cfg)
         self.assertNotIn('workflow_dispatch',cfg)
+    def test_rescue_only_keeps_signed_marker_and_stock_denial_without_any_reader_sessions(self):
+        import hosted_dashboard as dashboard
+        import hosted_scope as scope
+        import hosted
+        calls=[]
+        denied={'kind':'LAB_STOCK_MANAGED_STATUS_DENIED','source':drv.q.SOURCE,'control_sha256':dashboard.MANAGED_CONTROL_SHA,
+                'reason':'disposable-identity','ownership_transferred':False,'mutation_authorized':False}
+        def ssh(cmd,**kwargs):
+            req=json.loads(kwargs['stdin']);calls.append(req)
+            self.assertTrue(cmd.endswith('hosted_dashboard_guest.py admin'))
+            value={'kind':'LAB_DASHBOARD_READER_ENROLLED','production_authorized':False} if req['action']=='enroll' else denied
+            return SimpleNamespace(returncode=0,stdout=json.dumps(value).encode())
+        a=SimpleNamespace(rescue_only=True,same_guest_owner=True,physical_rescue=True,tree=Path('/component'))
+        pf={'machine_id':'a'*32}
+        with patch.dict(os.environ,{'GITHUB_REF':scope.RESCUE_REF},clear=True),patch.object(Path,'read_bytes',return_value=b'fixture-public-key'),             patch.object(hosted,'witness_clock_ready'),patch.object(dashboard,'ssh_base',side_effect=AssertionError('unexpected direct reader')),             patch.object(dashboard,'verify_viewports',side_effect=AssertionError('unexpected UI repeat')):
+            row=dashboard.exercise(a,None,None,pf,{'boot_id':'fixture-boot'},1,ssh,lambda *v:b'fixture-signature')
+        self.assertEqual([x['action'] for x in calls],['enroll','manage-refusal'])
+        self.assertTrue(calls[0]['grant'] and calls[0]['signature'])
+        self.assertIsNone(calls[1]['grant']);self.assertIsNone(calls[1]['signature'])
+        self.assertEqual(row['kind'],'LAB_RESCUE_DASHBOARD_MARKER_ONLY/1')
+        self.assertIs(row['dashboard_ui_exercised'],False)
+        self.assertEqual(row['direct_reader_sessions'],0)
+        self.assertEqual(row['stock_managed_status'],denied)
     def test_rescue_progress_never_invents_next_boot_or_replays(self):
         docs={}
         def save(path,data):
