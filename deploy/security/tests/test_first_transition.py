@@ -128,6 +128,33 @@ class FirstTests(ContextTest):
             self.assertEqual(p.prepare(False,next_target,CI),0)
             ordinary.assert_called_once_with(False,TARGET,next_target,expected_ci=CI)
             first.assert_not_called()
+    def test_slow_staging_expires_capability_before_spend_or_live_approval(self):
+        with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
+            store=Path(root);bundle=store/"request";bundle.mkdir();request="2"*32;nonce="1"*64
+            clock=[NOW];control=Mock(now=lambda:clock[0]);mod=SimpleNamespace(Control=lambda:control,REQ_ENV="FIRST_FIXTURE")
+            ci=(313,1);baseline=("net","cidr","volume")
+            s=(p.FIRST_SOURCE,"active","manifest",("approval",None,"pin"),b"env",None,baseline,ci)
+            helper=SimpleNamespace(__file__=str(HERE/"gf3_prepare_release.py"), FIRST_KIND=p.FIRST_KIND,
+                FIRST_SOURCE=p.FIRST_SOURCE,FIRST_USED=p.FIRST_USED,maintenance_state=lambda *a,**kw:s,
+                first_transition_grant=lambda *a:"3"*64,review_digest=lambda x:"review",candidate=lambda *a:nullcontext(store),
+                approve=Mock(side_effect=AssertionError))
+            control.stock_preparer.return_value=helper
+            profile=dict(target=TARGET,schema="a",before_schema="a",expected_history="b",before_history="b",release_image_id="image")
+            tool=Mock();tool.migration_ids.return_value=("example",);tool.MEDIA_DIRECTORY="communication-gifs"
+            for key,fn in [("same_host_module",lambda:mod),("startup_proof",lambda *a:profile),("STATE",store),
+                    ("maintenance_tool",lambda *a:tool),("maintenance_database",lambda v:store/"data"/"SQLite.db"),
+                    ("verify_profile_image",lambda *_:None),("first_restore_clone",lambda *a:clock.__setitem__(0,NOW+180)),
+                    ("preflight",lambda *a:None),("stage_bundle",lambda *a:None),("snapshot",lambda *a:None),
+                    ("maintenance_cutover",Mock(side_effect=AssertionError))]:
+                stack.enter_context(patch.object(r,key,fn))
+            stack.enter_context(patch.dict(sys.modules,{r.__name__:r}))
+            stack.enter_context(patch.dict(os.environ,{"FIRST_FIXTURE":request}))
+            spend=stack.enter_context(patch.object(r,"first_consume",side_effect=AssertionError))
+            permit=dict(kind=p.FIRST_KIND,nonce=nonce,target=TARGET,before=p.FIRST_SOURCE,request=request,
+                        grant="3"*64,review="review",expires=NOW+180)
+            with self.assertRaisesRegex(r.ReleaseError,"expired before spend"):r.first_transition_deploy(bundle,TARGET,nonce,permit)
+            self.assertFalse((store/p.FIRST_USED).exists())
+            spend.assert_not_called();helper.approve.assert_not_called()
     def test_journal_requires_exact_old_release_before_stopping_anything(self):
         with patch.object(r,"maintenance_database",side_effect=AssertionError), patch.object(r,"maintenance_compose") as compose:
             with self.assertRaises(AssertionError):
