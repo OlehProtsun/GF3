@@ -55,6 +55,7 @@ jobs:
           python3 -m pip --isolated download --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r tool/tools/gfctl/requirements-tui.lock -d "$RUNNER_TEMP/wheels"
           python3 -B tool/tools/gfctl-live-placement/build.py --repo "$GITHUB_WORKSPACE/tool" --revision "$TOOL" --wheels "$RUNNER_TEMP/wheels" --out "$RUNNER_TEMP/gfctl-live-r4.pyz"
           echo "5f47cc33b37e06c828327c6c64c02dd56c1e3385522fc7fe86c3f2973160da6f  $RUNNER_TEMP/gfctl-live-r4.pyz" | sha256sum --check
+          python3 -B harness/tools/gfctl/lab/first_transition/test_main.py
           command -v dotnet && dotnet --list-sdks
           dotnet --list-sdks | grep '^10[.]' >/dev/null
           command -v nft >/dev/null || { sudo apt-get -o Acquire::Retries=3 update && sudo apt-get install -y --no-install-recommends nftables; }
