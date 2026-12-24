@@ -569,6 +569,10 @@ def v2_terminal(stock,ct,g,where,w,p,keys,observed):
                             with _finish_on_hangup():self.result=bool(rel.deploy(ct,g,where,w,p,keys,observed,view))
                         if self.result:input('LAB_V2_DEPLOY_ENTER_TO_CLOSE: ')
                     self.ownership=ct.load();self.note='LAB_V2_DEPLOY_FINISHED';self._draw()
+                    # The modal has returned and the actual Textual driver restarts
+                    # its alternate screen after suspend. One further real repaint
+                    # after that frame; no extra marker, key or operation.
+                    self.call_after_refresh(self.refresh,repaint=True,layout=True)
                 self.push_screen(ReleaseChoice(title='Лабораторний Deploy',target=view['target'],request=g['request'],
                   evidence='Ізольована VM · підписані OCI та EF · це не дозвіл PROD2.',
                   instruction='Перевірте ціль і запит. Активна збірка зміниться лише після наступного підтвердження.',

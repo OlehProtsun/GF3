@@ -166,7 +166,7 @@ class Pty:
         return {'observed_sessions':int(rows[0][0]),'observed_closing_then_absent':int(rows[0][1])}
     def send(self,b):os.write(self.master,b)
     def wait(self,*labels,limit=35):
-        end=time.monotonic()+limit
+        start=time.monotonic();end=start+limit;reason='deadline'
         while time.monotonic()<end:
             screen='\n'.join(self.screen.display)
             raw=self.raw.decode('utf-8','replace')
@@ -176,14 +176,22 @@ class Pty:
             if early and '"kind":"LAB_OWNER_REFUSED"' in raw:raise ValueError('lab-owner-terminal-'+early[1])
             if all(x in screen or x in raw for x in labels):return
             if not select.select([self.master],[],[],.3)[0]:
-                if self.proc.poll() is not None:break
+                if self.proc.poll() is not None:reason='child-exit';break
                 continue
             try:r=os.read(self.master,65536)
-            except OSError:break
-            if not r:break
+            except OSError as fault:
+                reason='pty-eio' if fault.errno==errno.EIO else 'pty-io';break
+            if not r:reason='pty-eof';break
             self.raw+=r;q.need(len(self.raw)<2<<20,'unbounded-LAB-owner-terminal')
             self.feed.feed(r)
-        raise ValueError('fixed-LAB-owner-terminal-milestone-not-observed')
+        # Keep the original refusal and never send a recovery key or rerun an effect.
+        # This is fixed-shape observation only: the raw terminal stays private.
+        fault=ValueError('fixed-LAB-owner-terminal-milestone-not-observed')
+        code=self.proc.poll()
+        fault.terminal_wait={'kind':'LAB_PTY_WAIT_FAILURE/1','reason':reason,
+            'elapsed_ms':min(2_000_000,max(0,int((time.monotonic()-start)*1000))),
+            'exit_code':code if type(code) is int and -255<=code<=255 else None}
+        raise fault
     def ok(self, *, timeout=15):
         # ssh must be able to drain terminal output while it closes the session.
         deadline=time.monotonic()+timeout
