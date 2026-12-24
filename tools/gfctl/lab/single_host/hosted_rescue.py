@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import socket
 import stat
 import struct
@@ -33,9 +34,84 @@ START='sudo -n /usr/bin/python3 '+ARG+' '
 PROBE='/usr/bin/python3 '+ARG+' '+HOME+'/hosted_rescue_guest.py '
 SSH_CHECK='/usr/bin/cat /proc/sys/kernel/random/boot_id'
 TAG=b'GF3_RESCUE_RESULT '
+PROMPT=rb'(?:root@[^\r\n]{1,130}|(?:ba)?sh-[0-9.]+|\(repair filesystem\))[^\r\n]{0,72}#[ \r\n]*'
+REBOOT_RESULT=rb'(?:^|[\r\n])GF3_R4_REBOOT_RC_([0-9]{1,3})_END[\r\n]+'
+NORMAL_REBOOT=b"/usr/bin/systemctl reboot; /usr/bin/printf 'GF3_R4_REBOOT_RC_%d_END\\n' \"$?\""
 UUID=r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}'
 def need(ok,key):
     if not ok:raise ValueError(key)
+class RescueRefused(ValueError):
+    def __init__(self,row):
+        reason=row.get('reason') if isinstance(row,dict) else None
+        self.reason=reason if isinstance(reason,str) and re.fullmatch(r'[a-z-]{1,70}',reason) else 'refused'
+        site=row.get('site') if isinstance(row,dict) else None
+        self.site=site if valid_site(site,('guest','commission','control','stage','manifest','setup')) else None
+        super().__init__('lab-physical-rescue-'+self.reason)
+
+def valid_site(site,roles):
+    return (type(site) is dict and set(site)=={'module','line'} and site['module'] in roles
+            and type(site['line']) is int and 1<=site['line']<=10000)
+
+def failure_site(e,known):
+    tb=e.__traceback__;found=None
+    while tb:
+        code=tb.tb_frame.f_code
+        role=known.get(Path(code.co_filename).name)
+        if role and code.co_name not in ('need','require','refuse','__init__'):
+            found={'module':role,'line':tb.tb_lineno}
+        tb=tb.tb_next
+    return found if valid_site(found,tuple(known.values())) else None
+
+class RescueProgress:
+    # Each receipt marks only an already observed original gate; "transmitted"
+    # and "reset-ack" deliberately never assert the next OS has booted.
+    PHASES=('normal-topology','arm','serial-peer','first-reboot-request',
+            'cut-console','cut-ssh-negative','cut-challenge','cut-action','cut-reset-ack',
+            'resume-console','resume-ssh-negative','resume-challenge','resume-action',
+            'restore-normal-config','normal-console-ready','normal-reboot-transmitted','normal-guest-reset','normal-pinned-ssh',
+            'normal-topology-returned','normal-stock-readback')
+    def __init__(self,a,pf,save):
+        self.a=a;self.save=save;self.vm=pf['vm_uuid'];self.phase=None;self.index=0
+    def begin(self,phase):
+        need(self.phase is None and self.index<len(self.PHASES) and self.PHASES[self.index]==phase,
+             'unknown-rescue-diagnostic-phase')
+        self.phase=phase
+    def _row(self,status,phase,**fields):
+        row={'kind':'LAB_PHYSICAL_RESCUE_STEP/1','source_sha':q.SOURCE,'vm_uuid':self.vm,
+             'phase':phase,'status':status,'production_authorized':False,**fields}
+        tag=phase if status=='observed' else 'refused'
+        self.save(self.a.out/('lab-physical-rescue-step-'+tag+'.json'),q.canon(row))
+    def complete(self,**fields):
+        valid=(set(fields)=={'guest_reset','command_rc'} and fields['guest_reset'] is True and
+               (fields['command_rc'] is None or type(fields['command_rc']) is int and fields['command_rc']==0)
+               if self.phase=='normal-guest-reset' else not fields)
+        need(self.phase is not None and valid,'missing-rescue-diagnostic-phase')
+        self._row('observed',self.phase,**fields);self.index+=1;self.phase=None
+    def refuse(self,e):
+        category=('pinned-ssh-timeout' if type(e) is TimeoutError and str(e)=='No pinned SSH response' else
+                  'timeout' if isinstance(e,(TimeoutError,subprocess.TimeoutExpired)) else
+                  'console-milestone-timeout' if type(e) is ValueError and str(e)=='bounded-console-milestone-not-observed' else
+                  'guest-refusal' if isinstance(e,RescueRefused) else
+                  'process-failed' if isinstance(e,subprocess.CalledProcessError) else
+                  'value-gate' if isinstance(e,ValueError) else
+                  'io' if isinstance(e,OSError) else 'other')
+        site=failure_site(e,{'hosted_rescue.py':'rescue','hosted_owner_transport.py':'owner-transport',
+                             'hosted.py':'hosted','controller.py':'history-controller'})
+        fields={'category':category,'site':site}
+        if isinstance(e,RebootRefused):
+            fields.update(category=e.category,command_rc=e.rc)
+        if isinstance(e,RescueRefused):fields.update(guest_reason=e.reason,guest_site=e.site)
+        # A diagnostic is not causality, permission, retry or an effect readback.
+        self._row('refused',self.phase or 'between-observations',**fields)
+
+class RebootRefused(ValueError):
+    CATEGORIES=('command-refused','unexpected-qmp-reset','unexpected-qmp-event','qmp-closed',
+                'serial-closed','invalid-qmp-event','guest-reset-timeout','qmp-preexisting-event')
+    def __init__(self,category,rc=None):
+        need(category in self.CATEGORIES and (rc is None or type(rc) is int and 0<=rc<=255),'invalid-reboot-diagnostic')
+        self.category=category;self.rc=rc
+        super().__init__('lab-normal-reboot-'+category)
+
 def sigbytes(doc):return json.dumps(doc,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode()+b'\n'
 def h(b):return hashlib.sha256(b).hexdigest()
 
@@ -122,16 +198,79 @@ class Wire:
         # Wait for the password prompt, never inject secrets into a shell or the normal login prompt.
         self.match(rb'(?:Give root password|Enter root password)[^\r\n]{0,100}:\s*|(?:Give root password|Enter root password)[^\x00]{0,240}?\):\s*',140)
         self.send(password.encode())
-        self.match(rb'(?:root@[^\r\n]{1,130}|(?:ba)?sh-[0-9.]+|\(repair filesystem\))[^\r\n]{0,72}#[ \r\n]*',20)
+        self.match(PROMPT,20)
     def row(self):
         val=self.match(rb'(?:^|[\r\n])GF3_RESCUE_RESULT (\{[^\r\n]{1,8192}\})[\r\n]+',25)
         o=json.loads(val.split(TAG,1)[1])
         need(isinstance(o,dict),'untyped-rescue-console-reply')
         if o.get('result')=='LAB_ONLY_COLD_REFUSED':
-            what=o.get('reason')
-            raise ValueError('lab-physical-rescue-'+(what if isinstance(what,str) and re.fullmatch(r'[a-z-]{1,70}',what) else 'refused'))
+            raise RescueRefused(o)
         return o
+def await_guest_reset(qmp,serial,*,timeout=60):
+    # A single already-transmitted command, no control requests here. Keep the
+    # actual serial chardev connected and drained until independent QMP RESET.
+    until=time.monotonic()+timeout;pending=b'';tty=b'';total=0;rc=None
+    while time.monotonic()<until:
+        ready,_,_=select.select((serial,qmp),(),(),min(1,max(0,until-time.monotonic())))
+        if serial in ready:
+            raw=serial.recv(16384)
+            if not raw:raise RebootRefused('serial-closed',rc)
+            total+=len(raw);need(total<2<<20,'unbounded-normal-console-observation')
+            tty+=raw
+            mark=re.search(REBOOT_RESULT,tty)
+            if mark:
+                value=int(mark[1])
+                need(value<=255 and rc is None,'invalid-normal-command-return')
+                rc=value
+                if rc:raise RebootRefused('command-refused',rc)
+                tty=tty[mark.end():]
+            tty=tty[-4096:]
+        if qmp in ready:
+            raw=qmp.recv(16384)
+            if not raw:raise RebootRefused('qmp-closed',rc)
+            pending+=raw;need(len(pending)<=65536,'unbounded-normal-qmp-event')
+            while b'\n' in pending:
+                line,pending=pending.split(b'\n',1)
+                try:event=json.loads(line)
+                except (ValueError,TypeError):raise RebootRefused('invalid-qmp-event',rc) from None
+                if not isinstance(event,dict) or 'event' not in event:raise RebootRefused('invalid-qmp-event',rc)
+                if event['event']!='RESET':raise RebootRefused('unexpected-qmp-event',rc)
+                data=event.get('data')
+                if type(data) is not dict or set(data)!={'guest','reason'} or data['guest'] is not True or data['reason']!='guest-reset':
+                    raise RebootRefused('unexpected-qmp-reset',rc)
+                return {'guest_reset':True,'command_rc':rc}
+    raise RebootRefused('guest-reset-timeout',rc)
+
+def normal_reboot(wire,d,pf,attest,serial_pid,progress):
+    progress.begin('normal-console-ready')
+    wire.match(PROMPT,20);attest(pf)
+    sock,pid=process_sock(d,d/'qmp')
+    with sock:
+        need(pid==serial_pid,'cold-console-and-qmp-are-not-the-same-qemu')
+        with sock.makefile('rwb',buffering=0) as f:
+            def data():
+                line=f.readline(65537);need(0<len(line)<=65536,'unbounded-qmp-reply');return json.loads(line)
+            need('QMP' in data(),'no-qmp-greeting')
+            def query(verb,tag):
+                f.write(sigbytes({'execute':verb,'id':tag}))
+                result=data()
+                need(result.get('id')==tag and 'return' in result and 'error' not in result,
+                     'normal-reboot-qmp-observation-refused')
+                return result['return']
+            query('qmp_capabilities',1);v=query('query-uuid',2);k=query('query-kvm',3);st=query('query-status',4)
+            need(v['UUID'].lower()==pf['vm_uuid'] and k.get('enabled') is k.get('present') is True
+                 and st.get('running') is True and st.get('status')=='running','wrong-normal-reboot-qmp-peer')
+            if select.select((sock,),(),(),0)[0]:raise RebootRefused('qmp-preexisting-event')
+            progress.complete();progress.begin('normal-reboot-transmitted')
+            wire.send(NORMAL_REBOOT);progress.complete()
+            progress.begin('normal-guest-reset')
+            progress.complete(**await_guest_reset(sock,wire.sock))
+
 def ssh_result(result):
+    if result.returncode==3 and 1<=len(result.stdout)<=16384 and result.stdout.startswith(TAG):
+        try:row=json.loads(result.stdout[len(TAG):])
+        except (ValueError,TypeError):row=None
+        if type(row) is dict and row.get('result')=='LAB_ONLY_COLD_REFUSED':raise RescueRefused(row)
     need(result.returncode==0 and len(result.stdout)<=16384 and result.stdout.startswith(TAG),'native-SSH-cold-step-refused')
     return json.loads(result.stdout[len(TAG):])
 
@@ -157,7 +296,16 @@ def run(a,d,*,ssh,waitssh,proof,pf,attest,save,reboot_once,rescue_probe):
          str(pf.get('qmp_path'))==str(d/'qmp') and q.match('[a-f0-9]{40}',q.SOURCE)
          and pf['accel']=='KVM' and pf['egress_denied'] is True and pf['shared_mounts']==0
          and pf['guest_address']=='192.0.2.15' and pf['port']==54911,'not-the-isolated-owner-KVM')
+    progress=RescueProgress(a,pf,save)
+    try:return _run(a,d,ssh=ssh,waitssh=waitssh,proof=proof,pf=pf,attest=attest,save=save,
+                    reboot_once=reboot_once,rescue_probe=rescue_probe,progress=progress)
+    except Exception as e:
+        progress.refuse(e);raise
+
+def _run(a,d,*,ssh,waitssh,proof,pf,attest,save,reboot_once,rescue_probe,progress):
+    progress.begin('normal-topology')
     before=proof(pf['boot_id']);need(before==pf,'pre-rescue-topology-changed');attest(before)
+    progress.complete();progress.begin('arm')
     own=d/'test-authority/rescue-console-ephemeral';need(not os.path.lexists(own),'disposable-rescue-role-already-exists')
     subprocess.run(('/usr/bin/ssh-keygen','-q','-t','ed25519','-N','','-f',str(own)),stdin=subprocess.DEVNULL,
                    capture_output=True,check=True,timeout=10)
@@ -178,28 +326,34 @@ def run(a,d,*,ssh,waitssh,proof,pf,attest,save,reboot_once,rescue_probe):
     ds=ssh(SSH_CHECK,check=False);need(ds.returncode==0 and ds.stdout.decode().strip()==pf['boot_id'],'normal-boot-id-unavailable')
     armed=ssh_result(ssh(START+READ_IN+'/hosted_rescue_guest.py arm',limit=30,check=False,stdin=sigbytes(arm)))
     need(armed.get('result')=='LAB_ONLY_NORMAL_CHECKPOINT' and armed['source']==q.SOURCE and armed['boot']==pf['boot_id']
-         and armed['vm']==pf['vm_uuid'] and armed['scheduler_domain']=='gf3-same-host-scheduler/2' and all(isinstance(armed.get(k),str) and re.fullmatch(r'[a-f0-9]{64}',armed[k])
+         and armed['vm']==pf['vm_uuid'] and armed['scheduler_domain']=='gf3-same-host-scheduler/3' and all(isinstance(armed.get(k),str) and re.fullmatch(r'[a-f0-9]{64}',armed[k])
                for k in ('normal_scheduler_sha256','normal_raw_scheduler_sha256','normal_workload_sha256','cmdline_sha256','console_sha256'))
          and armed['isolated_root_console_only'] is True and armed['production_authorized'] is False,
          'disposable-rescue-not-armed')
+    progress.complete();progress.begin('serial-peer')
     sock,pid=process_sock(d,d/'rescue.serial')
     grants=[];signed_schedulers=[];boots=[];slots=[]
     with sock:
         wire=Wire(sock);attest(pf)
+        progress.complete();progress.begin('first-reboot-request')
         reboot=reboot_once(pf,limit=15,rescue=True);need(reboot.returncode in (0,255),'first-disposable-reboot-refused')
+        progress.complete()
         for action,outcome in [('cut','LAB_ONLY_PARTIAL_COMMISSION_HELD'),('resume','LAB_ONLY_RECOVERED_WITH_NEW_SIGNED_GRANT')]:
+            progress.begin(action+'-console')
             wire.enter(password);attest(pf)
+            progress.complete();progress.begin(action+'-ssh-negative')
             remote=rescue_probe()
             need(remote.returncode==255 and not remote.stdout,'SSH-must-be-unavailable-in-rescue')
+            progress.complete();progress.begin(action+'-challenge')
             wire.send((PROBE+'challenge').encode());reply=wire.row()
             g=reply['grant'];facts=reply['facts'];b=facts['boot']
-            need(facts['scheduler_domain']=='gf3-same-host-scheduler/2','wrong-signed-test-cold-domain')
+            need(facts['scheduler_domain']=='gf3-same-host-scheduler/3','wrong-signed-test-cold-domain')
             expected={'kind':'gf3-cold-private-probe/2','scope':SCOPE,'request':rid,'review':h(sigbytes({k:arm[k] for k in ('hashes','source','vm','machine')})),
                   'menu_sha256':BASE_MENU,'publishing_boot':b,
                   'scheduler_sha256':g.get('scheduler_sha256'),'issued':g['issued'],'expires':g['expires']}
             need(reply['result']=='LAB_ONLY_COLD_CHALLENGE' and g==expected and re.fullmatch(UUID,b)
                  and b not in [*boots,pf['boot_id']] and facts=={'boot':b,'vm':pf['vm_uuid'],'machine':pf['machine_id'],
-                    'source':q.SOURCE,'inactive_stock_services':13,'persistent_default':'rescue.target','scheduler_domain':'gf3-same-host-scheduler/2',
+                    'source':q.SOURCE,'inactive_stock_services':13,'persistent_default':'rescue.target','scheduler_domain':'gf3-same-host-scheduler/3',
                     'cmdline_sha256':armed['cmdline_sha256'],'console_sha256':armed['console_sha256']}
                  and re.fullmatch(r'[a-f0-9]{64}',g['scheduler_sha256']) and type(g['issued']) is type(g['expires']) is int
                  and abs(time.time()-g['issued'])<60 and g['expires']==g['issued']+300,'unbound-disposable-rescue-challenge')
@@ -207,21 +361,29 @@ def run(a,d,*,ssh,waitssh,proof,pf,attest,save,reboot_once,rescue_probe):
             sig=subprocess.run(('/usr/bin/ssh-keygen','-Y','sign','-f',str(own),'-n',NS,'-'),input=raw,
                              capture_output=True,check=True,timeout=10).stdout
             need(sig.startswith(b'-----BEGIN SSH SIGNATURE-----') and len(sig)<2048,'failed-disposable-cold-signature')
+            progress.complete();progress.begin(action+'-action')
             wire.send((PROBE+action+' '+str(g['issued'])+' ').encode()+base64.b64encode(sig));record=wire.row()
             need(record['result']==outcome and record['facts']==facts,'wrong-test-slot-outcome')
             grants.append(h(raw));signed_schedulers.append(g['scheduler_sha256']);boots.append(b)
             if action=='cut':
                 need(record.get('partial_on_disk') is True and record.get('signed_slots')==2,'cut-did-not-leave-two-real-slots')
-                slots.append(2);reset_same_vm(d,pf,attest,pid)
+                slots.append(2)
+                progress.complete();progress.begin('cut-reset-ack')
+                reset_same_vm(d,pf,attest,pid);progress.complete()
             else:
                 need(record.get('sealed_slots')==3 and record.get('distinct_grants')==2,'recovery-not-durable')
-                slots.append(3)
+                slots.append(3);progress.complete()
+        progress.begin('restore-normal-config')
         wire.send((PROBE+'normal').encode());done=wire.row()
         need(done=={'result':'LAB_ONLY_RESTORED_EXACT_PREVIOUS_BOOT','boot':boots[-1],'production_authorized':False},'default-or-root-lock-not-restored')
-        wire.send(b'/usr/bin/systemctl reboot')
+        progress.complete()
+        normal_reboot(wire,d,pf,attest,pid,progress)
+    progress.begin('normal-pinned-ssh')
     end=waitssh(pf['boot_id']);need(end not in [pf['boot_id'],*boots],'normal-boot-not-distinct')
+    progress.complete();progress.begin('normal-topology-returned')
     after=proof(end);attest(after)
     need(pf.keys()==after.keys() and all(pf[k]==after[k] for k in pf if k!='boot_id'),'native-after-rescue-topology-drift')
+    progress.complete();progress.begin('normal-stock-readback')
     normal=ssh(START+HOME+'/hosted_rescue_guest.py check-normal',check=False,limit=90)
     refusal=safe_profile_refusal(normal,signed_schedulers[-1])
     if refusal is not None:
@@ -233,6 +395,7 @@ def run(a,d,*,ssh,waitssh,proof,pf,attest,save,reboot_once,rescue_probe):
          and returned['fixed_setup_denied']==15 and returned['scheduler_rechecked'] is True and all(returned[k]==armed[k] for k in
                  ('scheduler_domain','normal_scheduler_sha256','normal_raw_scheduler_sha256','normal_workload_sha256','cmdline_sha256','console_sha256'))
          and returned['grub_sha256']==armed['grub_sha256'] and returned['production_authorized'] is False,'original-normal-boot-not-confirmed')
+    progress.complete()
     return after,{'kind':'GFCTL_PHYSICAL_KVM_COLD_RESUME_AND_NORMAL_RETURN_LAB_ONLY/1','source_sha':q.SOURCE,
             'exact_product_module_sha256':hashes['commission.py'],'restored_boot_config_sha256':armed['grub_sha256'],'restored_complete_scheduler_sha256':returned['normal_raw_scheduler_sha256'],
             'restored_scheduler_authority_sha256':returned['normal_scheduler_sha256'],'scheduler_domain':returned['scheduler_domain'],

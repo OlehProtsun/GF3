@@ -33,15 +33,23 @@ class LabShape(unittest.TestCase):
         self.assertIn(b'initrd /boot/initrd-a\n',new)
         self.assertNotEqual(drv.h(old),drv.h(new))
         self.assertNotIn(b'rescue.target',old)
-    def test_raw_rescue_comparison_needs_same_real_workload_and_separate_version_two_authority(self):
-        o={'scheduler_domain':'gf3-same-host-scheduler/2','normal_scheduler_sha256':'2'*64,
+    def test_raw_rescue_comparison_needs_same_real_workload_and_separate_version_three_authority(self):
+        o={'scheduler_domain':'gf3-same-host-scheduler/3','normal_scheduler_sha256':'2'*64,
            'normal_raw_scheduler_sha256':'1'*64,'normal_workload_sha256':'3'*64}
         self.assertEqual(guest.compare_scheduler_observations(o,dict(o)),o)
         for modify in ({'scheduler_domain':'v1'},{'normal_scheduler_sha256':o['normal_raw_scheduler_sha256']},
                        {'normal_raw_scheduler_sha256':'f'*64},{'normal_workload_sha256':'b'*64}):
             with self.assertRaises(guest.Refused):guest.compare_scheduler_observations(o,{**o,**modify})
         self.assertEqual(guest.LabCold.COLD_KIND,'gf3-cold-private-probe/2')
-        self.assertNotEqual(guest.LabCold.COLD_KIND,'gf3-same-host-cold-commission/2')
+        self.assertNotEqual(guest.LabCold.COLD_KIND,'gf3-same-host-cold-commission/3')
+    def test_real_stock_marker_requires_both_exact_version_three_pins(self):
+        for kind,domain in (('gf3-same-host-cold-commission/2','gf3-same-host-scheduler/3'),
+                            ('gf3-same-host-cold-commission/3','gf3-same-host-scheduler/2'),
+                            ('gf3-same-host-cold-commission/3',None)):
+            stock=SimpleNamespace(COLD_KIND=kind,SCHEDULER_PROFILE=domain,
+                scheduler_profile_digest=lambda x:'1'*64,scheduler_raw_observation_rows=lambda:[])
+            with patch.object(guest,'run',side_effect=AssertionError('old authority must fail before host read')):
+                with self.assertRaisesRegex(guest.Refused,'versioned-stock-cold-scanner-required'):guest.scheduler_observation(stock)
     def test_real_kernel_arguments_and_console_order_need_to_survive_all_three_boots(self):
         normal=b'BOOT_IMAGE=/vmlinuz root=UUID=fixture ro console=tty0 console=ttyS0,115200n8 quiet'
         with patch.object(guest.Path,'read_bytes',return_value=normal):original=guest.kernel_lineage()
@@ -55,7 +63,7 @@ class LabShape(unittest.TestCase):
         class Stock:
             def __init__(s,r):s.r=r
             def _scheduler_inventory_rows(s,*,rescue):return s.r
-            scheduler_profile_digest=staticmethod(lambda rows: guest.h(guest.canon(['gf3-same-host-scheduler/2',rows])))
+            scheduler_profile_digest=staticmethod(lambda rows: guest.h(guest.canon(['gf3-same-host-scheduler/3',rows])))
         base=[['/run/systemd/generator/serial-getty@ttyS0.service','file',420,'1'*64]]
         alt=[['/run/systemd/generator/serial-getty@ttyS1.service','file',420,'2'*64]]
         a=guest.profile_notes(Stock(base),rescue=True);b=guest.profile_notes(Stock(alt))
@@ -129,6 +137,98 @@ class LabShape(unittest.TestCase):
                             with self.assertRaisesRegex(guest.Refused,'unexpected-standard-setup-admission'):
                                 guest.native_setup_denials(guest.h(b'kit identity'),'3'*32)
                             self.assertEqual(seen[-1],allowed)
+    def test_rescue_progress_never_invents_next_boot_or_replays(self):
+        docs={}
+        def save(path,data):
+            self.assertNotIn(path,docs)
+            docs[path]=json.loads(data)
+        a=SimpleNamespace(out=Path('/component-receipts'));state=drv.RescueProgress(a,{'vm_uuid':'fixture'},save)
+        with self.assertRaises(ValueError):state.begin('normal-pinned-ssh')
+        for phase in state.PHASES:
+            state.begin(phase)
+            if phase=='normal-pinned-ssh':break
+            if phase=='normal-guest-reset':
+                with self.assertRaises(ValueError):state.complete()
+                state.complete(guest_reset=True,command_rc=None)
+            else:state.complete()
+        state.refuse(TimeoutError('No pinned SSH response'))
+        transmitted=docs[a.out/'lab-physical-rescue-step-normal-reboot-transmitted.json']
+        self.assertEqual(transmitted['status'],'observed')
+        refused=docs[a.out/'lab-physical-rescue-step-refused.json']
+        self.assertEqual((refused['phase'],refused['category']),('normal-pinned-ssh','pinned-ssh-timeout'))
+        self.assertIs(refused['production_authorized'],False)
+        self.assertNotIn(a.out/'lab-physical-rescue-step-normal-pinned-ssh.json',docs)
+        for tag in ('normal-topology-returned','normal-stock-readback'):
+            self.assertNotIn(a.out/('lab-physical-rescue-step-'+tag+'.json'),docs)
+    def test_normal_reboot_requires_fresh_guest_reset_not_command_ack_or_host_reset(self):
+        def observe(line,event=None,*,timeout=.10):
+            a,b=socket.socketpair();c,d=socket.socketpair()
+            with a,b,c,d:
+                if line:b.sendall(line)
+                if event:d.sendall(drv.sigbytes(event))
+                return drv.await_guest_reset(c,a,timeout=timeout)
+        guest_reset={'event':'RESET','data':{'guest':True,'reason':'guest-reset'}}
+        line=b'\r\nGF3_R4_REBOOT_RC_0_END\r\n'
+        self.assertEqual(observe(line,guest_reset),{'guest_reset':True,'command_rc':0})
+        self.assertEqual(observe(None,guest_reset),{'guest_reset':True,'command_rc':None})
+        for sample,event,category in ((line,None,'guest-reset-timeout'),
+            (b'\r\nGF3_R4_REBOOT_RC_1_END\r\n',guest_reset,'command-refused'),
+            (line,{'event':'RESET','data':{'guest':False,'reason':'host-qmp-system-reset'}},'unexpected-qmp-reset'),
+            (line,{'event':'RESET','data':{'guest':1,'reason':'guest-reset'}},'unexpected-qmp-reset'),
+            (line,{'event':'SHUTDOWN','data':{'guest':True,'reason':'guest-shutdown'}},'unexpected-qmp-event')):
+            with self.subTest(category=category),self.assertRaises(drv.RebootRefused) as cm:observe(sample,event)
+            self.assertEqual(cm.exception.category,category)
+        self.assertNotIn(b'\n',drv.NORMAL_REBOOT);self.assertNotIn(b'\r',drv.NORMAL_REBOOT)
+        self.assertEqual(drv.NORMAL_REBOOT.count(b'/usr/bin/systemctl reboot'),1)
+        self.assertNotIn(b'--force',drv.NORMAL_REBOOT)
+    def test_normal_reboot_uses_only_bound_read_queries_and_single_console_dispatch(self):
+        vm='a9e3b901-521f-4000-8423-783f401bb26a';docs=[];queries=[];commands=[]
+        phase=drv.RescueProgress(SimpleNamespace(out=Path('/component')),{'vm_uuid':vm},lambda p,data:docs.append(json.loads(data)))
+        for tag in phase.PHASES:
+            if tag=='normal-console-ready':break
+            phase.begin(tag);phase.complete()
+        a,b=socket.socketpair();c,d=socket.socketpair()
+        for item in (a,b,c,d):item.settimeout(3)
+        def local():
+            with d,b:
+                d.sendall(drv.sigbytes({'QMP':{}}))
+                with d.makefile('rb',buffering=0) as f:
+                    for value in ({},{'UUID':vm},{'present':True,'enabled':True},{'running':True,'status':'running'}):
+                        row=json.loads(f.readline());queries.append(row['execute'])
+                        d.sendall(drv.sigbytes({'return':value,'id':row['id']}))
+                    commands.append(b.recv(4096))
+                    b.sendall(b'\r\nGF3_R4_REBOOT_RC_0_END\r\n')
+                    d.sendall(drv.sigbytes({'event':'RESET','data':{'guest':True,'reason':'guest-reset'}}))
+                    # Preserve both peers until the single observation completes.
+                    try:b.recv(1)
+                    except TimeoutError:pass
+        b.sendall(b'\r\nroot@gf3ev-adoption-deadbeef:~# ')
+        t=threading.Thread(target=local);t.start()
+        with a,c,patch.object(drv,'process_sock',return_value=(c,77)):
+            drv.normal_reboot(drv.Wire(a),Path('/component'),{'vm_uuid':vm},lambda p:None,77,phase)
+        t.join(4);self.assertFalse(t.is_alive())
+        self.assertEqual(queries,['qmp_capabilities','query-uuid','query-kvm','query-status'])
+        self.assertEqual(commands,[drv.NORMAL_REBOOT+b'\r'])
+        self.assertEqual([x['phase'] for x in docs[-3:]],['normal-console-ready','normal-reboot-transmitted','normal-guest-reset'])
+        self.assertIs(docs[-1]['guest_reset'],True);self.assertEqual(docs[-1]['command_rc'],0)
+    def test_ssh_guest_refusal_type_does_not_accept_or_export_raw_data(self):
+        f=lambda obj:SimpleNamespace(returncode=3,stdout=drv.TAG+drv.sigbytes(obj))
+        row={'result':'LAB_ONLY_COLD_REFUSED','reason':'actual-gate-blocked','site':{'module':'commission','line':1234}}
+        with self.assertRaises(drv.RescueRefused) as cm:drv.ssh_result(f(row))
+        self.assertEqual((cm.exception.reason,cm.exception.site),('actual-gate-blocked',row['site']))
+        for bad in (dict(row,site={'module':'/private/path','line':42}),dict(row,site={'module':'guest','line':True}),
+                    dict(row,site={'module':'control','line':900000}),dict(row,site={'module':'stage','line':1,'raw':'secret'})):
+            with self.assertRaises(drv.RescueRefused) as cm:drv.ssh_result(f(bad))
+            self.assertIsNone(cm.exception.site)
+        with self.assertRaises(ValueError):drv.ssh_result(SimpleNamespace(returncode=255,stdout=b'private raw data'))
+    def test_unknown_failure_category_does_not_publish_exception_text(self):
+        docs=[];state=drv.RescueProgress(SimpleNamespace(out=Path('/component-receipts')),{'vm_uuid':'fixture'},
+                                        lambda p,data:docs.append(json.loads(data)))
+        state.begin('normal-topology')
+        try:raise RuntimeError('private arbitrary error text')
+        except RuntimeError as err:state.refuse(err)
+        self.assertEqual(docs[0]['category'],'other')
+        self.assertNotIn('private arbitrary',str(docs))
     def test_signing_bytes_and_scope_cannot_be_a_production_cold_grant(self):
         obj={'scope':guest.SCOPE,'request':'3'*32,'machine':'5'*32}
         self.assertEqual(drv.sigbytes(obj),guest.canon(obj));self.assertEqual(guest.NS,drv.NS)

@@ -102,7 +102,7 @@ def cold_view_checks(mirror,view,boot):
 def restored_scheduler(observed,approved,mirror):
     # Require the *signed* live authority, never a fallback to raw observation or a freshly accepted basis.
     pin=approved['scheduler_sha256']
-    q.need(approved['scheduler_domain']==mirror['scheduler_domain']=='gf3-same-host-scheduler/2' and
+    q.need(approved['scheduler_domain']==mirror['scheduler_domain']=='gf3-same-host-scheduler/3' and
            all(q.match(q.H64,mirror[k]) for k in ('raw_scheduler_before','raw_scheduler_after')) and
            mirror['raw_scheduler_before']!=mirror['raw_scheduler_after'] and pin!=mirror['raw_scheduler_after']
            and q.match(q.H64,pin) and pin==mirror['scheduler_after'] and pin!=mirror['scheduler_before'] and
@@ -400,7 +400,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
        'exact-shared-stock-volume-enrollment-not-confirmed')
     checkpoint('independent-pre-cold-volume-identity',evidence=identity)
     mirror=op('prepare-readonly-view')
-    q.need(mirror['kind']=='LAB_BEFORE_COLD_MIRROR/2' and mirror['scheduler_domain']==initial['scheduler_domain']=='gf3-same-host-scheduler/2' and
+    q.need(mirror['kind']=='LAB_BEFORE_COLD_MIRROR/2' and mirror['scheduler_domain']==initial['scheduler_domain']=='gf3-same-host-scheduler/3' and
         all(q.match(q.H64,mirror[k]) for k in ('raw_scheduler_before','raw_scheduler_after')) and mirror['raw_scheduler_before']!=mirror['raw_scheduler_after'] and mirror['owner']=='untouched-v1' and mirror['scheduler_before']==initial['scheduler_sha256']
         and mirror['scheduler_after']!=mirror['scheduler_before'] and mirror['exact_two_scheduler_entries_added'] is True and
         mirror['startup_identity_sha256']==q.sha(q.canon(identity)) and mirror['request']!=identity['request']

@@ -192,7 +192,7 @@ def inspect(where, witness, stock, *, scheduler_diagnostic=None):
     return {'kind':'LAB_EXISTING_V1_OWNER_BASIS/1','source':q.SOURCE,'console':verified_console(witness,stock),
             'programs_sha256':dependency_digest(), 'layout_sha256':q.sha(q.canon(layout)),
             'dashboard_marker_sha256':dashboard_marker(stock,where),'storage_challenge_sha256':storage.staged_digest(),
-            'scheduler_sha256':sched,'scheduler_domain':'gf3-same-host-scheduler/2','startup_identity_sha256':stable_hash(pre.AREA/'identity-verified.json'),'workload':live, 'ledger_sha256':stable_hash(STORE/'control.json'),
+            'scheduler_sha256':sched,'scheduler_domain':'gf3-same-host-scheduler/3','startup_identity_sha256':stable_hash(pre.AREA/'identity-verified.json'),'workload':live, 'ledger_sha256':stable_hash(STORE/'control.json'),
             'publication_sha256':stable_hash(PUB), 'menu_journal_sha256':stable_hash(STORE/'gfctl-v1-session.json'),
             'stock_production_entry_denied':fixed_denial(), **perm.DENIAL}
 
@@ -277,7 +277,7 @@ def trusted_publication(stock):
            and pub=={'kind':'gfctl-existing-v1-lab-only-owner-published/2','grant_sha256':q.sha(raw),
                     'publishing_boot':w['console']['kernel_boot'],'scheduler_sha256':w['scheduler_sha256'],'scheduler_domain':w['scheduler_domain'],
                     'review_sha256':q.sha(q.canon(w)),'programs_sha256':dependency_digest()}
-           and pub['scheduler_domain']=='gf3-same-host-scheduler/2' and pub['review_sha256']==g['basis_sha256'] and pub['publishing_boot'] is not None
+           and pub['scheduler_domain']=='gf3-same-host-scheduler/3' and pub['review_sha256']==g['basis_sha256'] and pub['publishing_boot'] is not None
            and w['console']==perm.console(w['console']['host_key_sha256'],pub['publishing_boot'])
            and g['boot_sha256']==q.local_binding('boot',pub['publishing_boot'])
            and g['console_sha256']==q.sha(q.canon(w['console']))

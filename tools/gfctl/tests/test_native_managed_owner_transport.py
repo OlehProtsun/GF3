@@ -180,8 +180,25 @@ class ExactWiring(unittest.TestCase):
         self.assertIn('reboot_once(pf,limit=15,rescue=True)',rescue)
         self.assertIn('remote=rescue_probe()',rescue)
         self.assertIn("remote.returncode==255 and not remote.stdout",rescue)
-        self.assertIn("wire.send(b'/usr/bin/systemctl reboot')",rescue)
+        # Final normal return must execute one fixed serial reboot, observed
+        # on a fresh same-VM query-only QMP connection before pinned readback.
+        tree=ast.parse(rescue)
+        reboot=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='normal_reboot')
+        command=next(n.value.value for n in tree.body if isinstance(n,ast.Assign) and
+                     any(isinstance(t,ast.Name) and t.id=='NORMAL_REBOOT' for t in n.targets))
+        self.assertTrue(command.startswith(b'/usr/bin/systemctl reboot; '))
+        self.assertEqual(command.count(b'/usr/bin/systemctl reboot'),1)
+        self.assertNotIn(b'--force',command)
+        calls=[n for n in ast.walk(reboot) if isinstance(n,ast.Call)]
+        dispatch=[n for n in calls if isinstance(n.func,ast.Attribute) and n.func.attr=='send']
+        self.assertEqual(len(dispatch),1);self.assertEqual(ast.unparse(dispatch[0]),'wire.send(NORMAL_REBOOT)')
+        self.assertEqual([n.args[0].value for n in calls if isinstance(n.func,ast.Name) and n.func.id=='query'],
+                         ['qmp_capabilities','query-uuid','query-kvm','query-status'])
+        observer=next(n for n in calls if isinstance(n.func,ast.Name) and n.func.id=='await_guest_reset')
+        self.assertGreater(observer.lineno,dispatch[0].lineno)
+        self.assertIn('normal_reboot(wire,d,pf,attest,pid,progress)',rescue)
         self.assertIn('end=waitssh(',rescue)
+        self.assertLess(rescue.index('normal_reboot(wire,d,pf,attest,pid,progress)'),rescue.index('end=waitssh('))
         self.assertIn('reboot_once(first,limit=20)',(D/'hosted_reboot.py').read_text(encoding='utf-8'))
 
 if __name__=='__main__':unittest.main()
