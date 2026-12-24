@@ -339,7 +339,7 @@ def first_transition_grant(current, target, ci, control, module, request):
                 "ci": {"run": ci[0], "attempt": ci[1]}, "issued": d["issued"], "expires": d["expires"]}
     release.require(module.canonical(expected) + b"\n" == raw, "first-transition approval does not match exact release")
     release.require(not os.path.lexists(release.STATE / FIRST_USED), "first-transition approval already consumed")
-    return hashlib.sha256(raw).hexdigest()
+    return hashlib.sha256(raw).hexdigest(), d["expires"]
 
 
 def first_transition_prepare(current, target, expected_ci):
@@ -351,7 +351,7 @@ def first_transition_prepare(current, target, expected_ci):
         release.require(snapshot[0] == current and snapshot[-1] == expected_ci, "first-transition release or CI changed")
         return snapshot, first_transition_grant(current, target, expected_ci, control, module, request)
     with release.lock(DEPLOY_LOCK):
-        reviewed, grant = state()
+        reviewed, (grant, signed_until) = state()
         release.maintenance_tool(target, Path(__file__).absolute())
     with candidate(target, reviewed[4]) as source:
         release.require(engine("preflight", source, target) == 0, "first-transition managed preflight failed")
@@ -360,12 +360,15 @@ def first_transition_prepare(current, target, expected_ci):
     if not confirm(target):
         return 0
     with release.lock(DEPLOY_LOCK) as held:
-        release.require(state() == (reviewed, grant), "first-transition inputs changed after review")
+        release.require(state() == (reviewed, (grant, signed_until)), "first-transition inputs changed after review")
         bundle = Path(tempfile.mkdtemp(prefix=f"maintenance-{target[:12]}-", dir=release.STATE))
         nonce = secrets.token_hex(32)
+        now = int(control.now())
+        expires = min(now + 180, signed_until)
+        release.require(now < expires, "first-transition approval expired before preparing the handover")
         control_write_intent(held, target)
         release.store(bundle / "capability.json", dict(kind=FIRST_KIND, nonce=nonce, target=target, before=current,
-                      request=request, grant=grant, review=review_digest(reviewed), expires=int(control.now())+180))
+                      request=request, grant=grant, review=review_digest(reviewed), expires=expires))
         sync_directory(bundle)
         sync_directory(release.STATE)
     return engine("maintenance-deploy", bundle, target, nonce)
