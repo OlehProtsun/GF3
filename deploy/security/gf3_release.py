@@ -1307,10 +1307,14 @@ def private_health(bundle, baseline):
 
 
 def maintenance_cutover(tool, transaction, candidate, previous, current, target, baseline,
-                        before_ids, target_ids, columns):
+                        before_ids, target_ids, columns, *, first_same_schema=False):
     database = maintenance_database(baseline[2])
     volume_directory = database.parent.stat()
-    migration = maintenance_compose(candidate, "migrate")
+    if first_same_schema:
+        require(before_ids == target_ids and not columns and current == "1a8d5da3f2a1e874bba2a8e59232fee01cec880f"
+                and transaction.read().get("mode") == "gf3-single-host-first-transition/1"
+                and verify_startup_bundle(candidate, "before", unchanged=True) is not None, "invalid no-schema first cutover")
+    migration = None if first_same_schema else maintenance_compose(candidate, "migrate")
     private = maintenance_compose(candidate, "health")
     closed = maintenance_compose(candidate, "closed-public")
     previous_closed = maintenance_compose(previous, "closed-public")
@@ -1387,13 +1391,25 @@ def maintenance_cutover(tool, transaction, candidate, previous, current, target,
                     "Database or communication media changed after the final backup")
 
         assert_unchanged()
-        transaction.advance("MIGRATING")
-        migration_started = int(time.time())
-        migrate_fenced(migration, database, baseline, quiet, assert_unchanged)
-        migration_finished = int(time.time())
-        transaction.advance("VERIFYING")
-        witnessed_seed = tool.verify_migration(transaction.bundle / "final.db", database, before_ids, target_ids,
-                                              columns, migration_window=(migration_started, migration_finished))
+        if first_same_schema:
+            # Stock maintenance must normally pass MIGRATING. This distinct one-time
+            # operation crosses only BACKED_UP -> VERIFYING, without an EF writer.
+            durable = transaction.read()
+            require(durable["phase"] == "BACKED_UP" and durable["writes_may_resume"] is False
+                    and durable.get("mode") == "gf3-single-host-first-transition/1"
+                    and durable["before"] == current and durable["target"] == target,
+                    "no same-schema fenced backup journal")
+            transaction.write({**durable, "phase":"VERIFYING", "live_migration":False})
+            tool.verify_migration(transaction.bundle / "final.db", database, before_ids, before_ids, ())
+            assert_unchanged()
+        else:
+            transaction.advance("MIGRATING")
+            migration_started = int(time.time())
+            migrate_fenced(migration, database, baseline, quiet, assert_unchanged)
+            migration_finished = int(time.time())
+            transaction.advance("VERIFYING")
+            witnessed_seed = tool.verify_migration(transaction.bundle / "final.db", database, before_ids, target_ids,
+                                                  columns, migration_window=(migration_started, migration_finished))
         quiet()
         tool.checkpoint_for_read_only_health(database)
         stable_database = tool.database_stamp(database)
@@ -1434,7 +1450,33 @@ def maintenance_cutover(tool, transaction, candidate, previous, current, target,
                     transaction.advance("RECOVERY_READY", failed_in=state["phase"], failure=detail)
                 reopen(previous, previous_closed, current, "RECOVERED")
                 recovered = "Maintenance failed before migration. The prior release was recovered using the existing SQLite database"
-            elif can_recover and state["phase"] in {"MIGRATING", "VERIFYING", "ACTIVATING_GIT"}:
+            elif first_same_schema and can_recover and state["phase"] in {"VERIFYING", "ACTIVATING_GIT"}:
+                # The only optional recovery after a first-transition health failure is
+                # reopening the *existing* database without replacement, still fenced.
+                with lock(RUNTIME / "state/guard.lock"):
+                    stop_maintenance_stack(previous)
+                    quiet()
+                    proof = startup_proof("fenced-before")
+                    require(proof is not None and proof["before_schema"] == proof["schema"]
+                            and proof["before_history"] == proof["expected_history"], "no unchanged first-transition input")
+                    final = state["backup"]
+                    tool.verify_final_backup(transaction.bundle, final)
+                    stamp = tool.database_stamp(database)
+                    require(stamp[database.name][:2] == final["source"][database.name][:2]
+                            and tool.media_stamp(database.parent/tool.MEDIA_DIRECTORY) == final["media_stamp"],
+                            "first-transition recovery database or media identity changed")
+                    tool.verify_migration(transaction.bundle/"final.db", database, before_ids, before_ids, ())
+                    quiet()
+                    require(tool.database_stamp(database) == stamp and active_bundle() == previous_active
+                            and git("rev-parse","HEAD").strip() == current and transaction.read() == state
+                            and state.get("mode") == "gf3-single-host-first-transition/1",
+                            "unproven first-transition recovery point")
+                    transaction.write({**state,"phase":"RECOVERY_READY","failed_in":state["phase"],"failure":detail,
+                                       "database_restored":False})
+                reopen(previous, previous_closed, current, "RECOVERED")
+                recovered = "First transition stopped. The previous application reopened with its unchanged original database"
+            # No automatic database restore on the first tooling handover, at any phase.
+            elif not first_same_schema and can_recover and state["phase"] in {"MIGRATING", "VERIFYING", "ACTIVATING_GIT"}:
                 with lock(RUNTIME / "state/guard.lock"):
                     stop_maintenance_stack(previous)
                     quiet()
@@ -1475,6 +1517,120 @@ def protected_json(path):
     return json.loads(path.read_bytes())
 
 
+
+def first_transition_deploy(bundle, target, nonce, permit):
+    """One exact installed v2 [11] request; no live migration, restore or weaker ordinary fallback."""
+    # startup_scope outside this function exists only for a currently locked managed child.
+    module = same_host_module()
+    p = startup_proof("before")
+    require(module is not None and p is not None and p["target"] == target
+            and p["before_schema"] == p["schema"] and p["before_history"] == p["expected_history"],
+            "first transition needs a signed, unchanged schema/history and managed startup")
+    control = module.Control()
+    request = os.environ.get(module.REQ_ENV)
+    require(set(permit) == {"kind","nonce","target","before","request","grant","review","expires"}
+            and permit["nonce"] == nonce and permit["target"] == target and permit["request"] == request
+            and type(permit["expires"]) is int and int(control.now()) <= permit["expires"] <= int(control.now())+180,
+            "first-transition capability is invalid or expired")
+    helper = control.stock_preparer()
+    helper.release = sys.modules[__name__]
+    require(permit["kind"] == helper.FIRST_KIND and permit["before"] == helper.FIRST_SOURCE,
+            "unrecognized first-transition authorization")
+    def admitted():
+        r = helper.maintenance_state(target, live=True)
+        require(r[0] == helper.FIRST_SOURCE and helper.review_digest(r) == permit["review"]
+                and helper.first_transition_grant(r[0], target, r[-1], control, module, request) == permit["grant"],
+                "first-transition exact release, canonical CI or approvals changed")
+        return r
+    reviewed = admitted()
+    before, _, _, approval, env, _, baseline, *_ = reviewed
+    tool = maintenance_tool(target, Path(helper.__file__).absolute())
+    ids = tool.migration_ids(git, before)
+    require(ids and tool.migration_ids(git, target) == ids, "first transition has a different EF catalog")
+    db = maintenance_database(baseline[2])
+    image = p["release_image_id"]
+    verify_profile_image(p)
+    # Verify a completely separate online snapshot: no writable data mount, workers or network.
+    with tempfile.TemporaryDirectory(prefix="first-restore-", dir=bundle) as tmp:
+        clone = Path(tmp)
+        tool.snapshot(db, clone/"SQLite.db", ids)
+        media = tool.copy_media_snapshot(clone/"SQLite.db", db.parent/tool.MEDIA_DIRECTORY, clone/tool.MEDIA_DIRECTORY, full=False)
+        manifest = tool._write_backup_manifest(clone, clone/"SQLite.db", media, "referenced")
+        tool.verify_backup_bundle(clone, manifest)
+        first_restore_clone(clone, image, p, module, control.uid)
+        tool.verify_backup_bundle(clone, manifest)
+    candidate = Path(tempfile.mkdtemp(prefix=f"release-{target[:12]}-", dir=STATE))
+    with helper.candidate(target, env) as source:
+        preflight(source, target, baseline)
+        stage_bundle(candidate, source, baseline[1], baseline[2], approval[2], image)
+    previous = Path(tempfile.mkdtemp(prefix="rollback-", dir=STATE))
+    snapshot(previous, baseline[2])
+    store(previous/"baseline.json", baseline)
+    store(previous/"release.json", {"sha": before})
+    store(candidate/"release.json", {"sha": target, "previous": str(previous), "baseline": baseline, "maintenance": str(bundle)})
+    require(admitted() == reviewed, "first-transition state changed during preparation")
+    require(startup_proof("before") == p, "first-transition startup authority changed")
+    # Persist a one-shot receipt BEFORE the first change to live approval/traffic.
+    # Any ambiguous interruption requires visible recovery; it never re-arms a grant.
+    first_consume(STATE / helper.FIRST_USED, {"request": request, "before": before, "target": target,
+                  "grant_sha256": permit["grant"], "ci": list(reviewed[-1]), "transaction": bundle.name})
+    os.replace(bundle/"capability.json", bundle/"capability-consumed.json")
+    tool.sync_dir(bundle)
+    transaction = tool.Journal(STATE, bundle, store)
+    transaction.begin({"before": before, "target": target, "volume": baseline[2], "previous": str(previous),
+                       "candidate": str(candidate), "image": image, "mode": helper.FIRST_KIND})
+    helper.approve(approval, target)
+    maintenance_cutover(tool, transaction, candidate, previous, before, target, baseline,
+                        ids, ids, (), first_same_schema=True)
+
+
+def first_consume(path, record):
+    safe_path(path.parent, private=True)
+    data = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n"
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    dfd = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
+def first_restore_clone(clone, image, p, module, uid):
+    # Re-seal the snapshot journal in DELETE mode on the COPY before making it read-only.
+    # Files in this private directory are distinct from the original database volume.
+    disposable = clone/"verify"
+    disposable.mkdir(mode=0o700)
+    db = disposable/"SQLite.db"
+    shutil.copyfile(clone/"SQLite.db", db)
+    with closing(sqlite3.connect(db)) as con:
+        require(con.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
+                and con.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "unusable first-restore copy")
+    db.chmod(0o444)
+    token = module.sealed_read(STARTUP_ROOT/"enrolled-volume", uid, 64)
+    write(disposable/".gfctl-volume-id", token)
+    (disposable/".gfctl-volume-id").chmod(0o444)
+    disposable.chmod(0o555)
+    mounts = ["--mount", f"type=bind,src={disposable},dst=/data,readonly"]
+    for name in STARTUP_TARGETS:
+        mounts.extend(("--mount", f"type=bind,src={STARTUP_ROOT/name},dst=/run/gfctl/{name},readonly"))
+    env = {"ASPNETCORE_ENVIRONMENT":"Production", "DOTNET_ENVIRONMENT":"Production",
+           "ConnectionStrings__Default":"Data Source=/data/SQLite.db", "DatabaseStartup__Generation":"v2",
+           "DatabaseStartup__RequireExistingDatabase":"true", "DatabaseStartup__BackupBeforeMigrate":"true",
+           "DatabaseStartup__ExpectedSchemaSha256":p["schema"]}
+    args = [v for k, val in env.items() for v in ("-e", k+"="+val)]
+    output = command("docker","run","--rm","--pull","never","--network","none","--read-only","--user","1654:1654",
+                     "--cap-drop","ALL","--security-opt","no-new-privileges","--pids-limit","192","--memory","1g",
+                     "--tmpfs","/tmp:rw,noexec,nosuid,nodev","--log-driver","none",*mounts,*args,
+                     image,"--gfctl-v2-verify-restore",timeout=120)
+    require(any(line.strip() == '{"gfctl":"v2","mode":"restore","schemaVerified":true,"workersStarted":false}'
+                for line in output.splitlines()), "candidate did not verify the separately restored SQLite copy")
+
+
+
 def maintenance_deploy(bundle, target, nonce):
     require(SHA.fullmatch(target) and re.fullmatch(r"[0-9a-f]{64}", nonce), "Invalid maintenance authorization")
     require(bundle.parent == STATE and re.fullmatch(rf"maintenance-{target[:12]}-[A-Za-z0-9_]+", bundle.name),
@@ -1482,6 +1638,8 @@ def maintenance_deploy(bundle, target, nonce):
     safe_path(bundle, private=True)
     capability = bundle / "capability.json"
     permit = protected_json(capability)
+    if type(permit) is dict and permit.get("kind") == "gf3-single-host-first-transition/1":
+        return first_transition_deploy(bundle, target, nonce, permit)
     audit = protected_json(bundle / "rehearsal.json")
     require(set(permit) == {"nonce", "target", "before", "review", "image", "migrations", "expires"}
             and permit["nonce"] == nonce and permit["target"] == target and type(permit["expires"]) is int
