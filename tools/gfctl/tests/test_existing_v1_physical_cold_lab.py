@@ -33,15 +33,23 @@ class LabShape(unittest.TestCase):
         self.assertIn(b'initrd /boot/initrd-a\n',new)
         self.assertNotEqual(drv.h(old),drv.h(new))
         self.assertNotIn(b'rescue.target',old)
-    def test_raw_rescue_comparison_needs_same_real_workload_and_separate_version_two_authority(self):
-        o={'scheduler_domain':'gf3-same-host-scheduler/2','normal_scheduler_sha256':'2'*64,
+    def test_raw_rescue_comparison_needs_same_real_workload_and_separate_version_three_authority(self):
+        o={'scheduler_domain':'gf3-same-host-scheduler/3','normal_scheduler_sha256':'2'*64,
            'normal_raw_scheduler_sha256':'1'*64,'normal_workload_sha256':'3'*64}
         self.assertEqual(guest.compare_scheduler_observations(o,dict(o)),o)
         for modify in ({'scheduler_domain':'v1'},{'normal_scheduler_sha256':o['normal_raw_scheduler_sha256']},
                        {'normal_raw_scheduler_sha256':'f'*64},{'normal_workload_sha256':'b'*64}):
             with self.assertRaises(guest.Refused):guest.compare_scheduler_observations(o,{**o,**modify})
         self.assertEqual(guest.LabCold.COLD_KIND,'gf3-cold-private-probe/2')
-        self.assertNotEqual(guest.LabCold.COLD_KIND,'gf3-same-host-cold-commission/2')
+        self.assertNotEqual(guest.LabCold.COLD_KIND,'gf3-same-host-cold-commission/3')
+    def test_real_stock_marker_requires_both_exact_version_three_pins(self):
+        for kind,domain in (('gf3-same-host-cold-commission/2','gf3-same-host-scheduler/3'),
+                            ('gf3-same-host-cold-commission/3','gf3-same-host-scheduler/2'),
+                            ('gf3-same-host-cold-commission/3',None)):
+            stock=SimpleNamespace(COLD_KIND=kind,SCHEDULER_PROFILE=domain,
+                scheduler_profile_digest=lambda x:'1'*64,scheduler_raw_observation_rows=lambda:[])
+            with patch.object(guest,'run',side_effect=AssertionError('old authority must fail before host read')):
+                with self.assertRaisesRegex(guest.Refused,'versioned-stock-cold-scanner-required'):guest.scheduler_observation(stock)
     def test_real_kernel_arguments_and_console_order_need_to_survive_all_three_boots(self):
         normal=b'BOOT_IMAGE=/vmlinuz root=UUID=fixture ro console=tty0 console=ttyS0,115200n8 quiet'
         with patch.object(guest.Path,'read_bytes',return_value=normal):original=guest.kernel_lineage()
@@ -55,7 +63,7 @@ class LabShape(unittest.TestCase):
         class Stock:
             def __init__(s,r):s.r=r
             def _scheduler_inventory_rows(s,*,rescue):return s.r
-            scheduler_profile_digest=staticmethod(lambda rows: guest.h(guest.canon(['gf3-same-host-scheduler/2',rows])))
+            scheduler_profile_digest=staticmethod(lambda rows: guest.h(guest.canon(['gf3-same-host-scheduler/3',rows])))
         base=[['/run/systemd/generator/serial-getty@ttyS0.service','file',420,'1'*64]]
         alt=[['/run/systemd/generator/serial-getty@ttyS1.service','file',420,'2'*64]]
         a=guest.profile_notes(Stock(base),rescue=True);b=guest.profile_notes(Stock(alt))

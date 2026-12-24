@@ -84,7 +84,7 @@ class Trace(unittest.TestCase):
             ['/run/systemd/transient/docker-'+self.src+'.scope','file',420,'9'*64]]
         self.structural=[['/etc/cron.d/secret-project-name','file',420,'8'*64]]
         hd=lambda x:hashlib.sha256(json.dumps(x).encode()).hexdigest()
-        self.stock=SimpleNamespace(COLD_KIND=tr.COLD,scheduler_raw_observation_rows=lambda:self.raw,
+        self.stock=SimpleNamespace(COLD_KIND=tr.COLD,SCHEDULER_PROFILE=tr.DOMAIN,scheduler_raw_observation_rows=lambda:self.raw,
             _scheduler_inventory_rows=lambda:self.structural,digest=hd,scheduler_profile_digest=lambda x:hd([tr.DOMAIN,x]),EMPTY_JOBS=['/usr/bin/systemctl'])
         self.stock.scheduler_inventory=lambda:self.stock.scheduler_profile_digest(self.stock._scheduler_inventory_rows())
     def test_read_only_result_passes_the_real_host_protocol_and_rejects_a_missing_or_granted_boundary(self):
@@ -173,8 +173,10 @@ class Trace(unittest.TestCase):
             denied=tr.snapshot(self.stock,self.src)
             self.assertEqual(denied['inventory']['state'],'ok');self.assertNotEqual(denied['authority']['state'],'ok')
             with self.assertRaisesRegex(ValueError,'not-the-signed-scheduler'):tr.mark(p,'accepted',self.stock,self.src,write,expected=auth)
-            self.stock.COLD_KIND='gf3-same-host-cold-commission/1'
-            with self.assertRaisesRegex(ValueError,'domain-two'):tr.authority(self.stock)
+            self.stock.COLD_KIND='gf3-same-host-cold-commission/2'
+            with self.assertRaisesRegex(ValueError,'domain-three'):tr.authority(self.stock)
+            self.stock.COLD_KIND=tr.COLD;self.stock.SCHEDULER_PROFILE='gf3-same-host-scheduler/2'
+            with self.assertRaisesRegex(ValueError,'domain-three'):tr.authority(self.stock)
     def test_nested_cause_keeps_only_literal_fixed_site_and_never_values(self):
         for fn,scope,desired in (('control.py','_scheduler_inventory_rows','stock-scheduler-2'),('hosted_owner_guest.py','verified_ingress','owner-ingress-2')):
             try:exec(compile("def "+scope+"():\n raise ValueError('sensitive input will never be logged')\n"+scope+"()",fn,'exec'),{})

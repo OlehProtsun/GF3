@@ -326,7 +326,7 @@ def _run(a,d,*,ssh,waitssh,proof,pf,attest,save,reboot_once,rescue_probe,progres
     ds=ssh(SSH_CHECK,check=False);need(ds.returncode==0 and ds.stdout.decode().strip()==pf['boot_id'],'normal-boot-id-unavailable')
     armed=ssh_result(ssh(START+READ_IN+'/hosted_rescue_guest.py arm',limit=30,check=False,stdin=sigbytes(arm)))
     need(armed.get('result')=='LAB_ONLY_NORMAL_CHECKPOINT' and armed['source']==q.SOURCE and armed['boot']==pf['boot_id']
-         and armed['vm']==pf['vm_uuid'] and armed['scheduler_domain']=='gf3-same-host-scheduler/2' and all(isinstance(armed.get(k),str) and re.fullmatch(r'[a-f0-9]{64}',armed[k])
+         and armed['vm']==pf['vm_uuid'] and armed['scheduler_domain']=='gf3-same-host-scheduler/3' and all(isinstance(armed.get(k),str) and re.fullmatch(r'[a-f0-9]{64}',armed[k])
                for k in ('normal_scheduler_sha256','normal_raw_scheduler_sha256','normal_workload_sha256','cmdline_sha256','console_sha256'))
          and armed['isolated_root_console_only'] is True and armed['production_authorized'] is False,
          'disposable-rescue-not-armed')
@@ -347,13 +347,13 @@ def _run(a,d,*,ssh,waitssh,proof,pf,attest,save,reboot_once,rescue_probe,progres
             progress.complete();progress.begin(action+'-challenge')
             wire.send((PROBE+'challenge').encode());reply=wire.row()
             g=reply['grant'];facts=reply['facts'];b=facts['boot']
-            need(facts['scheduler_domain']=='gf3-same-host-scheduler/2','wrong-signed-test-cold-domain')
+            need(facts['scheduler_domain']=='gf3-same-host-scheduler/3','wrong-signed-test-cold-domain')
             expected={'kind':'gf3-cold-private-probe/2','scope':SCOPE,'request':rid,'review':h(sigbytes({k:arm[k] for k in ('hashes','source','vm','machine')})),
                   'menu_sha256':BASE_MENU,'publishing_boot':b,
                   'scheduler_sha256':g.get('scheduler_sha256'),'issued':g['issued'],'expires':g['expires']}
             need(reply['result']=='LAB_ONLY_COLD_CHALLENGE' and g==expected and re.fullmatch(UUID,b)
                  and b not in [*boots,pf['boot_id']] and facts=={'boot':b,'vm':pf['vm_uuid'],'machine':pf['machine_id'],
-                    'source':q.SOURCE,'inactive_stock_services':13,'persistent_default':'rescue.target','scheduler_domain':'gf3-same-host-scheduler/2',
+                    'source':q.SOURCE,'inactive_stock_services':13,'persistent_default':'rescue.target','scheduler_domain':'gf3-same-host-scheduler/3',
                     'cmdline_sha256':armed['cmdline_sha256'],'console_sha256':armed['console_sha256']}
                  and re.fullmatch(r'[a-f0-9]{64}',g['scheduler_sha256']) and type(g['issued']) is type(g['expires']) is int
                  and abs(time.time()-g['issued'])<60 and g['expires']==g['issued']+300,'unbound-disposable-rescue-challenge')

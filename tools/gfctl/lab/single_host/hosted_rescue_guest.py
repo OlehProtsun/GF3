@@ -86,18 +86,18 @@ def differing_profile(signed,before,after):
 class ProfileMismatch(Refused):
     def __init__(self,report):super().__init__('signed-rescue-profile-differs-on-normal');self.report=report
 def scheduler_observation(stock):
-    need(stock.COLD_KIND=='gf3-same-host-cold-commission/2' and callable(stock.scheduler_profile_digest)
+    need(stock.COLD_KIND=='gf3-same-host-cold-commission/3' and getattr(stock,'SCHEDULER_PROFILE',None)=='gf3-same-host-scheduler/3' and callable(stock.scheduler_profile_digest)
         and callable(stock.scheduler_raw_observation_rows),'versioned-stock-cold-scanner-required')
     args=('/usr/bin/docker','--host','unix:///var/run/docker.sock','container','inspect','--format','{{.Id}}|{{.State.Running}}','--','gf3-gf3-app-1','gf3-nginx-1')
     lines=run(*args).decode('ascii').splitlines()
     need(len(lines)==2 and len(set(lines))==2 and all(match(r'[a-f0-9]{64}\|true',line) for line in lines),'same-two-running-physical-containers-required')
     raw=stock.digest(stock.scheduler_raw_observation_rows());auth=stock.scheduler_inventory()
     need(match(r'[a-f0-9]{64}',raw) and match(r'[a-f0-9]{64}',auth) and raw!=auth,'raw-inventory-is-not-a-versioned-authority')
-    return {'scheduler_domain':'gf3-same-host-scheduler/2','normal_scheduler_sha256':auth,
+    return {'scheduler_domain':'gf3-same-host-scheduler/3','normal_scheduler_sha256':auth,
             'normal_raw_scheduler_sha256':raw,'normal_workload_sha256':h(canon(lines))}
 def compare_scheduler_observations(before,after):
     keys={'scheduler_domain','normal_scheduler_sha256','normal_raw_scheduler_sha256','normal_workload_sha256'}
-    need(type(before) is type(after) is dict and set(before)==set(after)==keys and before['scheduler_domain']==after['scheduler_domain']=='gf3-same-host-scheduler/2',
+    need(type(before) is type(after) is dict and set(before)==set(after)==keys and before['scheduler_domain']==after['scheduler_domain']=='gf3-same-host-scheduler/3',
          'invalid-physical-scheduler-evidence')
     # Only the very same originally enrolled workload gets a raw before/after comparison.
     for field in ('normal_workload_sha256','normal_scheduler_sha256','normal_raw_scheduler_sha256'):
@@ -355,11 +355,11 @@ def guest(cmd,params):
     need(os.isatty(0) and os.ttyname(0) in ('/dev/console','/dev/ttyS0') and
          boot!=d['normal_boot'] and h(read(GRUB,2<<20))==d['rescue'],'not-the-firmware-local-rescue-console')
     # The kernel already confirmed one rescue override, PID1, closed sessions, and actual inactive services.
-    need(stock.COLD_KIND=='gf3-same-host-cold-commission/2','different-stock-cold-policy')
+    need(stock.COLD_KIND=='gf3-same-host-cold-commission/3' and getattr(stock,'SCHEDULER_PROFILE',None)=='gf3-same-host-scheduler/3','different-stock-cold-policy')
     native_scheduler=stock.scheduler_inventory(rescue=True)
     need(match(r'[a-f0-9]{64}',native_scheduler),'physical-scheduler-inventory-unavailable')
     facts={'boot':boot,'vm':d['vm'],'machine':d['machine'],'source':d['source'],
-           'inactive_stock_services':len(m.INACTIVE),'persistent_default':'rescue.target','scheduler_domain':'gf3-same-host-scheduler/2',**d['original_kernel']}
+           'inactive_stock_services':len(m.INACTIVE),'persistent_default':'rescue.target','scheduler_domain':'gf3-same-host-scheduler/3',**d['original_kernel']}
     shelf=WORK/'shelf';code=staged_inputs(m,d)
     ledger=SimpleNamespace(incomplete=shelf/'hold',state=shelf/'state',policy=shelf/'policy',original_menu=shelf/'original-menu',
                            entry=shelf/'entry.lock',boot_id=boot_id)

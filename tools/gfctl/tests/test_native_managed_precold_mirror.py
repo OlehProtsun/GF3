@@ -73,7 +73,7 @@ class Scheduler(unittest.TestCase):
             unit=units/mir.SERVICE;link=w/mir.SERVICE
             args={'uid':uid,'roots':(units,),'at_spools':(),'jobs':('/usr/bin/true',)}
             original=c._scheduler_inventory_rows(**args);unfiltered=c.scheduler_raw_observation_rows(**args);h=c.scheduler_inventory(**args)
-            self.assertEqual(c.COLD_KIND,'gf3-same-host-cold-commission/2')
+            self.assertEqual(c.COLD_KIND,'gf3-same-host-cold-commission/3')
             self.assertEqual(h,c.scheduler_profile_digest(original));self.assertNotEqual(h,c.digest(unfiltered))
             unit.write_bytes(mir.UNIT);unit.chmod(0o644);link.symlink_to(unit)
             new=c._scheduler_inventory_rows(**args);full_new=c.scheduler_raw_observation_rows(**args)
@@ -127,9 +127,9 @@ class ExactStockMedia(unittest.TestCase):
         import hosted_owner_driver as driver
         raw_old='62b7c16c02a7b3bc1cba41711a597f226e49ce63ab251ad39f23bc2497e50143'
         raw_after='2ca4711ce0762688002f4777a2451d7f5d909f5d5d0258632e7ce21644e06adc'
-        old,fresh=(q.sha(q.canon({'unit_test_only':s,'domain':'gf3-same-host-scheduler/2'})) for s in ('pre','post'))
-        mirror={'scheduler_before':old,'scheduler_after':fresh,'exact_two_scheduler_entries_added':True,'scheduler_domain':'gf3-same-host-scheduler/2','raw_scheduler_before':raw_old,'raw_scheduler_after':raw_after}
-        signed={'scheduler_sha256':fresh,'scheduler_domain':'gf3-same-host-scheduler/2'}
+        old,fresh=(q.sha(q.canon({'unit_test_only':s,'domain':'gf3-same-host-scheduler/3'})) for s in ('pre','post'))
+        mirror={'scheduler_before':old,'scheduler_after':fresh,'exact_two_scheduler_entries_added':True,'scheduler_domain':'gf3-same-host-scheduler/3','raw_scheduler_before':raw_old,'raw_scheduler_after':raw_after}
+        signed={'scheduler_sha256':fresh,'scheduler_domain':'gf3-same-host-scheduler/3'}
         self.assertTrue(driver.restored_scheduler(fresh,signed,mirror))
         for bad in (old,raw_after,raw_old,None,'7'*64):self.assertFalse(driver.restored_scheduler(bad,signed,mirror))
         for bad in ({'scheduler_before':fresh},{'scheduler_after':old},{'exact_two_scheduler_entries_added':False},{'scheduler_domain':'v1'},{'raw_scheduler_after':fresh}):
@@ -141,7 +141,7 @@ class ExactStockMedia(unittest.TestCase):
         repo=Path(os.environ['GFCTL_TEST_BACKUP_PRODUCT']).resolve();kit=Path(os.environ['GFCTL_NATIVE_MEDIA_KIT']).resolve()
         source=lambda p:hosted.checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':'+p)
         self.assertEqual(hosted.checked('/usr/bin/git','-C',repo,'rev-parse','HEAD').decode().strip(),q.SOURCE)
-        idx=(kit/'kit.json').read_bytes();self.assertEqual(q.sha(idx),'7af75edf2547a656d4e31f1a16bcf872b2e1a773769e884214c71f4f95748fda')
+        idx=(kit/'kit.json').read_bytes();self.assertEqual(q.sha(idx),'952f791ded054995b1a8feb4250df130ed26a8fbda6f7deedb6206bc7501c816')
         record=json.loads(idx);self.assertEqual(record['source'],q.SOURCE)
         self.assertEqual(record['tree'],hosted.checked('/usr/bin/git','-C',repo,'rev-parse',q.SOURCE+'^{tree}').decode().strip())
         files={i['name']:i for i in record['members'].values()}

@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 100
     env:
-      TOOL_SOURCE: 3118387c43ea69e5d39e3c5beee9bbd81329d0a4
+      TOOL_SOURCE: 65ce1ad6c5b8ead42ca1fd8e53b3329f2e110d5f
       HARNESS_SOURCE: e9673714f685f33d0729e2d9a32725a56c428a5a
       V1_SOURCE: 386a4177457804024a6015316d3ec0d322f726f9
       R3_SOURCE: 3da3c9d10177e75ceeb9508dcecfe7fd06049492
@@ -31,7 +31,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 3118387c43ea69e5d39e3c5beee9bbd81329d0a4
+          ref: 65ce1ad6c5b8ead42ca1fd8e53b3329f2e110d5f
           path: product
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -58,15 +58,20 @@ jobs:
           python3 -m pip --isolated --disable-pip-version-check download --no-deps --only-binary=:all: --require-hashes --dest "$w/wheels" -r product/tools/gfctl/requirements-tui.lock
           test "$(find "$w/wheels" -maxdepth 1 -name '*.whl' -type f | wc -l)" = 9
           python3 -B product/tools/gfctl-live-placement/build.py --repo product --revision "$TOOL_SOURCE" --wheels "$w/wheels" --out "$w/gfctl-live-r4.pyz"
-          test "$(wc -c <"$w/gfctl-live-r4.pyz")" = 2995851
-          printf '%s  %s\n' 1604178ad6c3fa018ab0acf897a67d64fa3a1024620969c565c0b5ed0bea7e83 "$w/gfctl-live-r4.pyz" | sha256sum --check
+          test "$(wc -c <"$w/gfctl-live-r4.pyz")" = 2995852
+          printf '%s  %s\n' bd8a4fd7263591dbe2da6be998c5e07dbee49e64ab7b6e435c025a2d18329a97 "$w/gfctl-live-r4.pyz" | sha256sum --check
           /usr/bin/python3 -B product/tools/gfctl-existing-v1/build.py --repo product --revision "$TOOL_SOURCE" --wheels "$w/wheels" --out "$w/unsigned-kit"
           cmp "$w/gfctl-live-r4.pyz" "$w/unsigned-kit/gfctl-live-r4.pyz"
+          printf '%s  %s\n' 6a9769adfd3c8e7650ab3b7c806d4f469df289a4df01717f7d7f514cc03d9087 "$w/unsigned-kit/gf3_same_host_control.py" | sha256sum --check
+          printf '%s  %s\n' afd18b64c1941dc3573f6b7ca886ce6326bb20dd5e9fbe61682f438f78ccb638 "$w/unsigned-kit/commission.py" | sha256sum --check
+          printf '%s  %s\n' b847cb8b3f424579a57330687f34563a463a63846e70395e74c592f34752829e "$w/unsigned-kit/gfctl-v2-setup" | sha256sum --check
+          printf '%s  %s\n' 952f791ded054995b1a8feb4250df130ed26a8fbda6f7deedb6206bc7501c816 "$w/unsigned-kit/kit.json" | sha256sum --check
+          printf '%s  %s\n' 5d1dd9669bfd683d2dab7621032aeec71211e0be54057d8ac4c7bc3c629b66c3 "$w/unsigned-kit/hooks-manifest.json" | sha256sum --check
           PYTHONPATH="$PWD/product/tools/gfctl" /usr/bin/python3 -B -m unittest discover -v -s tools/gfctl/tests -p test_native_managed_ingress_trace.py
       - name: Retain unsigned exact-source installation material for audit
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: r4-gfctl-rescue-only-unsigned-kit-3118387-${{ github.run_id }}-${{ github.run_attempt }}
+          name: r4-gfctl-rescue-only-unsigned-kit-65ce1ad-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/r4-v1-qualification-prep/unsigned-kit/
           retention-days: 7
           if-no-files-found: error
@@ -133,7 +138,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: r4-gfctl-existing-v1-lab-rescue-only-3118387-${{ github.run_id }}-${{ github.run_attempt }}
+          name: r4-gfctl-existing-v1-lab-rescue-only-65ce1ad-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/gf3-r4-v1-owner-receipts/lab-owner-step-*.json
             ${{ runner.temp }}/gf3-r4-v1-owner-receipts/lab-existing-v1-rescue-prefix.json

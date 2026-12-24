@@ -7,8 +7,8 @@ import os,re,subprocess
 from pathlib import Path
 import qualification as q
 
-DOMAIN='gf3-same-host-scheduler/2'
-COLD='gf3-same-host-cold-commission/2'
+DOMAIN='gf3-same-host-scheduler/3'
+COLD='gf3-same-host-cold-commission/3'
 GROUPS=('docker-scope','docker-scope-sidecar','other-transient','system-generator','system-unit','user-unit','cron','protected-v1-script','other')
 JOBS=('docker-runtime','guard','apt','session','other')
 PHASES=('accepted','before-original-catalog','after-original-catalog','after-target-catalog','before-online-backup',
@@ -67,11 +67,11 @@ def group(name):
     if name.startswith(('/opt/gf/ops/','/usr/local/libexec/gf3/')):return 'protected-v1-script'
     return 'other'
 def require_stock_profile(stock):
-    q.need(stock.COLD_KIND==COLD and all(callable(getattr(stock,n,None)) for n in
+    q.need(stock.COLD_KIND==COLD and getattr(stock,'SCHEDULER_PROFILE',None)==DOMAIN and all(callable(getattr(stock,n,None)) for n in
         ('scheduler_raw_observation_rows','_scheduler_inventory_rows','scheduler_profile_digest','scheduler_inventory')),
-        'pinned-domain-two-scheduler-required')
+        'pinned-domain-three-scheduler-required')
 def authority(stock):
-    # Sole authorization identity comes from the stock /2 scanner and encoder; never raw hashes or class summaries.
+    # Sole authorization identity comes from the stock /3 scanner and encoder; never raw hashes or class summaries.
     require_stock_profile(stock);value=stock.scheduler_inventory()
     q.need(q.match(q.H64,value),'stock-authority-digest-invalid');return value
 def rows(stock,source_id):

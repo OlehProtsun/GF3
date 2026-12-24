@@ -13,7 +13,7 @@ def binding(g):
     return {'kind':PURPOSE[g['verb']],'product':q.SOURCE,'vm_uuid':g['vm_uuid'],'request':g['request'],
       'boot_sha256':g['boot_sha256'],'machine_sha256':g['machine_sha256'],'owner_grant_sha256':q.sha(q.canon(g)),'basis_sha256':g['basis_sha256'],
       'programs_sha256':g['programs_sha256'],'expires':g['expires'],'test_only':True,'production_authorized':False,'writer_authorized':False,
-      'existing_authority_change':False,'scheduler_domain':'gf3-same-host-scheduler/2','unchecked_scheduler_exclusions':False,'create_fixed_volume_identity':start,'place_fixed_kernel_unit':not start,
+      'existing_authority_change':False,'scheduler_domain':'gf3-same-host-scheduler/3','unchecked_scheduler_exclusions':False,'create_fixed_volume_identity':start,'place_fixed_kernel_unit':not start,
       'activate_or_modify_existing_unit':False}
 def validate(g,owner_key,keys,sig):
     mirror=q.read(q.KEYS/'pre-cold-mirror.pem',512);other=[q.read(q.KEYS/n,512) for n in ('managed-release.pem','managed-lifecycle.pem')]
@@ -102,7 +102,7 @@ def prepare(stock,ct,g,where,w,p,keys,basis):
         q.need(basis['startup_identity_sha256']==identity_sha and identity['request']!=g['request'] and
            identity['scheduler_unchanged']==expected,'earlier-independent-volume-identity-request-required')
         profile_before=stock._scheduler_inventory_rows();old=stock.scheduler_raw_observation_rows()
-        q.need(basis['scheduler_domain']=='gf3-same-host-scheduler/2' and stock.scheduler_profile_digest(profile_before)==owner.scheduler(stock)==basis['scheduler_sha256'],
+        q.need(basis['scheduler_domain']=='gf3-same-host-scheduler/3' and stock.scheduler_profile_digest(profile_before)==owner.scheduler(stock)==basis['scheduler_sha256'],
                'original-queue-changed-during-preparation')
         owner.exclusive(AREA/'unit-intent.json',q.canon(binding(g)));live(fds)
         doc=m.enrollment(vol,helper);m._place_files(doc,helper)
@@ -112,7 +112,7 @@ def prepare(stock,ct,g,where,w,p,keys,basis):
         q.need(new==expected and new!=basis['scheduler_sha256'] and stock.scheduler_raw_observation_rows()==now,
                'new-complete-scheduler-not-distinct-stable-and-current')
         result={'kind':'LAB_BEFORE_COLD_MIRROR/2','owner':'untouched-v1','request':g['request'],'scheduler_before':basis['scheduler_sha256'],
-           'scheduler_after':new,'scheduler_domain':'gf3-same-host-scheduler/2','raw_scheduler_before':stock.digest(old),'raw_scheduler_after':stock.digest(now),'raw_workload_pair':workload_pair(basis),'exact_two_scheduler_entries_added':True,'files':physical,'prepared_boot':ct.boot_id(),
+           'scheduler_after':new,'scheduler_domain':'gf3-same-host-scheduler/3','raw_scheduler_before':stock.digest(old),'raw_scheduler_after':stock.digest(now),'raw_workload_pair':workload_pair(basis),'exact_two_scheduler_entries_added':True,'files':physical,'prepared_boot':ct.boot_id(),
            'startup_identity_sha256':identity_sha,'separate_role':True,'existing_cold_grant_changed':False,**owner.perm.DENIAL}
         owner.exclusive(AREA/'finished.json',q.canon(result));return result
 def approvable(stock,where,basis):
@@ -120,7 +120,7 @@ def approvable(stock,where,basis):
     q.need(saved['raw_workload_pair']==workload_pair(basis) and q.match(q.H64,saved['raw_scheduler_before']) and
            saved['raw_scheduler_before']!=saved['raw_scheduler_after']==stock.digest(stock.scheduler_raw_observation_rows()),
            'different-pre-cold-physical-workload-or-complete-scheduler-rows')
-    q.need(saved['kind']=='LAB_BEFORE_COLD_MIRROR/2' and saved['scheduler_domain']==basis['scheduler_domain']=='gf3-same-host-scheduler/2' and saved['exact_two_scheduler_entries_added'] is True and not os.path.lexists(owner.STORE)
+    q.need(saved['kind']=='LAB_BEFORE_COLD_MIRROR/2' and saved['scheduler_domain']==basis['scheduler_domain']=='gf3-same-host-scheduler/3' and saved['exact_two_scheduler_entries_added'] is True and not os.path.lexists(owner.STORE)
            and basis['startup_identity_sha256']==saved['startup_identity_sha256']==identity_read(where)[0]
            and owner.refs()==owner.ORIGINAL and saved['files']==now and saved['scheduler_after']==basis['scheduler_sha256']==owner.scheduler(stock)
            and saved['scheduler_before']!=saved['scheduler_after'],'positive-cold-requires-approved-complete-post-mirror-inventory')
