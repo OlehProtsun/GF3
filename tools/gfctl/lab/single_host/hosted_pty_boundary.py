@@ -308,3 +308,50 @@ def basis_delta(expected,observed):
         states[k]="same" if old==new else "expected-null" if old is None else "observed-null" if new is None else "changed"
     return {"field_state":states,"expected_scheduler_refusal":a["scheduler_refusal"],"observed_scheduler_refusal":b["scheduler_refusal"],
             "complete":False,"contains_raw_output":False,"production_authorized":False}
+
+# Host planning only: reserve a known future natural Guard interval *before*
+# offering a new signed LAB operation. Never retry a refused scheduler or effect.
+GUARD_WINDOW_KIND="LAB_NATURAL_GUARD_WINDOW/1"
+
+
+def guard_window(read,quiet,readback,boot,needed,*,distinct_from=None,allow_wait=True,
+                 now=time.monotonic,sleep=time.sleep):
+    def point():
+        start=now();row=read();end=now()
+        check(type(row) is dict and row.get("kind")==GUARD_WINDOW_KIND and row.get("boot")==boot and
+              row.get("autostart_verified") is row.get("service_idle") is row.get("timer_waiting") is True
+              and type(row.get("successful_run")) is str and re.fullmatch(r"[a-f0-9]{32}",row["successful_run"])
+              and type(row.get("guard_sha256")) is str and re.fullmatch(r"[a-f0-9]{64}",row["guard_sha256"])
+              and all(type(row.get(k)) is int for k in ("sample_us","next_us","trigger_us","accuracy_us"))
+              and 0<row["trigger_us"]<=row["sample_us"]<row["next_us"]
+              and 0<=row["accuracy_us"]<=60_000_000 and 0<row["next_us"]-row["sample_us"]<=360_000_000,
+              "lab-natural-Guard-window-unverified")
+        span=(row["next_us"]-row["sample_us"])/1_000_000
+        # The guest sample happened after request start; subtract transport age
+        # rather than assuming clocks are synchronized.
+        return row,start,end,span-(end-start)
+    check(type(needed) is int and 30<=needed<=180 and (distinct_from is None or
+          (type(distinct_from) is str and re.fullmatch(r"[a-f0-9]{32}",distinct_from))),"lab-natural-Guard-window-invalid-budget")
+    first,start,end,remaining=point()
+    need_new=distinct_from is not None and first["successful_run"]==distinct_from
+    if remaining>=needed and not need_new:
+        return {"waited":False,"run":first["successful_run"],"remaining_s":int(remaining),"required_s":needed}
+    check(allow_wait and remaining>0,"lab-natural-Guard-window-missed")
+    # Positive original complete scheduler inspection/idle custody is required
+    # once BEFORE planning a wait. A queued/unknown refusal is terminal.
+    custody=quiet()
+    lower_deadline=end+remaining
+    check(now()<lower_deadline,"lab-natural-Guard-window-missed")
+    upper_due=end+(first["next_us"]-first["sample_us"])/1_000_000
+    finish=upper_due+first["accuracy_us"]/1_000_000+15
+    check(0<finish-now()<=435,"lab-natural-Guard-window-unverified")
+    sleep(finish-now())  # intentionally schedule AFTER the known natural cycle; no queue polls
+    second,_,finished,new_remaining=point()
+    check(finished<=finish+15 and second["successful_run"]!=first["successful_run"] and
+          second["next_us"]>first["next_us"] and second["trigger_us"]>=first["next_us"]
+          and second["guard_sha256"]==first["guard_sha256"] and second["accuracy_us"]==first["accuracy_us"]
+          and new_remaining>=needed,"lab-natural-Guard-next-cycle-unverified")
+    readback(custody)  # same ledger/workload; no mutation or signing inside this observation
+    remaining_after=new_remaining-(now()-finished)
+    check(remaining_after>=needed,"lab-natural-Guard-window-missed")
+    return {"waited":True,"run":second["successful_run"],"remaining_s":int(remaining_after),"required_s":needed}

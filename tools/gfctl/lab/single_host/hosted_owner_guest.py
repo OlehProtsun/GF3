@@ -709,6 +709,46 @@ def guard_state():
             'successful_run':completed,'autostart_verified':True,**perm.DENIAL}
 
 
+def guard_window():
+    # The systemd D-Bus property is microseconds on the guest CLOCK_MONOTONIC;
+    # systemctl's localized human times are not authoritative. No unit writes.
+    import re
+    import hosted_pty_boundary as boundary
+    from hosted_managed_lifecycle import real_guard
+    g=guard_state();guard=real_guard()
+    systemd='/usr/bin/systemctl'
+    def props(unit,fields):
+        lines=q.query(systemd,'show',unit,*('--property='+k for k in fields)).splitlines()
+        pairs=[x.split('=',1) for x in lines]
+        q.need(len(pairs)==len(fields) and all(len(x)==2 for x in pairs) and set(dict(pairs))==set(fields),
+               'lab-natural-Guard-window-unverified')
+        return dict(pairs)
+    service=props('gf3-guard.service',('ActiveState','SubState','Result','ExecMainStatus'))
+    timer=props('gf3-guard.timer',('ActiveState','SubState','UnitFileState'))
+    q.need(service=={'ActiveState':'inactive','SubState':'dead','Result':'success','ExecMainStatus':'0'}
+           and timer=={'ActiveState':'active','SubState':'waiting','UnitFileState':'enabled'}
+           and q.match(q.H32,g['successful_run']),'lab-natural-Guard-window-unverified')
+    bus=('/usr/bin/busctl','--system','--no-pager','get-property','org.freedesktop.systemd1',
+         '/org/freedesktop/systemd1/unit/gf3_2dguard_2etimer','org.freedesktop.systemd1.Timer')
+    def usec(prop):
+        raw=q.query(*bus,prop);m=re.fullmatch(r't ([0-9]{1,19})',raw)
+        q.need(m is not None,'lab-natural-Guard-window-unverified');return int(m[1])
+    next_us=usec('NextElapseUSecMonotonic');trigger=usec('LastTriggerUSecMonotonic')
+    accuracy=usec('AccuracyUSec')
+    q.need(q.query(*bus,'WakeSystem')=='b false' and usec('RandomizedDelayUSec')==0
+           and 0<=accuracy<=60_000_000,'lab-natural-Guard-window-unverified')
+    # Bracket the idle service/timer and exact next event; any changed state refuses.
+    q.need(service==props('gf3-guard.service',('ActiveState','SubState','Result','ExecMainStatus'))
+           and timer==props('gf3-guard.timer',('ActiveState','SubState','UnitFileState'))
+           and trigger==usec('LastTriggerUSecMonotonic') and next_us==usec('NextElapseUSecMonotonic')
+           and g==guard_state(),'lab-natural-Guard-window-unverified')
+    sample=time.monotonic_ns()//1000
+    q.need(0<trigger<=sample<next_us and 0<next_us-sample<=360_000_000,'lab-natural-Guard-window-missed')
+    return {'kind':boundary.GUARD_WINDOW_KIND,'boot':g['boot'],'successful_run':g['successful_run'],
+            'guard_sha256':guard,'autostart_verified':True,'service_idle':True,'timer_waiting':True,
+            'sample_us':sample,'next_us':next_us,'trigger_us':trigger,'accuracy_us':accuracy,**perm.DENIAL}
+
+
 def backup_found(where):
     root=VOL/('gf3-analogue-'+where['hostname'][-8:])/'_data'
     paths=list(SHELF.iterdir())
@@ -735,7 +775,7 @@ def backup_found(where):
 
 def run():
     q.need(Path(__file__)==SELF and sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode
-           and len(sys.argv)==2 and sys.argv[1] in ('basis','observe-basis','pty-closed','post-view-basis','status','guard','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','storage-readback','mirror-readback','release-readback','release-diagnostic','stage-readback','canary-readback','rollback-readback','refused-readback','terminal','operation'),'fixed-guest-owner-command-only')
+           and len(sys.argv)==2 and sys.argv[1] in ('basis','observe-basis','pty-closed','post-view-basis','status','guard','guard-window','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','storage-readback','mirror-readback','release-readback','release-diagnostic','stage-readback','canary-readback','rollback-readback','refused-readback','terminal','operation'),'fixed-guest-owner-command-only')
     stock=control_code()
     where,w,p,keys=q.admission()
     q.need(p['verb']=='facts','fresh-independent-hypervisor-facts-required')
@@ -761,6 +801,7 @@ def run():
         return {'kind':boundary.POST_VIEW_KIND,'basis':b,'scheduler_refusal':reasons[0] if reasons else None,**perm.DENIAL}
     if verb=='status':return state_result(stock,ct,where,w)
     if verb=='guard':return guard_state()
+    if verb=='guard-window':return guard_window()
     if verb=='backup-readback':return backup_found(where)
     if verb=='v2-backup-readback':return v2_backup_readback(ct,where,sys.stdin.buffer.read(33).decode('ascii'))
     if verb=='release-diagnostic':
@@ -887,6 +928,8 @@ FIXED_REFUSALS = {
     'owner-review-changed-before-plan',
     'owner-review-changed-before-apply',
     'owner-basis-boot-ip-code-or-ledger-drift',
+    'lab-natural-Guard-window-unverified',
+    'lab-natural-Guard-window-missed',
     'stale-isolated-owner-approval',
     'no-exact-native-switch-approval',
     'lab-v1-sqlite-library-version-mismatch',

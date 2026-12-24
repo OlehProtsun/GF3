@@ -206,9 +206,9 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
     current=pf
     prg=program_digest(a.tree/'qualification')
     def ask(verb,wire=None,expect=None,*,pre_cold=False,expected_report=None,operation=None):
-        q.need(verb in ('basis','observe-basis','pty-closed','status','guard','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','operation','storage-readback','mirror-readback','release-readback','release-diagnostic','stage-readback','canary-readback','refused-readback','rollback-readback'),'unexpected-managed-LAB-command')
+        q.need(verb in ('basis','observe-basis','pty-closed','status','guard','guard-window','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','operation','storage-readback','mirror-readback','release-readback','release-diagnostic','stage-readback','canary-readback','refused-readback','rollback-readback'),'unexpected-managed-LAB-command')
         q.need(not pre_cold or (verb=='operation' and wire and set(q.record(wire)) in ({'grant','owner_signature','console_signature','mirror_signature'},{'grant','owner_signature','console_signature','startup_signature'})),'invalid-long-pre-cold-window')
-        r=ssh(SCRIPT+verb,stdin=wire,limit=3 if verb=='pty-closed' else 95 if pre_cold else 50,check=False)
+        r=ssh(SCRIPT+verb,stdin=wire,limit=3 if verb=='pty-closed' else 10 if verb=='guard-window' else 95 if pre_cold else 50,check=False)
         v=bounded_guest_doc(verb,r.stdout)
         if expect is not None:
             q.need(r.returncode==3 and v['kind']=='LAB_OWNER_REFUSED' and v['reason']==expect,
@@ -243,6 +243,36 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
         pending_scope=None
     def now_state():
         refresh();return ask('status')
+    guard_scheduling=False;guard_distinct=None;guard_window_count=0
+    def guard_prepare(needed,*,allow_wait=True):
+        nonlocal guard_distinct,guard_window_count
+        if not guard_scheduling:return
+        drain_scope()
+        def read_window():
+            refresh();return ask('guard-window')
+        def quiet():
+            # No pending/unknown scheduler transaction is ever observed and then
+            # waited out. Original full stock authority must already be quiet.
+            t,p=refresh();attest(current);obs=ask('observe-basis')
+            q.need(obs['kind']==boundary.BASIS_KIND,'lab-owner-basis-observation-shape')
+            b=obs['basis'];report=boundary.checked_report(obs['report'])
+            q.need(report==boundary.basis_report(b,report['scheduler_refusal']),'lab-owner-basis-observation-shape')
+            validate_context(current,t,p,b,before,prg)
+            q.need(b['scheduler_sha256']==fresh_basis['scheduler_sha256'] and q.match(q.H64,b['scheduler_sha256']),
+                   'lab-natural-Guard-window-scheduler-'+(report['scheduler_refusal'] or 'changed'))
+            state=now_state()
+            q.need(state['boot']==current['boot_id'] and state['active'] is None and state['entry_idle'] is True
+                   and state['workload']==before,'lab-natural-Guard-window-not-idle')
+            return state
+        def unchanged(previous):
+            q.need(now_state()==previous,'lab-natural-Guard-window-custody-changed')
+        reservation=boundary.guard_window(read_window,quiet,unchanged,current['boot_id'],needed,
+                                           distinct_from=guard_distinct,allow_wait=allow_wait)
+        deadline=time.monotonic()+reservation['remaining_s']-1
+        guard_distinct=None;guard_window_count+=1
+        checkpoint('natural-guard-window-'+str(guard_window_count),**reservation,admission_authorized=False)
+        return deadline
+
     t,p=refresh();attest(current);initial=ask('basis');before=initial['workload']
     validate_context(current,t,p,initial,before,prg)
     q.need(all(before[k]==first[k] for k in ('app','app_image','nginx','nginx_image','release'))
@@ -250,7 +280,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
            and before['https_db_ok'] is True and initial['scheduler_sha256'] is not None
            and initial['ledger_sha256'] is initial['publication_sha256'] is None,
            'independent-incumbent-identity-not-reproduced-by-owner-LAB')
-    def issue(verb,request=None,action=None,review=None,stale=None):
+    def issue(verb,request=None,action=None,review=None,stale=None,*,guard_deadline=None):
         drain_scope()
         t,p=refresh();attest(current);observation=ask('observe-basis')
         q.need(observation['kind']==boundary.BASIS_KIND,'lab-owner-basis-observation-shape')
@@ -269,6 +299,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
            **{k:t[k] for k in ('machine_sha256','boot_sha256','vm_uuid')},
            'witness_sha256':q.sha(q.canon(t)),'console_sha256':q.sha(q.canon(c)),'programs_sha256':prg,
            'basis_sha256':q.sha(q.canon(basis))}
+        q.need(guard_deadline is None or guard_deadline-time.monotonic()>=expiry-now+5,'lab-natural-Guard-window-missed')
         raw=q.canon(perm.shape(g))
         import hosted_managed_release as rel, hosted_managed_storage as storage, hosted_managed_lifecycle as life
         sigs={'grant':raw,'owner_signature':sign(keys,'managed-owner-test',raw),'console_signature':sign(keys,'hypervisor',raw)}
@@ -278,9 +309,14 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
         if action in rel.KINDS:sigs['release_signature']=sign(keys,'managed-release-test',q.canon(rel.binding(g,basis)))
         if action in life.RING:sigs['lifecycle_signature']=sign(keys,'managed-lifecycle-test',q.canon(life.binding(g,basis)))
         if action in storage.ACTIONS:sigs['storage_signature']=sign(keys,'managed-storage-test',raw)
+        q.need(guard_deadline is None or guard_deadline-time.monotonic()>=max(0,expiry-int(time.time()))+5,
+               'lab-natural-Guard-window-missed')
         return q.canon({k:base64.b64encode(b).decode('ascii') for k,b in sigs.items()}),report,{'verb':verb,'action':action,'request':g['request']}
     def op(verb,request=None,action=None,review=None,stale=None,*,denial=None):
-        wire,report,operation=issue(verb,request,action,review,stale)
+        # The negative held/stale/orphan tests must still exercise the real denial,
+        # not wait in a scheduling helper. A previously reviewed Apply cannot defer.
+        deadline=guard_prepare(110 if verb=='arm-terminal' else 150 if verb=='plan' else 85,allow_wait=verb!='apply') if denial is None else None
+        wire,report,operation=issue(verb,request,action,review,stale,guard_deadline=deadline)
         return ask('operation',wire,denial,pre_cold=verb in ('enroll-existing-data','prepare-readonly-view'),
                    expected_report=report,operation=operation)
     def check(state,owner,generation):
@@ -316,9 +352,12 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
         refresh();return ask('guard')
     def reboot(expected,generation,previous,excluded_run):
         nonlocal current
-        drain_scope()
+        drain_scope();deadline=guard_prepare(45)
+        def planned_reboot(expected,*,limit=20):
+            q.need(deadline is None or deadline-time.monotonic()>=limit+5,'lab-natural-Guard-window-missed')
+            return reboot_once(expected,limit=limit)
         start=time.monotonic()
-        current,ack=hosted_reboot.shift(ssh,waitssh,proof,current,attest,reboot_once=reboot_once)
+        current,ack=hosted_reboot.shift(ssh,waitssh,proof,current,attest,reboot_once=planned_reboot)
         rebind(current)
         last=None;runid=None
         while time.monotonic()-start<550:
@@ -499,6 +538,9 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
         before=new
     deployed,canary,latest=exercise(arm,current,d,owner_pty,terminal_argv,checkpoint,refresh,ask,advance)
     storage=storage_driver.exercise(arm,current,d,owner_pty,terminal_argv,checkpoint,refresh,ask)
+    # #30's actual next natural Guard transaction raced the lifecycle arm. Plan
+    # the remaining daily-ops tail once in a new verified natural Guard interval.
+    guard_scheduling=True;guard_distinct=guard
     rolled=roll(arm,current,d,owner_pty,terminal_argv,checkpoint,refresh,ask,advance,canary)
     app=lifecycle_driver.exercise(arm,current,d,owner_pty,terminal_argv,checkpoint,refresh,ask)
     preboot2=check(now_state(),'v2',1)

@@ -318,4 +318,96 @@ class OwnClosureAndBasis(unittest.TestCase):
             pt.__exit__(None,None,None)
         self.assertEqual(calls,[target,target])  # uncertain cleanup not registered as a normal close
 
+class NaturalGuardWindow(unittest.TestCase):
+    BOOT="bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    FIRST="a"*32
+    SECOND="b"*32
+
+    def row(self,*,run=None,sample=100,trigger=50,next_at=140,accuracy=60,**changes):
+        return {"kind":boundary.GUARD_WINDOW_KIND,"boot":self.BOOT,"successful_run":run or self.FIRST,
+                "guard_sha256":"a"*64,"autostart_verified":True,"service_idle":True,"timer_waiting":True,
+                "sample_us":sample*1_000_000,"trigger_us":trigger*1_000_000,"next_us":next_at*1_000_000,
+                "accuracy_us":accuracy*1_000_000,**changes}
+
+    def run_window(self,rows,*,needed=110,distinct=None,allow_wait=True,quiet_fault=None,quiet_elapsed=0,after_fault=None):
+        clock=[100.];events=[];self.events=events
+        it=iter(rows)
+        def read():events.append("read");return next(it)
+        def quiet():
+            events.append("quiet");clock[0]+=quiet_elapsed
+            if quiet_fault:raise ValueError(quiet_fault)
+            return "exact-custody"
+        def after(prev):
+            self.assertEqual(prev,"exact-custody");events.append("unchanged")
+            if after_fault:raise ValueError(after_fault)
+        def sleep(n):events.append(("sleep",n));clock[0]+=n
+        return boundary.guard_window(read,quiet,after,self.BOOT,needed,distinct_from=distinct,
+                                     allow_wait=allow_wait,now=lambda:clock[0],sleep=sleep)
+
+    def test_sufficient_measured_window_does_not_wait(self):
+        r=self.run_window([self.row(next_at=390)])
+        self.assertEqual(self.events,["read"]);self.assertFalse(r["waited"]);self.assertEqual(r["remaining_s"],290)
+
+    def test_only_one_known_future_cycle_then_distinct_success_idle_and_same_custody(self):
+        r=self.run_window([self.row(),self.row(run=self.SECOND,sample=215,trigger=140,next_at=440)],
+                          distinct=self.FIRST)
+        self.assertEqual(self.events,["read","quiet",("sleep",115.0),"read","unchanged"])
+        self.assertTrue(r["waited"]);self.assertEqual(r["run"],self.SECOND);self.assertEqual(r["remaining_s"],225)
+
+    def test_unknown_queue_or_missed_before_wait_or_reviewed_apply_never_retry(self):
+        for opts,events in (({"quiet_fault":"stock-q-refused"},["read","quiet"]),
+                            ({"quiet_elapsed":40},["read","quiet"]),
+                            ({"allow_wait":False},["read"])):
+            with self.assertRaises(ValueError):self.run_window([self.row()],**opts)
+            self.assertEqual(self.events,events)
+        for bad in ({"boot":"c"*36},{"timer_waiting":False},{"service_idle":False},{"autostart_verified":False},
+                    {"accuracy_us":61_000_000},{"next_us":0},{"successful_run":None}):
+            with self.assertRaises(ValueError):self.run_window([self.row(**bad)])
+            self.assertEqual(self.events,["read"])
+
+    def test_no_second_attempt_when_natural_cycle_missing_or_changed_custody(self):
+        done=self.row(run=self.SECOND,sample=215,trigger=140,next_at=440)
+        for bad in ({"successful_run":self.FIRST},{"trigger_us":130_000_000},{"guard_sha256":"b"*64},
+                    {"next_us":250_000_000},{"accuracy_us":1_000_000},{"boot":"c"*36}):
+            with self.assertRaises(ValueError):self.run_window([self.row(),{**done,**bad}])
+            self.assertEqual(self.events,["read","quiet",("sleep",115.0),"read"])
+        with self.assertRaisesRegex(ValueError,"custody-drift"):self.run_window([self.row(),done],after_fault="custody-drift")
+        self.assertEqual(self.events,["read","quiet",("sleep",115.0),"read","unchanged"])
+
+    def test_distinct_first_cycle_required_even_when_earlier_interval_has_room(self):
+        before=self.row(next_at=280)
+        after=self.row(run=self.SECOND,sample=355,trigger=280,next_at=580)
+        r=self.run_window([before,after],distinct=self.FIRST)
+        self.assertTrue(r["waited"]);self.assertEqual(self.events,["read","quiet",("sleep",255.0),"read","unchanged"])
+
+    def test_guest_observes_fixed_readonly_typed_dbus_monotonic_and_service(self):
+        import hosted_owner_guest as owner
+        import hosted_managed_lifecycle as life
+        calls=[]
+        service={"ActiveState":"inactive","SubState":"dead","Result":"success","ExecMainStatus":"0"}
+        timer={"ActiveState":"active","SubState":"waiting","UnitFileState":"enabled"}
+        values={"NextElapseUSecMonotonic":"t 140000000","LastTriggerUSecMonotonic":"t 50000000",
+                "AccuracyUSec":"t 60000000","WakeSystem":"b false","RandomizedDelayUSec":"t 0"}
+        guard={"boot":self.BOOT,"successful_run":self.FIRST}
+        def query(*args):
+            calls.append(args)
+            if args[:2]==("/usr/bin/systemctl","show"):
+                self.assertIn(args[2],("gf3-guard.service","gf3-guard.timer"))
+                row=service if args[2].endswith(".service") else timer
+                return "\n".join(k+"="+v for k,v in row.items())
+            self.assertEqual(args[:4],("/usr/bin/busctl","--system","--no-pager","get-property"))
+            self.assertIn("/org/freedesktop/systemd1/unit/gf3_2dguard_2etimer",args)
+            return values[args[-1]]
+        with patch.object(owner,"guard_state",return_value=guard),patch.object(life,"real_guard",return_value="a"*64),patch.object(owner.q,"query",side_effect=query),patch.object(owner.time,"monotonic_ns",return_value=100_000_000_000):
+            receipt=owner.guard_window()
+            self.assertEqual(receipt["next_us"],140_000_000)
+            self.assertTrue(receipt["service_idle"]);self.assertFalse(receipt["production_authorized"])
+            for key,invalid in (("WakeSystem","b true"),("RandomizedDelayUSec","t 1"),("AccuracyUSec","t 61000000"),("NextElapseUSecMonotonic","tomorrow")):
+                old=values[key];values[key]=invalid
+                with self.assertRaises(ValueError):owner.guard_window()
+                values[key]=old
+            service["SubState"]="running"
+            with self.assertRaises(ValueError):owner.guard_window()
+        self.assertTrue(calls)
+
 if __name__=='__main__':unittest.main()
