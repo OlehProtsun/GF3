@@ -175,7 +175,7 @@ def dashboard_marker(stock, where):
     return q.sha(raw)
 
 
-def inspect(where, witness, stock):
+def inspect(where, witness, stock, *, scheduler_diagnostic=None):
     import hosted_managed_storage as storage
     import hosted_precold_mirror as pre
     live=side(where)
@@ -187,10 +187,8 @@ def inspect(where, witness, stock):
     q.need(not os.path.lexists(PREEXISTING/'maintenance-active.json'),'existing-v1-maintenance-state')
     if present:
         q.need(not os.path.lexists(STORE/'gfctl-operator-commissioning.incomplete'),'incomplete-lab-publication')
-    try:
-        sched=scheduler(stock)
-    except stock.Refused:
-        sched=None
+    import hosted_pty_boundary as boundary
+    sched=boundary.observe_scheduler(stock,scheduler,scheduler_diagnostic)
     return {'kind':'LAB_EXISTING_V1_OWNER_BASIS/1','source':q.SOURCE,'console':verified_console(witness,stock),
             'programs_sha256':dependency_digest(), 'layout_sha256':q.sha(q.canon(layout)),
             'dashboard_marker_sha256':dashboard_marker(stock,where),'storage_challenge_sha256':storage.staged_digest(),
@@ -735,13 +733,17 @@ def backup_found(where):
 
 def run():
     q.need(Path(__file__)==SELF and sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode
-           and len(sys.argv)==2 and sys.argv[1] in ('basis','status','guard','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','storage-readback','mirror-readback','release-readback','release-diagnostic','stage-readback','canary-readback','rollback-readback','refused-readback','terminal','operation'),'fixed-guest-owner-command-only')
+           and len(sys.argv)==2 and sys.argv[1] in ('basis','post-view-basis','status','guard','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','storage-readback','mirror-readback','release-readback','release-diagnostic','stage-readback','canary-readback','rollback-readback','refused-readback','terminal','operation'),'fixed-guest-owner-command-only')
     stock=control_code()
     where,w,p,keys=q.admission()
     q.need(p['verb']=='facts','fresh-independent-hypervisor-facts-required')
     ct=control(stock,where,w)
     verb=sys.argv[1]
     if verb=='basis':return inspect(where,w,stock)
+    if verb=='post-view-basis':
+        import hosted_pty_boundary as boundary
+        reasons=[];b=inspect(where,w,stock,scheduler_diagnostic=reasons)
+        return {'kind':boundary.POST_VIEW_KIND,'basis':b,'scheduler_refusal':reasons[0] if reasons else None,**perm.DENIAL}
     if verb=='status':return state_result(stock,ct,where,w)
     if verb=='guard':return guard_state()
     if verb=='backup-readback':return backup_found(where)

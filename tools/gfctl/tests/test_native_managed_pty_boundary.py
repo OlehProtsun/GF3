@@ -1,5 +1,6 @@
 """Regression tests for the disposable SSH precheck; observations never replace stock authority."""
 import ast
+import json
 from pathlib import Path
 import re
 import sys
@@ -110,5 +111,102 @@ class Boundary(unittest.TestCase):
         policy=next(f for f in body.body if isinstance(f,ast.FunctionDef) and f.name=='control')
         self.assertIn("scheduler(stock) == p['scheduler_sha256']",ast.unparse(policy))
         self.assertIn("'hosted_pty_boundary.py'",(D/'hosted_owner_driver.py').read_text(encoding='utf-8'))
+
+
+class PostView(unittest.TestCase):
+    approved='a'*64
+    @staticmethod
+    def canon(x):return json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode('ascii')
+    @classmethod
+    def parse(cls,wire):
+        val=json.loads(wire)
+        if type(val) is not dict or cls.canon(val)!=wire:raise ValueError('invalid')
+        return val
+    def test_exact_failing_query_is_not_lost_or_retried_and_not_added_to_signed_basis(self):
+        class Refused(Exception):pass
+        f={'Refused':Refused,'code':boundary.QUEUE,'r':SimpleNamespace(returncode=0,stdout=b'6 session-2.scope stop running\n41 hidden-name.service start waiting\n')}
+        src=('def _quiet_scheduler():\n res=r\n raise Refused(code)\n'
+             'def scheduler_raw_observation_rows(): _quiet_scheduler()\n'
+             'def _scheduler_inventory_rows(s): scheduler_raw_observation_rows()\n')
+        exec(compile(src,'control.py','exec'),f)
+        stock=SimpleNamespace(Refused=Refused)
+        calls=[]
+        def read(s):
+            calls.append(1)
+            return f['_scheduler_inventory_rows'](s)
+        self.assertIsNone(boundary.observe_scheduler(stock,read))
+        reasons=[]
+        self.assertIsNone(boundary.observe_scheduler(stock,read,reasons))
+        self.assertEqual((len(calls),reasons),(2,['sc-q-i-1-0-0-0-1']))
+        reasons=[]
+        self.assertEqual(boundary.observe_scheduler(stock,lambda s:self.approved,reasons),self.approved)
+        self.assertEqual(reasons,[])
+        f['code']='private input not publishable'
+        self.assertIsNone(boundary.observe_scheduler(stock,read,reasons))
+        self.assertEqual(reasons,['sc-unclassified'])
+    def test_one_transport_fixed_command_requires_success_complete_records_and_complete_readback(self):
+        facts={k:'synthetic' for k in boundary.FACTS_RECORDS}
+        payload=self.canon({'action':'records','identity':{},'records':facts})
+        first=self.canon({'count':4,'production_authorized':False,'result':'LAB_RECORDS_STAGED'})
+        second=self.canon({'kind':boundary.POST_VIEW_KIND,'basis':{},'scheduler_refusal':None})
+        right=first+b'\n'+second+b'\n'
+        cases=((0,right,True),(3,right,False),(1,first+b'\n',False),(0,first+b'\n',False),
+               (0,second+b'\n',False),(0,second+b'\n'+first+b'\n',False),(0,right[:-1],False),
+               (0,right.replace(b'\n',b'\r\n'),False),(0,right+first+b'\n',False),(0,first+b'\n'+b'not-json\n',False),
+               (0,first.replace(b':4',b':3')+b'\n'+second+b'\n',False),
+               (0,first+b'\n'+second.replace(b'LAB_PRECOMMISSION',b'FOREIGN_PRECOMMISSION')+b'\n',False))
+        for code,data,accepted in cases:
+            calls=[]
+            def ssh(command,**kwargs):
+                calls.append((command,kwargs))
+                return SimpleNamespace(returncode=code,stdout=data)
+            with self.subTest(code=code,accepted=accepted):
+                if accepted:self.assertEqual(boundary.post_view_transport(ssh,payload,self.parse),self.parse(second))
+                else:
+                    with self.assertRaises(ValueError):boundary.post_view_transport(ssh,payload,self.parse)
+                self.assertEqual(calls,[(boundary.POST_VIEW_COMMAND,{'stdin':payload,'limit':60,'check':False})])
+        self.assertEqual(boundary.POST_VIEW_COMMAND,('/usr/bin/sudo -n /usr/bin/python3 -I -S -B /run/gfctl-v1-fixture/qualification/hosted_guest.py'
+            ' && exec /usr/bin/sudo -n /usr/bin/python3 -I -S -B /run/gfctl-v1-fixture/qualification/hosted_owner_guest.py post-view-basis'))
+        for req in ({'action':'records','records':{'operation.json':'x'}},{'action':'apply','records':facts}):
+            with self.assertRaisesRegex(ValueError,'not-facts-only'):
+                boundary.post_view_transport(lambda *a,**k:self.fail('unsafe request reached SSH'),self.canon(req),self.parse)
+    def test_nonzero_fixed_refusal_never_returns_a_basis_or_exports_private_text(self):
+        facts={k:'p' for k in boundary.FACTS_RECORDS}
+        payload=self.canon({'action':'records','records':facts})
+        first=self.canon({'count':4,'production_authorized':False,'result':'LAB_RECORDS_STAGED'})
+        for tag,expected in (('sc-q-i-timeout','sc-q-i-timeout'),('private-token','transport-failed')):
+            denial=self.canon({'kind':'LAB_OWNER_REFUSED','production_authorized':False,'effect_site':tag})
+            calls=[]
+            def run(*a,**kw):
+                calls.append(1)
+                return SimpleNamespace(returncode=3,stdout=first+b'\n'+denial+b'\n')
+            with self.assertRaisesRegex(ValueError,'^lab-owner-post-view-'+expected+'$'):
+                boundary.post_view_transport(run,payload,self.parse)
+            self.assertEqual(len(calls),1)
+    def test_all_fixed_diagnostic_classes_are_only_legal_on_a_missing_scheduler(self):
+        for tag in (*boundary.CODES.values(),*boundary.PRE,'sc-unclassified','sc-q-i-unknown','sc-q-i-failed','sc-q-i-timeout','sc-q-i-io','sc-q-i-0-0-0-0-1'):
+            base={'scheduler_sha256':None,'publication_sha256':None,'ledger_sha256':None}
+            self.assertIs(boundary.custody_observation(base,self.approved,tag)['scheduler_present'],False)
+            with self.assertRaisesRegex(ValueError,'invalid-observation'):
+                boundary.custody_observation({**base,'scheduler_sha256':self.approved},self.approved,tag)
+    def test_original_gate_positive_negative_matrix_is_preserved_and_diagnostic_cannot_grant(self):
+        for observed,cause in ((self.approved,None),('b'*64,None),(None,'sc-q-i-1-0-0-0-1'),(None,'sc-unclassified')):
+            for pub in (None,'d'*64):
+                for ledger in (None,'e'*64):
+                    basis={'scheduler_sha256':observed,'publication_sha256':pub,'ledger_sha256':ledger}
+                    metadata=boundary.custody_observation(basis,self.approved,cause)
+                    unchanged=(observed==self.approved and pub is None and ledger is None)
+                    self.assertEqual(unchanged,all(metadata[k] for k in ('scheduler_present','scheduler_matches_mirror','publication_absent','ledger_absent')))
+                    self.assertEqual(metadata['scheduler_refusal'],cause)
+        for observed,cause in ((None,None),(self.approved,'sc-unclassified'),(None,'confidential'),('??',None)):
+            with self.assertRaisesRegex(ValueError,'invalid-observation'):
+                boundary.custody_observation({'scheduler_sha256':observed,'publication_sha256':None,'ledger_sha256':None},self.approved,cause)
+        h=ast.parse((D/'hosted_owner_driver.py').read_text(encoding='utf-8'));run=next(f for f in h.body if isinstance(f,ast.FunctionDef) and f.name=='run')
+        old=next(c for c in ast.walk(run) if isinstance(c,ast.Call) and len(c.args)==2 and isinstance(c.args[1],ast.Constant) and c.args[1].value=='no-full-post-view-precommission-custody')
+        self.assertEqual(ast.unparse(old.args[0]),"fresh_basis['scheduler_sha256'] == mirror['scheduler_after'] and fresh_basis['publication_sha256'] is None and (fresh_basis['ledger_sha256'] is None)")
+        header=ast.unparse(run);self.assertLess(header.index('pre-cold-mirror-prepared'),header.index('post_view_facts()'))
+        self.assertLess(header.index('pre-cold-fresh-custody-observed'),header.index('no-full-post-view-precommission-custody'))
+        self.assertLess(header.index('no-full-post-view-precommission-custody'),header.index("pub = op('publish')"))
+        self.assertIn('validate_context(current, t, p, fresh_basis, before, prg)',header)
 
 if __name__=='__main__':unittest.main()

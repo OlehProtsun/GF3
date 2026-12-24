@@ -137,3 +137,54 @@ def pre_terminal(stock):
         # Preserve stock's exact failing queue frame; expose only a constant if the directory disappeared.
         if refusal(fault) is not None:raise
         raise ValueError('sc-pre-unverified') from None
+
+# A single fixed non-PTY SSH shell replaces two consecutive fixture transports; no new signer or command selector.
+POST_VIEW_COMMAND=('/usr/bin/sudo -n /usr/bin/python3 -I -S -B /run/gfctl-v1-fixture/qualification/hosted_guest.py'
+                   ' && exec /usr/bin/sudo -n /usr/bin/python3 -I -S -B /run/gfctl-v1-fixture/qualification/hosted_owner_guest.py post-view-basis')
+POST_VIEW_KIND='LAB_PRECOMMISSION_VIEW_READBACK/1'
+FACTS_RECORDS={'topology.json','topology.json.sig','approval.json','approval.json.sig'}
+
+def post_view_transport(ssh,payload,parse):
+    """The first existing command stages four witness facts. The second is read-only and runs once, only on success."""
+    check(type(payload) is bytes and 0<len(payload)<=65536,'lab-owner-post-view-not-facts-only')
+    req=parse(payload)
+    check(req.get('action')=='records' and type(req.get('records')) is dict and set(req['records'])==FACTS_RECORDS,
+          'lab-owner-post-view-not-facts-only')
+    result=ssh(POST_VIEW_COMMAND,stdin=payload,limit=60,check=False)
+    wire=result.stdout
+    ok={'count':4,'production_authorized':False,'result':'LAB_RECORDS_STAGED'}
+    if result.returncode:
+        code='lab-owner-post-view-transport-failed'
+        if result.returncode==3 and type(wire) is bytes and 0<len(wire)<32768 and wire.endswith(b'\n'):
+            try:
+                staged,denied=(parse(p) for p in wire[:-1].split(b'\n'));tag=denied.get('effect_site')
+                if staged==ok and denied.get('kind')=='LAB_OWNER_REFUSED' and denied.get('production_authorized') is False and type(tag) is str and re.fullmatch(PATTERN,tag):
+                    code='lab-owner-post-view-'+tag
+            except (TypeError,ValueError,UnicodeError,AttributeError):pass
+        raise ValueError(code)  # a failed command never returns any receipt or triggers another observation
+    check(type(wire) is bytes and 0<len(wire)<32768 and wire.endswith(b'\n'),'lab-owner-post-view-response-incomplete')
+    parts=wire[:-1].split(b'\n')
+    check(len(parts)==2,'lab-owner-post-view-response-incomplete')
+    try:first,second=(parse(p) for p in parts)
+    except (TypeError,ValueError,UnicodeError):raise ValueError('lab-owner-post-view-response-incomplete') from None
+    check(first==ok and type(first['count']) is int
+          and first['production_authorized'] is False,'lab-owner-post-view-facts-not-confirmed')
+    check(second.get('kind')==POST_VIEW_KIND and type(second.get('basis')) is dict and 'scheduler_refusal' in second,
+          'lab-owner-post-view-response-incomplete')
+    return second
+
+def observe_scheduler(stock,observe,diagnostic=None):
+    """The pre-existing negative-path semantics stay unchanged; side-channel only reports the exact observed refusal."""
+    try:return observe(stock)
+    except stock.Refused as fault:
+        if diagnostic is not None:diagnostic.append(refusal(fault) or 'sc-unclassified')
+        return None
+
+def custody_observation(basis,expected,reason):
+    observed=basis['scheduler_sha256']
+    check(type(expected) is str and re.fullmatch(r'[0-9a-f]{64}',expected),'lab-owner-post-view-invalid-expected')
+    present=type(observed) is str and re.fullmatch(r'[0-9a-f]{64}',observed) is not None
+    check((present and reason is None) or (observed is None and type(reason) is str and
+          (reason=='sc-unclassified' or re.fullmatch(PATTERN,reason))),'lab-owner-post-view-invalid-observation')
+    return {'scheduler_present':present,'scheduler_matches_mirror':observed==expected,'scheduler_refusal':reason,
+            'publication_absent':basis['publication_sha256'] is None,'ledger_absent':basis['ledger_sha256'] is None}

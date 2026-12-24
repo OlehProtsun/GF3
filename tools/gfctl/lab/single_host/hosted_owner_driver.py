@@ -189,7 +189,7 @@ def bounded_guest_doc(verb,response):
     q.need(all(v.get(k) is flag for k,flag in perm.DENIAL.items()),'untrusted-guest-managed-scope')
     return v
 
-def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,sign,save):
+def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,rebind,first,data_basis,sign,save):
     current=pf
     prg=program_digest(a.tree/'qualification')
     def ask(verb,wire=None,expect=None,*,pre_cold=False):
@@ -328,7 +328,13 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,rebind,first,data_basis,s
         'unexpected-early-readonly-view-or-unreviewed-scheduler-change')
     # A *fresh*, independent, signed complete inventory now contains the unit and wanted link.
     # No previous publication is edited, and no scheduling entry is ignored or overwritten.
-    t,p=refresh();attest(current);fresh_basis=ask('basis');validate_context(current,t,p,fresh_basis,before,prg)
+    checkpoint('pre-cold-mirror-prepared',evidence=mirror)  # qualified placement only, NOT fresh custody
+    attest(current);t,p,observation=post_view_facts();attest(current)
+    q.need(q.shape(observation,'kind basis scheduler_refusal '+' '.join(perm.DENIAL)) and observation['kind']==boundary.POST_VIEW_KIND and
+           all(observation[k] is v for k,v in perm.DENIAL.items()),'untrusted-post-view-custody-response')
+    fresh_basis=observation['basis'];validate_context(current,t,p,fresh_basis,before,prg)
+    checks=boundary.custody_observation(fresh_basis,mirror['scheduler_after'],observation['scheduler_refusal'])
+    checkpoint('pre-cold-fresh-custody-observed',checks=checks)  # diagnostic only; stock gate below remains mandatory
     q.need(fresh_basis['scheduler_sha256']==mirror['scheduler_after'] and fresh_basis['publication_sha256'] is None
            and fresh_basis['ledger_sha256'] is None,'no-full-post-view-precommission-custody')
     checkpoint('pre-cold-verified-boot-mirror',evidence=mirror)

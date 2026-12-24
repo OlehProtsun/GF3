@@ -277,8 +277,11 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None):
     q.need(first is not None,"v1-guard-did-not-complete-naturally")
     prelock=json.loads(baseline("locks").stdout)["locks"]
 
-    def guest(action,items=None):
+    def guest(action,items=None,*,post_view=False):
         req=q.canon({"action":action,"identity":identity,"records":None if items is None else {k:base64.b64encode(v).decode("ascii") for k,v in items.items()}})
+        if post_view:
+            from hosted_pty_boundary import post_view_transport
+            return post_view_transport(ssh,req,q.record)
         return json.loads(guest_result("guest-"+action,ssh("sudo -n /usr/bin/python3 -I -S -B /run/gfctl-v1-fixture/qualification/hosted_guest.py",stdin=req,limit=45,check=False)).stdout)
     staged=guest("stage")["identity"]
     base_row=guest("row");q.need(base_row["db_inode"]==first["database"]["inode"],"active-row-not-active-v1-db")
@@ -298,8 +301,9 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None):
     guest("records",stock_record("enrollment.json","site",site))
     seq=0
     fresh_lab={}
-    def write_facts(verb,action=None,request=None,expires=None,plan=None):
+    def write_facts(verb,action=None,request=None,expires=None,plan=None,*,post_view=False):
         nonlocal seq
+        q.need(not post_view or (verb=='facts' and action is request is expires is plan is None),'post-view-needs-existing-read-only-witness')
         seq+=1;stamp=d/f"witness-input-{seq:02}.json";save(stamp,q.canon(proof(boot)))
         t=qw.prepare(SimpleNamespace(proof=stamp,inventory=inv,runner=slot/"qualification.py",bundle=a.bundle,
                          history=a.history,hostname=name,port=pf["port"]))
@@ -310,8 +314,9 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None):
             "placement_expires":expires,"plan_sha256":plan})
         witness_clock_ready(ssh,ns,expires if expires is not None else t["expires"])
         fresh_lab.update(topology=t,passive=q.record(approval))
-        guest("records",{"topology.json":raw,"topology.json.sig":lab_sign(keys,"hypervisor",raw),
-              "approval.json":approval,"approval.json.sig":lab_sign(keys,"operator",approval)})
+        checked=guest("records",{"topology.json":raw,"topology.json.sig":lab_sign(keys,"hypervisor",raw),
+              "approval.json":approval,"approval.json.sig":lab_sign(keys,"operator",approval)},post_view=post_view)
+        if post_view:return t,fresh_lab["passive"],checked
         return fresh_lab["topology"],fresh_lab["passive"]
 
     def native(verb,action=None,request=None,expires=None,plan=None):
@@ -405,6 +410,7 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None):
                 pf=identity_proof;boot=pf["boot_id"];identity={**identity,"boot_id":boot}
             owner=hosted_owner_driver.run(a,keys,d,ssh=ssh,waitssh=waitssh,proof=proof,pf=pf,
                  attest=lambda p:qw.attest_hypervisor(qmp,p,p["port"]),refresh=lambda:write_facts("facts"),
+                 post_view_facts=lambda:write_facts("facts",post_view=True),
                  rebind=rebind_owner,first=first,data_basis=data_basis,sign=lab_sign,save=save)
             save(a.out/"lab-existing-v1-owner-terminal.json",q.canon(owner))
             if a.physical_rescue:
