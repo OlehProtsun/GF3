@@ -6,8 +6,8 @@ permissions:
   contents: read
   actions: read
 env:
-  APP: 98be2cf29dfe5a274873d6406b6c4e6c7bd5e64e
-  TOOL: 67594dee8084f9d20f14523b3b697d2c1a5252cc
+  APP: cdf7182fbec1fb1305ed355f8db8c3fc7cb44809
+  TOOL: fe3c38163706f760984315f69e372f40dfe94d96
   LEGACY: 1a8d5da3f2a1e874bba2a8e59232fee01cec880f
   GF3_BRIDGE_LAB: retained-synthetic-only
 jobs:
@@ -50,12 +50,12 @@ jobs:
           test "$(git -C tool rev-parse HEAD)" = "$TOOL"
           test "$(git -C application rev-parse HEAD)" = "$APP"
           test "$(git -C legacy rev-parse HEAD)" = "$LEGACY"
-          test "$(git -C application rev-parse HEAD^{tree})" = 4255a54a707da5851c69a78ee701f7bc1efee07f
-          test "$(git -C tool rev-parse HEAD^{tree})" = 5ef7c715b3c46189979629972e2628f595d75a90
+          test "$(git -C application rev-parse HEAD^{tree})" = a934d9b19a4256b4dca884049dce5a35a62b787c
+          test "$(git -C tool rev-parse HEAD^{tree})" = 2cc4a1cf008b8004b138a7d0a1bfd3dd237076c1
           python3 -m pip --isolated download --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r tool/tools/gfctl/requirements-tui.lock -d "$RUNNER_TEMP/wheels"
           python3 -B tool/tools/gfctl-live-placement/build.py --repo "$GITHUB_WORKSPACE/tool" --revision "$TOOL" --wheels "$RUNNER_TEMP/wheels" --out "$RUNNER_TEMP/gfctl-live-r4.pyz"
-          echo "5f47cc33b37e06c828327c6c64c02dd56c1e3385522fc7fe86c3f2973160da6f  $RUNNER_TEMP/gfctl-live-r4.pyz" | sha256sum --check
-          python3 -B harness/tools/gfctl/lab/first_transition/test_main.py
+          echo "b5ec09338a35dce7211817c6a2e4c1c9e5e246f2644818bdc357262bfd54f1e5  $RUNNER_TEMP/gfctl-live-r4.pyz" | sha256sum --check
+          GFCTL_FIRST_TEST_APP="$GITHUB_WORKSPACE/application" python3 -B harness/tools/gfctl/lab/first_transition/test_main.py
           command -v dotnet && dotnet --list-sdks
           dotnet --list-sdks | grep '^10[.]' >/dev/null
           command -v nft >/dev/null || { sudo apt-get -o Acquire::Retries=3 update && sudo apt-get install -y --no-install-recommends nftables; }

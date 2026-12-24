@@ -127,6 +127,18 @@ def old_catalog(old,source,w):
 def current_catalog(image_id):
     return json.loads(cmd("docker","run","--rm","--pull","never","--network","none","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges",
         "--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=32m","-e","ASPNETCORE_ENVIRONMENT=GfctlEvidenceLab","-e","DOTNET_ENVIRONMENT=GfctlEvidenceLab",image_id,"--gfctl-v2-inspect-ef",timeout=120))
+# Immutable raw Git diff of final app-only projection. Test fixture bytes are not permissions.
+ROSTER_SHA256="f9209424d8d6404b9ff2c9c86e6233c55a7678a07075285f99769b24f602e82c"
+HERO_TEST="deploy/security/tests/rehearse_release.py"
+HERO_ROW=":100644 100644 4a7a75eb30a05e681337ee8d4e56e98b78938f03 3a66ed9308ba6f3be9b0be586045feea6664da33 M"
+def roster_args(target):return ("diff","--raw","--no-abbrev","--no-renames","--no-ext-diff","-z",BASE,target,"--")
+def checked_roster(raw):
+    parts=raw.split("\0")
+    need(len(parts)==27 and parts[-1]=="","not exactly thirteen product paths")
+    entries=list(zip(parts[:-1:2],parts[1::2],strict=True))
+    need(len(set(p for _,p in entries))==13 and (HERO_ROW,HERO_TEST) in entries,"wrong historical CI-only fixture blob, mode or path")
+    value=digest(raw.encode("ascii"));need(value==ROSTER_SHA256,"unexpected first-release product path, mode or Git blob")
+    return {"paths":13,"raw_diff_sha256":value,"historical_ci_fixture":HERO_TEST,"historical_ci_blob":"3a66ed9308ba6f3be9b0be586045feea6664da33"}
 def main():
     parser=argparse.ArgumentParser()
     for a in ("product","tool","old","out","fixture","target","tool-sha"):parser.add_argument("--"+a,required=True)
@@ -135,6 +147,7 @@ def main():
     for path,sha in ((old,BASE),(repo,a.target),(tool,a.tool_sha)):
         need(h(sha) and git(path,"rev-parse","HEAD")==sha and not git(path,"status","--porcelain"),"wrong/dirty fixed checkout")
     need(git(repo,"merge-base",BASE,a.target)==BASE and git(repo,"rev-parse",BASE+":DataAccessLayer/Migrations")==git(repo,"rev-parse","HEAD:DataAccessLayer/Migrations")==MIGRATIONS,"changed EF migration tree or ancestry")
+    roster=checked_roster(git(repo,*roster_args(a.target)))
     path="GF3.WebApi/Infrastructure/GfctlEfCatalog.cs";need(git(repo,"rev-parse",a.target+":"+path)==git(tool,"rev-parse",FROZEN+":"+path),"runtime catalog reader is not checkpoint code")
     fixture(Path(a.fixture).read_bytes(),w);child=w/"child-src";nxt=make_child(repo,child)
     subjects={k:image(k,p,s,w) for k,p,s in (("v1",old,BASE),("v2",repo,a.target),("next",child,nxt))}
@@ -149,7 +162,7 @@ def main():
     target_report.write_text(json.dumps({**diagnostic,"status":"qualified","proof":proof},sort_keys=True)+"\n")
     doc=dict(kind="GF3_FIRST_LAB_OCI/1",scope="isolated hosted VM; NOT release or production authorization",subjects=subjects,
              compiled_sha256=catalog_digest(new),legacy_compiled_sha256=catalog_digest(legacy),compiled_contract_sha256=file_digest(target_report),ids=[m["id"] for m in legacy["migrations"]],
-             old_data_access_assembly_sha256=dll_hash,fixture_zip_sha256=FIXTURE_DIGEST)
+             old_data_access_assembly_sha256=dll_hash,fixture_zip_sha256=FIXTURE_DIGEST,product_delta=roster)
     (w/"subjects.json").write_text(json.dumps(doc,sort_keys=True,indent=2)+"\n")
     print("Three actual OCI images qualified. The raw legacy catalog is distinct; all 90 enrolled target rows, the original raw LF subject and the exact previously verified 330 safe separators match.")
 if __name__=="__main__":main()

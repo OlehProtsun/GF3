@@ -1,5 +1,5 @@
 """Entry point validation only; mocked physical boundaries do not qualify any actual Docker result."""
-import contextlib, sys, tempfile, unittest
+import contextlib, os, sys, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
 import prepare_images as subject
@@ -8,6 +8,24 @@ class StopBeforeOci(Exception):
     pass
 
 class NativeEntry(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # The checked-out application is read-only. Derive the *real* raw diff, never a self-approved digest.
+        tree=Path(os.environ["GFCTL_FIRST_TEST_APP"]).resolve();target=subject.git(tree,"rev-parse","HEAD")
+        cls.raw=subject.git(tree,*subject.roster_args(target))
+        if subject.checked_roster(cls.raw)["paths"] != 13:raise ValueError("actual thirteen-path projection missing")
+
+    def test_extra_or_missing_product_path_refused(self):
+        parts=self.raw.split("\0"); extra=":000000 100644 "+"0"*40+" "+"8"*40+" A\0not-approved.txt\0"
+        for raw in (self.raw+extra,"\0".join(parts[2:])):
+            with self.assertRaisesRegex(ValueError,"exactly thirteen"):subject.checked_roster(raw)
+
+    def test_wrong_ci_or_other_blob_refused(self):
+        changed=self.raw.replace(subject.HERO_ROW,subject.HERO_ROW.replace("3a66ed9","1a66ed9"),1)
+        with self.assertRaisesRegex(ValueError,"historical CI-only"):subject.checked_roster(changed)
+        other=self.raw.replace("1714c115cb6d6b448ed5ff050a5bc9362e18e913","2"*40,1)
+        with self.assertRaisesRegex(ValueError,"path, mode or Git blob"):subject.checked_roster(other)
+
     def exercise(self, *, changed_checkout=False, bad_sha=False):
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             root=Path(tmp).resolve()
@@ -20,6 +38,7 @@ class NativeEntry(unittest.TestCase):
                     heads.append(path)
                     return ("f"*40 if changed_checkout and path==tool else pins[path])
                 if args==("status","--porcelain"):clean.append(path);return ""
+                if path==app and args==subject.roster_args(target):return self.raw
                 if path==app and args==("merge-base",subject.BASE,target):return subject.BASE
                 if path==app and args[0]=="rev-parse" and args[1].endswith(":DataAccessLayer/Migrations"):return subject.MIGRATIONS
                 if path in (app,tool) and args[0]=="rev-parse" and args[1].endswith(":GF3.WebApi/Infrastructure/GfctlEfCatalog.cs"):return "c"*40
