@@ -540,6 +540,8 @@ def v2_terminal(stock,ct,g,where,w,p,keys,observed):
                     try:yield
                     except Exception as fault:
                         self.result=False
+                        from hosted_pty_boundary import emit_queue_detail
+                        emit_queue_detail(fault)
                         print('LAB_NATIVE_REFUSED '+(fault_site(fault) or 'terminal-unknown')+' END',flush=True)
                         # Exit the panel rather than leave a partially executed request available.
                         self.exit()
@@ -667,6 +669,57 @@ def read_terminal_guard(stock,ct,where,w,p,keys):
     return v2_terminal(stock,ct,g,where,w,p,keys,basis['workload']) if g['action'].startswith('v2-') else v1_terminal(stock,ct,g)
 
 
+def _stage_dir_stamp(path):
+    s=path.lstat();q.need(stat.S_ISDIR(s.st_mode) and s.st_uid==0 and not s.st_mode&0o022,
+                         'untrusted-LAB-stage-diagnostic-directory')
+    return (s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_gid,s.st_mtime_ns,s.st_ctime_ns)
+
+def _stage_present(path):
+    try:path.lstat()
+    except FileNotFoundError:return False
+    return True
+
+def read_stage_intent(ct,where,keys,rid):
+    q.need(q.match(q.H32,rid) and rid!='0'*32,'foreign-LAB-stage-diagnostic')
+    start=_stage_dir_stamp(STORE);state=ct.load();boot=ct.boot_id()
+    q.need(state['owner']=='v2' and state['active'] is None and q.local_binding('boot',boot)==where['boot_sha256'],
+           'foreign-LAB-stage-diagnostic-owner')
+    doc=q.record(q.read(ARM,16384).removesuffix(b'\n'))
+    raw,sig,console=[base64.b64decode(doc[k],validate=True) for k in ('grant','owner_signature','console_signature')]
+    key=q.read(DATA/'owner.pem',512)
+    q.need(len(keys)==2 and len({q.pub_id(k) for k in (*keys,key)})==3,'unbound-LAB-stage-signing-roles')
+    g=perm.shape(q.verify(raw,sig,key))
+    q.need(q.verify(raw,console,keys[0])==g and g['verb']=='arm-terminal' and g['action']=='v2-stage-release-inputs'
+           and g['request']==rid and all(g[k]==where[k] for k in ('machine_sha256','boot_sha256','vm_uuid'))
+           and g['programs_sha256']==dependency_digest(),'unbound-LAB-stage-diagnostic-arm')
+    role_signatures(doc,g,raw,key,keys)
+    basis=STORE/('terminal-basis-'+rid);used=STORE/('terminal-used-'+rid)
+    consumed=_stage_present(used);q.need(consumed==_stage_present(basis),'partial-LAB-stage-terminal-marker')
+    if consumed:
+        b=q.record(q.read(basis,32768))
+        q.need(q.shape(b,'basis generation') and b['generation']==state['generation'] and q.sha(q.canon(b['basis']))==g['basis_sha256']
+               and q.record(q.read(used,2048))=={'grant':q.sha(q.canon(doc))},'unbound-LAB-stage-consumed-marker')
+    folder=STORE/'source-staging';intent=folder/'intent.json';intent_state='absent-currently';digest=None
+    if _stage_present(folder):
+        q.need(consumed,'unbound-LAB-source-stage-directory')
+        point=_stage_dir_stamp(folder)
+        if _stage_present(intent):
+            v=q.record(q.read(intent,1024))
+            q.need(consumed and v=={'request':rid,'owner_generation':state['generation'],'boot':boot,'basis':g['basis_sha256']},
+                   'unbound-LAB-source-stage-intent')
+            intent_state='observed-bound';digest=q.sha(q.canon(v))
+        else:intent_state='directory-without-intent'
+        q.need(_stage_dir_stamp(folder)==point and _stage_present(intent)==(digest is not None),
+               'changed-LAB-source-stage-intent')
+    else:q.need(not _stage_present(folder),'changed-LAB-source-stage-directory')
+    q.need(_stage_dir_stamp(STORE)==start and ct.load()==state and ct.boot_id()==boot
+           and _stage_present(used)==consumed and _stage_present(basis)==consumed
+           and q.record(q.read(ARM,16384).removesuffix(b'\n'))==doc,'changed-LAB-stage-diagnostic-custody')
+    return {'kind':'LAB_SOURCE_STAGE_INTENT_OBSERVATION/1','request':rid,'boot_sha256':where['boot_sha256'],
+            'intent_state':intent_state,'intent_sha256':digest,'terminal_consumed':consumed,
+            'terminal_completed':False,'admission_authorized':False,'contains_raw_output':False,**perm.DENIAL}
+
+
 def read_restore(ct,rid,where):
     q.need(q.match(q.H32,rid),'foreign-native-restore-receipt')
     folder=ct.state.parent/('recovery-drill-'+rid);intent=q.record(q.read(folder/'intent.json',2048))
@@ -779,7 +832,7 @@ def backup_found(where):
 
 def run():
     q.need(Path(__file__)==SELF and sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode
-           and len(sys.argv)==2 and sys.argv[1] in ('basis','observe-basis','pty-closed','dashboard-closed','post-view-basis','status','guard','guard-window','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','storage-readback','mirror-readback','release-readback','release-diagnostic','stage-readback','canary-readback','rollback-readback','refused-readback','terminal','operation'),'fixed-guest-owner-command-only')
+           and len(sys.argv)==2 and sys.argv[1] in ('basis','observe-basis','pty-closed','dashboard-closed','post-view-basis','status','guard','guard-window','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','storage-readback','mirror-readback','release-readback','release-diagnostic','stage-readback','stage-diagnostic','canary-readback','rollback-readback','refused-readback','terminal','operation'),'fixed-guest-owner-command-only')
     stock=control_code()
     where,w,p,keys=q.admission()
     q.need(p['verb']=='facts','fresh-independent-hypervisor-facts-required')
@@ -834,6 +887,8 @@ def run():
         if not os.path.lexists(job/'review.json'):
             return trace.result_wire({'kind':'LAB_REVIEW_NOT_OBSERVED/1','request':rid,'admission_authorized':False,'deployed':False})
         return trace.result_wire(trace.readback(job,rid,stock,published))
+    if verb=='stage-diagnostic':
+        return read_stage_intent(ct,where,keys,sys.stdin.buffer.read(33).decode('ascii'))
     if verb=='mirror-readback':
         import hosted_managed_release as rel
         return {**rel.mirror_view(where),**perm.DENIAL}
@@ -984,6 +1039,9 @@ if __name__=='__main__':
         if type(result) is int:sys.exit(result)
         print(q.canon(result).decode('ascii'))
     except (ValueError,TypeError,AttributeError,KeyError,OSError,RuntimeError,ImportError,EOFError,sqlite3.Error,subprocess.SubprocessError) as fault:
+        if sys.argv[1:]==['terminal'] and sys.stdout.isatty():
+            from hosted_pty_boundary import emit_queue_detail
+            emit_queue_detail(fault)
         result={'kind':'LAB_OWNER_REFUSED','reason':refusal_reason(fault),'effect_site':fault_site(fault),**perm.DENIAL}
         if result['reason']=='owner-basis-boot-ip-code-or-ledger-drift' and hasattr(fault,'lab_basis_report'):
             result['basis_report']=fault.lab_basis_report

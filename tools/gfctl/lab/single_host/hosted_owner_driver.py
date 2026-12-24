@@ -129,6 +129,12 @@ def terminal_argv(pf,d):
       'gfctl-lab@127.0.0.1',TERM]
 
 
+def _terminal_refusal(raw,code):
+    fault=ValueError('lab-owner-terminal-'+code)
+    fault.queue_observation=boundary.decode_queue_detail(raw,code)
+    return fault
+
+
 class Pty:
     """Real separate SSH PTY; constructor initializes its optional close observer.
 
@@ -171,9 +177,9 @@ class Pty:
             screen='\n'.join(self.screen.display)
             raw=self.raw.decode('utf-8','replace')
             refused=re.search(r'LAB_NATIVE_REFUSED ('+EFFECT_SITE+r') END',raw)
-            if refused:raise ValueError('lab-owner-terminal-'+refused[1])
+            if refused:raise _terminal_refusal(self.raw,refused[1])
             early=re.search(r'"effect_site":"('+EFFECT_SITE+r')"',raw)
-            if early and '"kind":"LAB_OWNER_REFUSED"' in raw:raise ValueError('lab-owner-terminal-'+early[1])
+            if early and '"kind":"LAB_OWNER_REFUSED"' in raw:raise _terminal_refusal(self.raw,early[1])
             if all(x in screen or x in raw for x in labels):return
             if not select.select([self.master],[],[],.3)[0]:
                 if self.proc.poll() is not None:reason='child-exit';break
@@ -223,7 +229,7 @@ def run(a,keys,d,*,ssh,waitssh,proof,pf,attest,refresh,post_view_facts,reboot_on
     current=pf
     prg=program_digest(a.tree/'qualification')
     def ask(verb,wire=None,expect=None,*,pre_cold=False,expected_report=None,operation=None):
-        q.need(verb in ('basis','observe-basis','pty-closed','status','guard','guard-window','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','operation','storage-readback','mirror-readback','release-readback','release-diagnostic','stage-readback','canary-readback','refused-readback','rollback-readback'),'unexpected-managed-LAB-command')
+        q.need(verb in ('basis','observe-basis','pty-closed','status','guard','guard-window','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','operation','storage-readback','mirror-readback','release-readback','release-diagnostic','stage-readback','stage-diagnostic','canary-readback','refused-readback','rollback-readback'),'unexpected-managed-LAB-command')
         q.need(not pre_cold or (verb=='operation' and wire and set(q.record(wire)) in ({'grant','owner_signature','console_signature','mirror_signature'},{'grant','owner_signature','console_signature','startup_signature'})),'invalid-long-pre-cold-window')
         r=ssh(SCRIPT+verb,stdin=wire,limit=3 if verb=='pty-closed' else 10 if verb=='guard-window' else 95 if pre_cold else 50,check=False)
         v=bounded_guest_doc(verb,r.stdout)

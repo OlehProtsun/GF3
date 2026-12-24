@@ -1,4 +1,5 @@
 """Disposable-VM pre-admission observation only. No acceptance, command retry or process control."""
+import base64
 import os
 from pathlib import Path
 import re
@@ -66,6 +67,93 @@ def refusal(fault):
         if isinstance(fault,UnicodeError):return 'sc-q-'+stage+'-unknown'
         if msg==QUEUE:return 'sc-q-'+stage+'-'+queue_counts(quiet.f_locals.get('res'))
     return CODES.get(msg)
+
+QUEUE_DETAIL_KIND='LAB_STOCK_QUEUE_OBSERVED/1'
+QUEUE_DETAIL_CODE=re.compile(r'sc-q-[hifx]-([0-9]{1,4}(?:-[0-9]{1,4}){4})')
+QUEUE_DETAIL_MARKER=rb'LAB_NATIVE_QUEUE_DETAIL ([A-Za-z0-9+/=]{1,16384}) END'
+JOB_TYPES=('start','stop','reload','restart','verify-active','nop','try-restart','reload-or-start','try-reload')
+UNIT_SUFFIXES=('service','scope','slice','mount','automount','timer','socket','target','device','path','swap','other')
+KNOWN_UNITS={'gfctl-owner-lab-pending.service':'deliberate-LAB-negative',
+             'gfctl-v2-workload-mirror.service':'stock-mirror',
+             'gfctl-offsite-backup.service':'stock-offsite-service',
+             'gfctl-offsite-backup.timer':'stock-offsite-timer',
+             'gf3-guard.service':'stock-Guard-service','gf3-guard.timer':'stock-Guard-timer'}
+
+def _queue_row_class(unit):
+    if SESSION.fullmatch(unit) or re.fullmatch(r'user(?:@|-runtime-dir@)[0-9]+\.service|user-[0-9]+\.slice',unit):return 'session'
+    if unit in ('gf3-guard.service','gf3-guard.timer'):return 'guard'
+    if unit in ('apt-daily.service','apt-daily-upgrade.service','unattended-upgrades.service'):return 'apt'
+    if DOCKER.fullmatch(unit) or unit in ('docker.service','containerd.service'):return 'docker'
+    return 'other'
+
+def checked_queue_detail(row,code):
+    import qualification as q
+    check(type(code) is str and QUEUE_DETAIL_CODE.fullmatch(code) is not None,'lab-stock-queue-detail-code')
+    check(q.shape(row,'kind refusal rows rows_sha256 production_authorized contains_raw_output')
+          and row['kind']==QUEUE_DETAIL_KIND and row['refusal']==code
+          and row['production_authorized'] is row['contains_raw_output'] is False
+          and type(row['rows']) is list and 0<len(row['rows'])<=32
+          and q.match(q.H64,row['rows_sha256']),'lab-stock-queue-detail-shape')
+    known={q.sha(u.encode('ascii')):label for u,label in KNOWN_UNITS.items()}
+    job_hashes={q.sha(t.encode('ascii')):t for t in JOB_TYPES};counts=dict.fromkeys(CLASSES,0);ids=set()
+    for entry in row['rows']:
+        check(q.shape(entry,'unit_sha256 job_id_sha256 job_type job_type_sha256 state unit_class unit_suffix known_origin')
+              and all(q.match(q.H64,entry[k]) for k in ('unit_sha256','job_id_sha256','job_type_sha256'))
+              and entry['job_type']==job_hashes.get(entry['job_type_sha256'],'unknown')
+              and entry['state'] in ('running','waiting') and entry['unit_class'] in CLASSES
+              and entry['unit_suffix'] in UNIT_SUFFIXES and entry['known_origin']==known.get(entry['unit_sha256'])
+              and entry['job_id_sha256'] not in ids,'lab-stock-queue-detail-row')
+        ids.add(entry['job_id_sha256']);counts[entry['unit_class']]+=1
+    check('-'.join(str(counts[k]) for k in CLASSES)==QUEUE_DETAIL_CODE.fullmatch(code)[1]
+          and q.sha(q.canon(row['rows']))==row['rows_sha256'],'lab-stock-queue-detail-inventory')
+    return row
+
+def queue_detail_from_result(result,code):
+    import qualification as q
+    match=QUEUE_DETAIL_CODE.fullmatch(code) if type(code) is str else None
+    if match is None or queue_counts(result)!=match[1]:return None
+    rows=result.stdout.decode('ascii').strip().splitlines()
+    if rows==['No jobs running.'] or not 0<len(rows)<=32:return None
+    entries=[]
+    for line in rows:
+        job,unit,kind,state=line.split()
+        if not (len(job)<=16 and 0<len(unit)<=255 and 0<len(kind)<=64):return None
+        suffix=unit.rsplit('.',1)[-1] if '.' in unit else 'other'
+        entries.append({'unit_sha256':q.sha(unit.encode('ascii')),'job_id_sha256':q.sha(job.encode('ascii')),
+                        'job_type':kind if kind in JOB_TYPES else 'unknown','job_type_sha256':q.sha(kind.encode('ascii')),
+                        'state':state,'unit_class':_queue_row_class(unit),'unit_suffix':suffix if suffix in UNIT_SUFFIXES else 'other',
+                        'known_origin':KNOWN_UNITS.get(unit)})
+    return checked_queue_detail({'kind':QUEUE_DETAIL_KIND,'refusal':code,'rows':entries,'rows_sha256':q.sha(q.canon(entries)),
+                                 'production_authorized':False,'contains_raw_output':False},code)
+
+def queue_observation(fault):
+    # Reuse the identical original exception frame, never sample queues anew.
+    # An unavailable/malformed record leaves the original stock refusal intact.
+    try:
+        code=refusal(fault);frames=[];t=fault.__traceback__
+        while t:
+            f=t.tb_frame
+            if Path(f.f_code.co_filename).name=='control.py' and f.f_code.co_name=='_quiet_scheduler':frames.append(f)
+            t=t.tb_next
+        if len(frames)!=1:return None
+        return queue_detail_from_result(frames[0].f_locals.get('res'),code)
+    except Exception:return None
+
+def emit_queue_detail(fault):
+    import qualification as q
+    try:
+        row=queue_observation(fault)
+        if row is not None:print('LAB_NATIVE_QUEUE_DETAIL '+base64.b64encode(q.canon(row)).decode('ascii')+' END',flush=True)
+    except Exception:pass  # Never replace the original refusal.
+
+def decode_queue_detail(raw,code):
+    import qualification as q
+    try:
+        if type(raw) not in (bytes,bytearray) or len(raw)>=2<<20:return None
+        parts=re.findall(QUEUE_DETAIL_MARKER,raw)
+        if len(parts)!=1:return None
+        return checked_queue_detail(q.record(base64.b64decode(parts[0],validate=True)),code)
+    except Exception:return None
 
 def check(value,code):
     if not value:raise ValueError(code)

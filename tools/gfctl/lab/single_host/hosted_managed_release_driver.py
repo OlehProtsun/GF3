@@ -1,23 +1,31 @@
 """SSH keyboard only; re-open each committed effect from a second SSH connection and independently compare live identities."""
 import time
 import qualification as q,hosted_managed_release_inputs as src
+import hosted_pty_boundary as boundary
 
 TERMINAL_PHASES=('await-lease','send-11','await-release-review','send-modal-confirm','await-reviewed-request',
                  'send-deploy-confirmation','await-migration-review','send-migration-confirmation',
                  'await-engine-return','send-return-enter','await-finished-menu','send-quit','await-clean-exit')
 WAIT_REASONS=('deadline','child-exit','pty-eio','pty-io','pty-eof')
+STAGE_PHASES=('await-stage-lease','send-stage-confirmation','await-stage-sealed','await-stage-clean-exit')
 TRACE_KIND='LAB_EXISTING_V1_DIAGNOSTIC_ONLY_RELEASE_PROGRESS/1'
 
 def _terminal_failure(phase,fault,elapsed):
-    q.need(phase in TERMINAL_PHASES,'unknown-LAB-deploy-terminal-phase')
+    q.need(phase in TERMINAL_PHASES or phase in STAGE_PHASES,'unknown-LAB-release-terminal-phase')
     report=getattr(fault,'terminal_wait',None)
     if not (type(report) is dict and q.shape(report,'kind reason elapsed_ms exit_code')
             and report['kind']=='LAB_PTY_WAIT_FAILURE/1' and report['reason'] in WAIT_REASONS
             and type(report['elapsed_ms']) is int and 0<=report['elapsed_ms']<=2_000_000
             and (report['exit_code'] is None or type(report['exit_code']) is int and -255<=report['exit_code']<=255)):
         report=None
+    queue=None
+    prefix='lab-owner-terminal-'
+    code=str(fault)
+    if type(fault) is ValueError and code.startswith(prefix):
+        try:queue=boundary.checked_queue_detail(getattr(fault,'queue_observation',None),code[len(prefix):])
+        except Exception:pass
     return {'phase':phase,'elapsed_ms':min(2_000_000,max(0,int(elapsed*1000))),
-            'wait':report,'terminal_completed':False,'contains_raw_output':False}
+            'wait':report,'queue':queue,'terminal_completed':False,'contains_raw_output':False}
 
 def _validate_deploy_receipt(proof,rid,fr,to,from_n):
     q.need(proof['kind']=='LAB_INSTALLED_V2_TEST_DEPLOY/1' and proof['request']==rid and proof['from']==fr and proof['to']==to and
@@ -58,14 +66,41 @@ def _completion_diagnostic(diagnostic,second,rid,fr,to,from_n):
         pass  # Unknown effect is never a negative proof, nor a request to repeat.
     return result
 
+def _stage_intent_diagnostic(second,rid,boot):
+    result={'kind':'LAB_SOURCE_STAGE_INTENT_OBSERVATION/1','request':rid,'boot_sha256':q.local_binding('boot',boot),
+            'intent_state':'unknown','intent_sha256':None,'terminal_consumed':None,'terminal_completed':False,
+            'admission_authorized':False,'contains_raw_output':False,**{
+                'same_host_lab_only':True,'production_authorized':False,'canonical_ci_authorized':False,'release_effect_authorized':False}}
+    try:
+        row=second('stage-diagnostic',rid)
+        q.need(q.shape(row,' '.join(result)) and _lab_read_only_flags(row) and row['kind']==result['kind']
+               and row['request']==rid and row['boot_sha256']==result['boot_sha256']
+               and row['terminal_completed'] is row['admission_authorized'] is row['contains_raw_output'] is False
+               and type(row['terminal_consumed']) is bool
+               and (row['intent_state']=='observed-bound' and row['terminal_consumed'] is True and q.match(q.H64,row['intent_sha256'])
+                    or row['intent_state']=='absent-currently' and row['intent_sha256'] is None
+                    or row['intent_state']=='directory-without-intent' and row['terminal_consumed'] is True and row['intent_sha256'] is None),
+               'unbound-read-only-LAB-stage-intent')
+        return row
+    except Exception:return result  # Never infer no effect from an unavailable readback.
+
 def exercise(arm,current,d,Pty,argv,checkpoint,refresh,ask,advance):
     def session(role):
         rid=arm(role);return rid,Pty(argv(current,d))
     def second(verb,rid):
         refresh();return ask(verb,rid.encode('ascii'))
-    stage,pt=session('v2-stage-release-inputs')
-    with pt as t:
-        t.wait('LAB_V2_TERMINAL_LEASE_HELD','Введіть STAGE');t.send(b'STAGE\n');t.wait('LAB_V2_INPUTS_SEALED',limit=475);t.ok()
+    stage,pt=session('v2-stage-release-inputs');stage_started=time.monotonic();phase='await-stage-lease'
+    try:
+        with pt as t:
+            t.wait('LAB_V2_TERMINAL_LEASE_HELD','Введіть STAGE');phase='send-stage-confirmation';t.send(b'STAGE\n');phase='await-stage-sealed';t.wait('LAB_V2_INPUTS_SEALED',limit=475);phase='await-stage-clean-exit';t.ok()
+    except Exception as fault:
+        elapsed=time.monotonic()-stage_started
+        terminal=_terminal_failure(phase,fault,elapsed)
+        try:intent=_stage_intent_diagnostic(second,stage,current['boot_id'])
+        except Exception:intent={'state':'unknown','terminal_completed':False,'admission_authorized':False}
+        try:checkpoint('v2-stage-release-inputs-refused',request=stage,terminal=terminal,intent=intent)
+        except Exception:pass
+        raise
     staged=second('stage-readback',stage)
     q.need(staged['new_noncreating_compose_proved'] is staged['old_protected_diff_refused'] is staged['no_PROD2_ref_changed'] is True
            and [i[0] for i in staged['images']]==[src.TWO,src.COMPAT],'actual-genuinely-admitted-targets-required')
