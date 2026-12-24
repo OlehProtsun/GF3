@@ -1,5 +1,6 @@
 """Independent disposable SSH dashboard proof, not a placement or production admission."""
 import base64
+import errno
 import fcntl
 import json
 import os
@@ -13,6 +14,7 @@ import time
 from pathlib import Path
 
 import qualification as q
+import hosted_dashboard_boundary as reader_boundary
 from hosted_dashboard_guest import KIND, MASK, ROLE, SCOPE, UID, MANAGED_CONTROL_SHA
 
 SRC=Path(__file__).resolve().parent
@@ -24,6 +26,10 @@ def media(tree,keys,checked,save,stock_control):
     q.need(q.sha(stock_control)==MANAGED_CONTROL_SHA,"exact-stock-managed-control-required")
     save(out/"inputs/gf3_same_host_control.py",stock_control)
     shutil.copyfile(SRC/"hosted_dashboard_guest.py",out/"hosted_dashboard_guest.py")
+    shutil.copyfile(SRC/"hosted_dashboard_boundary.py",out/"hosted_dashboard_boundary.py")
+    # Shared exact boundary dependency is present for dashboard-only lane too.
+    # Full owner media verifies these bytes rather than overwriting them.
+    save(out/"hosted_pty_boundary.py",(SRC/"hosted_pty_boundary.py").read_bytes())
     checked("/usr/bin/openssl","genpkey","-algorithm","Ed25519","-out",keys/"dashboard")
     save(out/"keys/dashboard.pem",checked("/usr/bin/openssl","pkey","-in",keys/"dashboard","-pubout"))
     checked("/usr/bin/ssh-keygen","-q","-t","ed25519","-N","","-f",keys/"dashboard-reader")
@@ -46,13 +52,33 @@ def ssh_base(pf,d,keys,*,tty):
 GEOMETRIES=((80,24),(120,36),(142,44))
 
 
-def foreground(env,base,capture,fresh,first,geometry):
+class ReaderSessions:
+    """Host-only registry; a marker is not a permission or a completed closure."""
+    def __init__(self,boot):
+        q.need(q.match(q.UUID,boot),"unverified-dashboard-reader-boot")
+        self.boot=boot
+        self.targets=set()
+    def record(self,raw):
+        h=reader_boundary.parse_marker(raw)
+        q.need(q.match(q.H64,h) and h not in self.targets and len(self.targets)<12,"duplicate-or-excess-dashboard-reader-session")
+        self.targets.add(h)
+    def request(self):
+        q.need(len(self.targets)==12,"incomplete-actual-dashboard-reader-session-set")
+        return q.canon({"kind":"LAB_DASHBOARD_CLOSURE_REQUEST/1","boot_sha256":q.local_binding("boot",self.boot),"sessions":sorted(self.targets)})
+    def verify(self,receipt):
+        q.need(len(self.targets)==12,"incomplete-actual-dashboard-reader-session-set")
+        reader_boundary.verify_closure(receipt,self.boot,sorted(self.targets))
+        return receipt
+
+
+def foreground(env,base,capture,fresh,first,geometry,*,reader_sessions=None):
     # Run only on the already-approved hosted test controller (official pinned runner package).
     q.need(type(geometry) is tuple and geometry in GEOMETRIES,"unreviewed-ssh-terminal-geometry")
     cols,rows=geometry
     import pyte
     screen=pyte.Screen(cols,rows);stream=pyte.ByteStream(screen)
     master,slave=pty.openpty();proc=None;count=0;milestones=[]
+    raw_marker_stream=bytearray() if reader_sessions is not None else None
     try:
         fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack("HHHH",rows,cols,0,0))
         proc=subprocess.Popen([*base,"dashboard"],stdin=slave,stdout=slave,stderr=slave,env={**env,"TERM":"xterm-256color"},close_fds=True)
@@ -68,6 +94,7 @@ def foreground(env,base,capture,fresh,first,geometry):
                 q.need(proc.poll() is None,"ssh-textual-exited-before-render")
                 if not select.select([master],[],[],.3)[0]:continue
                 raw=os.read(master,65536);count+=len(raw);q.need(raw and count<2<<20,"bounded-lab-terminal-output-required")
+                if raw_marker_stream is not None:raw_marker_stream.extend(raw)
                 stream.feed(raw)
             raise ValueError(f"lab-foreground-{cols}x{rows}-{stage}-not-observed")
         geometry_marker=f"TTY {cols}×{rows}"
@@ -83,6 +110,18 @@ def foreground(env,base,capture,fresh,first,geometry):
         q.need(first["sampled_at"]!=second["sampled_at"],"same-observation-relabelled-as-live")
         os.write(master,b"r");wait("second-sample",geometry_marker,"Docker health","healthy",second["sampled_at"])
         os.write(master,b"q");q.need(proc.wait(timeout=10)==0,"foreground-ssh-quit-not-clean")
+        if raw_marker_stream is not None:
+            # Expected terminal exit happened; only then collect its final bounded marker bytes.
+            # The exact marker is verified once over the full PTY stream, never the displayed screen.
+            while select.select([master],[],[],0)[0]:
+                try:raw=os.read(master,65536)
+                except OSError as fault:
+                    if fault.errno==errno.EIO:break
+                    raise
+                if not raw:break
+                count+=len(raw);q.need(count<2<<20,"bounded-lab-terminal-output-required")
+                raw_marker_stream.extend(raw)
+            reader_sessions.record(bytes(raw_marker_stream))
         return {"cols":cols,"rows":rows,"received_bytes":count,"milestones":milestones,"samples":[first["sampled_at"],second["sampled_at"]]}
     finally:
         if slave is not None:os.close(slave)
@@ -108,7 +147,7 @@ def verify_viewports(capture,fresh,session,*,wait_between=time.sleep):
     return reports
 
 
-def exercise(a,keys,d,pf,iden,generation,ssh,sign):
+def exercise(a,keys,d,pf,iden,generation,ssh,sign,*,reader_sessions=None):
     from hosted import witness_clock_ready
     now=int(time.time())
     witness_clock_ready(ssh,now,now+145)
@@ -135,8 +174,12 @@ def exercise(a,keys,d,pf,iden,generation,ssh,sign):
     def ask(action,success=True):
         q.need(action in ("stock-refusal","status","dashboard","deploy"),"foreign-lab-view-test-verb")
         r=subprocess.run([*text,action],stdin=subprocess.DEVNULL,capture_output=True,env=q.ENV,timeout=15)
-        q.need((r.returncode==0)==success and len(r.stdout)<=16384,"lab-viewer-unexpected-command-outcome")
-        return json.loads(r.stdout)
+        q.need(r.returncode==(0 if success else 3) and len(r.stdout)<=16384,"lab-viewer-unexpected-command-outcome")
+        result=json.loads(r.stdout)
+        if reader_sessions is not None:
+            q.need(len(r.stderr)<=16384,"bounded-lab-reader-marker-required")
+            reader_sessions.record(r.stderr)
+        return result
     q.need(ask("stock-refusal").get("kind")=="STOCK_PRODUCTION_VIEW_DENIED" and
         all(ask(x,False).get("kind")=="LAB_DASHBOARD_BLOCKED" for x in ("deploy","dashboard")),"expected-stock-or-forced-tty-refusal-missing")
     def good(action,stamp):
@@ -146,7 +189,7 @@ def exercise(a,keys,d,pf,iden,generation,ssh,sign):
             all(data.get(k,{}).get("quality")=="fresh" for k in ("cpu_percent","ram_available_bytes","disk_available_bytes","docker_state")),"actual-lab-dashboard-observation-incomplete")
     def capture():
         s=admin("sample");q.need(s["kind"]=="LAB_LIVE_DASHBOARD_SAMPLE","unknown-lab-publisher-sample");return s
-    profiles=verify_viewports(capture,good,lambda first,geometry:foreground(q.ENV,tty,capture,good,first,geometry))
+    profiles=verify_viewports(capture,good,lambda first,geometry:foreground(q.ENV,tty,capture,good,first,geometry,reader_sessions=reader_sessions))
     return {"kind":"LAB_NATIVE_SSH_DASHBOARD/2","scope":SCOPE,"source":q.SOURCE,"bundle_sha256":q.BUNDLE,
             "viewports":profiles,"installed_management_qualified":False,"stock_managed_status":denial,
             "ssh_foreground_textual":True,"two_real_live_workload_samples":True,"strict_verified_local_https":True,

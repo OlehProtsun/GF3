@@ -56,7 +56,7 @@ FENCE = b'#!/usr/bin/python3 -I\nimport sys\nprint("LAB_LEGACY_RELEASE_ENTRY_CLO
 # LAB scope never leaves a known raw release entry executable. Preserve the full legacy bytes separately.
 INSTALLED = {**ORIGINAL, 'menu':q.sha(WRAPPER),'prepare':q.sha(FENCE),'engine':q.sha(FENCE)}
 MODULES = ('qualification.py','hosted_owner_contract.py','hosted_owner_guest.py','hosted_dashboard_guest.py',
-           'managed_backup_witness.py','managed_target_fixtures.py','managed_target_entry.py','hosted_managed_restore.py','hosted_managed_release.py','hosted_managed_ingress_trace.py','hosted_pty_boundary.py',
+           'managed_backup_witness.py','managed_target_fixtures.py','managed_target_entry.py','hosted_managed_restore.py','hosted_managed_release.py','hosted_managed_ingress_trace.py','hosted_pty_boundary.py','hosted_dashboard_boundary.py',
            'hosted_managed_release_inputs.py','hosted_precold_mirror.py','hosted_managed_storage.py','hosted_managed_lifecycle.py','hosted_managed_canary.py')
 
 def control_code():
@@ -775,12 +775,26 @@ def backup_found(where):
 
 def run():
     q.need(Path(__file__)==SELF and sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode
-           and len(sys.argv)==2 and sys.argv[1] in ('basis','observe-basis','pty-closed','post-view-basis','status','guard','guard-window','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','storage-readback','mirror-readback','release-readback','release-diagnostic','stage-readback','canary-readback','rollback-readback','refused-readback','terminal','operation'),'fixed-guest-owner-command-only')
+           and len(sys.argv)==2 and sys.argv[1] in ('basis','observe-basis','pty-closed','dashboard-closed','post-view-basis','status','guard','guard-window','backup-readback','v2-backup-readback','restore-readback','restore-diagnostic','storage-readback','mirror-readback','release-readback','release-diagnostic','stage-readback','canary-readback','rollback-readback','refused-readback','terminal','operation'),'fixed-guest-owner-command-only')
     stock=control_code()
     where,w,p,keys=q.admission()
     q.need(p['verb']=='facts','fresh-independent-hypervisor-facts-required')
-    ct=control(stock,where,w)
     verb=sys.argv[1]
+    if verb=='dashboard-closed':
+        # Read-only own-UID boundary; no stock scheduler or owner control construction.
+        import hosted_dashboard_boundary as dashboard_boundary
+        viewer.signed_self()
+        request=sys.stdin.buffer.read(2049)
+        q.need(0<len(request)<=2048,'bounded-dashboard-closure-request-required')
+        boot=Path('/proc/sys/kernel/random/boot_id').read_text('ascii').strip()
+        r=q.record(request)
+        q.need(q.shape(r,'kind boot_sha256 sessions') and r['kind']=='LAB_DASHBOARD_CLOSURE_REQUEST/1'
+               and r['boot_sha256']==q.local_binding('boot',boot) and type(r['sessions']) is list,
+               'foreign-dashboard-closure-request')
+        q.need(r['sessions']==sorted(set(r['sessions'])) and len(r['sessions'])==12
+               and all(q.match(q.H64,n) for n in r['sessions']),'incomplete-dashboard-closure-session-set')
+        return dashboard_boundary.await_reader_closure(q.query,boot,r['sessions'])
+    ct=control(stock,where,w)
     if verb=='basis':return inspect(where,w,stock)
     if verb=='observe-basis':
         import hosted_pty_boundary as boundary

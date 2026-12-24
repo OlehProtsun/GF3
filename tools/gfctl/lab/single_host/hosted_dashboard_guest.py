@@ -19,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).parent))
 import hosted_guest as fixture
 import qualification as q
+import hosted_dashboard_boundary as reader_boundary
 
 SCOPE="synthetic-existing-v1-dashboard-read-only"
 KIND="gfctl-synthetic-existing-v1-dashboard/1"
@@ -213,6 +214,9 @@ def reader():
     w=signed_self(load=True)
     q.need(os.getuid()==os.geteuid()==UID and os.getgid()==os.getegid()==UID and set(os.getgroups())<={UID} and
            not os.access(q.ROOT,os.X_OK) and not os.access("/run/docker.sock",os.W_OK),"lab-dashboard-reader-not-least-privilege")
+    # Fixed synthetic reader only, after independently verified signed identity and least privilege.
+    marker=reader_boundary.reader_marker(w["boot_id"])
+    sys.stderr.buffer.write(marker);sys.stderr.buffer.flush()
     from gfctl.adapters import production_observer as observer, single_host_observation as workload
     from gfctl.core.lab import Blocked
     from gfctl.monitor_signals import sample, utc

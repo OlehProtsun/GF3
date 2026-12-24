@@ -170,6 +170,17 @@ class ExactStockMedia(unittest.TestCase):
             dashboard.media(tree,keys,hosted.checked,hosted.save,control)
             self.assertEqual((inputs/'gf3_same_host_control.py').read_bytes(),control)
             self.assertEqual((tree/'qualification/hosted_dashboard_guest.py').read_bytes(),(D/'hosted_dashboard_guest.py').read_bytes())
+            # Dashboard-only media now includes both immutable import dependencies; full owner assembly checks existing bytes.
+            from hosted_owner_driver import require_dashboard_media
+            for n in ('hosted_dashboard_boundary.py','hosted_pty_boundary.py'):
+                self.assertEqual((tree/'qualification'/n).read_bytes(),(D/n).read_bytes())
+            require_dashboard_media(tree/'qualification')
+            boundary=tree/'qualification/hosted_pty_boundary.py';raw=boundary.read_bytes()
+            boundary.write_bytes(raw+b'# altered fixture only')
+            with self.assertRaisesRegex(ValueError,'exact-dashboard-boundary-media-required'):
+                require_dashboard_media(tree/'qualification')
+            boundary.write_bytes(raw)
+            require_dashboard_media(tree/'qualification')
             self.assertNotEqual((pub/'dashboard.pem').read_bytes(),(pub/'dashboard-reader.pub').read_bytes())
             stage=root/'stage';stage.mkdir();releases.fixed_product_media(repo,stage,hosted.checked,hosted.save)
             for out,n in (('locked-effect-engine.py','gf3_release.py'),('workload-mirror.py','mirror.py'),('startup-enroll.py','startup_enroll.py'),('setup-transactions.py','transactions.py')):

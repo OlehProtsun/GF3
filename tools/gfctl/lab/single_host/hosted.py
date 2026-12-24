@@ -356,7 +356,7 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None,epoch=None):
         "expires":now+270,"backup_created":first["restore_time"],"schema":first["schema"],"backup_id":"labcopy-"+nonce+"-"+point[:16],
         "backup_manifest_sha256":point,"restore_verified":True,"https_db_verified":True}
     guest("records",stock_record("observation.json","observation",proof_row))
-    receipt=[];dashboard_error=None;reboot_done=False
+    receipt=[];dashboard_error=None;reboot_done=False;reader_sessions=None
     for action,term in (("place","LIVE_TOOL_PLACED"),("withdraw","LIVE_TOOL_WITHDRAWN")):
         rid=secrets.token_hex(16);expires=int(time.time())+88
         p=native("plan",action,rid,expires);plan=p["plan"];digest_p=p["plan_sha256"]
@@ -384,7 +384,9 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None,epoch=None):
         if action=="place" and getattr(a,"dashboard",False):
             try:
                 import hosted_dashboard
-                view=hosted_dashboard.exercise(a,keys,d,proof(boot),identity,after["generation"],ssh,lab_sign)
+                if getattr(a,"same_guest_owner",False):
+                    reader_sessions=hosted_dashboard.ReaderSessions(proof(boot)["boot_id"])
+                view=hosted_dashboard.exercise(a,keys,d,proof(boot),identity,after["generation"],ssh,lab_sign,reader_sessions=reader_sessions)
                 stable=json.loads(baseline("observe").stdout)
                 q.need(all(stable[k]==first[k] for k in ("app","app_image","nginx","nginx_image","database","legacy","gif_sha","release"))
                       and stable["https"] is stable["sole_live_consumer"] is True and guest("row")==base_row,
@@ -423,7 +425,20 @@ def exercise(a,keys,ssh,proof,boot,nonce,name,sock,d,waitssh=None,epoch=None):
             save(a.out/"lab-passive-reboot-terminal.json",q.canon(result));reboot_done=True
         if action=="place" and getattr(a,"same_guest_owner",False):
             import hosted_owner_driver
-            q.need(dashboard_error is None and callable(waitssh),"owner-LAB-requires-real-SSH-dashboard-and-reboot")
+            q.need(dashboard_error is None and callable(waitssh) and reader_sessions is not None,"owner-LAB-requires-real-SSH-dashboard-and-reboot")
+            # Bound and observe only the twelve actual closed direct reader sessions and their dedicated UID teardown.
+            # No stock queue observation to wait out, no service mutation, no repeated owner operation.
+            def observe_dashboard_closure(request):
+                write_facts("facts")
+                result=ssh("sudo -n /usr/bin/python3 -I -S -B /run/gfctl-v1-fixture/qualification/hosted_owner_guest.py dashboard-closed",
+                           stdin=request,limit=35,check=False)
+                q.need(result.returncode==0 and 0<len(result.stdout)<=4096,"lab-dashboard-own-closure-refused")
+                return q.record(result.stdout.strip())
+            # Exactly one bounded guest observation of our own sessions/UID teardown.
+            reader_closed=reader_sessions.verify(observe_dashboard_closure(reader_sessions.request()))
+            from hosted_owner_contract import DENIAL as owner_denial
+            save(a.out/"lab-owner-step-dashboard-reader-closed.json",q.canon({"kind":"LAB_OWNER_STEP/1","stage":"dashboard-reader-closed",
+                "product":q.SOURCE,"vm_uuid":pf["vm_uuid"],"closure":reader_closed,**owner_denial}))
             def rebind_owner(identity_proof):
                 nonlocal boot,pf,identity
                 pf=identity_proof;boot=pf["boot_id"];identity={**identity,"boot_id":boot}

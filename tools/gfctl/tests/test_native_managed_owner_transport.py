@@ -158,6 +158,48 @@ class ExactWiring(unittest.TestCase):
         with patch.object(ssh.subprocess,'run') as invoke:
             with self.assertRaises(ValueError):ssh.Master.command(fake,'fixed',check=False)
             invoke.assert_not_called()
+    def test_dashboard_closure_is_exact_one_observation_before_first_owner_action(self):
+        src=(D/'hosted.py').read_text(encoding='utf-8')
+        module=ast.parse(src)
+        fn=next(f for f in module.body if isinstance(f,ast.FunctionDef) and f.name=='exercise')
+        closure=next(f for f in ast.walk(fn) if isinstance(f,ast.FunctionDef) and f.name=='observe_dashboard_closure')
+        source=ast.get_source_segment(src,closure)
+        self.assertIn('write_facts("facts")',source)
+        self.assertIn('dashboard-closed',source);self.assertIn('limit=35',source)
+        self.assertNotIn('systemctl',source);self.assertNotIn('while ',source);self.assertNotIn('for ',source)
+        calls=[node for node in ast.walk(fn) if isinstance(node,ast.Call)]
+        one=[node for node in calls if isinstance(node.func,ast.Name) and node.func.id=='observe_dashboard_closure']
+        self.assertEqual(len(one),1)
+        self.assertLess(src.index('hosted_dashboard.exercise('),src.index('reader_sessions.verify(observe_dashboard_closure('))
+        self.assertLess(src.index('reader_sessions.verify(observe_dashboard_closure('),src.index('hosted_owner_driver.run('))
+        guest=(D/'hosted_owner_guest.py').read_text(encoding='utf-8')
+        self.assertLess(guest.index('if verb==\'dashboard-closed\':'),guest.index('ct=control(stock,where,w)',guest.index('def run():')))
+        self.assertIn('return dashboard_boundary.await_reader_closure(q.query,boot,r[\'sessions\'])',guest)
+        self.assertIn("'hosted_dashboard_boundary.py'",guest)
+        dashboard=(D/'hosted_dashboard_guest.py').read_text(encoding='utf-8')
+        reader=dashboard[dashboard.index('def reader():'):dashboard.index('def lab_console():')]
+        self.assertLess(reader.index('signed_self(load=True)'),reader.index('reader_boundary.reader_marker('))
+        self.assertLess(reader.index('lab-dashboard-reader-not-least-privilege'),reader.index('reader_boundary.reader_marker('))
+        self.assertLess(reader.index('reader_boundary.reader_marker('),reader.index('observer.observe()'))
+    def test_host_reader_registry_refuses_missing_duplicate_or_excess_marker(self):
+        import hosted_dashboard as dashboard
+        registry=dashboard.ReaderSessions(OLD)
+        with self.assertRaises(ValueError):registry.request()
+        hashes=['%064x' % i for i in range(1,13)]
+        with patch.object(dashboard.reader_boundary,'parse_marker',side_effect=hashes):
+            for _ in hashes:registry.record(b'unit test parser only')
+        shape=dashboard.q.record(registry.request())
+        self.assertEqual(shape['sessions'],hashes)
+        self.assertEqual(shape['boot_sha256'],dashboard.q.local_binding('boot',OLD))
+        with patch.object(dashboard.reader_boundary,'parse_marker',return_value='f'*64),self.assertRaises(ValueError):registry.record(b'excess')
+        reg=dashboard.ReaderSessions(OLD)
+        with patch.object(dashboard.reader_boundary,'parse_marker',return_value=hashes[0]):
+            reg.record(b'unit test marker')
+            with self.assertRaises(ValueError):reg.record(b'unit test duplicate marker')
+        with patch.object(dashboard.reader_boundary,'verify_closure') as verify:
+            data={'unit_test_receipt_only':True}
+            self.assertIs(registry.verify(data),data)
+            verify.assert_called_once_with(data,OLD,hashes)
     def test_original_closure_and_independent_pty_reboot_rescue_paths(self):
         src=(D/'hosted.py').read_text(encoding='utf-8')
         module=ast.parse(src)

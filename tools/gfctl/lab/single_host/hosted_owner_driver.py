@@ -27,10 +27,19 @@ EFFECT_SITE=boundary.PATTERN+r'|[a-z-]{2,28}-(?:[0-9]{1,4}|unknown)|canary-(?:lo
 UNIT='gfctl-owner-lab-pending.service'
 
 
+def require_dashboard_media(folder):
+    # Dashboard media precedes full owner media; both dependencies are already immutable.
+    for n in ('hosted_dashboard_boundary.py','hosted_pty_boundary.py'):
+        p=folder/n
+        q.need(p.is_file() and not p.is_symlink() and p.read_bytes()==(Path(__file__).parent/n).read_bytes(),
+               'exact-dashboard-boundary-media-required')
+
+
 def media(a,state,checked,save):
     base=require_owner_hosted();folder=a.tree/'qualification'
     q.need(a.tree==base/'gf3-r4-v1-qualification-kvm/second-media' and state==a.tree.parent/'test-authority',
            'not-managed-owner-worker-media')
+    require_dashboard_media(folder)
     repo=Path.cwd()/'product'
     q.need(checked('/usr/bin/git','-C',repo,'rev-parse','HEAD').decode('ascii').strip()==q.SOURCE,
            'owner-product-revision-changed')
@@ -45,7 +54,7 @@ def media(a,state,checked,save):
     reader=checked('/usr/bin/git','-C',repo,'show',q.SOURCE+':tools/gfctl/gfctl/core/migrations.py')
     q.need(q.sha(reader)==guest.native.PINNED_SCHEMA_READER,'owner-test-requires-exact-schema-reader')
     f=folder/'managed-fixtures';f.mkdir(mode=0o700);save(f/'migrations-reader.py',reader)
-    for n in ('managed_target_entry.py','managed_target_fixtures.py','hosted_owner_guest.py','hosted_owner_contract.py','hosted_managed_restore.py','hosted_managed_release.py','hosted_managed_ingress_trace.py','hosted_pty_boundary.py',
+    for n in ('managed_target_entry.py','managed_target_fixtures.py','hosted_owner_guest.py','hosted_owner_contract.py','hosted_managed_restore.py','hosted_managed_release.py','hosted_managed_ingress_trace.py',
               'hosted_managed_release_inputs.py','hosted_precold_mirror.py','hosted_managed_lifecycle.py','hosted_managed_canary.py'):
         save(folder/n,(Path(__file__).parent/n).read_bytes())
     key=state/'managed-owner-test'
