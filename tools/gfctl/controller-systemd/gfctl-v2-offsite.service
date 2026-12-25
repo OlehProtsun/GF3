@@ -1,0 +1,26 @@
+[Unit]
+Description=Verified GF3 single-host offsite copy (owner enrollment required)
+After=network-online.target docker.service
+Conflicts=rescue.target emergency.target
+ConditionKernelCommandLine=!systemd.unit=rescue.target
+ConditionKernelCommandLine=!systemd.unit=emergency.target
+
+[Service]
+Type=exec
+User=root
+UMask=0077
+# Cold admission binds these unit bytes, including the exact launcher digest. Execute only the measured bytes.
+ExecStart=/usr/bin/python3 -I -S -B -c "import hashlib,os,stat,sys; p='/usr/local/libexec/gfctl-v2/offsite-run'; f=os.fdopen(os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb'); st=os.fstat(f.fileno()); b=f.read(32769); sys.exit(3) if not (stat.S_ISREG(st.st_mode) and st.st_uid==st.st_gid==0 and st.st_nlink==1 and not st.st_mode&18 and len(b)==st.st_size<=32768 and hashlib.sha256(b).hexdigest()=='1f1cbfdd6c06ca1d6019f1d5caf100c7e20a4ddcf25cd8a961b9e565db102da1') else None; exec(compile(b,p,'exec'),{'__name__':'__main__','__file__':p})"
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=-/var/lib/gfctl-v2-notify -/var/lib/gfctl-v2-offsite -/var/lib/gfctl-v2-restore-drills /var/lib/gf3-deploy/gfctl-prepare.lock /run/lock/gf3-prod-deploy.lock
+TimeoutStartSec=45min
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

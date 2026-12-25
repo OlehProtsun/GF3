@@ -138,3 +138,144 @@ if __name__ == "__main__":
     except Exception:
         print("GFCTL_OPERATOR_INSTALL_NOT_CONFIRMED", file=sys.stderr)
         sys.exit(3)
+
+
+from contextlib import contextmanager, ExitStack
+from time import monotonic as _monotonic, sleep as _sleep
+import secrets
+
+
+def _offer(row):
+    # JSONL over the existing SSH session. No host files, grants or unattended signers are created.
+    print(json.dumps(row,ensure_ascii=True,sort_keys=True,separators=(",",":")),flush=True)
+
+@contextmanager
+def _native_locks(k,c,ctrl):
+    with ExitStack() as stack:
+        # The stock "plan deploy"/backup plus native apply paths all require these exact files.
+        paths=(ctrl.entry,ctrl.prepare,ctrl.deploy)
+        fds=[stack.enter_context(c.locked(p,ctrl.uid)) for p in paths]
+        def stable():
+            for p,fd in zip(paths,fds):c.verify_held(p,fd,ctrl.uid)
+        stable();yield stable
+
+def _drain(k,stable,clock,max_age):
+    k.need(max_age==300,"unknown-stock-plan-validity")
+    m0,w0=_monotonic(),clock();last=[m0,w0]
+    def elapsed():
+        m,w=_monotonic(),clock()
+        k.need(m>=last[0] and w>=last[1] and abs((m-m0)-(w-w0))<=2 and w>=w0,
+               "tool-fence-clock-discontinuous")
+        last[:]=m,w;stable()
+        return min(m-m0,w-w0)
+    while elapsed()<max_age+2:_sleep(1)
+    return elapsed,{"kind":"gfctl-native-plans-drained/1","nonce":secrets.token_hex(16),
+                   "wall_start":int(w0),"issued_after":int(clock()),"stock_plan_ttl_seconds":max_age}
+
+
+def update_view(k,tx,a,old,new,pair,expanded,w,b,lp,slots,stage,c,op,keys,h,gen,st,history,pending,*,clock,checkpoint):
+    """Same-owner presentation only. The original signed cold enrollment and founding operator record never change."""
+    import base64
+    key=lambda role: k.public(k.read(k.HOOK_TRUST/role,512),"gf3-hook-"+role,
+            "gf3-same-host-managed-hooks-"+("stage-approval" if role=="approval" else role)+"-v1")
+    roots={r:base64.b64decode(key(r),validate=True) for r in ("publisher","site","approval")}
+    live={r:w.public(row,r) for r,row in keys.items()}
+    k.need(len({k.sha(p) for p in roots.values()}|set(live.values()))==len(roots)+len(live),"managed-tool-role-keys-not-independent")
+    k.need(pair["managed_title"] is not None,"active-tool-update-only-allows-reviewed-title-literal")
+    ri=a.request;verb=a.action.removeprefix("managed-")
+    now=lambda:int(clock())
+    payload=old[2]["operator-entry"]
+    k.need(op.checked_command() and op.read(op.ENTRY,32768,0o700)==payload,"current-managed-entry-differs")
+    anchor=op.read(op.BASE/"admission.json",4096,0o600)
+    founding=op.admission(anchor,op.read(op.BASE/"admission.json.sig",2048,0o600),payload)
+    # Pin the founding cold review to its OWN source, not a future presentation commit.
+    registered_raw=k.read(op.REVIEW,8192);registered=c.decode(registered_raw)
+    k.need(registered.get("source")==founding["source_sha"],"original-cold-review-and-operator-source-differ")
+    ctrl=c.Control()
+    def state():
+        k.need(w.authorities()[0]==keys and all(base64.b64decode(key(r),validate=True)==v for r,v in roots.items()),
+               "tool-trust-roots-changed")
+        ledger=ctrl.load();rev,files=ctrl.reviewed_tools()
+        k.need(ledger["owner"]=="v2" and ledger["active"] is None and
+               all(files[r]==old[2]["hooks-"+r] for r in ("control","prepare","engine")),"unknown-owner-operation-or-hook-generation")
+        ctrl.maintenance_idle();ctrl.menu_idle();ingress=ctrl.current_v2_ingress();scheduler=c.scheduler_inventory()
+        current,d,(path,meta)=op.active_binding(payload,read_only=True);op.verified_runtime(path,meta)
+        k.need(op.checked_command() and k.hexval(ingress,64) and op.read(op.BASE/"admission.json",4096,0o600)==anchor and
+               d["generation_sha256"]==gen[4:] and d["slot_sha256"]==st["slot"] and op.read(op.REVIEW,8192)==registered_raw,
+               "signed-operator-or-registered-hook-state-changed")
+        return {"founding_admission":k.sha(anchor),"predecessor_admission":k.sha(current),"ledger":c.digest(ledger),
+                "owner":"v2","ownership_generation":ledger["generation"],"entry_sha256":k.sha(payload),
+                "stock_review_sha256":k.sha(registered_raw),"operator_machine_sha256":d["machine_sha256"],"review":rev,"current_ingress":ingress,
+                "boot":ctrl.boot_id(),"scheduler":scheduler,"role_pins":{**{r:k.sha(v) for r,v in roots.items()},**{"live_"+r:v for r,v in live.items()}}}
+    if verb=="self-status":
+        current,d,(path,meta)=op.active_binding(payload,read_only=True);op.verified_runtime(path,meta)
+        return {"result":"PENDING_DO_NOT_REPEAT" if pending else "VERIFIED_MANAGED_PRESENTATION_SELECTION","source":d["source_sha"],
+                "generation":gen,"request_state":"terminal" if ri in history else "unresolved" if ri and os.path.lexists(slots.HOME/("claim-"+ri+".json")) else "not-recorded",
+                "writes":False,"owner_observed":False,"writer_authorized":False}
+    up=verb.startswith("self-update");planning=verb.endswith("-plan")
+    k.need(up or verb in ("self-rollback","self-rollback-plan"),"wrong-managed-tool-operation")
+    start,end=([pair["from"],pair["to"]] if up else [pair["to"],pair["from"]])
+    k.need(not pending and ri not in history and st["slot"]==start["bundle_sha256"] and
+           (up or st["previous_slot"]==end["bundle_sha256"]),"managed-tool-predecessor-or-unresolved-operation")
+    target=new if up else old;raw=target[2]["passive-package"]
+    directory=k.INBOX if up else k.INBOX.parent/"tool-previous"
+    sig=k.read(directory/"gfctl-live-r4.pyz.sig",2048);manifest,expected=slots.allowed_slot_bytes(raw,sig)
+    expires=None;fence=None;check_clock=lambda:0
+    k.need(k.hexval(ri,32) and ri!="0"*32,"managed-tool-request-invalid")
+    intent=[None];action="upgrade" if up else "tool-rollback"
+    with _native_locks(k,c,ctrl) as stable:
+        base=state()
+        preview={"kind":"gfctl-managed-title-drain-preview/1","scope":lp.MANAGED_VIEW,"request":ri,"action":action,
+                 "host_id":st["host_id"],"host":h,"before":gen,"slot_metadata_sha256":k.sha(expected["package.json"][0]),"target":end,"package_pair":pair,"managed":base,"stock_plan_ttl_seconds":300}
+        intent_hash=k.sha(k.canonical(preview))
+        if planning:
+            return {"result":"PREVIEW_ONLY_NO_SIGNING_YET","preview":preview,"preparation_sha256":intent_hash,"writes":False}
+        k.need(intent_hash==a.confirm,"managed-tool-confirmation-not-exact")
+        def proposal():
+            check_clock();stable();k.need(now()<expires and state()==base and lp.host_facts()==h,"stale-managed-tool-plan")
+            at,row,seen,dirty=tx._tool_history(k,w,lp,slots,keys,now(),ri,intent[0])
+            k.need((at,row)==(gen,st) and not dirty and ri not in seen,"managed-tool-history-or-pending-changed")
+            s=os.statvfs(slots.HOME)
+            k.need(s.f_bavail*s.f_frsize>=(1<<30)+(len(raw)+expanded if up else 0) and s.f_favail>=6396,
+                   "managed-tool-space-or-inodes-insufficient")
+            w.verify(raw,sig,keys["release"],"release")
+            plan={"kind":"gfctl-managed-presentation-plan/1","scope":lp.MANAGED_VIEW,"action":action,"request_id":ri,"host_id":st["host_id"],
+                  **h,"before":gen,"installed_before":start["bundle_sha256"],"previous_slot":st["previous_slot"],
+                  "target":end["bundle_sha256"],"source_sha":end["source"],"bundle_sha256":end["bundle_sha256"],"managed":base,
+                  "package_pair":pair,"slot_metadata_sha256":k.sha(expected["package.json"][0]),"native_fence":fence,"expires":expires,"unchanged":False,"writer_authorized":False,"activation_authorized":False,"service_start":False}
+            ph=k.sha(k.canonical(plan));cap={**op.FIXED,**op.stock_binding(),"entry_sha256":k.sha(payload),
+                 "source_sha":end["source"],"slot_sha256":end["bundle_sha256"],"generation_sha256":ph,
+                 "slot_metadata_sha256":k.sha(expected["package.json"][0])}
+            return plan,cap,ph
+        # Hold the view EX as well as native locks THROUGH pre-existing raw stock plan expiry, new signatures,
+        # all rechecks and atomic publication. No native plan can be minted in the former TTL interval.
+        with slots.exclusive_view() as viewfd:
+            stable();_offer({"result":"DRAINING_NATIVE_PLANS","request_id":ri,"seconds":c.MAX_AGE+2,"application_stopped":False})
+            check_clock,fence=_drain(k,stable,clock,c.MAX_AGE)
+            expires=now()+115
+            p,cap,ph=proposal();operation=tx.operation_proposal(k,p,now())
+            _offer({"result":"SIGN_NEW_MANAGED_TITLE_PROPOSALS","plan":p,"plan_sha256":ph,"operation_proposal":operation,"operator_proposal":cap,"writes":False})
+            # Two independent fixed inboxes. Accept only the exact newly offered bytes and proof; stale files cannot
+            # activate the update. A missing/partial transfer or disconnect expires with the previous selection intact.
+            def ready():
+                stable();check_clock();k.need(now()<expires,"managed-tool-signing-window-expired")
+                try:
+                    return (w.read(lp.APPROVAL,4096)==k.canonical(operation) and k.read(INBOX/"admission.json",4096)==k.canonical(cap)
+                       and os.path.lexists(str(lp.APPROVAL)+".sig") and os.path.lexists(INBOX/"admission.json.sig"))
+                except FileNotFoundError:return False
+            while not ready():_sleep(.5)
+            def collect():
+                q,cd,ph2=proposal();k.need(q==p and cd==cap and ph2==ph,"managed-tool-predecessor-changed")
+                proof,osig=w.envelope(lp.APPROVAL,4096,keys["operation"],"operation");lp.approve_action(proof,q,now())
+                auth=k.read(INBOX/"admission.json",4096);asig=k.read(INBOX/"admission.json.sig",2048)
+                k.need(proof==k.canonical(operation) and auth==k.canonical(cd) and op.admission(auth,asig,payload)==cd,"wrong-managed-operator-admission")
+                return q,{"package":raw,"package_signature":sig,"keys":keys,"operator_record":auth,"operator_signature":asig},proof,osig
+            q,ctx,proof,osig=collect()
+            def point(label):
+                if label=="claimed":intent[0]=ph
+                checkpoint(label)
+            result=slots.apply((q,ctx),proof,osig,ph,collect,now,checkpoint=point,retained_view=viewfd)
+            chosen,doc,(path,meta)=op.active_binding(payload);op.verified_runtime(path,meta)
+            k.need(result["slot"]==end["bundle_sha256"] and doc==cap and k.document(chosen)==cap and
+                   k.sha(anchor)==base["founding_admission"] and c.digest(ctrl.load())==base["ledger"],"unknown-tool-selection-read-status")
+            return dict(result,version=end["version"],managed_console_updated=True,application_data_changed=False)

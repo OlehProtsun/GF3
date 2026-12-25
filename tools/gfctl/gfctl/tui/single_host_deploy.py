@@ -3,15 +3,17 @@ from __future__ import annotations
 
 import secrets
 import sys
+import time
 
 from rich.text import Text
 from textual.app import App, SuspendNotSupported
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.css.query import NoMatches
 from textual.events import Key
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Static
 
-from gfctl.adapters import single_host_deploy as stock
+from gfctl.adapters import single_host_deploy as stock, operator_summary as summary
 from gfctl.core.lab import Blocked
 from gfctl.tui.release_choice import ReleaseChoice
 from gfctl.tui.single_host_lifecycle import COMMANDS as LIFECYCLE, LifecycleMenu, stock_session
@@ -238,6 +240,9 @@ class DeployConsole(App):
         self.push_screen(ConfirmRelease(value),
                          lambda proceed: self._confirmed(value if proceed is True else None))
 
+    def _deploy_notification(self,review,result,elapsed):
+        return None  # The legacy console has no commissioned notification policy.
+
     def _confirmed(self,selected):
         review,self.pending = self.pending,None
         if selected is None or review is None or selected is not review:
@@ -246,6 +251,7 @@ class DeployConsole(App):
             self._draw()
             return
         result, refused = "unknown", False
+        began = time.monotonic()
         try:
             with self.suspend():
                 # Keep errors inside the suspend context so the Textual driver
@@ -263,7 +269,10 @@ class DeployConsole(App):
             self.note = "Допуск або термінал недоступні. Штатний деплой не викликано."
         else:
             result = result if result in MESSAGES else "unknown"
-            self.note = MESSAGES[result] + "\nЗапит: " + review.plan["request"]
+            elapsed = max(0,int(time.monotonic()-began))
+            self.note = MESSAGES[result] + "\nЗапит: " + review.plan["request"] + f" · {elapsed} с (не простій)"
+            if self._deploy_notification(review,result,elapsed)=="notification-error":
+                self.note += "\nНе записано сповіщення; результат операції не змінено."
             if result in {"running","live-intent","unknown"}:
                 self.ownership = {**self.ownership, "active":review.plan["request"]}
         self.busy = False
@@ -314,10 +323,53 @@ class MonitorGuide(ModalScreen[None]):
         if event.button.id=="guide-close": self.action_close()
 
 
+class MonitorPanel(ModalScreen[None]):
+    """The manager's own observations; no borrowing the separately enrolled passive reader."""
+    BINDINGS = [("escape","close","Назад"),("m","close","Назад")]
+    CSS = "#summary-container { height: 1fr; padding: 0 1; } #summary-tabs { height: auto; } #summary-details { height: auto; }"
+    def __init__(self):
+        super().__init__(); self.tab = 0
+    def compose(self):
+        yield Static("[1] Хост  [2] GF3  [3] Guard  [4] Копії  [5] Після reboot  [6] Журнали · Esc назад",
+                     id="summary-tabs",markup=False)
+        with VerticalScroll(id="summary-container"):
+            yield Static(id="summary-details",markup=False)
+        yield Footer()
+    def on_mount(self):
+        self.query_one("#summary-container",VerticalScroll).focus(); self.show_data()
+    def action_close(self): self.dismiss(None)
+    def on_key(self,event):
+        if event.key in ("1","2","3","4","5","6"):
+            self.tab = int(event.key)-1; event.stop()
+            self.query_one("#summary-container",VerticalScroll).scroll_home(animate=False); self.show_data()
+    def show_data(self):
+        from gfctl.tui.single_host import AREAS,signal_panel
+        d=self.app.summary; panel=AREAS[self.tab][0]
+        if not summary.usable(d,time.time()):
+            body=Text("Немає свіжого спостереження. Дочекайтеся оновлення; доступ до керування не змінено.")
+        else:
+            body=signal_panel(panel,d["signals"],d["at"],header="Лише читання · знімок "+summary.utc(d["at"]))
+            if self.tab==5:
+                from gfctl.adapters.operator_mail import status as mail_status
+                mail=mail_status(); ms=mail['state']
+                status={'unknown':'невідомо','enabled':'увімкнено','disabled':'не активовано'}[ms]
+                body.append('\n\nПошта: '+status)
+                if ms=='enabled':
+                    body.append(f" · у черзі {mail['pending']}, невизначена передача {mail['unknown']}")
+                    if mail['unknown']:
+                        body.append('\nЗвірте чергу MTA. Невизначену передачу автоматично не повторюємо.')
+                    if mail.get('last_mta_accepted_utc'):
+                        body.append('\nОстання передача MTA: '+mail['last_mta_accepted_utc']+' (не доказ доставки).')
+            if self.tab==3:
+                body.append("\nОкреме offsite-спостереження\n"+"\n".join(summary.site_lines(d["offsite"],True)))
+        self.query_one("#summary-details",Static).update(body)
+
+
 class ManagedConsole(DeployConsole):
     """Fixed root SSH menu; the observer and the legacy v1 shell never import it."""
-    TITLE = "GF3 v2 · Односерверне керування"
+    TITLE = "GF3 Control"
     CSS = """
+    #operator-overview { margin: 0 2; height: auto; }
     #operator-lifecycle-status { margin: 0 2; height: auto; }
     .operator-actions { height: auto; }
     .operator-actions Button { width: auto; min-width: 18; }
@@ -326,9 +378,55 @@ class ManagedConsole(DeployConsole):
                 ("r", "deploy_receipt", "Квитанція Deploy"), ("s", "storage", "Storage"),
                 ("x", "rollback", "Rollback"), ("v", "rollback_status", "Стан Rollback")]
 
-    def __init__(self, first, admit):
+    def __init__(self, first, admit, *, summary_read=None):
         super().__init__(first)
         self._admit = admit
+        self.summary_read = summary_read
+        self.summary = None
+        self.summary_busy = False
+
+    def on_mount(self):
+        super().on_mount()
+        if self.summary_read is not None:
+            self._refresh_summary()
+            self.set_interval(30, self._refresh_summary)
+            self.set_interval(5, self._expire_summary)
+
+    def _expire_summary(self):
+        if self.summary is not None and not summary.usable(self.summary,time.time()):
+            self._summary_ready(None,finished=False)
+
+    def _refresh_summary(self):
+        if self.summary_busy or self.busy or self.summary_read is None:
+            return
+        self.summary_busy = True
+        self.run_worker(self._sample_summary,thread=True,exit_on_error=False)
+
+    def _deploy_notification(self,review,result,elapsed):
+        from gfctl.adapters import operator_mail
+        return operator_mail.deploy(review.plan['request'],review.plan['target'],result,elapsed)
+
+    def _sample_summary(self):
+        result=None
+        try:
+            self._admitted()
+            result=self.summary_read()
+            self._admitted()
+        except (Blocked,*summary.workload.FAIL):
+            result=None
+        finally:
+            try: self.call_from_thread(self._summary_ready,result)
+            except RuntimeError: pass
+
+    def _summary_ready(self,result,*,finished=True):
+        if finished: self.summary_busy=False
+        self.summary=result if summary.usable(result,time.time()) else None
+        view=self.screen
+        if isinstance(view,MonitorPanel): view.show_data()
+        # The app's current query root is the active screen, not the underlying one.
+        try: self.screen_stack[0].query_one("#operator-overview",Static).update(summary.compact(self.summary,time.time(),title=self.TITLE))
+        except NoMatches: pass
+
 
     def _admitted(self):
         try:
@@ -337,6 +435,8 @@ class ManagedConsole(DeployConsole):
             raise Blocked("operator session withdrawn; no new operation admitted") from None
 
     def compose(self):
+        if self.summary_read is not None:
+            yield Static(summary.compact(None,time.time(),title=self.TITLE), id="operator-overview", markup=False)
         yield Static("", id="deploy-body", markup=False)
         with Horizontal(classes="operator-actions"):
             yield Button(Text("[11] Deploy PROD2"), id="deploy-11", variant="primary")
@@ -387,7 +487,7 @@ class ManagedConsole(DeployConsole):
     def action_monitoring(self):
         self.menu_prefix = False
         if not self.busy and not isinstance(self.screen,ModalScreen):
-            self.push_screen(MonitorGuide())
+            self.push_screen(MonitorPanel() if self.summary_read is not None else MonitorGuide())
 
     def action_application(self):
         self.menu_prefix = False
@@ -491,5 +591,5 @@ def run_managed(admit):
     first = stock.status()
     if first["owner"] != "v2":
         raise Blocked("v2 is not the active operator; leave this session to use the original v1")
-    ManagedConsole(first, admit).run()
+    ManagedConsole(first, admit, summary_read=summary.snapshot).run()
     return 0

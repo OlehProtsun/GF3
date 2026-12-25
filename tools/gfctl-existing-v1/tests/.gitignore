@@ -1,0 +1,3 @@
+# Disposable namespace fixtures generate private LAB role keys and signed packages.
+/tmp*/
+/.test-work/

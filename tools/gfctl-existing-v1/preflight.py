@@ -21,6 +21,7 @@ INBOX = Path("/var/lib/gfctl-v2-existing-v1-kit/inbox")
 RELEASE = Path("/etc/gfctl-v2-live-placement/trust/release")
 HOOK_TRUST = Path("/etc/gfctl-v2-managed-hooks/trust")
 OP_KIT = Path("/usr/local/libexec/gfctl-operator-kit/1")
+TOOL_HOME = Path("/opt/gfctl-v2-live-tool")
 OP_DEST = Path("/opt/gfctl-v2-operator")
 SETUP = Path("/usr/local/libexec/gfctl-v2-setup")
 LEGACY_ALIAS = Path("/usr/local/bin/gfctl")
@@ -31,6 +32,9 @@ STARTUP_VOLUME = Path("/var/lib/docker/volumes/gf3-data/_data/.gfctl-volume-id")
 STARTUP_NAMES = ("enrolled-generation","enrolled-volume","profile.json","profile.json.sig",
                  "qualification.json","qualification.json.sig")
 
+# Tool-only updater code is part of the installed bootstrap trust boundary, not just inbox release material.
+TOOL_PINS=("transactions","hooks-builder","hooks-stage","hooks-control","operator-entry","operator-installer")
+TOOL_TX = "eb6c23f70d889d0dec1f4187bec321d9551c243b54857fdf34e19521c91d227c"
 KIT_NS = "gfctl-existing-v1-kit-manifest-v1"
 WHO = "gfctl-live-release"
 RELEASE_NS = "gfctl-live-placement-release-v1"
@@ -158,17 +162,18 @@ def make_index(source,tree,parts):
         role:{"name":PARTS[role][0],"sha256":sha(raw),"bytes":len(raw)} for role,raw in parts.items()}}
 
 
-def captured_kit():
+def captured_kit(directory=None):
+    inbox=INBOX if directory is None else directory
     key=public(read(RELEASE,512),WHO,RELEASE_NS)
-    raw=read(INBOX/"kit.json",8192)
-    verify(raw,read(INBOX/"kit.json.sig",2048),key,WHO,KIT_NS)
+    raw=read(inbox/"kit.json",8192)
+    verify(raw,read(inbox/"kit.json.sig",2048),key,WHO,KIT_NS)
     kit=document(raw)
     need(kit.keys()==FIXED.keys()|{"source","tree","members"} and all(
         type(kit[k]) is type(v) and kit[k]==v for k,v in FIXED.items())
         and hexval(kit["source"],40) and hexval(kit["tree"],40)
         and type(kit["members"]) is dict and kit["members"].keys()==PARTS.keys(),"unknown-kit-manifest")
     allowed={v[0] for v in PARTS.values()}|{"kit.json","kit.json.sig","gfctl-live-r4.pyz.sig","hooks-manifest.json.sig"}
-    with os.scandir(INBOX) as entries:
+    with os.scandir(inbox) as entries:
         for i,e in enumerate(entries):
             need(i<len(allowed) and e.name in allowed,"foreign-kit-inbox-member")
     parts={}
@@ -176,12 +181,12 @@ def captured_kit():
         row=kit["members"][role]
         need(type(row) is dict and row.keys()=={"name","sha256","bytes"} and row["name"]==name
              and hexval(row["sha256"],64) and type(row["bytes"]) is int and 0<row["bytes"]<=bound,"unknown-kit-member")
-        body=read(INBOX/name,bound)
+        body=read(inbox/name,bound)
         need(len(body)==row["bytes"] and sha(body)==row["sha256"],"kit-member-byte-mismatch")
         parts[role]=body
     need(make_index(kit["source"],kit["tree"],parts)==kit,"kit-index-differs")
     # Both original release boundaries still apply. The manifest signature cannot replace either detached signature.
-    sig=read(INBOX/(PARTS["passive-package"][0]+".sig"),2048)
+    sig=read(inbox/(PARTS["passive-package"][0]+".sig"),2048)
     verify(parts["passive-package"],sig,key,WHO,RELEASE_NS)
     return kit,sha(raw),parts
 
@@ -493,6 +498,11 @@ def main():
     for verb in ("mirror-plan","mirror-place","mirror-withdraw-plan","mirror-withdraw"):
         x=subs.add_parser(verb,allow_abbrev=False);x.add_argument("--request",required=True)
         if verb in ("mirror-place","mirror-withdraw"):x.add_argument("--confirm",required=True)
+    for verb in ("self-status","self-update-plan","self-update","self-rollback-plan","self-rollback",
+                 "managed-self-status","managed-self-update-plan","managed-self-update","managed-self-rollback-plan","managed-self-rollback"):
+        x=subs.add_parser(verb,allow_abbrev=False);x.add_argument("--request",required=not verb.endswith("self-status"))
+        if not verb.startswith("managed-") and not verb.endswith("self-status"): x.add_argument("--expires",type=int,required=not verb.endswith("-plan"))
+        if verb.endswith(("self-update","self-rollback")):x.add_argument("--confirm",required=True)
     a=parser.parse_args()
     try:
         need(sys.platform=="linux" and os.getuid()==os.geteuid()==0 and Path(__file__)==SETUP and
@@ -504,10 +514,24 @@ def main():
             row=inspect(request)
         else:
             need(not any(os.path.lexists(p) for p in MARKERS),"disposable-identity-refused")
-            _,subject,parts=captured_kit()
+            index,subject,parts=captured_kit()
             need(read(SETUP,PARTS["setup"][2])==parts["setup"],"different-setup-bootstrap")
-            with captured_modules((("gfctl_setup_transactions",parts["transactions"]),)) as (tx,):
-                row=tx.perform(sys.modules[__name__],a,subject)
+            if a.action.startswith(("self-","managed-self-")):
+                current=captured_kit(INBOX.parent/"tool-previous")
+                need(sha(canonical({r:sha(parts[r]) for r in TOOL_PINS}))==TOOL_TX and current[2]["setup"]==parts["setup"] and current[2]["transactions"]==parts["transactions"],
+                     "setup-update-is-not-a-compatible-tool-update")
+                trusted_dir(TOOL_HOME);ptr=TOOL_HOME/"current";st=ptr.lstat();gen=os.readlink(ptr)
+                need(stat.S_ISLNK(st.st_mode) and st.st_uid==st.st_gid==0 and re.fullmatch("gen-[0-9a-f]{64}",gen),"untrusted-tool-generation")
+                slot=document(read(TOOL_HOME/gen/"state.json",4096)).get("slot")
+                need(hexval(slot,64),"tool-missing-selected-subject")
+                installed=read(TOOL_HOME/("slot-"+slot)/"bundle.pyz",20<<20)
+                need(sha(installed)==slot and installed in (parts["passive-package"],current[2]["passive-package"]),
+                     "neither-signed-kit-is-currently-installed")
+                with captured_modules((("gfctl_setup_transactions",parts["transactions"]),)) as (tx,):
+                    row=tx.tool_phase(sys.modules[__name__],a,current,(index,subject,parts))
+            else:
+                with captured_modules((("gfctl_setup_transactions",parts["transactions"]),)) as (tx,):
+                    row=tx.perform(sys.modules[__name__],a,subject)
         rc=0
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError,zipfile.BadZipFile,subprocess.SubprocessError) as fault:
         reason=reason_of(fault)

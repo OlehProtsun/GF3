@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -ISB
 """Fixed root TTY entry for separately commissioned, same-host management. No arg/env overrides."""
 from contextlib import ExitStack
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -20,6 +21,8 @@ ENTRY = BASE / "bin/gfctl"
 ALIAS = Path("/usr/local/bin/gfctl-v2")
 NS = "gf3-same-host-operator-entry-v2"
 WHO = "gf3-hook-site"
+OP_KEY=Path("/etc/gfctl-v2-live-placement/trust/operation")
+OP_WHO,OP_NS="gfctl-live-operation","gfctl-live-placement-operation-v1"
 SITE_PREFIX = b'gf3-hook-site namespaces="gf3-same-host-managed-hooks-site-v1" ssh-ed25519 '
 ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "HOME": "/nonexistent"}
 FIXED = {"kind": "gf3-same-host-operator-entry/2", "scope": "fixed-local-operator-tty",
@@ -74,13 +77,15 @@ def unique(pairs):
     return out
 
 
-def verify_signature(raw, sig):
-    configured = read(SITE, 1024)
-    need(configured.startswith(SITE_PREFIX) and
-         re.fullmatch(rb"[A-Za-z0-9+/]{68}\n", configured[len(SITE_PREFIX):]))
+def verify_signature(raw, sig, *, operation=False):
+    who, ns = (OP_WHO,OP_NS) if operation else (WHO,NS)
+    prefix=(who+' namespaces="'+ns+'" ssh-ed25519 ').encode() if operation else SITE_PREFIX
+    configured = read(OP_KEY if operation else SITE, 1024)
+    need(configured.startswith(prefix) and
+         re.fullmatch(rb"[A-Za-z0-9+/]{68}\n", configured[len(prefix):]))
     # Reuse the installed site *public* key but never accept a passive/staging
     # signature as authority for the managed entry.
-    authority = (WHO + ' namespaces="' + NS + '" ssh-ed25519 ').encode() + configured[len(SITE_PREFIX):]
+    authority = (who + ' namespaces="' + ns + '" ssh-ed25519 ').encode() + configured[len(prefix):]
     need(sig.startswith(b"-----BEGIN SSH SIGNATURE-----\n") and len(sig) <= 2048)
     flags = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SEAL
     with ExitStack() as stack:
@@ -93,7 +98,7 @@ def verify_signature(raw, sig):
             fcntl.fcntl(fd, fcntl.F_ADD_SEALS, flags)
             need(fcntl.fcntl(fd, fcntl.F_GET_SEALS) & flags == flags)
             fds.append(fd)
-        result = subprocess.run(["/usr/bin/ssh-keygen", "-Y", "verify", "-I", WHO, "-n", NS,
+        result = subprocess.run(["/usr/bin/ssh-keygen", "-Y", "verify", "-I", who, "-n", ns,
             "-f", f"/proc/self/fd/{fds[0]}", "-s", f"/proc/self/fd/{fds[1]}"], input=raw,
             env=ENV, cwd="/", pass_fds=fds, timeout=7, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         need(result.returncode == 0)
@@ -135,7 +140,7 @@ def selection(d):
     gen = "gen-" + d["generation_sha256"]
     need(stat.S_ISLNK(st.st_mode) and st.st_uid == st.st_gid == 0 and os.readlink(cur) == gen)
     state = json.loads(read(LIVE/gen/"state.json", 4096), object_pairs_hook=unique)
-    need(type(state) is dict and state.get("kind") == "gfctl-live-passive-generation/1"
+    need(type(state) is dict and state.get("kind") in ("gfctl-live-passive-generation/1","gfctl-live-managed-presentation-generation/1")
          and state.get("action") in ("place", "upgrade", "tool-rollback")
          and state.get("plan_sha256") == d["generation_sha256"] and state.get("slot") == d["slot_sha256"]
          and state.get("source_sha") == d["source_sha"] and state.get("slot_metadata_sha256") == d["slot_metadata_sha256"]
@@ -192,7 +197,7 @@ def checked_command(*, allow_absent=False):
 def clean_terminal():
     need(sys.platform == "linux" and os.getuid() == os.geteuid() == 0 and
          sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode and
-         all(os.isatty(fd) for fd in (0, 1, 2)) and sys.argv[1:] in ([],["--lifecycle-proposal"])
+         all(os.isatty(fd) for fd in (0, 1, 2)) and sys.argv[1:] in ([],["--lifecycle-proposal"],["--tool-version"])
          and Path(__file__) in (ENTRY, ALIAS) and checked_command())
     term = os.environ.get("TERM", "")
     need(term in {"xterm", "xterm-color", "xterm-256color", "screen", "screen-256color",
@@ -204,21 +209,91 @@ def clean_terminal():
 
 def main():
     clean_terminal()
+    with view_lease() as retained:
+        return console(retained)
+
+@contextmanager
+def view_lease():
+    protected_dir(LIVE)
+    fd=os.open(LIVE,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_SH|fcntl.LOCK_NB)
+        need(os.path.samestat(os.fstat(fd),LIVE.lstat()))
+        yield fd
+    finally:
+        os.close(fd)  # DO NOT explicitly unlock; the exact open description may survive in stock prepare.
+
+def view_receipts_complete(current):
+    # The managed writer and timer must not proceed after an unacknowledged, unselected TOOL claim.
+    # This is read-only. QUERY status/version can still identify the old/new selected immutable view.
+    with os.scandir(LIVE) as entries:
+        gens=set();claims=set()
+        for i,de in enumerate(entries):
+            n=de.name;need(i<180)
+            if n=="current" or re.fullmatch(r"slot-[a-f0-9]{64}",n):continue
+            if re.fullmatch(r"gen-[a-f0-9]{64}",n):gens.add(n);continue
+            if re.fullmatch(r"claim-[a-f0-9]{32}\.json",n):claims.add(n);continue
+            need(False)
+    while current is not None:
+        need(current in gens);gens.remove(current);g=LIVE/current
+        raw=read(g/"plan.json",16384,0o400);p=json.loads(raw,object_pairs_hook=unique)
+        need(sha(raw)==current[4:] and exact(p["request_id"],32))
+        n="claim-"+p["request_id"]+".json";need(n in claims);claims.remove(n)
+        d=json.loads(read(LIVE/n,4096,0o400),object_pairs_hook=unique)
+        need(d["generation"]==current and d["request_id"]==p["request_id"] and d["plan_sha256"]==current[4:])
+        current=p["before"]
+        need(current is None or type(current) is str and re.fullmatch(r"gen-[a-f0-9]{64}",current))
+    need(not gens and not claims)
+
+def active_binding(entry, *, read_only=False):
+    raw=read(BASE/"admission.json",4096,0o600);base=admission(raw,read(BASE/"admission.json.sig",2048,0o600),entry)
+    protected_dir(LIVE);name=os.readlink(LIVE/"current")
+    need(name.startswith("gen-") and exact(name[4:],64))
+    if not read_only:view_receipts_complete(name)
+    if name=="gen-"+base["generation_sha256"]:
+        return raw,base,selection(base)
+    g=LIVE/name;plan_raw=read(g/"plan.json",16384);plan=json.loads(plan_raw,object_pairs_hook=unique)
+    need(sha(plan_raw)==name[4:] and plan.get("kind")=="gfctl-managed-presentation-plan/1"
+         and plan.get("scope")=="same-host-operator-presentation-only/1" and plan["action"] in ("upgrade","tool-rollback")
+         and plan["managed"]["founding_admission"]==sha(raw) and plan["writer_authorized"] is False
+         and plan["activation_authorized"] is False)
+    state=json.loads(read(g/"state.json",4096,0o444),object_pairs_hook=unique)
+    a=read(g/"approval.json",4096,0o400);proof=json.loads(a,object_pairs_hook=unique)
+    verify_signature(a,read(g/"approval.json.sig",2048,0o400),operation=True)
+    need(state["kind"]=="gfctl-live-managed-presentation-generation/1" and state["approval_sha256"]==sha(a)
+         and all(proof[k]==plan[k] for k in ("scope","action","request_id","machine_sha256","boot_sha256","before","target","host_id","bundle_sha256","expires"))
+         and proof["kind"]=="gfctl-managed-presentation-approval/1" and proof["plan_sha256"]==name[4:]
+         and proof["writer_authorized"] is False and proof["activation_authorized"] is False)
+    req=proof["request_id"];need(exact(req,32))
+    claim=json.loads(read(LIVE/("claim-"+req+".json"),4096,0o400),object_pairs_hook=unique)
+    need(claim=={"kind":"gfctl-live-placement-claim/1","request_id":req,"machine_sha256":proof["machine_sha256"],
+         "boot_sha256":proof["boot_sha256"],"plan_sha256":name[4:],"approval_sha256":sha(a),"generation":name})
+    doc=read(g/"operator-admission.json",4096,0o400);sig=read(g/"operator-admission.json.sig",2048,0o400)
+    d=admission(doc,sig,entry)  # original independent SITE purpose, not a passive placement signature
+    need(all(d[k]==base[k] for k in ("stock_review_sha256","machine_sha256","entry_sha256"))
+         and (d["generation_sha256"],d["slot_sha256"],d["source_sha"])==(name[4:],plan["target"],plan["source_sha"]))
+    return doc,d,selection(d)
+
+def console(retained):
     entry = read(ENTRY, 32768, 0o700)
-    def inspect():
-        raw = read(BASE/"admission.json", 4096, 0o600)
-        sig = read(BASE/"admission.json.sig", 2048, 0o600)
-        d = admission(raw, sig, entry)
-        return raw, selection(d)
-    original, (slot, meta) = inspect()
+    read_only=sys.argv[1:]==["--tool-version"]
+    original, binding, (slot,meta) = active_binding(entry,read_only=read_only)
     runtime = verified_runtime(slot, meta)
     def still_current():
         need(checked_command())
-        need(read(ENTRY, 32768, 0o700) == entry and inspect()[0] == original)
+        need(read(ENTRY,32768,0o700)==entry and os.path.samestat(os.fstat(retained),LIVE.lstat())
+             and active_binding(entry,read_only=read_only)[0]==original)
     still_current()
     sys.path.append(str(runtime))  # stdlib first; -I -S excludes site, cwd and PYTHONPATH
     from gfctl.core.lab import Blocked
     try:
+        if sys.argv[1:]==["--tool-version"]:
+            from gfctl.tui.single_host_deploy import ManagedConsole
+            still_current()
+            print(json.dumps({"kind":"gfctl-installed-operator-version/1","source":binding["source_sha"],
+                "slot_sha256":binding["slot_sha256"],"generation_sha256":binding["generation_sha256"],
+                "title":ManagedConsole.TITLE,"writes":False},ensure_ascii=False,sort_keys=True))
+            return 0
         if sys.argv[1:]==["--lifecycle-proposal"]:
             mod="lib/gfctl/adapters/single_host_lifecycle_proposal.py"
             need(mod in meta["library_hashes"])
@@ -234,6 +309,8 @@ def main():
                 raise Blocked("no complete independent lifecycle preparation facts") from None
             print(json.dumps(result,sort_keys=True,separators=(",",":"),allow_nan=False))
             return 0
+        from gfctl.adapters import single_host_deploy as stock
+        stock.bind_tool_lease(retained,still_current)
         from gfctl.tui.single_host_deploy import run_managed
         return run_managed(still_current)
     except Blocked:

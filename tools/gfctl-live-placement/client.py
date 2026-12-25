@@ -40,7 +40,7 @@ def selected():
     need(stat.S_ISLNK(s.st_mode) and s.st_uid==0)
     g=os.readlink(p);need(re.fullmatch(r'gen-[a-f0-9]{64}',g) and Path(__file__).resolve()==HOME/g/'client.py')
     state=json.loads(read(HOME/g/'state.json',4096));slot_id=state.get('slot')
-    need(state.get('kind')=='gfctl-live-passive-generation/1' and state.get('plan_sha256')==g[4:]
+    need(state.get('kind') in ('gfctl-live-passive-generation/1','gfctl-live-managed-presentation-generation/1') and state.get('plan_sha256')==g[4:]
          and state.get('management_activation',False) is False and state.get('activation_authorized') is False
          and state.get('writer_authorized') is False and type(slot_id) is str and re.fullmatch(r'[a-f0-9]{64}',slot_id))
     slot=HOME/('slot-'+slot_id)

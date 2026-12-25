@@ -104,6 +104,14 @@ def run(a):
                    and state['firmware_sha256']==c['host']['firmware_sha256']),'foreign-live-tool-machine')
             emit({'result':'PLACEMENT_READBACK','generation':name,'state':state})
         return
+    # This original tool-only plan cannot reselect or withdraw a commissioned operator, even if ownership was returned to v1.
+    # Managed presentation selection requires its separately signed operator admission in the fixed setup, not a v1 witness.
+    blockers=(Path("/opt/gfctl-v2-operator"),Path("/usr/local/bin/gfctl-v2"),Path("/etc/gfctl/same-host-release-review.json"),
+              Path("/var/lib/gf3-deploy/gfctl-same-host-control.json"),Path("/usr/local/libexec/gf3/gf3_same_host_control.py"))
+    for mark in blockers:
+        try:mark.lstat()
+        except FileNotFoundError:continue
+        need(False,"commissioned-host-use-dedicated-tool-plan")
     need(match(HEX32,a.request_id) and a.request_id!='0'*32,'typed-live-request-id-required')
     if a.verb=='apply':
         need(match(HEX64,a.confirm) and type(a.expires) is int,'exact-live-confirmation-required')

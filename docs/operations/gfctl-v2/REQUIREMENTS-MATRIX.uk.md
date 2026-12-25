@@ -23,3 +23,23 @@
 - Відомий завершений запит читається, не повторюється; невизначений блокує новий ефект. Не виправляти невизначеність очищенням журналу.
 - Усі захищені поля залишаються обов'язковими. Успішний тест або архів не створює дозволу на робочий сервер.
 - Не видаляти старий v1, старий offsite таймер, дані або резервні копії. Авторитетні підписи та фактичні передумови звірити разом із власником.
+
+## Single-Server Simplified — поточний інтеграційний контроль
+
+Оператор один (Олег, один ПК), хост один. Прийняті раніше `65ce1ad` / CI313 / VM35, мінімальний APP `566390e` / CI317 / LAB7 та окремий TOOL `c0032b9` незмінні. [LAB14](https://github.com/OlehProtsun/GF3/actions/runs/51790976393/attempts/1) на `0ec7fcf` підтвердив три дійсні [11] у LAB (31,3 / 18 / 18 с) і два ordinary releases без повторного commissioning; це не production admission. Незалежний daily-аудит: 69/69 компонентних тестів, проте виявлено два операційні недоліки. Ця секція не замінює історичні докази.
+
+| ID | Вимога / критерій | Початковий статус для зміненого комплекту |
+|---|---|---|
+| SS-01 | D1: GitHub quota (≥84 anonymous server GET до [11]); fresh exact canonical SHA/run/attempt near effect; bounded failure та запас для stock [11] | У роботі; доказ із незалежного офлайн-лічильника, не live rate-limit тест. |
+| SS-02 | Один owner entry, без manual SHA/JSON/OCI transfer, purpose-separated keys локально, [11] окремо підтверджує конкретний Deploy | У роботі; LAB14 на test roles/local pipe, real issuer/host pending. |
+| SS-03 | Hourly app local ring 10 (10–20), hourly offsite 24, 7 daily, **всі weekly IDs безстроково**, hold/predeploy/last verified per exact identifier; actual Restore | У роботі; APP ring не змінюємо. Offsite нова policy не активована. |
+| SS-04 | Compact real dashboard, bounded probes, actual freshness/unknown, storage, Guard postboot, actual installed [11] | У роботі; базові старі докази збережені. |
+| SS-05 | Інфраструктурний email через перевірений штатний transport; dedup, missed backup/critical risk/recovery, тестовий sink лише в LAB | У роботі; реальний email transport/recipient не спостерігали. |
+| SS-06 | Сумісне підписане versioned оновлення самого GFCTL, predecessor + locks + receipts, rollback без заміни SQLite; managed active tool update окремо від passive slot | У роботі; старий паспорт passive slots не є доказом активного upgrade. |
+| SS-07 | Вимірювання CI/підготовки/Deploy/downtime окремо; repeat full CI лише при зміні exact залежності, не зменшувати coverage | У роботі; CI317 історичний ~32:44, target 10–15 хв не є доведеним. |
+| SS-08 | Окремі AUDIT та INSTALL/UPGRADE пакети, SHA/CRC/manifest, прості українські інструкції, без LAB credentials або робочої авторизації | Очікує кваліфікації. |
+| SS-09 | D2 фізична multi-custodian координація | Відкладено: один ПК/оператор; окремі рольові ключі та докази залишаються. |
+| SS-10 | D04/D05 незалежний сервер та cutover | Заморожено. |
+| SS-11 | Реальне встановлення, власник v1→v2, canonical push CI, справжні role pins, approved publisher, свіжа backup+verified restore, VNC та preflight | Зовнішні передумови; **NO-GO** до окремих дозволів і позитивних доказів. |
+
+Статуси цієї секції оновлюються за фактичними результатами нового SHA. Нічого тут не надає права зміни production.

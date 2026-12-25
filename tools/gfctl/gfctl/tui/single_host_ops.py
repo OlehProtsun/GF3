@@ -137,11 +137,16 @@ def _storage_dialog(ctrl, managed):
         state=ctrl.load()
         print("GF3 · Local Storage\n"
               "Можна видалити лише один прострочений власний кеш аналізу gfctl. БД, GIF, логи, образи й бекапи не є кандидатами.")
-        print("I · квитанція попереднього запиту")
+        print("I · квитанція попереднього запиту    O · Offsite Storage / Backup History / Restore Verification")
         if state["owner"]=="v2" and state["active"] is None:
             print("V · використання диска й кеші (без запису)    A · зберегти новий аналіз    C · переглянути очищення")
         choice=input("Дія або Enter для виходу: ").strip().upper()
         if not choice:return 0
+        if choice=="O":
+            from gfctl.adapters.operator_summary import offsite_status,site_lines
+            print("Лише читання локального звіту; перевірку на BX11 не запускаємо.")
+            print("\n".join(site_lines(offsite_status(),True)))
+            return 0
         if choice=="I":
             req=input("32-символьний номер запиту: ").strip()
             out=managed.inspect_request(ctrl,req)

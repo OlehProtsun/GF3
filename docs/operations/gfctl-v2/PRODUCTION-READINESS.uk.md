@@ -23,3 +23,13 @@
 5. У разі обриву SSH прочитати durable request receipt, з'ясувати фактичну фазу. Не повторювати невизначену операцію, не чистити захисний журнал, не робити випадкового rollback даних.
 
 Цей файл навмисно не містить приватних SSH-ключів, паролів, шляхів до реальних копій або контактів BX11.
+
+## Single-Server Simplified — після прийнятих first transition та daily LAB
+
+Точний APP `566390e` (13 шляхів) і TOOL `c0032b9` заморожено. D1 (квота GitHub) залишається обов'язковим виправленням для щоденного користування; D2 split custody не є умовою одного оператора, але signature namespaces/purpose залишаються. Новий TOOL та daily support потребують власної точної кваліфікації. Жодної зміни ci.yml у першому APP.
+
+Retention policy: зберігати всі завершені weekly snapshots безстроково; при нестачі 1 TB — alert і fail-safe без видалення weekly. Старий локальний ring 10 і старий Restic таймер не перезаписувати: нові захищені класи поза старою ротацією, old repository policy не може їх торкатися. Доступ на запис SFTP не доводить WORM; міграція реального Box/retention планується лише після окремого схвалення і повного підтвердженого restore. Не переносити production credentials до LAB/публічних артефактів.
+
+Інфраструктурний email — тільки перевірений наявний канал, не employee reset і не Telegram. Без справжньої налаштованої пошти/доступності хоста сповіщення не гарантовані; LAB test sink не є production send. Оновлення TOOL окремо від APP, passive update окремо від active managed version; непідтверджений upgrade не ставити на live host.
+
+Реальне встановлення: спочатку read-only preflight власника, свіжі резервні дані та isolated restore, VNC/rescue готовність, штатні role pins і підписи, окремі approved decisions. Фактичний canonical PROD2 merge/push CI та per-release evidence прив'язати до отриманого SHA. Застосовний LAB7/LAB14 не є цим дозволом. Новий фінальний стан і залишені blockers повинні бути перевірені окремим аудитом.

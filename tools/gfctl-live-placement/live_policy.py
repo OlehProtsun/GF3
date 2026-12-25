@@ -23,6 +23,7 @@ V1_PROFILE='1a8d5da3f2a1e874bba2a8e59232fee01cec880f'
 LAB_MARKERS=(Path('/etc/gfctl-r4/disposable-v1.json'),Path('/etc/gfctl-v2/disposable-lab.json'),Path('/etc/gfctl-disposable.json'))
 PLACE={'place','upgrade'}
 ACTIONS=PLACE|{'tool-rollback','withdraw'}
+MANAGED_VIEW='same-host-operator-presentation-only/1'
 HOST=r'[a-z][a-z0-9-]{0,62}'
 STABLE_FIELDS={'host','checkout','active','app','guard','menu','capacity','helpers','maintenance_clear','proxy'}
 
@@ -128,7 +129,11 @@ def observe_compatibility(raw,h,host,base,now):
 
 def approve_action(raw,p,now,*,reconcile=False):
     d=doc(raw)
-    fixed={'kind':'gfctl-live-placement-approval/1','scope':SCOPE,'host_id':p['host_id'],'machine_sha256':p['machine_sha256'],
+    managed=p.get("scope")==MANAGED_VIEW
+    need((managed and p.get("kind")=="gfctl-managed-presentation-plan/1" and p["action"] in {"upgrade","tool-rollback"}
+          and "managed" in p and not p.get("observation")) or (not managed and p.get("scope")==SCOPE),"wrong-tool-plan-scope")
+    fixed={'kind':'gfctl-managed-presentation-approval/1' if managed else 'gfctl-live-placement-approval/1',
+      'scope':MANAGED_VIEW if managed else SCOPE,'host_id':p['host_id'],'machine_sha256':p['machine_sha256'],
       'boot_sha256':p['boot_sha256'],'request_id':p['request_id'],'action':p['action'],'plan_sha256':sha(canonical(p)),
       'bundle_sha256':p['bundle_sha256'],'before':p['before'],'target':p['target'],'expires':p['expires'],
       'writer_authorized':False,'activation_authorized':False}

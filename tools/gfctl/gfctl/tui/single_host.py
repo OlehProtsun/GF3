@@ -243,10 +243,16 @@ def display(panel, result, *, now=None):
         text.append(WAIT+"\n",style="yellow")
         text.append("Перевірте доступ або дочекайтеся свіжої квитанції.")
         return text
-    text.append(result["host_id"]+" · Лише читання · "+result["timestamp"]+"\n",style="dim")
+    return signal_panel(panel,result["signals"],now,header=result["host_id"]+" · Лише читання · "+result["timestamp"])
+
+
+def signal_panel(panel, signals, now, *, header):
+    """Display typed signals; caller owns admission. This function never produces a grant."""
+    text=Text("GF3 · "+panel+"\n",style="bold cyan")
+    text.append(header+"\n",style="dim")
     rows=dict(AREAS)[panel]
     for key,label in rows:
-        rec=sample(key,result["signals"].get(key),now)
+        rec=sample(key,signals.get(key),now)
         val=rec["value"]
         txt="Невідомо"
         style="yellow"
@@ -263,28 +269,28 @@ def display(panel, result, *, now=None):
                     txt=f"{val} {unit}" if unit not in ("state","copies","restarts","migrations","containers") else str(val)
                 style="white"
             elif type(val) is list and key in ("kernel_installed","systemd_failed_units"):
-                txt=list_value(key,val,result["signals"],now)
+                txt=list_value(key,val,signals,now)
                 style="white" if txt!="Неузгоджені дані" else "yellow"
             elif type(val) is str:
                 txt=val
                 style="red" if val in BAD else "green" if val in GOOD else "white"
         elif key=="guard_last_completed_at" and rec["quality"] in ("unknown","unavailable"):
-            cycle=sample("guard_cycle",result["signals"].get("guard_cycle"),now)
+            cycle=sample("guard_cycle",signals.get("guard_cycle"),now)
             if cycle["quality"]=="fresh" and cycle["value"] in ("first_scheduled","first_dispatch"):
                 txt="Перший запуск ще очікується (не помилка)"
                 style="dim"
         text.append(label+"  ",style="bold")
         text.append(txt+"\n",style=style)
     if panel=="Служби та Guard":
-        guard_history(text,result["signals"],now)
+        guard_history(text,signals,now)
     if panel=="Локальні копії":
-        backup_history(text,result["signals"],now)
+        backup_history(text,signals,now)
     if panel=="Діагностика після reboot":
         text.append("Стан і автозапуск — різні дані. Наприклад, увімкнений ssh.socket може "
                     "приймати SSH без окремо увімкненого ssh.service. Відновлення з копії "
                     "і доступність BX11 цим екраном не перевіряються.",style="dim")
     if panel=="Журнали":
-        event_log(text,result["signals"],now)
+        event_log(text,signals,now)
     return text
 
 

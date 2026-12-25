@@ -141,10 +141,8 @@ def execute(a):
             raise Invalid("production deploy requires a dedicated interactive TTY and accepts no options")
         if sys.platform!="linux" or os.geteuid()!=0 or os.getuid()!=0:
             raise Blocked("production deploy requires the separate commissioned root operator console")
-        if importlib.util.find_spec("textual") is None:
-            raise Dependency("Optional Textual UI not installed. Use the reviewed stock operator instead.")
-        from gfctl.tui.single_host_deploy import run
-        return None,run()
+        # A standalone wheel does not inherit the signed operator admission or its retained view lease.
+        raise Blocked("Use the separately admitted gfctl-v2 entry and option [11].")
     if (a.scan_id is not None or a.object_id) and k!="cleanup plan":
         raise Invalid("Storage selection is only accepted by cleanup plan")
     if k=="cleanup plan" and a.service and a.confirm is not None:

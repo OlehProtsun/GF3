@@ -171,11 +171,14 @@ def main(wheels):
     meta=raw({"kind":"gfctl-live-passive-slot/1","source_sha":SOURCE,"bundle_sha256":SLOT,
               "library_hashes":hashes,"management_activation":False})
     write(slot/"package.json",meta)
+    initial=raw({"request_id":"9"*32,"before":None});GP=HASH(initial)
     state=raw({"kind":"gfctl-live-passive-generation/1","action":"place","source_sha":SOURCE,
                "slot":SLOT,"slot_metadata_sha256":HASH(meta),"plan_sha256":GP,
                "writer_authorized":False,"activation_authorized":False})
     gen=live/("gen-"+GP)
     write(gen/"state.json",state)
+    write(gen/"plan.json",initial,0o400)
+    write(live/("claim-"+"9"*32+".json"),raw({"generation":"gen-"+GP,"request_id":"9"*32,"plan_sha256":GP}),0o400)
     (live/"current").symlink_to(gen.name)
     key=Path("/tmp/fixture-site")
     run(["/usr/bin/ssh-keygen","-q","-t","ed25519","-N","","-f",str(key)])
@@ -231,9 +234,9 @@ def main(wheels):
     # regression and both safe default exits. There is no positive live grant.
     for size, decline in (((80,24), b"\x1b"), ((120,36), b"\r")):
         code,guide=pty_command(root,shell,(("[M] Моніторинг".encode(),b"m"),
-                                           (b"/opt/gfctl-v2-live-tool/current/gfctl production dashboard",b"\x11")),
+                                           ("[5] Після reboot".encode(),b"3"),(b"Guard",b"\x1b"),(b"GF3 Control",b"q")),
                                size=size,progress=True)
-        assert code==0 and "Моніторинг і журнали".encode() in guide
+        assert code==0 and "[5] Після reboot".encode() in guide and b"Guard" in guide
         # A separate new session proves missing evidence cannot enable lifecycle.
         code,life=pty_command(root,shell,((b"Start / Stop / Restart: [A]",b"a"),
                                           ("Керування заблоковано".encode(),b"\x11")),size=size,progress=True)

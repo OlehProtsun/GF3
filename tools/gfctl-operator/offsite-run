@@ -1,0 +1,83 @@
+#!/usr/bin/python3 -ISB
+"""Fixed backup-only systemd entry. Reuse an independently admitted slot; never bypass the root TTY control entry."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+from types import ModuleType
+
+ENTRY=Path("/opt/gfctl-v2-operator/bin/gfctl")
+# The bootstrap may execute this one existing stock verifier ONLY, before slot imports.
+PIN="c7e0e99101d1d30708002c784c59a96bbdd1d1b0544b7f798e266dfc63e957f4"
+
+
+def need(ok):
+    if not ok:raise ValueError("unapproved offsite entry")
+
+
+def pinned():
+    for path in ENTRY.parents:
+        s=path.lstat();need(stat.S_ISDIR(s.st_mode) and s.st_uid==s.st_gid==0 and not s.st_mode&0o022)
+    fd=os.open(ENTRY,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+    with os.fdopen(fd,"rb") as f:
+        s=os.fstat(fd)
+        need(stat.S_ISREG(s.st_mode) and s.st_uid==s.st_gid==0 and s.st_nlink==1 and stat.S_IMODE(s.st_mode)==0o700
+             and not {"system.posix_acl_access","system.posix_acl_default"}.intersection(os.listxattr(fd)))
+        raw=f.read(32769);need(len(raw)==s.st_size<=32768 and os.path.samestat(s,ENTRY.lstat()) and
+                               hashlib.sha256(raw).hexdigest()==PIN)
+    return raw
+
+
+def main():
+    need(sys.platform=="linux" and os.getuid()==os.geteuid()==0 and len(sys.argv)==1 and
+         sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode)
+    os.umask(0o077);os.chdir("/");os.environ.clear();os.environ.update(PATH="/usr/bin:/bin",LC_ALL="C",HOME="/nonexistent")
+    raw=pinned()
+    stock=ModuleType("_gfctl_stock_slot_verifier");stock.__file__=str(ENTRY)
+    exec(compile(raw,str(ENTRY),"exec",dont_inherit=True),stock.__dict__)
+    return run_verified(stock,raw)
+
+
+def run_verified(stock,raw):
+    # The same anchored directory descriptor/flock as the installed operator and the EX installer.
+    # No check-then-lock gap; stock handles both founding AND individually signed later generations.
+    with stock.view_lease() as retained:
+        need(stock.checked_command() and stock.read(ENTRY,32768,0o700)==raw)
+        doc,binding,(slot,meta)=stock.active_binding(raw)
+        keys=("lib/gfctl/adapters/offsite_enrolled.py","lib/gfctl/adapters/operator_mail.py")
+        need(all(k in meta["library_hashes"] for k in keys))
+        path=stock.verified_runtime(slot,meta)
+        def current():
+            need(stock.checked_command() and stock.read(ENTRY,32768,0o700)==raw and
+                 os.path.samestat(os.fstat(retained),stock.LIVE.lstat()) and stock.active_binding(raw)[0]==doc)
+        current();sys.path.append(str(path))
+        try:
+            return dispatch(slot,keys,current)
+        finally:
+            sys.path.remove(str(path))
+
+
+def dispatch(slot,keys,current):
+    from gfctl.adapters import offsite_enrolled,operator_mail
+    need(Path(offsite_enrolled.__file__)==slot/keys[0] and Path(operator_mail.__file__)==slot/keys[1]);current()
+    code=0
+    if os.path.lexists(offsite_enrolled.CFG/"enrollment.json"):
+        code=offsite_enrolled.main(current)
+    else:
+        print('{"result":"offsite-not-enrolled"}')
+    # Backup mutex is gone; the LIVE generation lease is NOT. Mail failures are independent,
+    # but a changed or unadmitted view must fail outside that isolation and cannot send mail.
+    current()
+    try:
+        operator_mail.scheduled_tick()
+    except Exception:
+        print('{"mail":"not-confirmed"}',file=sys.stderr)
+    current();return code
+
+
+if __name__=="__main__":
+    try:raise SystemExit(main())
+    except Exception:
+        print('{"result":"offsite-entry-not-admitted"}');raise SystemExit(3)

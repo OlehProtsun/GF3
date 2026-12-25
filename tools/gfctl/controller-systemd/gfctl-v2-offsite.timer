@@ -1,0 +1,11 @@
+[Unit]
+Description=Observe newly completed hourly GF3 copy and deliver it to its separate offsite repository
+
+[Timer]
+OnCalendar=*-*-* *:20:00 UTC
+Persistent=true
+AccuracySec=30s
+Unit=gfctl-v2-offsite.service
+
+[Install]
+WantedBy=timers.target

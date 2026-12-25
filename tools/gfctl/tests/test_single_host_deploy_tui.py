@@ -136,10 +136,15 @@ class Gateway(unittest.TestCase):
             with self.assertRaises(Blocked):
                 stock.apply(review,"z"*40)
             p.assert_not_called()
-            self.assertEqual(stock.apply(review,SHA),"release-completed")
+            # Direct callers without the installed operator lease cannot launch a writer.
+            with self.assertRaises(Blocked):
+                stock.apply(review,SHA)
+            p.assert_not_called()
+            with patch.object(stock,"_retained_view",return_value=42):
+                self.assertEqual(stock.apply(review,SHA),"release-completed")
             p.assert_called_once_with([stock.PYTHON,"-I","-S","-B",str(stock.PREPARER),"--same-host-deploy",SHA,
                                        "--request",REQUEST,"--issued",str(NOW),"--confirm",review.approval],
-                                      env=stock.ENV,cwd="/")
+                                      env=stock.ENV,cwd="/",pass_fds=(42,))
             self.assertEqual(child.wait.call_count,2)
         with patch.object(stock,"status",return_value=IDLE), patch.object(stock,"verify_tools"), \
                  patch.object(stock.time,"time",return_value=NOW), patch.object(stock,"_terminal_prepare",return_value=0), \
@@ -156,16 +161,16 @@ class Gateway(unittest.TestCase):
                 self.assertEqual(main(["production","deploy",*args]),2)
             launched.assert_not_called()
 
-    def test_exact_root_cli_entry_and_distinct_read_only_dashboard(self):
+    def test_direct_root_cli_cannot_bypass_installed_operator_and_read_only_dashboard_remains(self):
         with patch("sys.stdin.isatty",return_value=True), patch("sys.stdout.isatty",return_value=True), \
                 patch("sys.platform","linux"), patch("os.geteuid",return_value=0,create=True), patch("os.getuid",return_value=0,create=True), \
                 patch("gfctl.tui.single_host_deploy.run",return_value=0) as writer, \
                 patch("gfctl.tui.single_host.run",return_value=7) as reader:
             self.assertEqual(main(["production","dashboard"]),7)
             writer.assert_not_called()
-            self.assertEqual(main(["production","deploy"]),0)
+            self.assertEqual(main(["production","deploy"]),3)
             reader.assert_called_once_with()
-            writer.assert_called_once_with()
+            writer.assert_not_called()
 
 
 class TextualDeploy(unittest.IsolatedAsyncioTestCase):

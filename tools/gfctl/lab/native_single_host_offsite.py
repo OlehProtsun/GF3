@@ -1,0 +1,179 @@
+"""Fresh GitHub-hosted Ubuntu VM ONLY. Actual signed slot + stock operator installer + systemd timer.
+No remote repository/config/secrets, no cloud API, no Docker operation, no production flags.
+"""
+import argparse
+import fcntl
+import hashlib
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import runpy
+import subprocess as sp
+import tempfile
+import time
+import threading
+import zipfile
+
+
+def require(x,msg):
+    if not x:raise RuntimeError(msg)
+def canon(obj):return json.dumps(obj,separators=(",",":"),sort_keys=True).encode()
+def h(raw):return hashlib.sha256(raw).hexdigest()
+def run(*cmd,**kw):return sp.run(list(cmd),stdout=sp.PIPE,stderr=sp.PIPE,check=True,timeout=60,**kw).stdout
+def write(p,b,mode=0o600):
+    p.parent.mkdir(mode=0o755,parents=True,exist_ok=True)
+    with p.open("xb") as f:f.write(b)
+    p.chmod(mode)
+
+
+def main():
+    a=argparse.ArgumentParser();a.add_argument("--kit",type=Path,required=True,help="newly built exact gfctl-live-r4.pyz")
+    a.add_argument("--tool-sha",required=True);a.add_argument("--receipt",type=Path,required=True);opts=a.parse_args()
+    e=os.environ;root=Path(__file__).resolve().parents[3]
+    require(os.getuid()==os.geteuid()==0 and Path("/proc/1/comm").read_text().strip()=="systemd" and
+            e.get("GITHUB_ACTIONS")=="true" and e.get("RUNNER_ENVIRONMENT")=="github-hosted" and
+            e.get("GITHUB_REPOSITORY")=="OlehProtsun/GF3" and e.get("GITHUB_EVENT_NAME")=="workflow_dispatch" and
+            e.get("GITHUB_REF","").startswith("refs/heads/codex/") and re.fullmatch(r"[1-9][0-9]+",e.get("GITHUB_RUN_ID","")) and
+            Path("/proc/sys/kernel/hostname").read_text().strip()!="gf-prod-01","only a new isolated hosted Actions VM")
+    rev=run("git","-c","safe.directory="+str(root),"-C",str(root),"rev-parse","HEAD").decode().strip()
+    require(re.fullmatch(r"[a-f0-9]{40}",opts.tool_sha) and rev==opts.tool_sha,"exact product checkout required")
+    base=Path("/opt/gfctl-v2-live-tool");ctr=Path("/usr/local/libexec/gf3");okit=Path("/usr/local/libexec/gfctl-operator-kit/1")
+    adm=Path("/var/lib/gfctl-v2-managed-hooks/inbox/operator-console-v1")
+    service=Path("/run/systemd/system/gfctl-v2-offsite.service");timer=service.with_suffix(".timer")
+    launcher=Path("/usr/local/libexec/gfctl-v2/offsite-run");roll=Path("/etc/gfctl/same-host-release-review.json")
+    target=Path("/opt/gfctl-v2-operator");site=Path("/etc/gfctl-v2-managed-hooks/trust/site")
+    lk1=Path("/var/lib/gf3-deploy/gfctl-prepare.lock");lk2=Path("/run/lock/gf3-prod-deploy.lock")
+    runtime_enable=timer.parent/"timers.target.wants"/timer.name
+    for p in (base,target,ctr,okit.parent,adm.parents[1],launcher.parent,site.parents[1],roll.parent,lk1.parent,lk2,service,timer,
+              timer.with_name(timer.name+".d"),runtime_enable,Path("/opt/gf"),Path("/usr/local/bin/gfctl"),
+              Path("/usr/local/bin/gfctl-v2"),Path("/etc/gfctl-v2-offsite"),Path("/etc/gfctl-v2/notifications.json"),
+              Path("/var/lib/docker/volumes/gf3-data")):
+        require(not os.path.lexists(p),"not an empty disposable GF3 runner")
+    raw=opts.kit.read_bytes();require(len(raw)<=32<<20,"unbounded fixture kit")
+    sha=h(raw);slot=base/("slot-"+sha);lib=slot/"lib"
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        pkg=json.loads(z.read("bundle.json"));require(pkg["source_sha"]==rev,"different product kit")
+        for path,want in pkg["hashes"].items():
+            b=z.read(path);require(h(b)==want,"wrong package byte")
+            if not path.startswith("wheels/"):continue
+            with zipfile.ZipFile(io.BytesIO(b)) as whl:
+                for q in whl.infolist():
+                    name=PurePosixPath(q.filename)
+                    require(not name.is_absolute() and ".." not in name.parts and q.file_size<=12<<20,"unsafe wheel")
+                    if not q.is_dir():write(lib/str(name),whl.read(q),0o644)
+    lm={str(f.relative_to(slot)):h(f.read_bytes()) for f in lib.rglob("*") if f.is_file()}
+    require("lib/gfctl/adapters/offsite_enrolled.py" in lm,"P2 absent from signed fixture")
+    meta=canon(dict(kind="gfctl-live-passive-slot/1",source_sha=rev,bundle_sha256=sha,library_hashes=lm,management_activation=False))
+    # Real operator entry is signed below, but these inert fixture-only foundation plan/claim bytes
+    # model a completed first placement; not a claim that the separate production placement ran here.
+    write(slot/"package.json",meta);req=h(b"gfctl-p2-lab-request:"+sha.encode())[:32]
+    plan=canon(dict(kind="gfctl-live-placement-plan/1",scope="gfctl-native-inert-lab-fixture",action="place",
+                  request_id=req,before=None,source_sha=rev,target=sha,writer_authorized=False,activation_authorized=False))
+    gid=h(plan);gen=base/("gen-"+gid)
+    write(gen/"plan.json",plan,0o400)
+    write(base/("claim-"+req+".json"),canon(dict(request_id=req,generation=gen.name,plan_sha256=gid)),0o400)
+    write(gen/"state.json",canon(dict(kind="gfctl-live-passive-generation/1",action="place",source_sha=rev,slot=sha,
+           slot_metadata_sha256=h(meta),plan_sha256=gid,writer_authorized=False,activation_authorized=False)))
+    (base/"current").symlink_to(gen.name)
+    sroot=root/"tools/gfctl-operator"
+    for name in ("gfctl","install.py"):write(okit/name,(sroot/name).read_bytes(),0o700)
+    files={}
+    for k,n in (("prepare","gf3_prepare_release.py"),("engine","gf3_release.py"),("control","gf3_same_host_control.py"),
+                ("maintenance","gf3_maintenance.py")):
+        b=(root/"deploy/security"/n).read_bytes();write(ctr/n,b);files[k]=h(b)
+    files["menu"]=h(b"unused inert LAB no writer");machine=h(b"gf3-same-host-release-v1:"+Path("/etc/machine-id").read_bytes().strip())
+    write(roll,canon(dict(engine="gf3-stock-same-host-release-v1",schema=1,source=rev,machine_sha256=machine,sha256=files)))
+    with tempfile.TemporaryDirectory(prefix="gfctl-fake-owner-") as home:
+        key=Path(home)/"site"
+        run("ssh-keygen","-q","-t","ed25519","-N","","-f",str(key))
+        pub=key.with_suffix(".pub").read_bytes().split()[:2]
+        write(site,b'gf3-hook-site namespaces="gf3-same-host-managed-hooks-site-v1" '+b" ".join(pub)+b"\n")
+        proposal=run("/usr/bin/python3","-I","-S","-B",str(okit/"install.py"),"--propose")
+        record=canon(json.loads(proposal));write(adm/"admission.json",record)
+        sig=run("ssh-keygen","-q","-Y","sign","-n","gf3-same-host-operator-entry-v2","-f",str(key),"-",input=record)
+        write(adm/"admission.json.sig",sig);run("/usr/bin/python3","-I","-S","-B",str(okit/"install.py"))
+    for name,path in (("gfctl-v2-offsite.service",service),("gfctl-v2-offsite.timer",timer)):
+        write(path,(root/"tools/gfctl/controller-systemd"/name).read_bytes(),0o644)
+    write(launcher,(sroot/"offsite-run").read_bytes(),0o700);write(lk1,b"");write(lk2,b"")
+    # LAB acceleration is fixed and added BEFORE fingerprinting, not a bypass for a previous cold signature.
+    write(timer.with_name(timer.name+".d")/"qualify.conf",b"[Timer]\nOnActiveSec=3s\nAccuracySec=100ms\n",0o644)
+    runtime_enable.parent.mkdir(mode=0o755,parents=True,exist_ok=True);runtime_enable.symlink_to(timer)
+    run("systemctl","daemon-reload");run("systemd-analyze","verify",str(service),str(timer))
+    gate=runpy.run_path(str(ctr/"gf3_same_host_control.py"))
+    roots=(service,timer,timer.with_name(timer.name+".d"),runtime_enable)
+    def measured():return gate["scheduler_inventory"](uid=0,roots=roots,at_spools=(),jobs=gate["EMPTY_JOBS"])
+    # Native queue can be temporarily non-empty (e.g. runner housekeeping); never ignore it.
+    def quiet():
+        last=None
+        for i in range(24):
+            try:return measured()
+            except Exception as exc:last=exc;time.sleep(.25)
+        raise last
+    pinned=quiet();ctl=gate["Control"]()
+    with ctl.app_locks():
+        busy=sp.run(["/usr/bin/python3","-I","-S","-B","-c","import runpy; m=runpy.run_path("+repr(str(ctr/"gf3_same_host_control.py"))+"); m['Control']().app_locks().__enter__()"],capture_output=True,timeout=10)
+        require(busy.returncode!=0,"stock incumbent exclusion missing")
+    # Do not fake the operator context: prove that the *installed fixed* observer refuses while
+    # the exact OPEN LIVE directory holds the real updater's exclusive kind of kernel lease.
+    exfd=os.open(base,os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY)
+    try:
+        fcntl.flock(exfd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        busy=sp.run(["/usr/bin/python3","-I","-S","-B",str(launcher)],capture_output=True,timeout=12)
+        require(busy.returncode==3 and b'offsite-entry-not-admitted' in busy.stdout and
+                b'offsite-not-enrolled' not in busy.stdout,"entry ran during EX update")
+    finally:os.close(exfd)
+    got=threading.Event();done=threading.Event();st=base.stat()
+    def monitor_kernel():
+        while not done.is_set() and not got.is_set():
+            for row in Path("/proc/locks").read_text().splitlines():
+                fields=row.split()
+                if len(fields)!=8 or fields[1:4]!=["FLOCK","ADVISORY","READ"]:continue
+                key=fields[5].split(":")
+                if len(key)!=3 or (int(key[0],16),int(key[1],16),int(key[2]))!=(os.major(st.st_dev),os.minor(st.st_dev),st.st_ino):continue
+                pid=fields[4]
+                try:
+                    if ("gfctl-v2-offsite.service" not in Path("/proc",pid,"cgroup").read_text() or
+                            str(launcher).encode() not in Path("/proc",pid,"cmdline").read_bytes()):continue
+                except FileNotFoundError:continue
+                other=os.open(base,os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY)
+                try:
+                    try:fcntl.flock(other,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    except BlockingIOError:got.set()
+                finally:os.close(other)
+            done.wait(.01)
+    sampler=threading.Thread(target=monitor_kernel,daemon=True);sampler.start()
+    try:
+        run("systemctl","start",timer.name)
+        require(run("systemctl","show",service.name,"-p","Type","--value").strip()==b"exec","wrong service type")
+        until=time.monotonic()+80
+        while time.monotonic()<until:
+            logs=run("journalctl","-u",service.name,"--no-pager","-n","40","-o","cat")
+            if b'{"result":"offsite-not-enrolled"}' in logs and run("systemctl","show",service.name,"-p","ActiveState","--value").strip()==b"inactive":break
+            time.sleep(.25)
+        else:raise RuntimeError("timer never completed a read-only unenrolled result")
+        require(run("systemctl","show",service.name,"-p","Result","--value").strip()==b"success" and
+                run("systemctl","show",timer.name,"-p","LastTriggerUSec","--value").strip() not in (b"",b"n/a") and
+                quiet()==pinned and not Path("/var/lib/gfctl-v2-offsite/ledger.json").exists(),"wrong terminal evidence")
+        require(got.is_set(),"no observed EX refusal during the actual systemd service SH lease")
+        require(not Path("/var/lib/gfctl-v2-notify").exists(),"unexpected mail/SMTP activation")
+        # No writes to the selected generation or signed bytes. Add an orphaned fixture claim;
+        # the same fully verified observer may diagnose but may NOT tick or send mail.
+        run("systemctl","stop",timer.name)
+        orphan=base/("claim-"+h(b"p2-unselected-fixture")[:32]+".json")
+        write(orphan,b"{}",0o400)
+        busy=sp.run(["/usr/bin/python3","-I","-S","-B",str(launcher)],capture_output=True,timeout=12)
+        require(busy.returncode==3 and b'offsite-entry-not-admitted' in busy.stdout and
+                b'offsite-not-enrolled' not in busy.stdout,"entry ran despite unresolved TOOL claim")
+        write(opts.receipt,canon({"kind":"gfctl-native-offsite-unsigned-lab-only","tool_sha":rev,"package_sha256":sha,
+             "workflow_run":e["GITHUB_RUN_ID"],"attempt":e.get("GITHUB_RUN_ATTEMPT"),"type":"exec","real_systemd_trigger":True,
+             "tested_scheduler_projection":pinned,"signed_operator":True,"real_stock_lock_contention":True,
+             "real_exclusive_update_refused_during_timer":True,"timer_refused_while_exclusive":True,"timer_refused_unselected_claim":True,
+             "no_offsite_enrollment":True,"prod_cold_qualification":False})+b"\n")
+    finally:
+        done.set();sampler.join(timeout=2)
+        sp.run(["systemctl","stop",timer.name],check=False,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+
+
+if __name__=="__main__":main()

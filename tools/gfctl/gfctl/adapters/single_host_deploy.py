@@ -1,6 +1,7 @@
 """Fixed terminal-only same-host operator. No sudo, shell, command discovery or generic argv."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -196,12 +197,41 @@ def readback(review):
     return row.phase
 
 
+VIEW_HOME=Path("/opt/gfctl-v2-live-tool")
+_tool_lease=None
+
+def _verify_view_fd(fd):
+    need(type(fd) is int and fd>=3 and fcntl.fcntl(fd,fcntl.F_GETFD)&fcntl.FD_CLOEXEC)
+    st=os.fstat(fd)
+    need(stat.S_ISDIR(st.st_mode) and st.st_uid==st.st_gid==0 and not st.st_mode&0o022 and os.path.samestat(st,VIEW_HOME.lstat()))
+    # Linux fdinfo identifies the lock on THIS open file description, not another opener of the same inode.
+    with open(f"/proc/self/fdinfo/{fd}","rb",buffering=0) as f:
+        rows=f.read(4097)
+    need(len(rows)<=4096)
+    locks=[line.split() for line in rows.splitlines() if line.startswith(b"lock:")]
+    need(len(locks)==1 and len(locks[0])==9 and locks[0][2:5]==[b"FLOCK",b"ADVISORY",b"READ"]
+         and locks[0][5]==str(os.getpid()).encode() and locks[0][7:]==[b"0",b"EOF"])
+    device=locks[0][6].split(b":")
+    need(len(device)==3 and (int(device[0],16),int(device[1],16),int(device[2]))==(os.major(st.st_dev),os.minor(st.st_dev),st.st_ino))
+
+def bind_tool_lease(fd,recheck):
+    """Only the fixed verified launcher supplies its already-held shared file description, never an argv/env fd."""
+    global _tool_lease
+    need(_tool_lease is None and callable(recheck))
+    recheck();_verify_view_fd(fd);_tool_lease=(fd,recheck)
+
+def _retained_view():
+    need(_tool_lease is not None)
+    fd,recheck=_tool_lease
+    recheck();_verify_view_fd(fd)
+    return fd
+
 def _terminal_prepare(doc, approval):
     # A real foreground terminal runs the already installed stock confirmation.
     # No piping a yes/approve, subprocess kill timeout, or detached shell.
     process = subprocess.Popen([PYTHON,"-I","-S","-B",str(PREPARER),"--same-host-deploy",doc["target"],
                                 "--request",doc["request"],"--issued",str(doc["issued"]),"--confirm",approval],
-                               env=ENV,cwd="/")
+                               env=ENV,cwd="/",pass_fds=(_retained_view(),))
     while True:
         try:
             return process.wait()
