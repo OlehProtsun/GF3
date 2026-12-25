@@ -59,9 +59,9 @@ def fixture(archive,out):
 def make_child(repo,child):
     cmd("git","-c","safe.directory="+str(repo),"-C",repo,"worktree","add","--detach",child,"HEAD")
     a=child/ASSET;need(not a.exists(),"child asset already exists");a.write_bytes(ASSET_BYTES)
-    cmd("git","-C",child,"add","--",ASSET)
+    cmd("git","-c","safe.directory="+str(child),"-c","core.hooksPath=/dev/null","-C",child,"add","--",ASSET)
     env={**os.environ,"GIT_AUTHOR_DATE":"2026-12-24T21:59:00Z","GIT_COMMITTER_DATE":"2026-12-24T21:59:00Z"}
-    cmd("git","-C",child,"-c","core.hooksPath=/dev/null","-c","user.name=GF3 Isolated LAB","-c","user.email=lab@example.invalid",
+    cmd("git","-c","safe.directory="+str(child),"-c","core.hooksPath=/dev/null","-C",child,"-c","user.name=GF3 Isolated LAB","-c","user.email=lab@example.invalid",
         "commit","--no-gpg-sign","-m","Exercise an ordinary asset-only successor in the isolated lab",env=env)
     revision=git(child,"rev-parse","HEAD")
     need(git(child,"diff","--name-status","HEAD^","HEAD")=="A\t"+ASSET and git(child,"rev-parse","HEAD^")==git(repo,"rev-parse","HEAD"),"wrong test-only next release")
