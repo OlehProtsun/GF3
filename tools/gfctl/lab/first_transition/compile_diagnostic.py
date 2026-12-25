@@ -3,7 +3,7 @@ from __future__ import annotations
 import contextlib, hashlib, json, os, re, stat, subprocess, sys
 from pathlib import Path
 
-REF="refs/heads/codex/gf3-daily-e2e-lab-1225"
+REF="refs/heads/codex/gf3-single-server-simplified-lab-1225"
 DIGEST=re.compile(r"sha256:[a-f0-9]{64}\Z")
 HEX=re.compile(r"[a-f0-9]{64}\Z")
 CAP=65536

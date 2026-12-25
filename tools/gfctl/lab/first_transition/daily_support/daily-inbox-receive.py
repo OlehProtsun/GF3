@@ -3,7 +3,7 @@
 import argparse,base64,hashlib,importlib.util,io,json,os,re,stat,sys,tarfile,time
 from pathlib import Path
 
-TOOL=Path('/usr/local/libexec/gf3-publisher-import');INBOX=Path('/var/lib/gf3-deploy/publisher-incoming');IMPORT_SHA='5140c0ec65a66df099cd0cc85397016c24cb80e97f646a16086e73efe83031ee'
+TOOL=Path('/usr/local/libexec/gf3-publisher-import');INBOX=Path('/var/lib/gf3-deploy/publisher-incoming');IMPORT_SHA='22cee7408e24be030c370b87045c22b323e18906ea2759889750b6a81884d960'
 KIND='gf3-publisher-incoming-manifest/1';MAX_ARCHIVE=20<<30;MAX_SMALL=16<<20
 
 def need(ok,msg):
@@ -36,7 +36,7 @@ def boot():
     for p in (f,*f.parents):
         s=p.lstat();need(s.st_uid==0 and not s.st_mode&0o022 and (stat.S_ISDIR(s.st_mode) if p!=f else stat.S_ISREG(s.st_mode) and s.st_nlink==1),'unprotected importer dependency')
     need(sha(f.read_bytes())==IMPORT_SHA,'unreviewed importer')
-    spec=importlib.util.spec_from_file_location('daily_receiver_importer',f);mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod);c=mod.p.stock(TOOL,'deploy/security/gf3_same_host_control.py');ctl=c.Control();d=mod.p.Daemon(Path('/var/run/docker.sock'),Path('/var/lib/docker'))
+    spec=importlib.util.spec_from_file_location('daily_receiver_importer',f);mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod);c=mod.p.stock(TOOL,'deploy/security/gf3_same_host_control.py');ctl=mod.p.rest_transport().use_control(c.Control());d=mod.p.Daemon(Path('/var/run/docker.sock'),Path('/var/lib/docker'))
     c.trusted_directory(INBOX,ctl.uid);need(stat.S_IMODE(INBOX.stat().st_mode)==0o700 and INBOX.stat().st_uid==ctl.uid,'inbox not independently provisioned private root')
     need(not any(os.path.lexists(x) for x in ctl.labs),'real entrypoint cannot consume disposable LAB marker')
     return mod,c,ctl,d
@@ -91,11 +91,56 @@ def stage_import_approval(mod,c,ctl,daemon,tool,inbox,trust,target,stream,*,scop
         need(c.sealed_read(box/'import-approval.json',ctl.uid,65536,private=True)==a and c.sealed_read(box/'import-approval.json.sig',ctl.uid,8192,private=True)==sig,'approval readback mismatch')
     return {'kind':'gf3-publisher-import-approval-received/1','target':target,'approval_sha256':sha(a),'imported':False,'deploy_authorized':False}
 
+def local_readback(mod,c,ctl,daemon,tool,inbox,trust,target,kind,proof):
+    """No CI, signatures issued, database access or mutation; evidence of PRESENT BYTES only."""
+    need(kind in ('transfer','import') and hx(target,40) and hx(proof),'exact readback identity required')
+    fields={'kind':'gf3-daily-effect-readback/1','effect':kind,'target':target,'identity':proof,'authorization':False}
+    box=inbox/target
+    with ctl.both_locks(switching=True):
+        mod.secure_dir(c,ctl,inbox)
+        if os.path.lexists(inbox/('.incoming-'+target)):return {**fields,'state':'HOLD_INCOMPLETE_INBOX'}
+        if not os.path.lexists(box):return {**fields,'state':'HOLD_NO_INBOX_EVIDENCE'}
+        mod.secure_dir(c,ctl,box)
+        names={p.name for p in box.iterdir()}
+        need(mod.ARTIFACTS<=names<=mod.ARTIFACTS|mod.SIGNAMES|{'baseline-compiled-catalog.json'},'unknown local readback inventory')
+        if kind=='transfer':
+            files={}
+            for n in sorted(names-mod.SIGNAMES):
+                p=box/n;s=p.lstat();need(s.st_uid==ctl.uid and not s.st_mode&0o022 and s.st_nlink==1 and stat.S_ISREG(s.st_mode),'unsafe readback entry')
+                digest,size=mod.p.file_sha(p,MAX_ARCHIVE if n=='image.oci.tar' else MAX_SMALL)
+                files[n]={'sha256':digest,'bytes':size}
+            match=sha(canon({'kind':KIND,'target':target,'files':files}))==proof
+            return {**fields,'state':'EXACT_INBOX_BYTES_NOT_AUTHORITY' if match else 'HOLD_DIFFERENT_INBOX'}
+        if not mod.SIGNAMES<=names:return {**fields,'state':'HOLD_NO_COMPLETE_IMPORT_APPROVAL'}
+        a,raw=mod.read_doc(c,ctl,box,'import-approval.json',65536)
+        if sha(raw)!=proof:return {**fields,'state':'HOLD_DIFFERENT_APPROVAL'}
+        mod.verify_role(c,ctl,trust,raw,c.sealed_read(box/'import-approval.json.sig',ctl.uid,8192),'approval',mod.APPROVAL_PRINCIPAL,mod.APPROVAL_NAMESPACE)
+        q,qb=mod.read_doc(c,ctl,box,'qualification.json',16384)
+        c.verify_site_signature(qb,c.sealed_read(box/'qualification.json.sig',ctl.uid,8192),trust/'startup-qualification',uid=ctl.uid,principal='gf3-managed-startup-publisher',namespace='gf3-single-host-startup-qualification-v1',role='publisher')
+        subject=a['subject'];machine=c.sealed_read(ctl.machine,ctl.uid,64).decode('ascii').strip()
+        need(hx(machine,32) and a['kind']=='gf3-publisher-image-import-plan/1' and subject['machine_sha256']==sha(('gf3-same-host-release-v1:'+machine).encode('ascii')) and subject['target']==q['target']==target and subject['publisher']['qualification_sha256']==sha(qb),'readback identity changed')
+        image,ih=mod.p.canonical_file(box/'image.json')
+        need(ih==subject['publisher']['image_json_sha256'] and q['id_semantics']=='descriptor-platform-id' and q['release_image_id']==image['platform_digest']==q['platform_digest'],'readback digest identity changed')
+        image_present=daemon.inspect(q['release_image_id'])
+        if image_present is None:return {**fields,'state':'HOLD_EXACT_IMAGE_NOT_OBSERVED'}
+        need(mod.p.identity_for(box,daemon,tool,image)=={k:q[k] for k in mod.p.IDENTITY_FIELDS},'local image differs from approved bytes')
+        return {**fields,'state':'EXACT_IMAGE_PRESENT_NOT_TERMINAL_RECEIPT'}
+
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=('receive','receive-approval'));parser.add_argument('--target',required=True);parser.add_argument('--manifest-sha256');a=parser.parse_args();need(hx(a.target,40),'exact target required');mod,c,ctl,daemon=boot()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=('receive','receive-approval','readback'));parser.add_argument('--target',required=True);parser.add_argument('--manifest-sha256');parser.add_argument('--effect',choices=('transfer','import'));parser.add_argument('--identity');a=parser.parse_args();need(hx(a.target,40),'exact target required');mod,c,ctl,daemon=boot()
+    if a.action=='readback':
+        need(a.manifest_sha256 is None,'readback has no write parameters')
+        sys.stdout.buffer.write(canon(local_readback(mod,c,ctl,daemon,TOOL,INBOX,mod.TRUST,a.target,a.effect,a.identity)));return
+    need(a.effect is a.identity is None,'write cannot carry readback parameters')
+    # Reserve anonymous headroom for untouched [11] before writing even inert intake.
+    mod.p.rest_transport().stock_headroom(a.target)
+    if a.action=='receive':mod.p.rest_transport().headroom_target(a.target,'site',entry='transfer')
+    ctl.stock_candidate(a.target)
     if a.action=='receive':need(hx(a.manifest_sha256),'exact delivery manifest digest required');v=stream_receive(mod,c,ctl,daemon,TOOL,INBOX,mod.TRUST,a.target,a.manifest_sha256,sys.stdin.buffer)
     else:need(a.manifest_sha256 is None,'approval cannot carry artifact manifest');v=stage_import_approval(mod,c,ctl,daemon,TOOL,INBOX,mod.TRUST,a.target,sys.stdin.buffer)
     sys.stdout.buffer.write(canon(v))
 if __name__=='__main__':
     try:main()
-    except Exception as e:print('STOP: incoming publisher operation incomplete/refused ('+type(e).__name__+')',file=sys.stderr);raise SystemExit(2)
+    except Exception as e:
+        safe=str(e) if re.fullmatch(r'GFCTL_QUOTA_HOLD [A-Za-z0-9_]{1,64} retry_after_s=[0-9]{1,4}',str(e)) else ''
+        print(safe or ('STOP: incoming publisher operation incomplete/refused ('+type(e).__name__+')'),file=sys.stdout if safe else sys.stderr);raise SystemExit(2)

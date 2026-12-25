@@ -31,7 +31,14 @@ def boot_stock():
     fd=os.open(CONTROL_PATH,os.O_NOFOLLOW|os.O_NONBLOCK|os.O_RDONLY|os.O_CLOEXEC)
     with os.fdopen(fd,'rb') as f:raw=f.read(2<<20);s=os.fstat(f.fileno());need(s.st_size==len(raw) and s.st_uid==0 and os.path.samestat(s,CONTROL_PATH.lstat()) and sha(raw)==PINNED['control'],'unrecognized stock Control')
     m=ModuleType('_gfctl_observe_selected_control');m.__file__=str(CONTROL_PATH);exec(compile(raw,m.__file__,'exec'),m.__dict__)
-    return m,m.Control()
+    # External observer only. The installed control binary and its [11] transport are untouched.
+    path=Path('/usr/local/libexec/gf3-publisher-import/daily_rest.py')
+    for item in (path,*path.parents):
+        s=item.lstat();need(s.st_uid==0 and not s.st_mode&0o022 and (stat.S_ISDIR(s.st_mode) if item!=path else stat.S_ISREG(s.st_mode) and s.st_nlink==1),'unprotected external transport')
+    raw=path.read_bytes();need(len(raw)<65536 and sha(raw)=='e43346fe9008b9533fbfa87642ac1afd182af912b22fdec146e5ebf5420559df','unreviewed external transport')
+    rest=ModuleType('_gfctl_readonly_rest');exec(compile(raw,str(path),'exec'),rest.__dict__)
+    c=rest.use_control(m.Control());c.daily_stock_headroom=rest.stock_headroom;c.daily_entry_headroom=lambda target:rest.headroom_target(target,'site',entry=True)
+    return m,c
 
 def observe(ctrl,control,qraw,qsig,*,fds=None):
     # The only public caller uses boot_stock() fixed paths. Tests inject actual disposable LAB stock modules through Python only.
@@ -100,16 +107,22 @@ def incumbent(ctrl,control,before,target):
 
 def main_incumbent(before,target):
     try:
-        m,c=boot_stock();sys.stdout.buffer.write(canon(incumbent(m,c,before,target)))
+        m,c=boot_stock()
+        if before is None:c.daily_entry_headroom(target)
+        sys.stdout.buffer.write(canon(incumbent(m,c,before,target)))
     except Exception as e:
-        print('STOP: stock incumbent validation refused or unavailable ('+type(e).__name__+')',file=sys.stderr);raise SystemExit(2)
+        if re.fullmatch(r'GFCTL_QUOTA_HOLD [A-Za-z0-9_]{1,64} retry_after_s=[0-9]{1,4}',str(e)):print(str(e),file=sys.stdout)
+        else:print('STOP: stock incumbent validation refused or unavailable ('+type(e).__name__+')',file=sys.stderr)
+        raise SystemExit(2)
 
 def main(qraw,qsig):
     try:
         m,c=boot_stock();result=observe(m,c,qraw,qsig);sys.stdout.buffer.write(canon(result))
     except Exception as e:
         # Keep secret-bearing process errors/paths private. No raw env, SQL, manifest or commands.
-        print('STOP: stock site validation refused or unavailable ('+type(e).__name__+')',file=sys.stderr);raise SystemExit(2)
+        if re.fullmatch(r'GFCTL_QUOTA_HOLD [A-Za-z0-9_]{1,64} retry_after_s=[0-9]{1,4}',str(e)):print(str(e),file=sys.stdout)
+        else:print('STOP: stock site validation refused or unavailable ('+type(e).__name__+')',file=sys.stderr)
+        raise SystemExit(2)
 
 # Invocation by audited owner helper appends exact canonical input bytes and calls main.
 # Direct execution with no supplied bytes deliberately prints no evidence.

@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""One owner-local preparation command, no manual target SHA. Does not connect to a real GF3 host."""
+from __future__ import annotations
+import argparse, importlib.util, hashlib, os, re, sys, tempfile, time
+from pathlib import Path
+SOURCE_SHA="17a1ef09a6199844a9b62ccb7ee131bc2a6f75468b1bffe7d9f8ba36eb4f4cc1"
+source=Path(__file__).resolve().with_name("publisher_image.py")
+if hashlib.sha256(source.read_bytes()).hexdigest()!=SOURCE_SHA:raise SystemExit("unreviewed publisher implementation")
+spec=importlib.util.spec_from_file_location("publisher_image",source);p=importlib.util.module_from_spec(spec);spec.loader.exec_module(p)
+REPO_URL="https://github.com/OlehProtsun/GF3.git"
+BEFORE_FIELDS={"kind","scope","owner","before","target","machine_sha256","boot","generation","review","before_schema","before_history",
+               "workload_sha256","ingress_sha256","ledger_sha256","ci","observed_utc"}
+
+def valid(h,n):return type(h) is str and re.fullmatch(r"[a-f0-9]{%s}"%n,h) is not None and h!="0"*n
+def incumbent(raw,ci,clock):
+    o=p.json_doc(raw)
+    p.need(type(o) is dict and p.canonical(o)==raw and set(o)==BEFORE_FIELDS and
+        o["kind"]=="gf3-daily-site-incumbent/1" and o["scope"]=="read-only-before-publisher-consent" and o["owner"]=="v2" and
+        valid(o["before"],40) and valid(o["target"],40) and o["before"]!=o["target"]==ci["target"] and
+        all(valid(o[k],64) for k in ("machine_sha256","review","before_schema","before_history","workload_sha256","ingress_sha256","ledger_sha256")) and
+        type(o["generation"]) is int and o["generation"]>0 and
+        type(o["boot"]) is str and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",o["boot"]) and o["boot"].replace("-","")!="0"*32 and
+        type(o["observed_utc"]) is int and 0<=clock-o["observed_utc"]<=180 and
+        type(o["ci"]) is dict and o["ci"]=={"run":ci["run_id"],"attempt":ci["attempt"]} and all(type(v) is int and v>0 for v in o["ci"].values()),
+        "owner-local actual incumbent observation missing, stale, not current target/attempt or mismatched")
+    return o
+def discover(tool):
+    m=p.stock(tool,"deploy/security/gf3_prepare_release.py");target=m.public_tip()
+    ci=p.canonical_ci(target,tool,"publisher-canonical")
+    p.need(ci["canonical_push_verified"] is True and ci["target"]==target,"no independent current canonical tip")
+    return ci
+def exact_checkout(existing,target,temp):
+    if existing is not None:
+        repo=Path(existing).resolve(strict=True)
+        try:
+            if p.readref(repo,target+"^{commit}")==target:
+                tree=p.readref(repo,target+"^{tree}");p.git_roster(repo,target,tree);return repo,tree
+        except (ValueError,OSError):pass
+    # Fresh read-only clone objects, not a fetch into the user's working branch and no credential.
+    repo=Path(temp)/"source";repo.mkdir(mode=0o700)
+    env={"GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0"}
+    p.run(("git","-C",repo,"init","-q"),env=env)
+    p.run(("git","-C",repo,"-c","credential.helper=","-c","http.followRedirects=false","fetch","--no-tags","--depth=1",REPO_URL,target),env=env,timeout=600)
+    p.need(p.readref(repo,"FETCH_HEAD^{commit}")==target,"fetched exact canonical commit not matched")
+    tree=p.readref(repo,target+"^{tree}");p.git_roster(repo,target,tree);return repo,tree
+def prepare(args):
+    tool=p.tool_pin(args.tool);p.scope_guard("publisher-canonical")
+    ci=discover(tool);target=ci["target"];raw=p.read_bounded(args.incumbent,16384);o=incumbent(raw,ci,int(time.time()))
+    restored=Path(args.restored_dir).resolve(strict=True);ctl=p.stock(tool,"deploy/security/gf3_same_host_control.py")
+    p.need(str(restored)!="/data" and not str(restored).startswith(("/var/lib/docker/volumes/","/opt/gf/")),"owner must provide independently restored private copy, not live data")
+    pre=p.restored_witness(restored,ctl,require_sidecar_free=True)
+    p.need(pre["schema"]==o["before_schema"] and pre["history"]==o["before_history"],"local restored copy differs from actual incumbent schema/history")
+    baseline=Path(args.baseline_compiled).resolve(strict=True) if args.baseline_compiled else None
+    if baseline is not None:p.compiled_ids(p.read_bounded(baseline,16<<20))
+    else:p.need(o["before"]=="1a8d5da3f2a1e874bba2a8e59232fee01cec880f","previous actual OCI compiled evidence required")
+    # Ensure approved build daemon and genuinely clean receiving Docker are distinct before costly build.
+    build=p.Daemon(args.builder_socket,args.builder_root);clean=p.Daemon(args.clean_socket,args.clean_root)
+    p.need(build.socket!=clean.socket and build.root!=clean.root and not clean.command("image","ls","-aq").stdout.strip()
+           and not clean.command("container","ls","-aq").stdout.strip(),"distinct empty local qualification daemon required")
+    out=Path(args.out).absolute();p.need(not out.exists() and not (out.parent/(out.name+".publisher-observation.sha256")).exists(),"new exact result path required")
+    with tempfile.TemporaryDirectory(prefix="gf3-public-source-") as td:
+        repo,tree=exact_checkout(args.source_repo,target,td)
+        p.same_ci(ci,p.canonical_ci(target,tool,"publisher-canonical"))
+        image=p.build_once(repo,target,out,tool=tool,expected_tree=tree,builder_socket=build.socket,builder_root=build.root,
+                           builder_name=args.builder,scope="publisher-canonical")
+        loaded=p.load_exact(out,clean.socket,tool=tool,data_root=clean.root,require_empty=True)
+        obs=p.qualify_normal(out,clean.socket,restored,tool=tool,data_root=clean.root,before=o["before"],baseline_compiled=baseline)
+        p.need(obs["image"]==loaded and obs["target"]==target and obs["before"]==o["before"] and obs["before_schema"]==o["before_schema"]
+               and obs["before_history"]==o["before_history"] and p.restored_witness(restored,ctl,require_sidecar_free=True)==pre,
+               "actual publisher witness changed from reviewed incumbent/restore")
+    p.same_ci(ci,p.canonical_ci(target,tool,"publisher-canonical"))
+    observed_sha=p.file_sha(out/"publisher-observation.json",1<<20)[0]
+    pin=out.parent/(out.name+".publisher-observation.sha256");p.write_new(pin,(observed_sha+"\n").encode("ascii"))
+    return {"kind":"gf3-owner-local-publisher-prepared/1","scope":"local preparation only; requires fresh owner/site checks and explicit signing/transfer","target":target,
+       "release_tree":tree,"canonical_ci":{"run":ci["run_id"],"attempt":ci["attempt"]},"archive_sha256":image["archive_sha256"],
+       "observation_sha256":observed_sha,"observation_pin_file":str(pin),"publisher_signature_issued":False,"site_import_authorized":False,"deploy_authorized":False}
+def main():
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument("--tool",required=True);ap.add_argument("--discover-only",action="store_true")
+    for x in ("incumbent","restored-dir","baseline-compiled","source-repo","out","builder-socket","builder-root","clean-socket","clean-root"):
+        ap.add_argument("--"+x)
+    ap.add_argument("--builder",default="default");args=ap.parse_args()
+    if args.discover_only:result=discover(args.tool)
+    else:
+        p.need(all(getattr(args,x) for x in ("incumbent","restored_dir","out","builder_socket","builder_root","clean_socket","clean_root")),"actual incumbent, private restore, output, builder and clean daemon paths required")
+        result=prepare(args)
+    print(p.canonical(result).decode("ascii").strip())
+if __name__=="__main__":
+    try:main()
+    except Exception as e:
+        print(p.rest_transport().describe(e) or ("PREPARE_REFUSED: "+(str(e) if isinstance(e,ValueError) else type(e).__name__)),file=sys.stderr);raise SystemExit(3)

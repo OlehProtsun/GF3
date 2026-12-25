@@ -71,10 +71,21 @@ def tool_pin(tool):
     tool=Path(tool).resolve(strict=True)
     for n,d in PIN.items():need(file_sha(tool/n,2<<20)[0]==d,"unreviewed or modified stock module "+Path(n).name)
     return tool
+def rest_transport():
+    # Verify bytes before executing a helper; no sys.path import or fallback.
+    path=Path(__file__).resolve().with_name('daily_rest.py')
+    raw=path.read_bytes()
+    need(len(raw)<65536 and hashlib.sha256(raw).hexdigest()=='e43346fe9008b9533fbfa87642ac1afd182af912b22fdec146e5ebf5420559df','unreviewed external GitHub transport')
+    from types import ModuleType
+    module=ModuleType('_gfctl_readonly_rest');exec(compile(raw,str(path),'exec'),module.__dict__);return module
+
 def stock(tool,key):
     tool=tool_pin(tool);p=tool/key
     name="publisher_stock_"+p.stem
-    spec=importlib.util.spec_from_file_location(name,p);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
+    spec=importlib.util.spec_from_file_location(name,p);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+    if key=='deploy/security/gf3_prepare_release.py':
+        r=rest_transport();r.use_preparer(m,'site' if Path(__file__).resolve().parent==r.SITE else 'owner')
+    return m
 def scope_guard(scope):
     need(scope in SCOPES,"unknown publisher scope")
     need(os.uname().nodename.split(".")[0]!="gf-prod-01","production host refused")

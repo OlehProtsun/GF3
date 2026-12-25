@@ -148,12 +148,15 @@ def main(mode,rows,extras,approval,sig,observer_raw):
     # Only owner-local exact streamed invocation; no path substitutions or LAB switch exposed.
     from types import ModuleType
     try:
-        need(type(observer_raw) is bytes and sha(observer_raw)=='f9eac5c2c44a4c2ba1b1fdbd9b95abebd95ab63ce2c0ec6009f337f97e6bbac1','reviewed observer bytes differ')
+        need(type(observer_raw) is bytes and sha(observer_raw)=='9fb9c8a2ad4e41ed3f85109169ec6fafd90b33213c0e16f3bed573463110ad16','reviewed observer bytes differ')
         observer=ModuleType('_gfctl_stage_observer');exec(compile(observer_raw,'daily-site-observe.py','exec'),observer.__dict__);ctrl,control=observer.boot_stock()
         need(mode in ('plan','apply','status'),'unknown staging action')
+        if mode in ('plan','apply'):control.daily_stock_headroom(observer.qualification(rows['qualification.json'])['target'])
         if mode=='plan':need(approval is sig is None,'read-only plan cannot carry effect approval');answer=plan(observer,ctrl,control,rows,extras)
         elif mode=='status':need(sig is None and (approval is None or type(approval) is str),'status accepts only optional exact request ID');answer=status(observer,ctrl,control,rows,extras,approval)
         else:answer=apply(observer,ctrl,control,rows,extras,approval,sig)
         sys.stdout.buffer.write(canon(answer))
     except Exception as e:
-        print('STOP: stock staging validation refused or unavailable ('+type(e).__name__+')',file=sys.stderr);raise SystemExit(2)
+        if re.fullmatch(r'GFCTL_QUOTA_HOLD [A-Za-z0-9_]{1,64} retry_after_s=[0-9]{1,4}',str(e)):print(str(e),file=sys.stdout)
+        else:print('STOP: stock staging validation refused or unavailable ('+type(e).__name__+')',file=sys.stderr)
+        raise SystemExit(2)

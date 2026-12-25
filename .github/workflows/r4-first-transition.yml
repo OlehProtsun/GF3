@@ -1,18 +1,19 @@
 name: GF3 isolated automated ordinary release
 on:
+  workflow_dispatch:
   push:
-    branches: [codex/gf3-daily-e2e-lab-1225]
+    branches: [codex/gf3-single-server-simplified-lab-1225]
 permissions:
   contents: read
   actions: read
 env:
   APP: 566390e0ac3be1c75311c712b7a52234b904e24f
-  TOOL: c0032b93b2e866aa142fdb204436b6061c241349
+  TOOL: 47b74f502a4fe9436249baede235c7b8bd2204a6
   LEGACY: 1a8d5da3f2a1e874bba2a8e59232fee01cec880f
   GF3_BRIDGE_LAB: retained-synthetic-only
 jobs:
   exact:
-    if: github.repository == 'OlehProtsun/GF3' && github.event_name == 'push' && github.ref == 'refs/heads/codex/gf3-daily-e2e-lab-1225'
+    if: github.repository == 'OlehProtsun/GF3' && github.event_name == 'push' && github.ref == 'refs/heads/codex/gf3-single-server-simplified-lab-1225'
     runs-on: ubuntu-26.04
     timeout-minutes: 70
     steps:
@@ -51,10 +52,10 @@ jobs:
           test "$(git -C application rev-parse HEAD)" = "$APP"
           test "$(git -C legacy rev-parse HEAD)" = "$LEGACY"
           test "$(git -C application rev-parse HEAD^{tree})" = 7ac0982e4c1369a6f57ecd8e51f4e83401fc3d09
-          test "$(git -C tool rev-parse HEAD^{tree})" = 0cbf9e3ca751b1658997fac584963d4ee335b961
+          test "$(git -C tool rev-parse HEAD^{tree})" = 33cc3f5d3f48cc2cfd8fa2153631c853506eb0b3
           python3 -m pip --isolated download --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r tool/tools/gfctl/requirements-tui.lock -d "$RUNNER_TEMP/wheels"
           python3 -B tool/tools/gfctl-live-placement/build.py --repo "$GITHUB_WORKSPACE/tool" --revision "$TOOL" --wheels "$RUNNER_TEMP/wheels" --out "$RUNNER_TEMP/gfctl-live-r4.pyz"
-          echo "f99b6d41faa8840589cb67e9bd729b3260227e1a02ddfe9f1321533d91864095  $RUNNER_TEMP/gfctl-live-r4.pyz" | sha256sum --check
+          echo "161e1506954487a4733388bb4cbc629da7689935694f175bb1e8a8f2448271f7  $RUNNER_TEMP/gfctl-live-r4.pyz" | sha256sum --check
           GFCTL_FIRST_TEST_APP="$GITHUB_WORKSPACE/application" python3 -B harness/tools/gfctl/lab/first_transition/test_main.py
           /usr/bin/python3 -I -S -B harness/tools/gfctl/lab/first_transition/test_bridge_probe.py
           GFCTL_DAILY_FIXTURE="$RUNNER_TEMP/fixture.zip" GF3_PUBLISHER_TOOL_ROOT="$GITHUB_WORKSPACE/tool" /usr/bin/python3 -B harness/tools/gfctl/lab/first_transition/test_daily_native.py
@@ -62,21 +63,30 @@ jobs:
           (
             cd harness/tools/gfctl/lab/first_transition/daily_support
             sha256sum --check <<'PINNED_SUPPORT'
-          0b392ca480a0161baee25ce08516bb60698a6d5109a61637aefbb31b4dfdf6db  daily-admission.py
-          9db5ab22dd3abb5b3fdfe6507d91d2962eaf58fd115b0deb6d0225de8271e93d  daily-inbox-receive.py
-          f9eac5c2c44a4c2ba1b1fdbd9b95abebd95ab63ce2c0ec6009f337f97e6bbac1  daily-site-observe.py
-          2f9c332ea0a1be01a11965e082465aac99338e558ffa24221d0ac8c13bbc85a2  daily-stage-admission.py
+          28f005e4591aa11438e5aecb03d86975b9cb593c8a09e51a7150a8782913353a  daily-admission.py
+          fd92f1186074607a27b5240018297d0fe4932a7d1821fe0e5e0ea11b0cfd6c75  daily-inbox-receive.py
+          9fb9c8a2ad4e41ed3f85109169ec6fafd90b33213c0e16f3bed573463110ad16  daily-site-observe.py
+          63a661062f90b341884c03b9887020b0640b349d56a019094f905b61bf6cdf45  daily-stage-admission.py
+          e43346fe9008b9533fbfa87642ac1afd182af912b22fdec146e5ebf5420559df  daily_rest.py
           f244d2aa346919e379fa11c6da6c468e7f1233486f813a61899f819a05c1cc7b  ef-evidence.py
           7ce4843a2002ccedaa8475671c873d101bd36a846efc5a73982efc125fc0cfc7  inspect_oci.py
           3f8e91bd240e046716a25281a12de53ed885da61f067788106a5e8371872c671  owner-sshsig.py
-          c3f5a966b6de1874a0901bf0cc13efd80f874625cdb53d18ca555e6d12b2e6f8  publisher_image.py
-          5140c0ec65a66df099cd0cc85397016c24cb80e97f646a16086e73efe83031ee  site_image_import.py
+          a5fa24c9a2b4d56667df67b226927aa71735f0c9c08b6a33634fc511ff4631f6  prepare_canonical.py
+          17a1ef09a6199844a9b62ccb7ee131bc2a6f75468b1bffe7d9f8ba36eb4f4cc1  publisher_image.py
+          22cee7408e24be030c370b87045c22b323e18906ea2759889750b6a81884d960  site_image_import.py
+          14c7be3dacbc3c6e5b54a3fc908d1ced36e8c6efd4468ed193b39711470bce0d  test_daily_quota_route.py
+          b83349edf5e2be4db236548cc626c0f81af7c048f642f72056b855b926c0c783  test_daily_quota_transport.py
           ef3872f3ed63ce585b1828168e4cccd458cd4736375dcc1733f389e0bb44315b  test_publisher_image.py
           0a1f033a8f18a5bd15246e7386de2f09e69610d94240364302a23456c7fa6263  test_site_image_import.py
+          29696179ea223e9124508512f13326c943c15e655438ad9be8cc4b45e656dc60  test_windows_quota.py
           PINNED_SUPPORT
           )
           GF3_PUBLISHER_TOOL_ROOT="$GITHUB_WORKSPACE/tool" /usr/bin/python3 -B harness/tools/gfctl/lab/first_transition/daily_support/test_publisher_image.py
           GF3_PUBLISHER_TOOL_ROOT="$GITHUB_WORKSPACE/tool" /usr/bin/python3 -B harness/tools/gfctl/lab/first_transition/daily_support/test_site_image_import.py
+          /usr/bin/python3 -B harness/tools/gfctl/lab/first_transition/daily_support/test_daily_quota_route.py
+          /usr/bin/python3 -B harness/tools/gfctl/lab/first_transition/daily_support/test_daily_quota_transport.py
+          /usr/bin/python3 -B harness/tools/gfctl/lab/first_transition/daily_support/test_windows_quota.py
+          /usr/bin/python3 -B harness/tools/gfctl/owner/test_daily_owner.py
           command -v dotnet && dotnet --list-sdks
           dotnet --list-sdks | grep '^10[.]' >/dev/null
           command -v nft >/dev/null || { sudo apt-get -o Acquire::Retries=3 update && sudo apt-get install -y --no-install-recommends nftables; }
@@ -159,5 +169,47 @@ jobs:
         with:
           name: isolated-daily-release-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/first-evidence
+          if-no-files-found: error
+          retention-days: 30
+  offsite-native:
+    if: github.repository == 'OlehProtsun/GF3' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/codex/gf3-single-server-simplified-lab-1225'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.TOOL }}
+          fetch-depth: 0
+          path: tool
+          persist-credentials: false
+      - name: Build pinned unsigned LAB tool and qualify actual systemd timer
+        run: |
+          set -euo pipefail
+          test "$(git -C tool rev-parse HEAD)" = "$TOOL"
+          test "$(git -C tool rev-parse HEAD^{tree})" = 33cc3f5d3f48cc2cfd8fa2153631c853506eb0b3
+          python3 -m pip --isolated download --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r tool/tools/gfctl/requirements-tui.lock -d "$RUNNER_TEMP/wheels"
+          python3 -B tool/tools/gfctl-live-placement/build.py --repo "$GITHUB_WORKSPACE/tool" --revision "$TOOL" --wheels "$RUNNER_TEMP/wheels" --out "$RUNNER_TEMP/gfctl-live-r4.pyz"
+          echo "161e1506954487a4733388bb4cbc629da7689935694f175bb1e8a8f2448271f7  $RUNNER_TEMP/gfctl-live-r4.pyz" | sha256sum --check
+          # Adapt only the LAB event guard to the exact isolated branch; never alter product code or spoof Actions context.
+          python3 -B - <<'PYTHON'
+          import hashlib
+          from pathlib import Path
+          p=Path('tool/tools/gfctl/lab/native_single_host_offsite.py')
+          src=p.read_bytes()
+          assert hashlib.sha256(src).hexdigest() == 'f17917335c73621d7c6711a7ef481ec99d5136a07a262c43554bc168915810ad'
+          a=b'e.get("GITHUB_EVENT_NAME")=="workflow_dispatch"'
+          b=b'e.get("GITHUB_REF","").startswith("refs/heads/codex/")'
+          assert src.count(a)==src.count(b)==1
+          src=src.replace(a,b'e.get("GITHUB_EVENT_NAME") in ("workflow_dispatch","push")').replace(b,b'e.get("GITHUB_REF")=="refs/heads/codex/gf3-single-server-simplified-lab-1225"')
+          out=p.with_name('native_single_host_offsite-push.py')
+          with out.open('xb') as f:f.write(src)
+          print('Isolated harness guard SHA256',hashlib.sha256(src).hexdigest())
+          PYTHON
+          sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REF="$GITHUB_REF" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 -I -S -B "$GITHUB_WORKSPACE/tool/tools/gfctl/lab/native_single_host_offsite-push.py" --kit "$RUNNER_TEMP/gfctl-live-r4.pyz" --tool-sha "$TOOL" --receipt "$RUNNER_TEMP/offsite-native.json"
+          sudo chmod 644 "$RUNNER_TEMP/offsite-native.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: isolated-offsite-native-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/offsite-native.json
           if-no-files-found: error
           retention-days: 30

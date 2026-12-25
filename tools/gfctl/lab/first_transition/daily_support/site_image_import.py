@@ -5,7 +5,7 @@ Never creates an authority, changes daemon settings, modifies a container/volume
 from __future__ import annotations
 import argparse, base64, hashlib, importlib.util, json, os, re, stat, sys, tarfile, time
 from pathlib import Path
-SOURCE_SHA="c3f5a966b6de1874a0901bf0cc13efd80f874625cdb53d18ca555e6d12b2e6f8"
+SOURCE_SHA="17a1ef09a6199844a9b62ccb7ee131bc2a6f75468b1bffe7d9f8ba36eb4f4cc1"
 helper=Path(__file__).resolve().with_name("publisher_image.py")
 if hashlib.sha256(helper.read_bytes()).hexdigest()!=SOURCE_SHA:raise SystemExit("unreviewed publisher implementation")
 spec=importlib.util.spec_from_file_location("publisher_image",helper);p=importlib.util.module_from_spec(spec);spec.loader.exec_module(p)
@@ -192,6 +192,8 @@ def site_step(action,*,c,ctl,trust,box,daemon,tool,target,before_checkout,scope,
         need((fresh,q2,ci2,m2)==(row,q,ci,material),"publisher delivery changed during approval review")
         last,before=local_owned(c,ctl,daemon,box,row,q,ci,material,tool=tool,before_checkout=before_checkout,scope=scope)
         need(last==current and before==invent and p.file_sha(box/"image.oci.tar")== (row["archive_sha256"],row["archive_bytes"]),"archive or site state changed")
+        if scope=="publisher-canonical":
+            need(ctl.stock_candidate(target)==(target,ci["run_id"],ci["attempt"]),"canonical CI changed at import boundary")
         check_plan(approved,last,int(ctl.now()))
         if not last["image_present"]:
             # Unlike publisher clean qualification, this is the explicitly authorized installed site import.
@@ -220,12 +222,13 @@ def main():
     # Future installer must put this independently reviewed standalone helper and pinned stock source in a protected,
     # exact owner-approved root-only location. No writable owner-home import, PATH injection or caller-provided trust.
     need(Path(__file__).resolve().parent==FIXED_TOOL and os.geteuid()==0,"uninstalled protected site importer")
-    c=p.stock(FIXED_TOOL,"deploy/security/gf3_same_host_control.py");ctl=c.Control()
+    c=p.stock(FIXED_TOOL,"deploy/security/gf3_same_host_control.py");rest=p.rest_transport();ctl=rest.use_control(c.Control())
     c.trusted_directory(FIXED_TOOL,ctl.uid);c.trusted_directory(INBOX,ctl.uid)
-    for artifact in (Path(__file__).resolve(),helper,*(FIXED_TOOL/x for x in p.PIN)):
+    for artifact in (Path(__file__).resolve(),helper,FIXED_TOOL/"daily_rest.py",*(FIXED_TOOL/x for x in p.PIN)):
         s=p.distinct(artifact);need(s.st_uid==0 and not s.st_mode&0o022,"untrusted installed publisher component")
         c.trusted_directory(artifact.parent,ctl.uid)
     need(not any(os.path.lexists(x) for x in ctl.labs),"LAB cannot invoke real site importer")
+    rest.stock_headroom(v.target)
     d=p.Daemon(Path("/var/run/docker.sock"),Path("/var/lib/docker"))
     def before():return ctl.stock_preparer().check_checkout()
     out=site_step(v.action,c=c,ctl=ctl,trust=TRUST,box=INBOX/v.target,daemon=d,tool=FIXED_TOOL,target=v.target,
@@ -235,5 +238,5 @@ if __name__=="__main__":
     try:main()
     except Exception as exc:
         # Never dump raw Docker/config/signature output. Preserve terminal refusal and inert imported state if any.
-        print("IMPORT_REFUSED: "+(str(exc) if isinstance(exc,(ValueError,)) else type(exc).__name__),file=sys.stderr)
+        safe=p.rest_transport().describe(exc);print(safe or ("IMPORT_REFUSED: "+(str(exc) if isinstance(exc,ValueError) else type(exc).__name__)),file=sys.stdout if safe else sys.stderr)
         raise SystemExit(3)

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Owner-local GF3 release preparation. Explicit role/operation approvals; never executes Deploy."""
 import argparse,hashlib,json,os,re,socket,stat,subprocess,sys,tempfile,time
+from contextvars import ContextVar
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import build_opener,ProxyHandler,HTTPRedirectHandler,Request
 
 HERE=Path(__file__).resolve().parent
-PINS={'owner-sshsig.py':'3f8e91bd240e046716a25281a12de53ed885da61f067788106a5e8371872c671','inspect_oci.py':'7ce4843a2002ccedaa8475671c873d101bd36a846efc5a73982efc125fc0cfc7','ef-evidence.py':'f244d2aa346919e379fa11c6da6c468e7f1233486f813a61899f819a05c1cc7b','daily-site-observe.py':'f9eac5c2c44a4c2ba1b1fdbd9b95abebd95ab63ce2c0ec6009f337f97e6bbac1','daily-stage-admission.py':'2f9c332ea0a1be01a11965e082465aac99338e558ffa24221d0ac8c13bbc85a2'}
+PINS={'daily_rest.py':'e43346fe9008b9533fbfa87642ac1afd182af912b22fdec146e5ebf5420559df','owner-sshsig.py':'3f8e91bd240e046716a25281a12de53ed885da61f067788106a5e8371872c671','inspect_oci.py':'7ce4843a2002ccedaa8475671c873d101bd36a846efc5a73982efc125fc0cfc7','ef-evidence.py':'f244d2aa346919e379fa11c6da6c468e7f1233486f813a61899f819a05c1cc7b','daily-site-observe.py':'9fb9c8a2ad4e41ed3f85109169ec6fafd90b33213c0e16f3bed573463110ad16','daily-stage-admission.py':'63a661062f90b341884c03b9887020b0640b349d56a019094f905b61bf6cdf45'}
 QWHO='gf3-managed-startup-publisher';QNS='gf3-single-host-startup-qualification-v1';RECEIPT_NS='gf3-daily-publisher-receipt-v1';SWHO='gf3-managed-startup-site';SNS='gf3-single-host-managed-startup-v1';BASE='https://api.github.com/repos/OlehProtsun/GF3/';MAX_AGE=180
 
 def need(ok,msg):
@@ -48,10 +49,10 @@ def full_archive(path,size,pin,inspector,target):
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*_):return None
 
-def gh(path,**params):
+def gh(path,*,_entry=False,**params):
     u=BASE+path+('?' + urlencode(params) if params else '')
     q=Request(u,headers={'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'gfctl-daily-owner','Cache-Control':'no-cache'})
-    with build_opener(ProxyHandler({}),NoRedirect()).open(q,timeout=15) as f:
+    with load('daily_rest.py')['Transport']('owner',entry=_entry).open(q) as f:
         need(f.status==200 and f.geturl()==u,'unexpected GitHub response');b=f.read(4_000_001)
     need(0<len(b)<=4_000_000,'GitHub response exceeds bound');return obj(b,False)
 
@@ -93,9 +94,30 @@ def output(out,n,raw,sig,extras=None):
     for name,b in [(n+'.json',raw),(n+'.json.sig',sig),*((extras or {}).items())]:
         with os.fdopen(os.open(p/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'wb') as f:f.write(b);f.flush();os.fsync(f.fileno())
 
+# Optional single-terminal UI: change only the human response label. The reviewed
+# bytes, separate purpose approvals, fresh subject rechecks and signatures are unchanged.
+OPERATOR_CONSOLE=ContextVar('gf3_single_owner_console',default=False)
+class CanceledBeforeTransfer(ValueError):
+    """Only raised before the first outward effect in the unified single-owner path."""
+
+VERBS={'publisher':'PUBLISHER','approval-import':'IMPORT','site':'SITE','approval-stage':'STAGE'}
+
+def confirm_label(verb,target,*,transfer=False):
+    if OPERATOR_CONSOLE.get():
+        need(hx(target,40) and (verb=='transfer' if transfer else verb in VERBS),'unknown approval operation')
+        print('Точний APP:',target)
+        label='TRANSFER' if transfer else VERBS[verb]
+        if input('Підтвердьте ЛИШЕ цю дію словом '+label+' (Enter скасовує): ')!=label:
+            if verb in ('publisher','transfer'):raise CanceledBeforeTransfer('canceled before remote effect')
+            raise ValueError('canceled')
+    elif transfer:
+        need(input('Approve only this inert transfer. Type TRANSFER '+target[:12]+': ')=='TRANSFER '+target[:12],'transfer canceled')
+    else:
+        label='SIGN '+verb.upper()+' '+target[:12];need(input('Confirm actual reviewed evidence. Type '+label+': ')==label,'canceled')
+
 def prompt(verb,target,raw,fingerprint):
     print(json.dumps(obj(raw),indent=2,sort_keys=True));print('Role',verb,'fingerprint',fingerprint,'canonical SHA256',sha(raw))
-    label='SIGN '+verb.upper()+' '+target[:12];need(input('Confirm actual reviewed evidence. Type '+label+': ')==label,'canceled')
+    confirm_label(verb,target)
 
 def sign(h,pub,who,ns,raw,owner_key=None):
     binary=h['kg']();k=h['local_owner_key'](binary,owner_key,pub) if owner_key is not None else None
@@ -136,6 +158,11 @@ def derive_qualification(evidence,observation_pin,scope='publisher-canonical',pr
     return raw, c, {'observation':sha(oraw),'image':sha(iraw),'ci':sha(craw),'compiled':sha(efraw),'baseline':o['baseline_catalog_sha256'],'archive_sha256':i['archive_sha256'],'archive_stamp':archstamp}
 
 # Read-only site observer is serialized to reviewed Python source on the owner's existing trusted SSH route.
+def quota_failure(raw):
+    for line in raw.splitlines()[:8]:
+        if re.fullmatch(rb'GFCTL_QUOTA_HOLD [A-Za-z0-9_]{1,64} retry_after_s=[0-9]{1,4}',line):
+            raise ValueError(line.decode('ascii')+'; inspect exact recorded intent before retry')
+
 def remote_source(host,call,source='daily-site-observe.py'):
     need(type(host) is str and re.fullmatch(r'(?:root@)?[A-Za-z0-9][A-Za-z0-9._-]{0,253}',host),'use the already verified root SSH alias/hostname, no ad-hoc flags')
     if os.name=='nt':
@@ -145,6 +172,7 @@ def remote_source(host,call,source='daily-site-observe.py'):
     payload=dependency(source)+b'\n'+call+b'\n'
     cmd=[exe,'-T','-o','StrictHostKeyChecking=yes','-o','ForwardAgent=no','-o','ClearAllForwardings=yes','-o','PermitLocalCommand=no','-o','BatchMode=yes','-o','ControlMaster=no','-o','ControlPath=none','-o','ProxyCommand=none','-o','ProxyJump=none','-o','CanonicalizeHostname=no','-o','RequestTTY=no','-o','ConnectTimeout=10','--',host,'/usr/bin/python3 -I -S -B -']
     r=subprocess.run(cmd,input=payload,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=145)
+    if r.returncode:quota_failure(r.stdout[:4096])
     need(r.returncode==0 and 0<len(r.stdout)<=16384,'read-only trusted site observer refused or unavailable');return r.stdout
 
 def make_profile(qraw,obsraw,machine,run,now):
@@ -209,6 +237,35 @@ def stage_remote(host,mode,rows,extras,approval=None,sig=None):
     need(mode in ('plan','apply','status'),'unexpected stage mode');payload=repr((mode,rows,extras,approval,sig,dependency('daily-site-observe.py'))).encode('ascii')
     return remote_source(host,b'main(*'+payload+b')',source='daily-stage-admission.py')
 
+def owner_record(path,doc):
+    """Durably create a NEW owner-side evidence file; never replace an existing result."""
+    raw=canon(doc);out=Path(path);tmp=out
+    if os.name=='nt':
+        import secrets
+        tmp=out.with_name('.'+out.name+'.'+secrets.token_hex(12)+'.pending')
+    with os.fdopen(os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_BINARY',0),0o600),'wb') as f:
+        f.write(raw);f.flush();os.fsync(f.fileno())
+    if os.name=='nt':
+        import ctypes
+        from ctypes import wintypes as w
+        k=ctypes.WinDLL('kernel32.dll',use_last_error=True,winmode=0x800)
+        k.MoveFileExW.argtypes=[w.LPCWSTR,w.LPCWSTR,w.DWORD];k.MoveFileExW.restype=w.BOOL
+        # Same-directory, no MOVEFILE_REPLACE_EXISTING; leave the intent inert on any ambiguity.
+        if not k.MoveFileExW(str(tmp.absolute()),str(out.absolute()),0x8):
+            raise OSError('owner evidence publication not confirmed; inspect existing intent, no replay')
+    else:
+        fd=os.open(out.parent,os.O_DIRECTORY|os.O_RDONLY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+
+def effect_intent(a,kind,target,proof):
+    # Before each outward effect persist its exact subject. Never auto-replay after interruption.
+    base=getattr(a,'journal',None)
+    if base is None:return
+    need(hx(target,40) and hx(proof,32 if kind=='stage' else 64),'unknown recovery identity')
+    owner_record(base/('intent-'+kind+'.json'),{'kind':kind,'target':target,'identity':proof,'state':'intent-not-a-receipt'})
+    print('READBACK ONLY after interruption:',kind,target,proof,flush=True)
+
 def stage_local(a):
     terminal();h,pub,finger=roles(a.keys,stage=True);p=Path(a.profile);rows={n:data(p/n,8192 if n.endswith('.sig') else 16384) for n in STAGE_FILES};extras={n:data(p/n,8192) for n in RECEIPT_FILES};qraw=rows['qualification.json'];q=load('daily-site-observe.py')['qualification'](qraw);prof=obj(rows['profile.json']);rr=obj(extras[RECEIPT_FILES[0]])
     check_sig(h['kg'](),pub['publisher'],QWHO,QNS,qraw,rows['qualification.json.sig']);check_sig(h['kg'](),pub['site'],SWHO,SNS,rows['profile.json'],rows['profile.json.sig']);check_sig(h['kg'](),pub['publisher'],QWHO,RECEIPT_NS,extras[RECEIPT_FILES[0]],extras[RECEIPT_FILES[1]])
@@ -219,6 +276,7 @@ def stage_local(a):
     prompt('approval-stage',q['target'],raw,finger['approval']);need(ci(q['target'])==run and int(time.time())<d['expires'],'current CI or stage consent changed')
     for n,b in {**rows,**extras}.items():need(data(p/n,16384)==b,'local exact signed input changed during consent')
     sig=sign(h,pub['approval'],STAGE_WHO,STAGE_NS,raw,a.owner_key_file);need(int(time.time())<d['expires'],'approval expired; no stage')
+    effect_intent(a,'stage',q['target'],d['request'])
     result=obj(stage_remote(a.host,'apply',rows,extras,raw,sig));need(result=={'kind':'gf3-daily-stage-result/1','request':d['request'],'approval_sha256':sha(raw),'target':q['target'],'installed_pair':d['next'],'deployment_performed':False,'installation_grants_other_than_profile':False},'unconfirmed stage effect; inspect protected remote receipt, do not replay')
     readback=obj(stage_remote(a.host,'status',rows,extras,d['request']));need(readback.get('kind')=='gf3-daily-stage-status/1' and readback.get('request')==d['request'] and readback.get('target')==q['target'] and readback.get('state')=='EXACT_COMPLETED_CURRENT_PAIR' and readback.get('ready') is True and readback.get('pending') is False and readback.get('completed_receipt') is True and readback.get('pair')=='exact-new' and readback.get('deployment_performed') is False,'no exact completed stage receipt/readback; no TUI guidance; inspect pending')
     if a.out:
@@ -241,6 +299,16 @@ def ssh_command(host,remote):
     else:exe='/usr/bin/ssh'
     return [exe,'-T','-o','StrictHostKeyChecking=yes','-o','ForwardAgent=no','-o','ClearAllForwardings=yes','-o','PermitLocalCommand=no','-o','BatchMode=yes','-o','ControlMaster=no','-o','ControlPath=none','-o','ProxyCommand=none','-o','ProxyJump=none','-o','CanonicalizeHostname=no','-o','RequestTTY=no','-o','ConnectTimeout=10','-o','ServerAliveInterval=20','-o','ServerAliveCountMax=3','--',host,remote]
 
+def importer_readback(host,kind,target,proof):
+    need(kind in ('import','transfer') and hx(target,40) and hx(proof),'wrong readback identity')
+    cmd=f'/usr/bin/python3 -I -S -B {FIXED_SITE_TOOL}/daily-inbox-receive.py readback --effect {kind} --target {target} --identity {proof}'
+    p=subprocess.run(ssh_command(host,cmd),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=420)
+    need(p.returncode==0 and 0<len(p.stdout)<4096,'no protected readback')
+    r=obj(p.stdout)
+    accepted={'HOLD_INCOMPLETE_INBOX','HOLD_NO_INBOX_EVIDENCE','HOLD_DIFFERENT_INBOX','EXACT_INBOX_BYTES_NOT_AUTHORITY'} if kind=='transfer' else {'HOLD_INCOMPLETE_INBOX','HOLD_NO_INBOX_EVIDENCE','HOLD_NO_COMPLETE_IMPORT_APPROVAL','HOLD_DIFFERENT_APPROVAL','HOLD_EXACT_IMAGE_NOT_OBSERVED','EXACT_IMAGE_PRESENT_NOT_TERMINAL_RECEIPT'}
+    need(set(r)=={'kind','effect','target','identity','authorization','state'} and r['kind']=='gf3-daily-effect-readback/1' and (r['effect'],r['target'],r['identity'])==(kind,target,proof) and r['authorization'] is False and r['state'] in accepted,'unexpected readback')
+    return r['state']
+
 def importer_remote(host,mode,target,extra=None,data_=None):
     need(hx(target,40) and mode in ('plan','apply','receive-approval'),'unsupported fixed publisher import operation')
     if mode=='receive-approval':
@@ -248,6 +316,7 @@ def importer_remote(host,mode,target,extra=None,data_=None):
     else:
         need(data_ is None and (extra is None if mode=='plan' else hx(extra)),'exact import plan digest required');remote=f'/usr/bin/python3 -I -S -B {FIXED_SITE_TOOL}/site_image_import.py {mode} --target {target}'+(f' --confirm {extra}' if mode=='apply' else '')
     p=subprocess.run(ssh_command(host,remote),input=data_,stdin=subprocess.DEVNULL if data_ is None else None,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=420)
+    if p.returncode:quota_failure(p.stdout[:4096])
     need(p.returncode==0 and 0<len(p.stdout)<=65536,'fixed installed importer refused/unavailable; inspect existing inbox before retry')
     # Existing importer prints exact canonical JSON with one trailing LF.
     return obj(p.stdout)
@@ -288,11 +357,18 @@ def transfer_remote(host,target,paths,stamps,manifest):
                 i=tarfile.TarInfo(n);i.size=r[n]['bytes'];i.mode=0o600;need(stamp(p.lstat())==stamps[n],'source changed before transport')
                 with p.open('rb') as f:
                     need(stamp(os.fstat(f.fileno()))==stamps[n],'source identity changed');x=Checked(f,r[n]);ar.addfile(i,x);x.verify();need(stamp(os.fstat(f.fileno()))==stamps[n]==stamp(p.lstat()),'source changed')
-        proc.stdin.close();raw=proc.stdout.read(65537);rc=proc.wait(timeout=420);need(rc==0 and 0<len(raw)<=65536,'transfer not confirmed; inspect existing/incomplete inbox; no replay');return obj(raw)
+        proc.stdin.close();raw=proc.stdout.read(65537);rc=proc.wait(timeout=420)
+        if rc:quota_failure(raw[:4096])
+        need(rc==0 and 0<len(raw)<=65536,'transfer not confirmed; inspect existing/incomplete inbox; no replay');return obj(raw)
+    except BrokenPipeError:
+        raw=proc.stdout.read(4096);quota_failure(raw)
+        raise ValueError('transfer interrupted; inspect exact immutable intake, no automatic retry') from None
     finally:
         done.set()
         if proc.poll() is None:proc.kill();proc.wait()
-        if proc.stdin and not proc.stdin.closed:proc.stdin.close()
+        if proc.stdin and not proc.stdin.closed:
+            try:proc.stdin.close()
+            except BrokenPipeError:pass
         if proc.stdout:proc.stdout.close()
 
 def import_release(a,qualification):
@@ -303,14 +379,14 @@ def import_release(a,qualification):
     need(rr['ci']==run and rr['site_machine_sha256']==a.machine_sha256 and rr['qualification_sha256']==sha(qraw),'publication consent is not current')
     paths,stamps,manifest=artifact_roster(a.evidence,qualification,a.previous_catalog)
     print('Transfer exact verified publisher bytes to NEW root-private inbox; no image import/deploy yet. Target',q['target'],'archive bytes',obj(manifest)['files']['image.oci.tar']['bytes'],'manifest SHA256',sha(manifest))
-    need(input('Approve only this inert transfer. Type TRANSFER '+q['target'][:12]+': ')=='TRANSFER '+q['target'][:12],'transfer canceled')
-    need(ci(q['target'])==run,'canonical CI changed before transfer');result=transfer_remote(a.host,q['target'],paths,stamps,manifest)
+    confirm_label('transfer',q['target'],transfer=True)
+    need(ci(q['target'])==run,'canonical CI changed before transfer');effect_intent(a,'transfer',q['target'],sha(manifest));result=transfer_remote(a.host,q['target'],paths,stamps,manifest)
     need(result=={'kind':'gf3-publisher-incoming-received/1','target':q['target'],'manifest_sha256':sha(manifest),'machine_sha256':a.machine_sha256,'archive_sha256':rr['archive_sha256'],'files':len(paths),'imported':False,'deploy_authorized':False},'unconfirmed private transfer; inspect inbox')
     plan=importer_remote(a.host,'plan',q['target']);need(set(plan)=={'kind','scope','subject','issued','expires'} and plan['kind']=='gf3-publisher-image-import-plan/1' and plan['scope']=='owner-approved-immutable-image-placement-only;no-deploy' and type(plan['issued']) is type(plan['expires']) is int and 0<plan['issued']<=int(time.time())<plan['expires']<=plan['issued']+300,'unrecognized or expired image import plan')
     sub=plan['subject'];keys=set('machine_sha256 boot generation review ledger_sha256 ingress_sha256 workload_sha256 before target release_tree docker_inventory_sha256 docker_socket_inode image_present canonical_ci publisher'.split());material=sub.get('publisher',{});image=obj(data(Path(a.evidence)/'image.json',1<<20));allowed=sorted(['gf3-publisher-local:'+q['target'],'docker.io/library/gf3-publisher-local:'+q['target']]);expected={'publisher_receipt_sha256':sha(rrraw),'qualification_sha256':sha(qraw),'observation_sha256':rr['observation_sha256'],'image_json_sha256':rr['image_json_sha256'],'canonical_ci_sha256':rr['canonical_ci_sha256'],'archive_sha256':rr['archive_sha256'],'archive_bytes':image['archive_bytes'],'possible_local_refs':allowed}
     need(set(sub)==keys and sub['machine_sha256']==a.machine_sha256 and all(sub[k]==q[k] for k in ('before','target','release_tree')) and sub['canonical_ci']==run and type(sub['canonical_ci']) is dict and all(type(sub['canonical_ci'][k]) is int for k in run) and material==expected and type(sub['image_present']) is bool and pos(sub['generation']) and all(hx(sub[k]) for k in ('review','ledger_sha256','ingress_sha256','workload_sha256','docker_inventory_sha256')) and type(sub['docker_socket_inode']) is list and len(sub['docker_socket_inode'])==2 and all(pos(x) for x in sub['docker_socket_inode']) and type(sub['boot']) is str and re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',sub['boot']),'site import subject differs from authenticated exact release')
     raw=canon(plan);prompt('approval-import',q['target'],raw,finger['approval']);need(ci(q['target'])==run and int(time.time())<plan['expires'],'import consent or CI expired');sig=sign(h,pub['approval'],IMPORT_WHO,IMPORT_NS,raw,a.owner_key_file)
-    wrapped=canon({'approval':base64.b64encode(raw).decode('ascii'),'sig':base64.b64encode(sig).decode('ascii')});receipt=importer_remote(a.host,'receive-approval',q['target'],data_=wrapped)
+    wrapped=canon({'approval':base64.b64encode(raw).decode('ascii'),'sig':base64.b64encode(sig).decode('ascii')});effect_intent(a,'import',q['target'],sha(raw));receipt=importer_remote(a.host,'receive-approval',q['target'],data_=wrapped)
     need(receipt=={'kind':'gf3-publisher-import-approval-received/1','target':q['target'],'approval_sha256':sha(raw),'imported':False,'deploy_authorized':False},'site import approval placement unconfirmed');res=importer_remote(a.host,'apply',q['target'],sha(raw))
     need(res.get('kind')=='gf3-publisher-image-placement/1' and res.get('result') in ('already-exact','imported-exact') and res.get('scope')=='publisher-canonical' and res.get('target')==q['target'] and res.get('approval_sha256')==sha(raw) and res.get('archive_sha256')==rr['archive_sha256'] and res.get('image')=={k:q[k] for k in ('release_image_id','platform_digest','config_digest','id_semantics','rootfs_sha256')} and res.get('old_images_preserved') is res.get('runtime_inventory_unchanged') is True and res.get('owner')=='v2' and res.get('boot')==sub['boot'] and res.get('generation')==sub['generation'] and res.get('site_profile_required_after_import') is True and res.get('deploy_authorized') is False,'import/readback not confirmed; do not stage or deploy')
     print('Exact immutable OCI local identity verified; no deployment. Now fresh site role signing.');return res
@@ -318,7 +394,7 @@ def import_release(a,qualification):
 def publisher_request(a):
     site=obj(data(a.site,8192),False);need(set(site)=={'host','machine_sha256'} and type(site['host']) is str and hx(site['machine_sha256']),'use independently verified stored site identity')
     # No signature, no Git mutation, no Docker action. The local commander decides to run this read-only request.
-    ref=gh('git/ref/heads/PROD2');target=ref.get('object',{}).get('sha');need(ref.get('ref')=='refs/heads/PROD2' and ref.get('object',{}).get('type')=='commit' and hx(target,40),'unknown exact canonical target');run=ci(target)
+    ref=gh('git/ref/heads/PROD2',_entry=True);target=ref.get('object',{}).get('sha');need(ref.get('ref')=='refs/heads/PROD2' and ref.get('object',{}).get('type')=='commit' and hx(target,40),'unknown exact canonical target');run=ci(target)
     raw=remote_source(site['host'],b'main_incumbent(None,'+repr(target).encode('ascii')+b')');v=obj(raw)
     subject={k:v[k] for k in ('before','target','before_schema','before_history')};need(hx(subject['before'],40) and hx(subject['target'],40) and subject['before']!=target==subject['target'] and all(hx(subject[k]) for k in ('before_schema','before_history')) and ci(target)==run,'invalid/incumbent changed');validate_incumbent(raw,subject,site['machine_sha256'],run,int(time.time()))
     p=Path(a.out).absolute();need(not os.path.lexists(p) and p.parent.is_dir(),'use new private owner request file');
@@ -327,12 +403,34 @@ def publisher_request(a):
 
 def prepare_release(a):
     # This command starts only after actual publisher build/clean-import/normal-rehearsal evidence and one-time approved support placement.
-    # If two distinct custodians hold the keys, use the separate publisher/profile/stage subcommands instead of sharing/forwarding them.
+    # Single local custodian, distinct purpose keys; split-custody transfer/import is not implemented. Never share/forward private keys.
     terminal();site=obj(data(a.site,8192),False);need(set(site)=={'host','machine_sha256'} and type(site['host']) is str and hx(site['machine_sha256']),'use independently verified stored SSH site identity');pin=data(a.observation_pin_file,256).decode('ascii').strip();need(hx(pin),'use exact digest file from authenticated verified publisher result')
     base=Path(a.out).absolute();need(not os.path.lexists(base) and base.parent.is_dir(),'new local review output directory required');base.mkdir(mode=0o700)
-    from types import SimpleNamespace
-    common={'host':site['host'],'machine_sha256':site['machine_sha256'],'keys':a.keys,'evidence':a.evidence,'observation_sha256':pin,'previous_catalog':a.previous_catalog}
+    common={'journal':base,'host':site['host'],'machine_sha256':site['machine_sha256'],'keys':a.keys,'evidence':a.evidence,'observation_sha256':pin,'previous_catalog':a.previous_catalog}
     pubdir=base/'publisher';sitedir=base/'site';stageout=base/'stage'
+    try:
+        return perform(common,base,pubdir,sitedir,stageout,a)
+    except (ValueError,OSError,RuntimeError,KeyError,AttributeError,TypeError,subprocess.SubprocessError,EOFError,KeyboardInterrupt):
+        # One read-only reconciliation, never repeat a transfer/import/stage. A dead SSH path may remain UNKNOWN.
+        for kind in ('stage','import','transfer'):
+            intent=base/('intent-'+kind+'.json')
+            if not intent.exists():continue
+            recorded=obj(data(intent,4096));target=recorded['target'];proof=recorded['identity'];state='HOLD_READBACK_UNAVAILABLE'
+            try:
+                if kind=='stage':
+                    rows={n:data(sitedir/n,16384) for n in STAGE_FILES};extras={n:data(sitedir/n,8192) for n in RECEIPT_FILES}
+                    rb=obj(stage_remote(common['host'],'status',rows,extras,proof));value=rb.get('state')
+                    if rb.get('request')==proof and rb.get('target')==target and value in {'HOLD_PENDING_FULLY_WRITTEN','HOLD_PENDING_INSPECT','HOLD_MISSING_MATCHING_TERMINAL_RECEIPT','HOLD_LIVE_FACTS_CHANGED','EXACT_COMPLETED_CURRENT_PAIR'}:state=value
+                else:state=importer_readback(common['host'],kind,target,proof)
+            except Exception:pass
+            path=base/'interrupted-readback.json'
+            owner_record(path,{'effect':kind,'target':target,'identity':proof,'state':state,'replay_authorized':False})
+            print('HOLD; readback only, no automatic retry:',state,kind,target,proof,flush=True)
+            break
+        raise
+
+def perform(common,base,pubdir,sitedir,stageout,a):
+    from types import SimpleNamespace
     publisher(SimpleNamespace(**common,out=pubdir,owner_key_file=a.publisher_key_file))
     receipt=import_release(SimpleNamespace(**common,owner_key_file=a.approval_key_file),pubdir)
     with (base/'image-import-result.json').open('xb') as f:f.write(canon(receipt))
@@ -349,9 +447,12 @@ def main(argv=None):
         else:p.add_argument('--profile',required=True,help='exact local output from site sign step, with receipt')
         if verb=='stage-status':p.add_argument('--request',help='exact stage request ID from reviewed approval, optional if pending')
     p=sub.add_parser('publisher-request',allow_abbrev=False);p.add_argument('--site',required=True,help='private previously verified site.json with host and machine_sha256');p.add_argument('--out',required=True,help='new private read-only source request file')
-    p=sub.add_parser('prepare-release',allow_abbrev=False);p.add_argument('--site',required=True,help='private previously verified site.json with host and machine_sha256');p.add_argument('--keys',required=True);p.add_argument('--evidence',required=True,help='actual authenticated publisher output directory');p.add_argument('--observation-pin-file',required=True,help='SHA256 receipt text from authenticated exact publisher result, no hand typing');p.add_argument('--previous-catalog');p.add_argument('--out',required=True);p.add_argument('--publisher-key-file');p.add_argument('--site-key-file');p.add_argument('--approval-key-file')
+    p=sub.add_parser('prepare-release',allow_abbrev=False);p.add_argument('--operator-console',action='store_true',help='show exact target and confirm each effect separately by its own verb, without retyping the SHA');p.add_argument('--site',required=True,help='private previously verified site.json with host and machine_sha256');p.add_argument('--keys',required=True);p.add_argument('--evidence',required=True,help='actual authenticated publisher output directory');p.add_argument('--observation-pin-file',required=True,help='SHA256 receipt text from authenticated exact publisher result, no hand typing');p.add_argument('--previous-catalog');p.add_argument('--out',required=True);p.add_argument('--publisher-key-file');p.add_argument('--site-key-file');p.add_argument('--approval-key-file')
     p=parser.parse_args(argv)
-    if p.operation=='prepare-release':prepare_release(p)
+    if p.operation=='prepare-release':
+        token=OPERATOR_CONSOLE.set(p.operator_console)
+        try:prepare_release(p)
+        finally:OPERATOR_CONSOLE.reset(token)
     elif p.operation=='publisher-request':publisher_request(p)
     else:
         need(hx(p.machine_sha256),'use independently verified machine digest')
@@ -361,5 +462,7 @@ def main(argv=None):
 
 if __name__=='__main__':
     try:main()
+    except CanceledBeforeTransfer:
+        print('CANCELED_BEFORE_FIRST_TRANSFER; no remote effect',file=sys.stderr);raise SystemExit(4)
     except (ValueError,OSError,RuntimeError,KeyError,AttributeError,TypeError,subprocess.SubprocessError,EOFError) as e:
-        print('STOP:',str(e) if type(e) is ValueError else type(e).__name__,file=sys.stderr);raise SystemExit(2)
+        print('STOP:',str(e) if type(e) is ValueError or re.fullmatch(r'GFCTL_QUOTA_HOLD [A-Za-z0-9_]{1,64} retry_after_s=[0-9]{1,4}',str(e)) else type(e).__name__,file=sys.stderr);raise SystemExit(2)

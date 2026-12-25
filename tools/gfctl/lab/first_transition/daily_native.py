@@ -13,7 +13,7 @@ from compile_diagnostic import observe_compile
 ORDINARY=("next","next2")
 ASSETS={"next":p.ASSET,"next2":"FrontEnd/public/gfctl-daily-b-lab.txt"}
 PREVIOUS={"next":"v2","next2":"next"}
-REF="refs/heads/codex/gf3-daily-e2e-lab-1225"
+REF="refs/heads/codex/gf3-single-server-simplified-lab-1225"
 
 def exact_ordinary(repo, previous, target, slot):
     n.need(slot in ORDINARY and all(re.fullmatch(r"[a-f0-9]{40}",v) for v in (previous,target)) and previous!=target,

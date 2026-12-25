@@ -8,7 +8,7 @@ MIGRATIONS = "a9e55199cd6af8a3f0c021a7aa9deb6865433b1c"
 FIXTURE_RUN, FIXTURE_ID, FIXTURE_SIZE = 51613364173,17778803467,879682
 FIXTURE_DIGEST = "4dab7c683effca46844b5a90b4dae25210fd32c2a017c3bc3a2ceff954703c5c"
 ASSET = "FrontEnd/public/gfctl-next-lab.txt"; ASSET_BYTES=b"Disposable next release: installed gfctl v2 daily deploy.\n"
-REF="refs/heads/codex/gf3-daily-e2e-lab-1225"
+REF="refs/heads/codex/gf3-single-server-simplified-lab-1225"
 def need(ok,msg):
     if not ok: raise ValueError(msg)
 def cmd(*args, capture=True, timeout=90, env=None, data=None):
