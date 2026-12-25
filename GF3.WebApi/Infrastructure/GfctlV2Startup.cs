@@ -188,17 +188,106 @@ public static class GfctlV2Startup
         return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
-    // Open an existing file in mode=ro (not immutable: the WAL must be observed).
-    // No EF migration, seed, write-capable fallback, or SQLite database creation on this path.
-    public static async Task VerifyAsync(AppDbContext db, string path, string expectedSchema,
-        string? expectedBeforeHistory = null, CancellationToken ct = default)
+    // Only the engine's private, read-only health container has this fixed data contract.
+    // The engine proves the fence, stopped writers, checkpoint, volume identity and source stamps.
+    private const string FencedHealthDatabase = "/data/SQLite.db";
+    internal static string FencedHealthContextDataSource => FencedHealthDataSource(FencedHealthDatabase);
+    private static string FencedHealthDataSource(string file) => new Uri(Path.GetFullPath(file)).AbsoluteUri + "?immutable=1";
+
+    // Be stricter than SQLite: an existing sidecar, even empty, is ambiguous. Never remove it.
+    // File.Exists is unsuitable here: it also returns false for access errors and dangling links.
+    internal static (long Length, DateTime WriteUtc) FencedHealthBasis(string path)
+    {
+        try
+        {
+            if (!Path.IsPathFullyQualified(path) || Path.GetFileName(path) != "SQLite.db" ||
+                (File.GetAttributes(Path.GetDirectoryName(path)!) & (FileAttributes.Directory | FileAttributes.ReparsePoint))
+                    != FileAttributes.Directory)
+                throw Refuse("CHECKPOINT_UNPROVEN", "Invalid checkpoint directory or name.");
+            foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
+            {
+                try { _ = File.GetAttributes(path + suffix); }
+                catch (FileNotFoundException) { continue; }
+                throw Refuse("CHECKPOINT_UNPROVEN", "A SQLite sidecar exists; checkpointed health is unavailable.");
+            }
+            var info = new FileInfo(path);
+            if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0 ||
+                info.Length < 100)
+                throw Refuse("CHECKPOINT_UNPROVEN", "Expected an existing, non-linked SQLite file.");
+            Span<byte> header = stackalloc byte[20];
+            using var f = File.OpenRead(path);
+            f.ReadExactly(header);
+            if (!header[..16].SequenceEqual("SQLite format 3\0"u8) || header[18] != header[19] || header[18] is not (1 or 2))
+                throw Refuse("CHECKPOINT_UNPROVEN", "Invalid SQLite header for checkpointed health.");
+            return (info.Length, info.LastWriteTimeUtc);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { throw Refuse("CHECKPOINT_UNPROVEN", "Cannot establish the checkpointed SQLite state."); }
+    }
+
+    // mountinfo field 6 describes this mount; a read-only bind can have a writable backing
+    // superblock. A second /data or any submount makes the database view ambiguous.
+    internal static int? FencedDataMountId(IEnumerable<string> lines)
+    {
+        int? found = null;
+        int count = 0;
+        foreach (var line in lines)
+        {
+            if (++count > 8192 || line.Length is 0 or > 65536) return null;
+            var fields = line.Split(' ');
+            if (fields.Length < 10 || fields.Any(string.IsNullOrEmpty) || Array.IndexOf(fields, "-") != fields.Length - 4 ||
+                !int.TryParse(fields[0], out var id) || id <= 0 || !int.TryParse(fields[1], out _) ||
+                !fields[4].StartsWith('/')) return null;
+            if (fields[4].StartsWith("/data/", StringComparison.Ordinal)) return null;
+            if (fields[4] != "/data") continue;
+            var flags = fields[5].Split(',');
+            if (found.HasValue || flags.Count(f => f == "ro") != 1 || flags.Contains("rw")) return null;
+            found = id;
+        }
+        return found;
+    }
+
+    private static int RequiredFencedDataMount()
+    {
+        try
+        {
+            if (OperatingSystem.IsLinux() && FencedDataMountId(File.ReadLines("/proc/self/mountinfo")) is int id) return id;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        throw Refuse("CHECKPOINT_UNPROVEN", "Private health requires the exact unoverlaid read-only /data mount.");
+    }
+
+    internal static async Task VerifyFencedMaintenanceHealthAsync(AppDbContext db, string schema, CancellationToken ct = default)
+    {
+        int mount = RequiredFencedDataMount();
+        await VerifyFencedHealthFileAsync(db, FencedHealthDatabase, schema, ct);
+        if (RequiredFencedDataMount() != mount)
+            throw Refuse("CHECKPOINT_UNPROVEN", "The private data mount changed during verification.");
+    }
+
+    // Internal path seam for isolated test files only; the operator-facing entry always uses FencedHealthDatabase.
+    internal static async Task VerifyFencedHealthFileAsync(AppDbContext db, string path, string schema, CancellationToken ct = default)
+    {
+        var before = FencedHealthBasis(path);
+        await VerifyCoreAsync(db, path, FencedHealthDataSource(path), schema, null, ct);
+        if (FencedHealthBasis(path) != before)
+            throw Refuse("CHECKPOINT_UNPROVEN", "The checkpoint changed during private verification.");
+    }
+
+    // Ordinary startup, restore and migration verification must always read committed WAL pages.
+    public static Task VerifyAsync(AppDbContext db, string path, string expectedSchema,
+        string? expectedBeforeHistory = null, CancellationToken ct = default) =>
+        VerifyCoreAsync(db, path, path, expectedSchema, expectedBeforeHistory, ct);
+
+    private static async Task VerifyCoreAsync(AppDbContext db, string path, string source, string expectedSchema,
+        string? expectedBeforeHistory, CancellationToken ct)
     {
         RequiredDigest(expectedSchema, "schema fingerprint");
         if (expectedBeforeHistory is not null) RequiredDigest(expectedBeforeHistory, "pre-migration history");
         if (!File.Exists(path) || new FileInfo(path).Length == 0)
             throw Refuse("DATABASE_MISSING", "Missing existing database; implicit initialization is disabled.");
         await using var c = new SqliteConnection(new SqliteConnectionStringBuilder
-            { DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 5 }.ToString());
+            { DataSource = source, Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 5 }.ToString());
         await c.OpenAsync(ct);
         // One deferred read snapshot; schema and history must be observations of the same state.
         using var snapshot = c.BeginTransaction(deferred: true);

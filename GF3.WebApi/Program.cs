@@ -58,7 +58,8 @@ if (maintenanceHealth || verifyRestore)
     // and never registers the ordinary API routes or the application's background services.
     var connectionString = new SqliteConnectionStringBuilder
     {
-        DataSource = v2 ? "/data/SQLite.db" : "file:/data/SQLite.db?immutable=1",
+        DataSource = v2 && maintenanceHealth ? GfctlV2Startup.FencedHealthContextDataSource
+            : v2 ? "/data/SQLite.db" : "file:/data/SQLite.db?immutable=1",
         Mode = SqliteOpenMode.ReadOnly,
         Pooling = false,
     }.ToString();
@@ -68,8 +69,9 @@ if (maintenanceHealth || verifyRestore)
     {
         await using var scope = healthApp.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await GfctlV2Startup.VerifyAsync(db, "/data/SQLite.db",
-            GfctlV2Startup.RequiredDigest(builder.Configuration["DatabaseStartup:ExpectedSchemaSha256"], "expected schema"));
+        var expected = GfctlV2Startup.RequiredDigest(builder.Configuration["DatabaseStartup:ExpectedSchemaSha256"], "expected schema");
+        if (maintenanceHealth) await GfctlV2Startup.VerifyFencedMaintenanceHealthAsync(db, expected);
+        else await GfctlV2Startup.VerifyAsync(db, "/data/SQLite.db", expected);
         if (verifyRestore)
         {
             Console.WriteLine("""{"gfctl":"v2","mode":"restore","schemaVerified":true,"workersStarted":false}""");
@@ -83,14 +85,13 @@ if (maintenanceHealth || verifyRestore)
         {
             try
             {
-                await GfctlV2Startup.VerifyAsync(db, "/data/SQLite.db", builder.Configuration["DatabaseStartup:ExpectedSchemaSha256"]!, ct:cancellationToken);
+                await GfctlV2Startup.VerifyFencedMaintenanceHealthAsync(db, builder.Configuration["DatabaseStartup:ExpectedSchemaSha256"]!, cancellationToken);
                 return Results.Json(new { status = "ok", canConnect = true, schemaVerified = true, workersStarted = false });
             }
             catch (Exception ex) when (ex is InvalidOperationException or SqliteException or IOException)
             {
-                // A reachable database can still have drift or an active migration lock.
-                var connected = await db.Database.CanConnectAsync(cancellationToken);
-                return Results.Json(new { status = "unavailable", canConnect = connected, schemaVerified = false }, statusCode:503);
+                // Never re-open an ineligible checkpoint to fill in a diagnostic field.
+                return Results.Json(new { status = "unavailable", canConnect = false, schemaVerified = false }, statusCode:503);
             }
         }
         var canConnect = await db.Database.CanConnectAsync(cancellationToken) &&

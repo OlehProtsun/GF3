@@ -124,6 +124,132 @@ public sealed class GfctlV2MigrationTests
         finally { dir.Delete(recursive: true); }
     }
 
+    [Theory]
+    [InlineData("WAL")]
+    [InlineData("DELETE")]
+    public async Task OnlyPrivateHealthCanReadASidecarFreeCheckpoint(string mode)
+    {
+        var dir = Directory.CreateTempSubdirectory("gfctl-v2-checkpoint-");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "SQLite.db");
+            var connection = new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString();
+            await using var model = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options);
+            await model.Database.MigrateAsync();
+            string expected;
+            await using (var writer = new SqliteConnection(connection))
+            {
+                await writer.OpenAsync();
+                async Task Sql(string sql) { await using var q = writer.CreateCommand(); q.CommandText = sql; await q.ExecuteNonQueryAsync(); }
+                await Sql("PRAGMA journal_mode=" + mode + "; PRAGMA wal_autocheckpoint=0;");
+                var previous = await GfctlV2Startup.CatalogDigestAsync(writer);
+                await Sql("CREATE TABLE committed_witness(id INTEGER); INSERT INTO committed_witness VALUES(7);");
+                expected = await GfctlV2Startup.CatalogDigestAsync(writer);
+                Assert.NotEqual(previous, expected);
+                if (mode == "WAL")
+                {
+                    Assert.True(new FileInfo(path + "-wal").Length > 0);
+                    var refused = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                        GfctlV2Startup.VerifyFencedHealthFileAsync(model, path, previous));
+                    Assert.Equal("CHECKPOINT_UNPROVEN", refused.Data["gfctlStartupReason"]);
+                    await GfctlV2Startup.VerifyAsync(model, path, expected); // genuinely sees WAL, not the stale main
+                    await Sql("PRAGMA wal_checkpoint(TRUNCATE);");
+                }
+            }
+            Assert.Empty(dir.EnumerateFiles("SQLite.db-*"));
+            var main = await File.ReadAllBytesAsync(path);
+            Assert.Equal(mode == "WAL" ? (byte)2 : (byte)1, main[18]); Assert.Equal(main[18], main[19]);
+            await GfctlV2Startup.VerifyFencedHealthFileAsync(model, path, expected);
+            var drift = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                GfctlV2Startup.VerifyFencedHealthFileAsync(model, path, new string('0',64)));
+            Assert.Equal("SCHEMA_MISMATCH", drift.Data["gfctlStartupReason"]);
+            // EF first initializes each fresh model at GetMigrations inside the real checker.
+            // A sidecar, a metadata-only change, or a size change must each invalidate the receipt.
+            async Task Interleave(Action change, Action restore)
+            {
+                var changed = false;
+                await using var interleaved = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection)
+                    .LogTo(_ => { changed = true; change(); },
+                        [Microsoft.EntityFrameworkCore.Diagnostics.CoreEventId.ContextInitialized]).Options);
+                Assert.False(changed);
+                try
+                {
+                    var raced = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                        GfctlV2Startup.VerifyFencedHealthFileAsync(interleaved, path, expected));
+                    Assert.True(changed); Assert.Equal("CHECKPOINT_UNPROVEN", raced.Data["gfctlStartupReason"]);
+                }
+                finally { if (changed) restore(); } // only this test's private synthetic fixture
+            }
+            await Interleave(() => File.WriteAllBytes(path + "-shm", []), () => File.Delete(path + "-shm"));
+            var oldWrite = File.GetLastWriteTimeUtc(path);
+            await Interleave(() => File.SetLastWriteTimeUtc(path, oldWrite.AddMinutes(-2)),
+                () => File.SetLastWriteTimeUtc(path, oldWrite));
+            void Size(long length)
+            {
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+                    stream.SetLength(length);
+                File.SetLastWriteTimeUtc(path, oldWrite); // isolate the size comparison from the timestamp comparison
+            }
+            await Interleave(() => Size(main.LongLength + 1), () => Size(main.LongLength));
+            Assert.Equal(main, await File.ReadAllBytesAsync(path));
+            Assert.Empty(dir.EnumerateFiles("SQLite.db-*"));
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void PrivateHealthRequiresKernelReadOnlyDataMountAndNoOverrides()
+    {
+        const string root = "42 10 8:1 / / rw,relatime - ext4 /dev/example rw";
+        const string data = "43 42 8:1 /fixture /data ro,relatime - ext4 /dev/example rw";
+        Assert.Equal(43, GfctlV2Startup.FencedDataMountId([root, data]));
+        Assert.Null(GfctlV2Startup.FencedDataMountId([]));
+        Assert.Null(GfctlV2Startup.FencedDataMountId([root]));
+        Assert.Null(GfctlV2Startup.FencedDataMountId([root, data.Replace("ro,relatime","rw,relatime")]));
+        Assert.Null(GfctlV2Startup.FencedDataMountId([root, data.Replace("ro,relatime","ro,rw")]));
+        Assert.Null(GfctlV2Startup.FencedDataMountId([root, data, data]));
+        Assert.Null(GfctlV2Startup.FencedDataMountId([root, data, data.Replace("/data ", "/data/SQLite.db ")]));
+        Assert.Null(GfctlV2Startup.FencedDataMountId([root, data, "not mountinfo"]));
+        Assert.Null(GfctlV2Startup.FencedDataMountId([root, data.Replace(" - ext4", " ext4")]));
+    }
+
+    [Fact]
+    public void PrivateCheckpointRejectsEveryAmbiguousSidecarAndDeniedObservation()
+    {
+        var dir = Directory.CreateTempSubdirectory("gfctl-v2-checkpoint-shape-");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "SQLite.db");
+            using (var c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource=path, Pooling=false }.ToString()))
+            {
+                c.Open(); using var q=c.CreateCommand(); q.CommandText="CREATE TABLE witness(id INTEGER);"; q.ExecuteNonQuery();
+            }
+            var basis = GfctlV2Startup.FencedHealthBasis(path);
+            void Refused() => Assert.Equal("CHECKPOINT_UNPROVEN", Assert.Throws<InvalidOperationException>(() =>
+                GfctlV2Startup.FencedHealthBasis(path)).Data["gfctlStartupReason"]);
+            foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
+            {
+                var sidecar = path + suffix;
+                File.WriteAllBytes(sidecar, []); Refused();
+                File.WriteAllBytes(sidecar, [7]); Refused(); File.Delete(sidecar);
+                Directory.CreateDirectory(sidecar); Refused(); Directory.Delete(sidecar);
+                if (OperatingSystem.IsLinux())
+                {
+                    File.CreateSymbolicLink(sidecar, Path.Combine(dir.FullName,"deliberately-absent"));
+                    try { Refused(); } finally { File.Delete(sidecar); }
+                }
+            }
+            if (OperatingSystem.IsLinux() && Environment.UserName != "root")
+            {
+                var old = File.GetUnixFileMode(dir.FullName);
+                try { File.SetUnixFileMode(dir.FullName, UnixFileMode.None); Refused(); }
+                finally { File.SetUnixFileMode(dir.FullName, old); }
+            }
+            Assert.Equal(basis, GfctlV2Startup.FencedHealthBasis(path));
+        }
+        finally { dir.Delete(recursive:true); }
+    }
+
     [Fact]
     public async Task PrivateRestoreEntryPointReadsSyntheticCopyWithoutHostOrDatabaseWrites()
     {
