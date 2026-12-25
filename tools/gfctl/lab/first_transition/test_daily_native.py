@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 if importlib.util.find_spec("fcntl") is None:sys.modules["fcntl"]=types.ModuleType("fcntl")
 import daily_native as d
+import primary_network as pn
 
 class ChildContract(unittest.TestCase):
     def test_exact_git_successors_only(self):
@@ -93,6 +94,14 @@ class EarlyStore(unittest.TestCase):
                         if mode=="drift" and len(calls)>8 and kind=="image":value="changed"
                     elif mode=="shared" and kind=="image":value="old-primary"
                     return subprocess.CompletedProcess(args,0,value.encode()+ (b"\n" if value else b""),b"")
+            netcalls=[]
+            def network(pub,primary):
+                netcalls.append("read")
+                if mode=="dns-failure":raise ValueError("primary builder registry DNS query failed")
+                if mode=="tls-failure":raise ValueError("primary builder registry HTTPS transport failed")
+                changed=(mode=="bridge-during-drift" and len(netcalls)==2) or (mode=="bridge-after-drift" and len(netcalls)==3)
+                return {"kernel_sha256":("c" if changed else "a")*64,"builder_dns_global_ipv4":True,
+                        "registry_https_401_bearer_challenge":True}
             @contextlib.contextmanager
             def fresh(parent):
                 if mode=="unavailable":raise ValueError("new Docker engine is not empty")
@@ -104,8 +113,15 @@ class EarlyStore(unittest.TestCase):
                 if mode=="wrong-version":doc["config_version"]=2
                 if mode=="extra-field":doc["unexpected"]="private source paths not allowed"
                 if mode!="missing-proof":(root/"containerd-effective.json").write_bytes(actual_pub.canonical(doc))
+                isolation={"kind":"gf3-private-daemon-network-isolation/1","private_namespace_distinct":mode!="shared-netns",
+                           "containerd_dockerd_same_namespace":True}
+                for stage in ("checked_before_dockerd","containerd_after_start","dockerd_after_start"):
+                    isolation[stage]={"only_loopback":True,"no_ipv4_routes":True,"no_nonloopback_ipv6_routes":True}
+                if mode=="private-route":isolation["dockerd_after_start"]["no_ipv4_routes"]=False
+                if mode!="missing-netns":(root/"containerd-network-isolation.json").write_bytes(actual_pub.canonical(isolation))
                 yield b,root/"secondary"
             st.enter_context(patch.object(n,"runtime_source",lambda:None))
+            st.enter_context(patch.object(d,"primary_network_witness",network))
             st.enter_context(patch.object(d,"publisher",lambda:types.SimpleNamespace(Daemon=Daemon,fresh_daemon=fresh,
                 canonical_file=actual_pub.canonical_file,file_sha=actual_pub.file_sha)))
             st.enter_context(patch.object(d,"private_containerd_inventory",lambda *args:{"containerd_socket_distinct":True,"containerd_roots_distinct":True,"containerd_namespace_proven":True,"containerd_namespace_count":1,"containerd_objects":0}))
@@ -124,7 +140,18 @@ class EarlyStore(unittest.TestCase):
                 self.assertTrue(data["primary_unchanged_during"] and data["primary_unchanged_after"])
                 self.assertEqual(data["effective_containerd_config"]["config_version"],3 if mode=="ok-v3" else 4)
                 self.assertEqual(data["effective_containerd_config"]["config_sha256"],n.digest((root/"containerd.toml").read_bytes()))
+                self.assertTrue(data["private_daemon_network_isolation"]["private_namespace_distinct"])
+                self.assertTrue(data["primary_network_unchanged_during"] and data["primary_network_unchanged_after"])
+                self.assertEqual(data["primary_network_before"],data["primary_network_during"])
+                self.assertEqual(data["primary_network_before"],data["primary_network_after"])
+                self.assertEqual(len(netcalls),3)
             if mode=="drift":self.assertFalse(data["primary_unchanged_after"])
+            if mode in ("missing-netns","shared-netns","private-route"):
+                self.assertTrue(data["primary_unchanged_after"]);self.assertNotIn("private_daemon_network_isolation",data)
+            if mode=="bridge-during-drift":self.assertFalse(data["primary_network_unchanged_during"])
+            if mode=="bridge-after-drift":self.assertFalse(data["primary_network_unchanged_after"])
+            if mode in ("dns-failure","tls-failure"):
+                self.assertTrue(data["primary_unchanged_after"]);self.assertNotIn("primary_network_before",data);self.assertEqual(len(netcalls),1)
             if mode in ("missing-proof","global-proof","listener-proof","wrong-config","wrong-version","extra-field"):
                 self.assertTrue(data["primary_unchanged_after"]);self.assertNotIn("effective_containerd_config",data)
     def test_exact_ctr_namespace_and_no_global_endpoint_fallback(self):
@@ -156,5 +183,115 @@ class EarlyStore(unittest.TestCase):
     def test_shared_or_unavailable_secondary_refuses(self):
         for case in ("shared","unavailable","drift"):
             with self.subTest(case=case):self.exercise(case)
+
+    def test_private_namespace_and_primary_network_refusals(self):
+        for case in ("missing-netns","shared-netns","private-route","bridge-during-drift","bridge-after-drift","dns-failure","tls-failure"):
+            with self.subTest(case=case):self.exercise(case)
+
+
+class PrimaryNetwork(unittest.TestCase):
+    def test_exact_builder_dns_and_trusted_registry_challenge(self):
+        good=b"Server: 168.63.129.16\nAddress: 168.63.129.16:53\n\nNon-authoritative answer:\nName: registry-1.docker.io\nAddress: 54.123.45.67\nName: registry-1.docker.io\nAddress: 54.123.45.68\n"
+        self.assertEqual(pn.registry_dns_ipv4(good),"54.123.45.67")
+        for raw in (good.split(b"Non-authoritative")[0],good.replace(b"registry-1.docker.io",b"unknown.invalid"),
+                    good.replace(b"54.123.45.67",b"172.17.0.2").replace(b"54.123.45.68",b"127.0.0.1")):
+            with self.assertRaises(ValueError):pn.registry_dns_ipv4(raw)
+        challenge=b'HTTP/2 401\r\nwww-authenticate: Bearer realm="https://auth.docker.io/token",service="registry.docker.io"\r\n\r\n\nGF3_HTTP_CODE:401\n'
+        pn.registry_challenge(challenge)
+        for raw in (challenge.replace(b"401",b"200"),challenge.replace(b"auth.docker.io",b"wrong.invalid"),
+                    challenge.replace(b"registry.docker.io",b"wrong.invalid"),challenge.replace(b"https://",b"http://")):
+            with self.assertRaises(ValueError):pn.registry_challenge(raw)
+    def test_actual_kernel_shape_and_mutated_peer_route_address_refusals(self):
+        import copy
+        b=pn.selected_builder({"Id":"a"*64,"Name":"/"+pn.BUILDER,"State":{"Running":True,"Pid":123},
+            "HostConfig":{"NetworkMode":"default"},"NetworkSettings":{"Networks":{"bridge":{"IPAddress":"172.17.0.2",
+            "Gateway":"172.17.0.1","IPPrefixLen":16,"EndpointID":"b"*64}}}})
+        def link(i,name,kind,peer=None):
+            data={"ifindex":i,"ifname":name,"operstate":"UP","mtu":1500,"address":"02:11:12:34:56:78",
+                  "flags":["UP","LOWER_UP","BROADCAST"],"linkinfo":{"info_kind":kind}}
+            if peer is not None:data["link_index"]=peer
+            return data
+        def addresses(name,ip):
+            return [{"ifname":name,"addr_info":[{"family":"inet","local":ip,"prefixlen":16,"scope":"global"}]}]
+        args=[b,[link(7,"docker0","bridge")],[link(8,"vethabcd","veth",2)],[link(2,"eth0","veth",8)],
+              addresses("docker0","172.17.0.1"),addresses("eth0","172.17.0.2"),
+              [{"dst":"172.17.0.2","dev":"docker0","prefsrc":"172.17.0.1"}],
+              [{"dst":"default","dev":"eth0","gateway":"172.17.0.1"}],[1,2],[1,3]]
+        got=pn.kernel_basis(*copy.deepcopy(args));self.assertEqual(got["bridge"]["ifindex"],7);self.assertEqual(got["host_peer"]["ifindex"],8)
+        mutations=[(1,lambda a:a.clear()),(2,lambda a:a[0].update(link_index=3)),
+                   (4,lambda a:a[0]["addr_info"][0].update(local="172.18.0.1")),
+                   (6,lambda a:a[0].update(dev="ens33")),(7,lambda a:a[0].update(gateway="172.18.0.1")),
+                   (9,lambda a:a.__setitem__(1,2))]
+        for idx,mutate in mutations:
+            other=copy.deepcopy(args);mutate(other[idx])
+            with self.subTest(idx=idx),self.assertRaises(ValueError):pn.kernel_basis(*other)
+
+
+    def test_exact_primary_namespace_commands_and_no_fallback(self):
+        import json,subprocess
+        from types import SimpleNamespace
+        def row(i,name,kind,peer=None):
+            data={"ifindex":i,"ifname":name,"operstate":"UP","mtu":1500,"address":"02:11:12:34:56:78",
+                  "flags":["UP","LOWER_UP"],"linkinfo":{"info_kind":kind}}
+            if peer is not None:data["link_index"]=peer
+            return data
+        def addresses(name,ip):
+            return [{"ifname":name,"addr_info":[{"family":"inet","local":ip,"prefixlen":16,"scope":"global"}]}]
+        doc={"Id":"a"*64,"Name":"/"+pn.BUILDER,"State":{"Running":True,"Pid":123},
+            "HostConfig":{"NetworkMode":"default"},"NetworkSettings":{"Networks":{"bridge":{"IPAddress":"172.17.0.2",
+            "Gateway":"172.17.0.1","IPPrefixLen":16,"EndpointID":"b"*64}}}}
+        host={("-details","link","show","dev","docker0"):[row(7,"docker0","bridge")],
+              ("-details","link","show","master","docker0"):[row(8,"vethabcd","veth",2)],
+              ("-4","addr","show","dev","docker0"):addresses("docker0","172.17.0.1"),
+              ("-4","route","get","172.17.0.2"):[{"dst":"172.17.0.2","dev":"docker0","prefsrc":"172.17.0.1"}]}
+        guest={("-details","link","show","dev","eth0"):[row(2,"eth0","veth",8)],
+               ("-4","addr","show","dev","eth0"):addresses("eth0","172.17.0.2"),
+               ("-4","route","show","default"):[{"dst":"default","dev":"eth0","gateway":"172.17.0.1"}]}
+        seen=[];same=[False];fd=987
+        def done(args,raw):return subprocess.CompletedProcess(args,0,raw,b"")
+        def inspect(*args,**kw):
+            self.assertEqual(args,("container","inspect",pn.BUILDER,"--format","{{json .}}"));seen.append("inspect")
+            return doc
+        def dns(*args,**kw):
+            self.assertEqual(args,("exec",doc["Id"],"/bin/busybox","nslookup","-type=A",pn.REGISTRY))
+            self.assertFalse(kw["check"]);seen.append("dns")
+            return done(args,b"Server: 168.63.129.16\nAddress: 168.63.129.16:53\nName: registry-1.docker.io\nAddress: 54.123.45.67\n")
+        def run(args,**kw):
+            self.assertEqual((args[0].replace(chr(92),"/"),args[1]),("/usr/sbin/ip","-j"));seen.append("host")
+            return done(args,json.dumps(host[tuple(args[2:])]).encode())
+        def subrun(args,**kw):
+            self.assertEqual(args[:3],["/usr/bin/nsenter","--net=/proc/self/fd/987","--"])
+            self.assertEqual(kw["pass_fds"],(fd,));self.assertEqual(kw["env"],{"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","LC_ALL":"C"})
+            v=args[3:]
+            if len(v)>1 and [v[0].replace(chr(92),"/"),v[1]]==["/usr/sbin/ip","-j"]:
+                seen.append("guest");return done(args,json.dumps(guest[tuple(v[2:])]).encode())
+            self.assertEqual(v[0:2],["/usr/bin/curl","-q"]);self.assertIn("--noproxy",v);self.assertEqual(v[v.index("--noproxy")+1],"*")
+            self.assertEqual(v[v.index("--resolve")+1],"registry-1.docker.io:443:54.123.45.67")
+            self.assertEqual(v[-1],"https://registry-1.docker.io/v2/");self.assertNotIn("-k",v);self.assertNotIn("--insecure",v)
+            seen.append("tls")
+            return done(args,b'HTTP/2 401\r\nwww-authenticate: Bearer realm="https://auth.docker.io/token",service="registry.docker.io"\r\n\r\n\nGF3_HTTP_CODE:401\n')
+        def stat(path,*args,**kw):
+            p=str(path).replace("\\","/")
+            self.assertIn(p,("/proc/self/ns/net","/proc/123/ns/net"))
+            return SimpleNamespace(st_dev=1,st_ino=2 if p=="/proc/self/ns/net" or same[0] else 3)
+        def openfd(path,*args):self.assertEqual(str(path).replace("\\","/"),"/proc/123/ns/net");return fd
+        def readfd(given):self.assertEqual(given,fd);return SimpleNamespace(st_dev=1,st_ino=2 if same[0] else 3)
+        def closefd(given):self.assertEqual(given,fd);seen.append("closed")
+        with ExitStack() as st:
+            st.enter_context(patch.object(Path,"is_file",lambda *_:True))
+            st.enter_context(patch.object(pn.os,"O_CLOEXEC",0,create=True))
+            for k,v in (("open",openfd),("fstat",readfd),("stat",stat),("close",closefd)):
+                st.enter_context(patch.object(pn.os,k,v))
+            st.enter_context(patch.object(pn.subprocess,"run",subrun))
+            pub=SimpleNamespace(run=run);primary=SimpleNamespace(doc=inspect,command=dns)
+            proof=pn.primary_network_witness(pub,primary)
+            self.assertTrue(proof["builder_dns_global_ipv4"] and proof["registry_https_401_bearer_challenge"])
+            self.assertRegex(proof["kernel_sha256"],r"^[a-f0-9]{64}$")
+            self.assertEqual(seen.count("host"),4);self.assertEqual(seen.count("guest"),3)
+            self.assertEqual(seen.count("dns"),1);self.assertEqual(seen.count("tls"),1);self.assertEqual(seen.count("closed"),1)
+            seen.clear();same[0]=True
+            with self.assertRaisesRegex(ValueError,"not independently pinned"):pn.primary_network_witness(pub,primary)
+            self.assertEqual(seen,["inspect","closed"])
+
 
 if __name__=="__main__":unittest.main(verbosity=2)

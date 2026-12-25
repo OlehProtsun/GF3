@@ -7,6 +7,7 @@ import contextlib, json, os, re, shutil, sqlite3, stat, subprocess as sp
 from pathlib import Path
 import native as n
 import prepare_images as p
+from primary_network import primary_network_witness
 
 ORDINARY=("next","next2")
 ASSETS={"next":p.ASSET,"next2":"FrontEnd/public/gfctl-daily-b-lab.txt"}
@@ -369,6 +370,19 @@ def private_config_receipt(pub,socket):
     return doc
 
 
+def private_network_receipt(pub,socket):
+    """Actual helper process network-namespace proof, no host addresses or namespace IDs."""
+    doc,_=pub.canonical_file(socket.parent/"containerd-network-isolation.json",16384)
+    stages=("checked_before_dockerd","containerd_after_start","dockerd_after_start")
+    n.need(set(doc)=={"kind","private_namespace_distinct","containerd_dockerd_same_namespace",*stages} and
+           doc["kind"]=="gf3-private-daemon-network-isolation/1" and
+           doc["private_namespace_distinct"] is True and doc["containerd_dockerd_same_namespace"] is True and
+           all(type(doc[k]) is dict and set(doc[k])=={"only_loopback","no_ipv4_routes","no_nonloopback_ipv6_routes"} and
+               all(v is True for v in doc[k].values()) for k in stages),
+           "private daemon network isolation proof absent or mismatching")
+    return doc
+
+
 def early_clean_daemon(out):
     """Physical secondary-store discriminator before any expensive GF3 image build."""
     import tempfile
@@ -387,14 +401,27 @@ def early_clean_daemon(out):
            "primary_nonempty":bool(before["images"] and before["containers"]),
            "primary_image_rows":len(before["images"]),"primary_containers":len(before["containers"]),
            "primary_before_sha256":n.digest(n.canon(before))}
+    before_network=None;finished=False
     def finish():
+        nonlocal finished
+        if finished:return
+        finished=True
         after=inventory(primary);proof.update(primary_after_sha256=n.digest(n.canon(after)),primary_unchanged_after=after==before)
+        if before_network is not None:
+            now=primary_network_witness(pub,primary)
+            proof.update(primary_network_after=now,primary_network_unchanged_after=now==before_network)
+            n.need(now==before_network,"primary Buildx kernel network changed after isolated daemon")
         n.need(after==before,"primary inventory changed during independent daemon qualification")
     try:
         n.need(proof["primary_nonempty"],"the existing primary Buildx fixture must be nonempty before isolation test")
+        before_network=primary_network_witness(pub,primary);proof["primary_network_before"]=before_network
         with tempfile.TemporaryDirectory(prefix="gf3de-") as scratch:
             with pub.fresh_daemon(Path(scratch)) as (sock,data_root):
                 proof["effective_containerd_config"]=private_config_receipt(pub,sock)
+                proof["private_daemon_network_isolation"]=private_network_receipt(pub,sock)
+                observed=primary_network_witness(pub,primary)
+                proof.update(primary_network_during=observed,primary_network_unchanged_during=observed==before_network)
+                n.need(observed==before_network,"primary Buildx kernel network changed during isolated daemon")
                 other=pub.Daemon(sock,data_root);seen=inventory(other)
                 proof.update(secondary_engine=other.doc("info","--format","{{json .}}",timeout=30)["ServerVersion"],
                              secondary_image_rows=len(seen["images"]),secondary_containers=len(seen["containers"]),
@@ -419,6 +446,16 @@ def early_clean_daemon(out):
                        "unknown effective v4 plugins","unknown effective v4 listener config",
                        "effective private gRPC/TTRPC endpoint mismatch",
                        "effective private containerd has unexpected TCP/debug/metrics listener","private endpoint appeared before daemon launch",
+                       "private daemon network isolation proof absent or mismatching",
+                       "private containerd network namespace not distinct","owned containerd exited before network isolation proof",
+                       "private daemon namespace has unexpected interface or route","owned containerd network namespace changed",
+                       "private daemon did not join the owned network namespace","owned daemon network namespace changed",
+                       "private or host network namespace stamp changed","unbounded private network inventory","private network interfaces unavailable",
+                       "primary Buildx kernel network changed during isolated daemon","primary Buildx kernel network changed after isolated daemon",
+                       "primary builder registry DNS query failed","primary builder did not resolve a global registry IPv4 address",
+                       "primary builder registry HTTPS transport failed","primary builder registry HTTPS did not return trusted authentication challenge",
+                       "primary bridge or veth kernel link not healthy","primary host/guest IPv4 route differs from Docker endpoint",
+                       "primary host/guest veth relationship differs","primary inventory changed during independent daemon qualification",
                        "secondary store is not physically isolated/empty","the existing primary Buildx fixture must be nonempty before isolation test"):
             if marker in str(e):proof["category"]=marker;break
         else:proof["category"]="other-isolation-refusal"

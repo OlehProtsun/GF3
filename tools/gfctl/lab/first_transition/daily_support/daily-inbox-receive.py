@@ -3,7 +3,7 @@
 import argparse,base64,hashlib,importlib.util,io,json,os,re,stat,sys,tarfile,time
 from pathlib import Path
 
-TOOL=Path('/usr/local/libexec/gf3-publisher-import');INBOX=Path('/var/lib/gf3-deploy/publisher-incoming');IMPORT_SHA='123805627b4a0d84071f4d20582f4b758a10d476c1fb87c86981d0ac58c81ce2'
+TOOL=Path('/usr/local/libexec/gf3-publisher-import');INBOX=Path('/var/lib/gf3-deploy/publisher-incoming');IMPORT_SHA='e19eddae514ef607d9575ca9b31fd1a02f3bf7ea61223038e6b103ab5c7798e7'
 KIND='gf3-publisher-incoming-manifest/1';MAX_ARCHIVE=20<<30;MAX_SMALL=16<<20
 
 def need(ok,msg):

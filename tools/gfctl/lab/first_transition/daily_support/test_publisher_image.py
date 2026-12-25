@@ -173,4 +173,35 @@ class Case(unittest.TestCase):
     with p.fresh_daemon(self.r):self.fail("shared socket must not reach context body")
    launch.assert_not_called();self.assertEqual(len(list(self.r.glob("gf3-pub-*"))),1)
    self.assertFalse(any(self.r.glob("gf3-pub-*/containerd-effective.json")))
+ def test_19_network_namespace_same_as_host_or_dead_process_refused(self):
+  from unittest.mock import Mock
+  host=p.netns_stamp(Path("/proc/self/ns/net").stat());proc=Mock(pid=os.getpid());proc.poll.return_value=None
+  with self.assertRaisesRegex(ValueError,"namespace not distinct"):p.pin_owned_netns(proc,host)
+  with self.assertRaisesRegex(ValueError,"did not join"):p.verify_private_netns(proc,host,host)
+  proc.poll.return_value=1
+  with self.assertRaisesRegex(ValueError,"exited before network isolation proof"):p.pin_owned_netns(proc,host)
+ def test_20_fresh_daemon_never_starts_dockerd_in_host_network_namespace(self):
+  # Real scratch config and actual host namespace identity, mocked socket readiness/containerd only.
+  from unittest.mock import patch,Mock
+  calls=[]
+  proc=Mock(pid=os.getpid());proc.poll.return_value=None;proc.wait.return_value=0
+  def fake_launch(args,**kw):
+   calls.append(tuple(args));self.assertEqual(tuple(args[:4]),("/usr/bin/unshare","--net","--","/usr/bin/containerd"))
+   target=Path(args[-1]).parent/"ct.sock";target.touch();return proc
+  def fake_run(args,**kw):
+   if args==("/usr/bin/containerd","config","default"):return types.SimpleNamespace(stdout=b"version = 4\n",returncode=0)
+   if args[0]=="/usr/bin/containerd":return types.SimpleNamespace(stdout=Path(args[2]).read_bytes(),returncode=0)
+   self.assertEqual(args[0],"/usr/bin/ctr");return types.SimpleNamespace(stdout=b"",returncode=0)
+  with patch.object(p,"scope_guard"),patch.object(p.os,"geteuid",return_value=0),patch.dict(p.os.environ,{"RUNNER_ENVIRONMENT":"github-hosted","GITHUB_REPOSITORY":"OlehProtsun/GF3"}),patch.object(p,"run",side_effect=fake_run),patch.object(p.stat,"S_ISSOCK",return_value=True),patch.object(p.subprocess,"Popen",side_effect=fake_launch):
+   with self.assertRaisesRegex(ValueError,"namespace not distinct"):
+    with p.fresh_daemon(self.r):self.fail("same host network namespace reached context body")
+  self.assertEqual(len(calls),1);proc.terminate.assert_called_once();self.assertFalse(any(self.r.glob("gf3-pub-*/containerd-network-isolation.json")))
+ def test_21_private_network_inventory_refuses_any_extra_interface_or_route(self):
+  from unittest.mock import patch
+  dev=b"Inter-| Receive\n face |bytes\n lo: 0 0\n";route=b"Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n";v6=b"00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200 lo\n"
+  def check(d,r,v):
+   with patch.object(Path,"read_bytes",lambda x:{"dev":d,"route":r,"ipv6_route":v}[x.name]):return p.private_netns_inventory(123)
+  self.assertEqual(check(dev,route,v6),{"only_loopback":True,"no_ipv4_routes":True,"no_nonloopback_ipv6_routes":True})
+  for d,r,v in ((dev+b" eth0: 0 0\n",route,v6),(dev,route+b"eth0 00000000 01000001 0003\n",v6),(dev,route,v6.replace(b"lo\n",b"eth0\n"))):
+   with self.assertRaisesRegex(ValueError,"unexpected interface or route"):check(d,r,v)
 if __name__=="__main__":unittest.main(verbosity=2)

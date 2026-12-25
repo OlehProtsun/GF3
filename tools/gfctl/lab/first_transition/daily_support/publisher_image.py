@@ -318,6 +318,40 @@ def verify_effective_containerd_config(path,plan):
             "root_state_endpoints_exact_private":True,"tcp_debug_metrics_cri_nri_disabled":True,
             "config_sha256":sha(expected),"effective_dump_sha256":sha(raw)}
 
+def netns_stamp(st):return (st.st_dev,st.st_ino)
+
+def private_netns_inventory(pid):
+    """Read the actual owned process' network namespace, not host interface metadata."""
+    need(type(pid) is int and pid>1,"invalid owned network namespace pid")
+    root=Path("/proc")/str(pid)/"net"
+    def bounded(name):
+        raw=(root/name).read_bytes();need(len(raw)<=64<<10,"unbounded private network inventory");return raw.decode("ascii").splitlines()
+    dev=bounded("dev");need(len(dev)>=3,"private network interfaces unavailable")
+    interfaces=sorted(line.split(":",1)[0].strip() for line in dev[2:] if ":" in line)
+    ipv4=[line for line in bounded("route") if line.strip() and not line.startswith("Iface")]
+    ipv6=[line.split() for line in bounded("ipv6_route") if line.strip()]
+    need(interfaces==["lo"] and not ipv4 and all(len(row)==10 and row[-1]=="lo" for row in ipv6),"private daemon namespace has unexpected interface or route")
+    return {"only_loopback":True,"no_ipv4_routes":True,"no_nonloopback_ipv6_routes":True}
+
+def pin_owned_netns(process,host_stamp):
+    need(process.poll() is None,"owned containerd exited before network isolation proof")
+    path=Path("/proc")/str(process.pid)/"ns/net"
+    fd=os.open(path,os.O_RDONLY|os.O_CLOEXEC)  # intentional kernel namespace fd, not a mutable user path
+    try:
+        stamp=netns_stamp(os.fstat(fd));need(stamp!=host_stamp and stamp==netns_stamp(path.stat()) and process.poll() is None,"private containerd network namespace not distinct")
+        inventory=private_netns_inventory(process.pid)
+        need(stamp==netns_stamp(path.stat()) and process.poll() is None,"owned containerd network namespace changed")
+        return fd,stamp,inventory
+    except BaseException:
+        os.close(fd);raise
+
+def verify_private_netns(process,stamp,host_stamp):
+    need(process.poll() is None and stamp!=host_stamp and netns_stamp((Path("/proc")/str(process.pid)/"ns/net").stat())==stamp,
+         "private daemon did not join the owned network namespace")
+    inventory=private_netns_inventory(process.pid)
+    need(process.poll() is None and netns_stamp((Path("/proc")/str(process.pid)/"ns/net").stat())==stamp,"owned daemon network namespace changed")
+    return inventory
+
 def owned_stop(process):
     if process is None:return True
     if process.poll() is None:
@@ -349,11 +383,14 @@ def fresh_daemon(parent):
     proof=verify_effective_containerd_config(home/"containerd.toml",plan)
     write_new(home/"containerd-effective.json",canonical(proof))
     e={k:v for k,v in os.environ.items() if k in LOCAL};e.update(LC_ALL="C")
-    cp=dp=None
+    cp=dp=None;netfd=None
+    host_stamp=netns_stamp(Path("/proc/self/ns/net").stat())
     def ctr(*args,**kw):return run(("/usr/bin/ctr","--address",str(ct),"--namespace",namespace,*args),**kw)
     with (home/"containerd-private.log").open("xb") as cl, (home/"dockerd-private.log").open("xb") as dl:
         try:
-            cp=subprocess.Popen(("/usr/bin/containerd","--config",str(home/"containerd.toml")),
+            # --bridge=none may remove docker0 in Moby's network namespace. A second data-root is not kernel-network isolation.
+            # unshare without --fork execs only after the kernel creates a new netns; never start a second daemon in the host namespace.
+            cp=subprocess.Popen(("/usr/bin/unshare","--net","--","/usr/bin/containerd","--config",str(home/"containerd.toml")),
                 stdin=subprocess.DEVNULL,stdout=cl,stderr=cl,env=e,start_new_session=True)
             until=time.monotonic()+70;ready=False
             while cp.poll() is None and time.monotonic()<until:
@@ -367,7 +404,10 @@ def fresh_daemon(parent):
             ctr("namespaces","create",namespace,timeout=10)
             need(not ctr("images","ls","-q",timeout=10).stdout.strip() and
                  not ctr("containers","ls","-q",timeout=10).stdout.strip(),"new separate containerd namespace is not empty")
-            dp=subprocess.Popen(plan["dockerd"],stdin=subprocess.DEVNULL,stdout=dl,stderr=dl,env=e,start_new_session=True)
+            netfd,private_stamp,before_net=pin_owned_netns(cp,host_stamp)
+            # Use a held namespace fd, not a reusable PID path. nsenter execs dockerd only after joining that exact namespace.
+            dp=subprocess.Popen(("/usr/bin/nsenter","--net=/proc/self/fd/"+str(netfd),"--",*plan["dockerd"]),
+                stdin=subprocess.DEVNULL,stdout=dl,stderr=dl,env=e,start_new_session=True,pass_fds=(netfd,))
             deadline=time.monotonic()+90;d=None
             while cp.poll() is None and dp.poll() is None and time.monotonic()<deadline:
                 if sock.exists():
@@ -376,6 +416,12 @@ def fresh_daemon(parent):
                     if d is not None:break
                 time.sleep(1)
             need(d is not None and d.root==root and cp.poll() is None and dp.poll() is None,"clean local dockerd with explicit private containerd did not start")
+            after_ct=verify_private_netns(cp,private_stamp,host_stamp);after_docker=verify_private_netns(dp,private_stamp,host_stamp)
+            need(netns_stamp(os.fstat(netfd))==private_stamp and netns_stamp(Path("/proc/self/ns/net").stat())==host_stamp,
+                 "private or host network namespace stamp changed")
+            write_new(home/"containerd-network-isolation.json",canonical({"kind":"gf3-private-daemon-network-isolation/1",
+                "private_namespace_distinct":True,"containerd_dockerd_same_namespace":True,
+                "checked_before_dockerd":before_net,"containerd_after_start":after_ct,"dockerd_after_start":after_docker}))
             info=d.doc("info","--format","{{json .}}",timeout=30)
             need(any(isinstance(v,list) and "io.containerd.snapshotter.v1" in v for v in info.get("DriverStatus",())),"clean secondary Docker lacks actual containerd snapshotter")
             counts=[len(d.command("container","ls","-aq").stdout.strip().split()),len(d.command("image","ls","-aq").stdout.strip().split()),
@@ -384,8 +430,12 @@ def fresh_daemon(parent):
             yield sock,root
         finally:
             # Daemon is a client of this exact containerd; shut it down first. No command targets system containerd.
-            graceful_docker=owned_stop(dp)
-            graceful_containerd=owned_stop(cp)
+            try:
+                graceful_docker=owned_stop(dp)
+            finally:
+                try:graceful_containerd=owned_stop(cp)
+                finally:
+                    if netfd is not None:os.close(netfd)
             if sys.exc_info()[0] is None:need(graceful_docker and graceful_containerd,"isolated Docker/containerd did not cleanly stop")
 
 
