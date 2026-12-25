@@ -110,8 +110,16 @@ class Case(unittest.TestCase):
   for version in (3,4):
    spec=p.isolated_daemon_spec(h,version,ns);doc=tomllib.loads(spec["config"].decode("ascii"));cmd=spec["dockerd"]
    self.assertEqual(doc["root"],str(h/"ct-root"));self.assertEqual(doc["state"],str(h/"ct-state"))
-   self.assertEqual(doc["grpc"]["address"],str(h/"ct.sock"));self.assertIn("io.containerd.grpc.v1.cri",doc["disabled_plugins"])
-   self.assertIn("io.containerd.nri.v1.nri",doc["disabled_plugins"])
+   if version==3:
+    self.assertEqual(doc["grpc"]["address"],str(h/"ct.sock"));self.assertEqual(doc["ttrpc"]["address"],str(h/"ct.sock.ttrpc"))
+    self.assertEqual(doc["grpc"]["tcp_address"],"");self.assertEqual(doc["debug"]["address"],"");self.assertEqual(doc["metrics"]["address"],"")
+   else:
+    self.assertNotIn("grpc",doc);self.assertNotIn("ttrpc",doc)
+    listeners=doc["plugins"]
+    self.assertEqual(listeners["io.containerd.server.v1.grpc"]["address"],str(h/"ct.sock"))
+    self.assertEqual(listeners["io.containerd.server.v1.ttrpc"]["address"],str(h/"ct.sock.ttrpc"))
+    for key in ("grpc-tcp","debug","metrics"):self.assertEqual(listeners["io.containerd.server.v1."+key]["address"],"")
+   self.assertIn("io.containerd.grpc.v1.cri",doc["disabled_plugins"]);self.assertIn("io.containerd.nri.v1.nri",doc["disabled_plugins"])
    def value(flag):return cmd[cmd.index(flag)+1]
    self.assertEqual(value("--containerd"),str(h/"ct.sock"));self.assertEqual(value("--containerd-namespace"),ns)
    self.assertEqual(value("--containerd-plugins-namespace"),ns+"-plugins")
@@ -122,4 +130,47 @@ class Case(unittest.TestCase):
    with self.assertRaises(ValueError):p.isolated_daemon_spec(h,version,ns2)
   (h/"ct.sock").touch()
   with self.assertRaises(ValueError):p.isolated_daemon_spec(h,3,ns)
+ def test_17_effective_config_actual_binary_call_and_strict_v3_v4(self):
+  from unittest.mock import patch
+  for version in (3,4):
+   h=self.r/str(version);h.mkdir();plan=p.isolated_daemon_spec(h,version,"gf3-pub-123456abcdef");config=h/"containerd.toml";p.write_new(config,plan["config"])
+   actual=plan["config"]
+   with patch.object(p,"run",return_value=types.SimpleNamespace(stdout=actual)) as binary:
+    receipt=p.verify_effective_containerd_config(config,plan)
+    binary.assert_called_once_with(("/usr/bin/containerd","--config",str(config),"config","dump"),timeout=15)
+    self.assertEqual(receipt["config_version"],version);self.assertTrue(receipt["root_state_endpoints_exact_private"]);self.assertTrue(receipt["tcp_debug_metrics_cri_nri_disabled"])
+    self.assertEqual(receipt["config_sha256"],p.sha(actual));self.assertEqual(receipt["effective_dump_sha256"],p.sha(actual))
+   bad=[actual.replace(str(plan["csock"]).encode()+b'"',b'/run/containerd/containerd.sock"'),
+        actual.replace(str(plan["ttrpc"]).encode()+b'"',b'/run/containerd/containerd.sock.ttrpc"'),
+        actual.replace(str(plan["ctroot"]).encode(),b'/var/lib/containerd'),
+        actual.replace(str(plan["ctstate"]).encode(),b'/run/containerd'),
+        actual.replace(b'io.containerd.nri.v1.nri',b'other.plugin'),
+        actual.replace(b'io.containerd.cri.v1.images',b'other.plugin'),
+        actual.replace(b'address = ""',b'address = "127.0.0.1:1234"',1),
+        actual.replace(b'version = '+str(version).encode(),b'version = 2'),
+        actual.replace((b'[ttrpc]' if version==3 else b'[plugins."io.containerd.server.v1.ttrpc"]'),b'[unknown_ttrpc]')]
+   if version==4: # Exact shape physically observed: v4 with old legacy block and global plugin defaults.
+    legacy=actual.split(b'[plugins.',1)[0]+b'[grpc]\naddress = '+json.dumps(str(plan["csock"])).encode()+b'\n[plugins."io.containerd.server.v1.grpc"]\naddress = "/run/containerd/containerd.sock"\n[plugins."io.containerd.server.v1.ttrpc"]\naddress = "/run/containerd/containerd.sock.ttrpc"\n'
+    bad.append(legacy)
+   for output in bad:
+    self.assertNotEqual(output,actual)
+    with patch.object(p,"run",return_value=types.SimpleNamespace(stdout=output)):
+     with self.assertRaises((ValueError,TypeError)):p.verify_effective_containerd_config(config,plan)
+   config.write_bytes(actual+b"# changed\n")
+   with patch.object(p,"run") as binary:
+    with self.assertRaisesRegex(ValueError,"config changed"):p.verify_effective_containerd_config(config,plan)
+    binary.assert_not_called()
+ def test_18_effective_v4_shared_refuses_fresh_daemon_before_popen(self):
+  # The real context-manager control flow runs on scratch files, but no actual daemon starts in this test.
+  from unittest.mock import patch
+  def fake_run(args,**kw):
+   if args==("/usr/bin/containerd","config","default"):return types.SimpleNamespace(stdout=b"version = 4\n")
+   self.assertEqual(args[0],"/usr/bin/containerd");self.assertEqual(args[1],"--config");self.assertEqual(args[-2:],("config","dump"))
+   config=Path(args[2]);actual=config.read_bytes();self.assertIn(b'[plugins."io.containerd.server.v1.grpc"]',actual)
+   return types.SimpleNamespace(stdout=actual.replace(str(config.parent/"ct.sock").encode()+b'"',b'/run/containerd/containerd.sock"'))
+  with patch.object(p,"scope_guard"),patch.object(p.os,"geteuid",return_value=0),patch.dict(p.os.environ,{"RUNNER_ENVIRONMENT":"github-hosted","GITHUB_REPOSITORY":"OlehProtsun/GF3"}),patch.object(p,"run",side_effect=fake_run),patch.object(p.subprocess,"Popen") as launch:
+   with self.assertRaisesRegex(ValueError,"gRPC/TTRPC endpoint mismatch"):
+    with p.fresh_daemon(self.r):self.fail("shared socket must not reach context body")
+   launch.assert_not_called();self.assertEqual(len(list(self.r.glob("gf3-pub-*"))),1)
+   self.assertFalse(any(self.r.glob("gf3-pub-*/containerd-effective.json")))
 if __name__=="__main__":unittest.main(verbosity=2)

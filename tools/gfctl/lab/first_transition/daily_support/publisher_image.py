@@ -6,7 +6,7 @@ observation is never a canonical publisher qualification.
 """
 from __future__ import annotations
 import argparse, contextlib, hashlib, importlib.util, io, json, os, re, secrets, shutil
-import sqlite3, stat, subprocess, sys, tarfile, tempfile, time
+import sqlite3, stat, subprocess, sys, tarfile, tempfile, time, tomllib
 from pathlib import Path, PurePosixPath
 
 PIN={
@@ -264,21 +264,59 @@ def isolated_daemon_spec(home,version,namespace):
     need(type(version) is int and version in (3,4) and re.fullmatch(r"gf3-pub-[0-9a-f]{12}",namespace),
          "unsupported private containerd config version/namespace")
     root=home/"data";ctroot=home/"ct-root";ctstate=home/"ct-state";csock=home/"ct.sock";sock=home/"docker.sock"
-    for endpoint in (sock,csock):
+    ttrpc=Path(str(csock)+".ttrpc")
+    for endpoint in (sock,csock,ttrpc):
         need(len(os.fsencode(endpoint))<100 and not os.path.lexists(endpoint),"short NEW private daemon endpoint required")
-    # Only current config v3/v4. Refuse unverified older config rather than risk shared plugin sockets.
+    # Containerd 2.4.3 config v4 physically refused legacy grpc fields: both effective sockets were system-default.
+    # v4 TTRPC is independent of gRPC; never rely on defaults or a legacy migration within a v4 file.
     disabled=["io.containerd.grpc.v1.cri","io.containerd.cri.v1.images","io.containerd.cri.v1.runtime","io.containerd.nri.v1.nri"]
+    sections=(['[grpc]','address = '+json.dumps(str(csock)),'tcp_address = ""',
+               '[ttrpc]','address = '+json.dumps(str(ttrpc)),'[debug]','address = ""','[metrics]','address = ""'] if version==3 else
+              ['[plugins."io.containerd.server.v1.grpc"]','address = '+json.dumps(str(csock)),
+               '[plugins."io.containerd.server.v1.ttrpc"]','address = '+json.dumps(str(ttrpc)),
+               '[plugins."io.containerd.server.v1.grpc-tcp"]','address = ""',
+               '[plugins."io.containerd.server.v1.debug"]','address = ""',
+               '[plugins."io.containerd.server.v1.metrics"]','address = ""'])
     config=("\n".join(["version = "+str(version),
         "disabled_plugins = "+json.dumps(disabled),
-        "root = "+json.dumps(str(ctroot)), "state = "+json.dumps(str(ctstate)),
-        "[grpc]","address = "+json.dumps(str(csock)),""]) ).encode("ascii")
+        "root = "+json.dumps(str(ctroot)), "state = "+json.dumps(str(ctstate)),*sections,""])).encode("ascii")
     cmd=("/usr/bin/dockerd","--config-file",str(home/"daemon.json"),"--host","unix://"+str(sock),
         "--data-root",str(root),"--exec-root",str(home/"exec"),"--pidfile",str(home/"dockerd.pid"),
         "--feature=containerd-snapshotter=true","--containerd",str(csock),
         "--containerd-namespace",namespace,"--containerd-plugins-namespace",namespace+"-plugins",
         "--bridge=none","--iptables=false","--ip6tables=false","--ip-forward=false","--ip-masq=false")
     need(len({root,ctroot,ctstate})==3,"containerd and Docker roots must be different")
-    return {"root":root,"ctroot":ctroot,"ctstate":ctstate,"csock":csock,"sock":sock,"config":config,"dockerd":cmd}
+    return {"root":root,"ctroot":ctroot,"ctstate":ctstate,"csock":csock,"ttrpc":ttrpc,"sock":sock,"version":version,
+            "disabled":tuple(disabled),"config":config,"dockerd":cmd}
+
+def verify_effective_containerd_config(path,plan):
+    """Read-only actual binary config before launching any process; refuse all shared/unknown endpoints."""
+    path=Path(path);expected=plan["config"]
+    need(read_bounded(path,2<<20)==expected,"private containerd config changed before introspection")
+    raw=run(("/usr/bin/containerd","--config",str(path),"config","dump"),timeout=15).stdout
+    need(type(raw) is bytes and 0<len(raw)<=2<<20 and read_bounded(path,2<<20)==expected,"unavailable or changed effective private config")
+    d=tomllib.loads(raw.decode("utf-8"));version=d.get("version")
+    need(type(version) is int and version==plan["version"] and version in (3,4),"unexpected effective private config version")
+    need(d.get("root")==str(plan["ctroot"]) and d.get("state")==str(plan["ctstate"]),"effective private containerd root/state mismatch")
+    disabled=d.get("disabled_plugins")
+    need(type(disabled) is list and all(type(x) is str for x in disabled) and set(plan["disabled"]).issubset(disabled),"effective CRI/NRI isolation mismatch")
+    if version==3:
+        grpc=d.get("grpc",{});ttrpc=d.get("ttrpc",{});debug=d.get("debug",{});metrics=d.get("metrics",{})
+        need(all(type(x) is dict for x in (grpc,ttrpc,debug,metrics)),"unknown effective v3 listener config")
+        tcp=grpc.get("tcp_address","")
+    else:
+        plugins=d.get("plugins");need(type(plugins) is dict,"unknown effective v4 plugins")
+        def server(n):
+            x=plugins.get("io.containerd.server.v1."+n,{})
+            need(type(x) is dict,"unknown effective v4 listener config");return x
+        grpc,ttrpc,debug,metrics=(server(n) for n in ("grpc","ttrpc","debug","metrics"));tcp=server("grpc-tcp").get("address","")
+    # Both sockets are explicitly supplied even on v3. Missing values or default/other addresses are refusal, never inferred.
+    need(grpc.get("address")==str(plan["csock"]) and ttrpc.get("address")==str(plan["ttrpc"]),"effective private gRPC/TTRPC endpoint mismatch")
+    need(tcp==debug.get("address","")==metrics.get("address","")=="","effective private containerd has unexpected TCP/debug/metrics listener")
+    need(all(not os.path.lexists(k) for k in (plan["csock"],plan["ttrpc"],plan["sock"])),"private endpoint appeared before daemon launch")
+    return {"kind":"gf3-private-containerd-effective-config/1","config_version":version,
+            "root_state_endpoints_exact_private":True,"tcp_debug_metrics_cri_nri_disabled":True,
+            "config_sha256":sha(expected),"effective_dump_sha256":sha(raw)}
 
 def owned_stop(process):
     if process is None:return True
@@ -307,6 +345,9 @@ def fresh_daemon(parent):
     plan=isolated_daemon_spec(home,int(versions[0]),namespace);sock=plan["sock"];root=plan["root"];ct=plan["csock"]
     for folder in (root,plan["ctroot"],plan["ctstate"]):folder.mkdir(mode=0o700)
     write_new(home/"daemon.json",b"{}\n");write_new(home/"containerd.toml",plan["config"])
+    # Actual version-specific effective config, not the intended TOML, must be demonstrably private before Popen.
+    proof=verify_effective_containerd_config(home/"containerd.toml",plan)
+    write_new(home/"containerd-effective.json",canonical(proof))
     e={k:v for k,v in os.environ.items() if k in LOCAL};e.update(LC_ALL="C")
     cp=dp=None
     def ctr(*args,**kw):return run(("/usr/bin/ctr","--address",str(ct),"--namespace",namespace,*args),**kw)

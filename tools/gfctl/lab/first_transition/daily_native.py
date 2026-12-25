@@ -352,6 +352,23 @@ def private_containerd_inventory(socket,data_root):
     return {"containerd_socket_distinct":True,"containerd_roots_distinct":True,"containerd_namespace_proven":True,
             "containerd_namespace_count":len(names),"containerd_objects":sum(counts)}
 
+def private_config_receipt(pub,socket):
+    """Bounded private config-dump proof created before either owned process starts."""
+    home=socket.parent
+    doc,_=pub.canonical_file(home/"containerd-effective.json",16384)
+    config_hash,_=pub.file_sha(home/"containerd.toml",16384)
+    n.need(set(doc)=={"kind","config_version","root_state_endpoints_exact_private",
+                      "tcp_debug_metrics_cri_nri_disabled","config_sha256","effective_dump_sha256"} and
+           doc["kind"]=="gf3-private-containerd-effective-config/1" and
+           type(doc["config_version"]) is int and doc["config_version"] in (3,4) and
+           doc["root_state_endpoints_exact_private"] is True and
+           doc["tcp_debug_metrics_cri_nri_disabled"] is True and
+           doc["config_sha256"]==config_hash and
+           type(doc["effective_dump_sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}",doc["effective_dump_sha256"]),
+           "private effective config proof absent or mismatching")
+    return doc
+
+
 def early_clean_daemon(out):
     """Physical secondary-store discriminator before any expensive GF3 image build."""
     import tempfile
@@ -377,6 +394,7 @@ def early_clean_daemon(out):
         n.need(proof["primary_nonempty"],"the existing primary Buildx fixture must be nonempty before isolation test")
         with tempfile.TemporaryDirectory(prefix="gf3de-") as scratch:
             with pub.fresh_daemon(Path(scratch)) as (sock,data_root):
+                proof["effective_containerd_config"]=private_config_receipt(pub,sock)
                 other=pub.Daemon(sock,data_root);seen=inventory(other)
                 proof.update(secondary_engine=other.doc("info","--format","{{json .}}",timeout=30)["ServerVersion"],
                              secondary_image_rows=len(seen["images"]),secondary_containers=len(seen["containers"]),
@@ -394,6 +412,13 @@ def early_clean_daemon(out):
                        "isolated explicit containerd endpoint did not start","new separate containerd namespace is not empty",
                        "new separate Docker/containerd engine not empty","clean local dockerd with explicit private containerd did not start",
                        "clean secondary Docker lacks actual containerd snapshotter","isolated Docker/containerd did not cleanly stop",
+                       "private effective config proof absent or mismatching",
+                       "private containerd config changed before introspection","unavailable or changed effective private config",
+                       "unexpected effective private config version","effective private containerd root/state mismatch",
+                       "effective CRI/NRI isolation mismatch","unknown effective v3 listener config",
+                       "unknown effective v4 plugins","unknown effective v4 listener config",
+                       "effective private gRPC/TTRPC endpoint mismatch",
+                       "effective private containerd has unexpected TCP/debug/metrics listener","private endpoint appeared before daemon launch",
                        "secondary store is not physically isolated/empty","the existing primary Buildx fixture must be nonempty before isolation test"):
             if marker in str(e):proof["category"]=marker;break
         else:proof["category"]="other-isolation-refusal"

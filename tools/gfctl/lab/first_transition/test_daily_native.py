@@ -75,7 +75,7 @@ class RestoredFixture(unittest.TestCase):
 class EarlyStore(unittest.TestCase):
     def exercise(self,mode):
         import contextlib,json,os,subprocess
-        n=d.n
+        n=d.n;actual_pub=d.publisher()
         with tempfile.TemporaryDirectory() as td, ExitStack() as st:
             root=Path(td);a,b=(root/"primary.sock",root/"secondary.sock");a.touch();b.touch();calls=[]
             class Daemon:
@@ -96,21 +96,37 @@ class EarlyStore(unittest.TestCase):
             @contextlib.contextmanager
             def fresh(parent):
                 if mode=="unavailable":raise ValueError("new Docker engine is not empty")
+                config=root/"containerd.toml";config.write_bytes(b"synthetic config proof only")
+                doc={"kind":"gf3-private-containerd-effective-config/1","config_version":3 if mode=="ok-v3" else 4,
+                     "root_state_endpoints_exact_private":mode!="global-proof","tcp_debug_metrics_cri_nri_disabled":mode!="listener-proof",
+                     "config_sha256":n.digest(config.read_bytes()) if mode!="wrong-config" else "0"*64,
+                     "effective_dump_sha256":"b"*64}
+                if mode=="wrong-version":doc["config_version"]=2
+                if mode=="extra-field":doc["unexpected"]="private source paths not allowed"
+                if mode!="missing-proof":(root/"containerd-effective.json").write_bytes(actual_pub.canonical(doc))
                 yield b,root/"secondary"
             st.enter_context(patch.object(n,"runtime_source",lambda:None))
-            st.enter_context(patch.object(d,"publisher",lambda:types.SimpleNamespace(Daemon=Daemon,fresh_daemon=fresh)))
+            st.enter_context(patch.object(d,"publisher",lambda:types.SimpleNamespace(Daemon=Daemon,fresh_daemon=fresh,
+                canonical_file=actual_pub.canonical_file,file_sha=actual_pub.file_sha)))
             st.enter_context(patch.object(d,"private_containerd_inventory",lambda *args:{"containerd_socket_distinct":True,"containerd_roots_distinct":True,"containerd_namespace_proven":True,"containerd_namespace_count":1,"containerd_objects":0}))
-            if os.name=="nt":st.enter_context(patch.object(os,"O_NOFOLLOW",0,create=True))
+            if os.name=="nt":
+                st.enter_context(patch.object(os,"O_NOFOLLOW",0,create=True))
+                st.enter_context(patch.object(os,"O_CLOEXEC",0,create=True))
             path=root/"early-daemon.json"
-            if mode=="ok":d.early_clean_daemon(path)
+            positive=mode in ("ok","ok-v3")
+            if positive:d.early_clean_daemon(path)
             else:
-                with self.assertRaises(ValueError):d.early_clean_daemon(path)
-            data=json.loads(path.read_bytes());self.assertEqual(data["result"],"qualified" if mode=="ok" else "refused")
+                with self.assertRaises((ValueError,FileNotFoundError)):d.early_clean_daemon(path)
+            data=json.loads(path.read_bytes());self.assertEqual(data["result"],"qualified" if positive else "refused")
             self.assertTrue(data["primary_nonempty"])
-            if mode=="ok":
+            if positive:
                 self.assertEqual(data["secondary_image_rows"],0);self.assertEqual(data["secondary_containers"],0)
                 self.assertTrue(data["primary_unchanged_during"] and data["primary_unchanged_after"])
+                self.assertEqual(data["effective_containerd_config"]["config_version"],3 if mode=="ok-v3" else 4)
+                self.assertEqual(data["effective_containerd_config"]["config_sha256"],n.digest((root/"containerd.toml").read_bytes()))
             if mode=="drift":self.assertFalse(data["primary_unchanged_after"])
+            if mode in ("missing-proof","global-proof","listener-proof","wrong-config","wrong-version","extra-field"):
+                self.assertTrue(data["primary_unchanged_after"]);self.assertNotIn("effective_containerd_config",data)
     def test_exact_ctr_namespace_and_no_global_endpoint_fallback(self):
         import stat
         with tempfile.TemporaryDirectory() as td:
@@ -133,6 +149,10 @@ class EarlyStore(unittest.TestCase):
                 foreign[0]=True
                 with self.assertRaisesRegex(ValueError,"contain objects"):d.private_containerd_inventory(sock,root)
     def test_isolated_empty_secondary_and_stable_primary(self):self.exercise("ok")
+    def test_v3_effective_config_positive(self):self.exercise("ok-v3")
+    def test_effective_config_proof_refusals(self):
+        for case in ("missing-proof","global-proof","listener-proof","wrong-config","wrong-version","extra-field"):
+            with self.subTest(case=case):self.exercise(case)
     def test_shared_or_unavailable_secondary_refuses(self):
         for case in ("shared","unavailable","drift"):
             with self.subTest(case=case):self.exercise(case)
