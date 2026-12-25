@@ -1,0 +1,53 @@
+name: GF3 isolated bridge transport proof
+on:
+  push:
+    branches: [codex/gf3-net-publish-proof-1224]
+permissions:
+  contents: read
+jobs:
+  local-transport:
+    if: github.repository == 'OlehProtsun/GF3' && github.event_name == 'push' && github.ref == 'refs/heads/codex/gf3-net-publish-proof-1224'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Isolated engine and closed loopback-only transport proof
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(hostname)" != gf-prod-01
+          test ! -e /opt/gf
+          test ! -e /var/lib/gf3-deploy
+          test ! -e /etc/gfctl
+          test -z "$(docker ps -aq)"
+          test "$(docker context inspect -f '{{.Endpoints.docker.Host}}')" = unix:///var/run/docker.sock
+          /usr/bin/python3 -I -S -B "$GITHUB_WORKSPACE/tools/gfctl/lab/first_transition/test_bridge_probe.py"
+          command -v nft >/dev/null || { sudo apt-get -o Acquire::Retries=3 update && sudo apt-get install -y --no-install-recommends nftables; }
+          sudo env GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REF="$GITHUB_REF" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            /usr/bin/python3 -I -S -B "$GITHUB_WORKSPACE/tools/gfctl/lab/first_transition/bridge_probe.py"
+      - name: Keep only typed results, no keys, service config or raw logs
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bridge-evidence"
+          printf '%s\n' "LAB ONLY. Docker bridge transport on disposable runner $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT; not a GF3 install or deploy." > "$RUNNER_TEMP/bridge-evidence/scope.txt"
+          result="/var/lib/gfctl-first-network-$GITHUB_RUN_ID/result.json"
+          if sudo test -e "$result"; then
+            sudo test ! -L "${result%/*}"
+            sudo test ! -L "$result"
+            test "$(sudo stat -c '%u:%a:%F' "${result%/*}")" = '0:700:directory'
+            test "$(sudo stat -c '%u:%a:%h:%F' "$result")" = '0:600:1:regular file'
+            test "$(sudo stat -c %s "$result")" -le 16384
+            sudo cat "$result" > "$RUNNER_TEMP/bridge-evidence/result.json"
+          fi
+          (cd "$RUNNER_TEMP/bridge-evidence" && sha256sum ./*.txt ./*.json 2>/dev/null > checksums || sha256sum ./scope.txt > checksums)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: isolated-bridge-publish-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bridge-evidence
+          if-no-files-found: error
+          retention-days: 30
