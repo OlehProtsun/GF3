@@ -119,15 +119,30 @@ class EarlyStore(unittest.TestCase):
                     isolation[stage]={"only_loopback":True,"no_ipv4_routes":True,"no_nonloopback_ipv6_routes":True}
                 if mode=="private-route":isolation["dockerd_after_start"]["no_ipv4_routes"]=False
                 if mode!="missing-netns":(root/"containerd-network-isolation.json").write_bytes(actual_pub.canonical(isolation))
+                masks={"kind":"gf3-private-containerd-child-umask/1","containerd_umask":"0077" if mode=="wrong-child-mask" else "0022",
+                       "parent_umask_before":"0022" if mode=="wrong-parent-mask" else "0077",
+                       "parent_umask_after":"0022" if mode in ("changed-parent-mask","wrong-parent-mask") else "0077",
+                       "private_root_dirs_mode_0700":mode!="root-mask","private_config_files_mode_0600":mode!="config-mask"}
+                if mode=="extra-mask-field":masks["unexpected"]="private source paths not allowed"
+                if mode!="missing-mask":
+                    maskfile=root/"containerd-umask.json";maskfile.write_bytes(actual_pub.canonical(masks))
+                    maskfile.chmod(0o644 if mode=="unsafe-mask-mode" else 0o600)
                 yield b,root/"secondary"
             st.enter_context(patch.object(n,"runtime_source",lambda:None))
             st.enter_context(patch.object(d,"primary_network_witness",network))
             st.enter_context(patch.object(d,"publisher",lambda:types.SimpleNamespace(Daemon=Daemon,fresh_daemon=fresh,
-                canonical_file=actual_pub.canonical_file,file_sha=actual_pub.file_sha)))
+                canonical_file=actual_pub.canonical_file,file_sha=actual_pub.file_sha,
+                distinct=actual_pub.distinct,stkey=actual_pub.stkey)))
             st.enter_context(patch.object(d,"private_containerd_inventory",lambda *args:{"containerd_socket_distinct":True,"containerd_roots_distinct":True,"containerd_namespace_proven":True,"containerd_namespace_count":1,"containerd_objects":0}))
             if os.name=="nt":
                 st.enter_context(patch.object(os,"O_NOFOLLOW",0,create=True))
                 st.enter_context(patch.object(os,"O_CLOEXEC",0,create=True))
+                # Only this test seam replaces the POSIX ownership/mode predicate on Windows.
+                def portable_mask(pub,sock):
+                    q=sock.parent/"containerd-umask.json"
+                    n.need(q.exists() and not q.is_symlink(),"private containerd umask proof absent or mismatching")
+                    return d.private_umask_document(pub.canonical_file(q,16384)[0])
+                st.enter_context(patch.object(d,"private_umask_receipt",portable_mask))
             path=root/"early-daemon.json"
             positive=mode in ("ok","ok-v3")
             if positive:d.early_clean_daemon(path)
@@ -141,6 +156,9 @@ class EarlyStore(unittest.TestCase):
                 self.assertEqual(data["effective_containerd_config"]["config_version"],3 if mode=="ok-v3" else 4)
                 self.assertEqual(data["effective_containerd_config"]["config_sha256"],n.digest((root/"containerd.toml").read_bytes()))
                 self.assertTrue(data["private_daemon_network_isolation"]["private_namespace_distinct"])
+                self.assertEqual(data["containerd_child_umask"],{"kind":"gf3-private-containerd-child-umask/1",
+                    "containerd_umask":"0022","parent_umask_before":"0077","parent_umask_after":"0077",
+                    "private_root_dirs_mode_0700":True,"private_config_files_mode_0600":True})
                 self.assertTrue(data["primary_network_unchanged_during"] and data["primary_network_unchanged_after"])
                 self.assertEqual(data["primary_network_before"],data["primary_network_during"])
                 self.assertEqual(data["primary_network_before"],data["primary_network_after"])
@@ -148,6 +166,11 @@ class EarlyStore(unittest.TestCase):
             if mode=="drift":self.assertFalse(data["primary_unchanged_after"])
             if mode in ("missing-netns","shared-netns","private-route"):
                 self.assertTrue(data["primary_unchanged_after"]);self.assertNotIn("private_daemon_network_isolation",data)
+            if mode in ("missing-mask","wrong-child-mask","changed-parent-mask","root-mask","config-mask","extra-mask-field","unsafe-mask-mode"):
+                self.assertTrue(data["primary_unchanged_after"]);self.assertNotIn("containerd_child_umask",data)
+            if mode=="wrong-parent-mask":
+                self.assertTrue(data["primary_unchanged_after"])
+                self.assertEqual(data["category"],"native LAB parent umask is not unchanged 0077")
             if mode=="bridge-during-drift":self.assertFalse(data["primary_network_unchanged_during"])
             if mode=="bridge-after-drift":self.assertFalse(data["primary_network_unchanged_after"])
             if mode in ("dns-failure","tls-failure"):
@@ -183,6 +206,15 @@ class EarlyStore(unittest.TestCase):
     def test_shared_or_unavailable_secondary_refuses(self):
         for case in ("shared","unavailable","drift"):
             with self.subTest(case=case):self.exercise(case)
+
+    def test_private_umask_refusals(self):
+        for case in ("missing-mask","wrong-child-mask","changed-parent-mask","wrong-parent-mask","root-mask","config-mask","extra-mask-field"):
+            with self.subTest(case=case):self.exercise(case)
+
+    def test_private_umask_receipt_permissions(self):
+        import os
+        if os.name!="posix":self.skipTest("actual POSIX owner and file permissions; hosted test is mandatory")
+        self.exercise("unsafe-mask-mode")
 
     def test_private_namespace_and_primary_network_refusals(self):
         for case in ("missing-netns","shared-netns","private-route","bridge-during-drift","bridge-after-drift","dns-failure","tls-failure"):

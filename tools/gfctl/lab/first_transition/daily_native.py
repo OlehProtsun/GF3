@@ -144,6 +144,7 @@ def stage_publisher_subject(checkout, revision, tool, work, slot):
     artifact=n.data(out/"image.json")
     with tempfile.TemporaryDirectory(prefix="gf3ds-") as scratch:
         with pub.fresh_daemon(Path(scratch)) as (sock,data_root):
+            private_umask_receipt(pub,sock)
             loaded=pub.load_exact(out,sock,tool=tool,data_root=data_root)
             with observe_compile(p,"sp",sock=sock,data_root=data_root,identity=loaded,phase="first-clean-import",slot=slot,work=work):
                 raw=p.current_catalog_raw(loaded["release_image_id"],socket=sock)
@@ -195,6 +196,9 @@ def seal_daily(slot):
     n.need(json.loads(p.current_catalog_raw(before["image"]))==json.loads(previous_raw.read_bytes()),"current compiled baseline image no longer matches")
     with tempfile.TemporaryDirectory(prefix="gf3dn-") as scratch:
         with pub.fresh_daemon(Path(scratch)) as (sock,data_root):
+            umask_proof=private_umask_receipt(pub,sock)
+            n.need(umask_proof["parent_umask_before"]=="0077","native LAB parent umask is not unchanged 0077")
+            n.append("publisher-daemon-umask",slot=slot,**umask_proof)
             loaded=pub.load_exact(out,sock,tool=tool,data_root=data_root)
             with observe_compile(pub,"subprocess",sock=sock,data_root=data_root,identity=loaded,phase="daily-normal",slot=slot,work=work):
                 obs=pub.qualify_normal(out,sock,restored,tool=tool,data_root=data_root,before=before["revision"],baseline_compiled=previous_raw)
@@ -386,6 +390,29 @@ def private_network_receipt(pub,socket):
     return doc
 
 
+def private_umask_document(doc):
+    """The actual owned overlay creator uses 022; the restrictive caller is not changed."""
+    n.need(type(doc) is dict and set(doc)=={"kind","containerd_umask","parent_umask_before","parent_umask_after",
+           "private_root_dirs_mode_0700","private_config_files_mode_0600"} and
+           doc["kind"]=="gf3-private-containerd-child-umask/1" and doc["containerd_umask"]=="0022" and
+           type(doc["parent_umask_before"]) is str and re.fullmatch(r"[0-7]{4}",doc["parent_umask_before"]) and
+           doc["parent_umask_before"]==doc["parent_umask_after"] and
+           doc["private_root_dirs_mode_0700"] is True and doc["private_config_files_mode_0600"] is True,
+           "private containerd umask proof absent or mismatching")
+    return doc
+
+
+def private_umask_receipt(pub,socket):
+    path=socket.parent/"containerd-umask.json"
+    n.need(path.exists() and not path.is_symlink(),"private containerd umask proof absent or mismatching")
+    before=pub.distinct(path)
+    n.need(before.st_uid==os.geteuid() and stat.S_IMODE(before.st_mode)==0o600,
+           "private containerd umask proof file mode or owner mismatch")
+    doc,_=pub.canonical_file(path,16384)
+    n.need(pub.stkey(before)==pub.stkey(pub.distinct(path)),"private containerd umask proof changed")
+    return private_umask_document(doc)
+
+
 def early_clean_daemon(out):
     """Physical secondary-store discriminator before any expensive GF3 image build."""
     import tempfile
@@ -422,6 +449,8 @@ def early_clean_daemon(out):
             with pub.fresh_daemon(Path(scratch)) as (sock,data_root):
                 proof["effective_containerd_config"]=private_config_receipt(pub,sock)
                 proof["private_daemon_network_isolation"]=private_network_receipt(pub,sock)
+                proof["containerd_child_umask"]=private_umask_receipt(pub,sock)
+                n.need(proof["containerd_child_umask"]["parent_umask_before"]=="0077","native LAB parent umask is not unchanged 0077")
                 observed=primary_network_witness(pub,primary)
                 proof.update(primary_network_during=observed,primary_network_unchanged_during=observed==before_network)
                 n.need(observed==before_network,"primary Buildx kernel network changed during isolated daemon")
@@ -450,6 +479,11 @@ def early_clean_daemon(out):
                        "effective private gRPC/TTRPC endpoint mismatch",
                        "effective private containerd has unexpected TCP/debug/metrics listener","private endpoint appeared before daemon launch",
                        "private daemon network isolation proof absent or mismatching",
+                       "private containerd umask proof absent or mismatching","private containerd umask proof file mode or owner mismatch",
+                       "private containerd umask proof changed","native LAB parent umask is not unchanged 0077",
+                       "invalid process for private umask proof","unbounded private process status","actual private process umask unavailable",
+                       "owned containerd exited before umask proof","private containerd child umask or caller umask mismatch",
+                       "private daemon root/config file modes changed","private umask proof file mode changed",
                        "private containerd network namespace not distinct","owned containerd exited before network isolation proof",
                        "private daemon namespace has unexpected interface or route","owned containerd network namespace changed",
                        "private daemon did not join the owned network namespace","owned daemon network namespace changed",

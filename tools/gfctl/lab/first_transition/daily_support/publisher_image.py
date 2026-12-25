@@ -352,6 +352,28 @@ def verify_private_netns(process,stamp,host_stamp):
     need(process.poll() is None and netns_stamp((Path("/proc")/str(process.pid)/"ns/net").stat())==stamp,"owned daemon network namespace changed")
     return inventory
 
+def process_umask(pid):
+    need(type(pid) is int and pid>0,"invalid process for private umask proof")
+    raw=(Path("/proc")/str(pid)/"status").read_bytes()
+    need(0<len(raw)<=32768,"unbounded private process status")
+    masks=re.findall(rb"^Umask:[ \t]*([0-7]{4})[ \t]*$",raw,re.M)
+    need(len(masks)==1,"actual private process umask unavailable")
+    return masks[0].decode("ascii")
+
+def verify_private_containerd_umask(process,parent_before,home,plan):
+    """The actual owned overlay creator must use 022, not the caller's private evidence umask."""
+    need(process.poll() is None,"owned containerd exited before umask proof")
+    child=process_umask(process.pid);parent_after=process_umask(os.getpid())
+    need(child=="0022" and parent_after==parent_before and process.poll() is None,
+         "private containerd child umask or caller umask mismatch")
+    dirs=(home,plan["root"],plan["ctroot"],plan["ctstate"])
+    configs=(home/"daemon.json",home/"containerd.toml",home/"containerd-effective.json")
+    need(all(stat.S_ISDIR(p.lstat().st_mode) and stat.S_IMODE(p.lstat().st_mode)==0o700 for p in dirs) and
+         all(stat.S_IMODE(distinct(p).st_mode)==0o600 for p in configs),"private daemon root/config file modes changed")
+    return {"kind":"gf3-private-containerd-child-umask/1","containerd_umask":child,
+            "parent_umask_before":parent_before,"parent_umask_after":parent_after,
+            "private_root_dirs_mode_0700":True,"private_config_files_mode_0600":True}
+
 def owned_stop(process):
     if process is None:return True
     if process.poll() is None:
@@ -390,8 +412,10 @@ def fresh_daemon(parent):
         try:
             # --bridge=none may remove docker0 in Moby's network namespace. A second data-root is not kernel-network isolation.
             # unshare without --fork execs only after the kernel creates a new netns; never start a second daemon in the host namespace.
+            # Overlay snapshots use mkdir(0755) and inherit this process's umask. Keep the caller's private 077 unchanged.
+            parent_mask=process_umask(os.getpid())
             cp=subprocess.Popen(("/usr/bin/unshare","--net","--","/usr/bin/containerd","--config",str(home/"containerd.toml")),
-                stdin=subprocess.DEVNULL,stdout=cl,stderr=cl,env=e,start_new_session=True)
+                stdin=subprocess.DEVNULL,stdout=cl,stderr=cl,env=e,start_new_session=True,umask=0o022)
             until=time.monotonic()+70;ready=False
             while cp.poll() is None and time.monotonic()<until:
                 if ct.exists():
@@ -400,6 +424,9 @@ def fresh_daemon(parent):
                     if ready:break
                 time.sleep(1)
             need(ready and cp.poll() is None,"isolated explicit containerd endpoint did not start")
+            umask_proof=verify_private_containerd_umask(cp,parent_mask,home,plan)
+            write_new(home/"containerd-umask.json",canonical(umask_proof))
+            need(stat.S_IMODE(distinct(home/"containerd-umask.json").st_mode)==0o600,"private umask proof file mode changed")
             # Namespace creation and reads refer ONLY to the newly started private socket.
             ctr("namespaces","create",namespace,timeout=10)
             need(not ctr("images","ls","-q",timeout=10).stdout.strip() and

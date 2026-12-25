@@ -186,13 +186,13 @@ class Case(unittest.TestCase):
   calls=[]
   proc=Mock(pid=os.getpid());proc.poll.return_value=None;proc.wait.return_value=0
   def fake_launch(args,**kw):
-   calls.append(tuple(args));self.assertEqual(tuple(args[:4]),("/usr/bin/unshare","--net","--","/usr/bin/containerd"))
+   calls.append(tuple(args));self.assertEqual(tuple(args[:4]),("/usr/bin/unshare","--net","--","/usr/bin/containerd"));self.assertEqual(kw.get("umask"),0o022)
    target=Path(args[-1]).parent/"ct.sock";target.touch();return proc
   def fake_run(args,**kw):
    if args==("/usr/bin/containerd","config","default"):return types.SimpleNamespace(stdout=b"version = 4\n",returncode=0)
    if args[0]=="/usr/bin/containerd":return types.SimpleNamespace(stdout=Path(args[2]).read_bytes(),returncode=0)
    self.assertEqual(args[0],"/usr/bin/ctr");return types.SimpleNamespace(stdout=b"",returncode=0)
-  with patch.object(p,"scope_guard"),patch.object(p.os,"geteuid",return_value=0),patch.dict(p.os.environ,{"RUNNER_ENVIRONMENT":"github-hosted","GITHUB_REPOSITORY":"OlehProtsun/GF3"}),patch.object(p,"run",side_effect=fake_run),patch.object(p.stat,"S_ISSOCK",return_value=True),patch.object(p.subprocess,"Popen",side_effect=fake_launch):
+  with patch.object(p,"scope_guard"),patch.object(p.os,"geteuid",return_value=0),patch.dict(p.os.environ,{"RUNNER_ENVIRONMENT":"github-hosted","GITHUB_REPOSITORY":"OlehProtsun/GF3"}),patch.object(p,"run",side_effect=fake_run),patch.object(p.stat,"S_ISSOCK",return_value=True),patch.object(p,"process_umask",return_value="0022"),patch.object(p.subprocess,"Popen",side_effect=fake_launch):
    with self.assertRaisesRegex(ValueError,"namespace not distinct"):
     with p.fresh_daemon(self.r):self.fail("same host network namespace reached context body")
   self.assertEqual(len(calls),1);proc.terminate.assert_called_once();self.assertFalse(any(self.r.glob("gf3-pub-*/containerd-network-isolation.json")))
@@ -204,4 +204,62 @@ class Case(unittest.TestCase):
   self.assertEqual(check(dev,route,v6),{"only_loopback":True,"no_ipv4_routes":True,"no_nonloopback_ipv6_routes":True})
   for d,r,v in ((dev+b" eth0: 0 0\n",route,v6),(dev,route+b"eth0 00000000 01000001 0003\n",v6),(dev,route,v6.replace(b"lo\n",b"eth0\n"))):
    with self.assertRaisesRegex(ValueError,"unexpected interface or route"):check(d,r,v)
+ def test_22_actual_child_umask_caller_077_and_private_modes(self):
+  # Actual Linux child processes, actual /proc Umask, same child-only subprocess keyword; no Docker or network.
+  script="""import pathlib,subprocess,sys,os,json
+sys.path.insert(0,sys.argv[1]);import publisher_image as p
+home=pathlib.Path(sys.argv[2]);home.mkdir(mode=0o700)
+plan={k:home/k for k in ('root','ctroot','ctstate')}
+for d in plan.values():d.mkdir(mode=0o700)
+for n in ('daemon.json','containerd.toml','containerd-effective.json'):p.write_new(home/n,b'{}\\n')
+mask=p.process_umask(os.getpid());assert mask=='0077'
+with subprocess.Popen([sys.executable,'-c','import sys;sys.stdin.buffer.read()'],stdin=subprocess.PIPE,umask=0o022) as child:
+ try:proof=p.verify_private_containerd_umask(child,mask,home,plan)
+ finally:child.stdin.close();child.wait(timeout=10)
+assert p.process_umask(os.getpid())=='0077'
+p.write_new(home/'containerd-umask.json',p.canonical(proof));assert (home/'containerd-umask.json').stat().st_mode&0o777==0o600
+print(json.dumps(proof))"""
+  source=Path(p.__file__).resolve().parent;self.r.mkdir(parents=True,exist_ok=True)
+  parent_before=p.process_umask(os.getpid())
+  cp=subprocess.run([sys.executable,"-I","-S","-B","-c",script,str(source),str(self.r/"private")],umask=0o077,capture_output=True,check=True)
+  self.assertEqual(p.process_umask(os.getpid()),parent_before)
+  self.assertEqual(json.loads(cp.stdout),{"kind":"gf3-private-containerd-child-umask/1","containerd_umask":"0022",
+    "parent_umask_before":"0077","parent_umask_after":"0077","private_root_dirs_mode_0700":True,"private_config_files_mode_0600":True})
+ def test_23_unknown_or_mismatched_mask_and_private_modes_refused(self):
+  from unittest.mock import patch,Mock
+  for raw in (b"Name: foo\n",b"Umask: 0022\nUmask: 0077\n",b"Umask: 9999\n",b"Umask: 002\n",b"x"*32769):
+   with patch.object(Path,"read_bytes",return_value=raw):
+    with self.assertRaises(ValueError):p.process_umask(1)
+  proc=Mock(pid=604);proc.poll.return_value=None
+  home=self.r/"home";home.mkdir(mode=0o700);plan={k:home/k for k in ('root','ctroot','ctstate')}
+  for d in plan.values():d.mkdir(mode=0o700)
+  for n in ('daemon.json','containerd.toml','containerd-effective.json'):p.write_new(home/n,b'{}\n')
+  for child,parent_after in (("0077","0077"),("0022","0022")):
+   with patch.object(p,"process_umask",side_effect=(child,parent_after)):
+    with self.assertRaisesRegex(ValueError,"umask mismatch"):p.verify_private_containerd_umask(proc,"0077",home,plan)
+  (home/"daemon.json").chmod(0o644)
+  with patch.object(p,"process_umask",side_effect=("0022","0077")):
+   with self.assertRaisesRegex(ValueError,"file modes changed"):p.verify_private_containerd_umask(proc,"0077",home,plan)
+  proc.poll.return_value=1
+  with patch.object(p,"process_umask") as read:
+   with self.assertRaisesRegex(ValueError,"exited before umask proof"):p.verify_private_containerd_umask(proc,"0077",home,plan)
+   read.assert_not_called()
+ def test_24_fresh_daemon_refuses_wrong_actual_umask_before_namespace_or_dockerd(self):
+  from unittest.mock import patch,Mock
+  proc=Mock(pid=604);proc.poll.return_value=None;proc.wait.return_value=0;calls=[]
+  def fake_launch(args,**kw):
+   self.assertEqual(kw.get("umask"),0o022);self.assertEqual(args[:4],("/usr/bin/unshare","--net","--","/usr/bin/containerd"))
+   (Path(args[-1]).parent/"ct.sock").touch();return proc
+  def fake_run(args,**kw):
+   calls.append(args)
+   if args==("/usr/bin/containerd","config","default"):return types.SimpleNamespace(stdout=b"version = 4\n",returncode=0)
+   if args[0]=="/usr/bin/containerd":return types.SimpleNamespace(stdout=Path(args[2]).read_bytes(),returncode=0)
+   self.assertEqual(args[0],"/usr/bin/ctr");self.assertEqual(args[-1],"version")
+   return types.SimpleNamespace(stdout=b"",returncode=0)
+  with patch.object(p,"scope_guard"),patch.object(p.os,"geteuid",return_value=0),patch.dict(p.os.environ,{"RUNNER_ENVIRONMENT":"github-hosted","GITHUB_REPOSITORY":"OlehProtsun/GF3"}),patch.object(p,"run",side_effect=fake_run),patch.object(p.stat,"S_ISSOCK",return_value=True),patch.object(p,"process_umask",side_effect=("0077","0077","0077")),patch.object(p.subprocess,"Popen",side_effect=fake_launch) as launch:
+   with self.assertRaisesRegex(ValueError,"umask mismatch"):
+    with p.fresh_daemon(self.r):self.fail("wrong child umask reached the context")
+   launch.assert_called_once();proc.terminate.assert_called_once()
+  self.assertFalse(any(self.r.glob("gf3-pub-*/containerd-umask.json")))
+  self.assertEqual([x[-1] for x in calls if x[0]=="/usr/bin/ctr"],["version"])
 if __name__=="__main__":unittest.main(verbosity=2)
