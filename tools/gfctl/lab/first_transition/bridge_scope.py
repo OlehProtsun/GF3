@@ -61,17 +61,27 @@ def rules(name):
     return (f"create table inet {TAB}\n"
             f"add counter inet {TAB} hostdrop\nadd counter inet {TAB} outdrop\nadd counter inet {TAB} indrop\n"
             f"add chain inet {TAB} host {{ type filter hook input priority -220; policy accept; }}\n"
-            f"add chain inet {TAB} fwd {{ type filter hook forward priority -220; policy accept; }}\n"
+            f"add chain inet {TAB} gf3_lab_fwd {{ type filter hook forward priority -220; policy accept; }}\n"
             f'add rule inet {TAB} host iifname "{name}" ct state {{ established, related }} accept\n'
             f'add rule inet {TAB} host iifname "{name}" counter name hostdrop drop\n'
-            f'add rule inet {TAB} fwd iifname "{name}" oifname != "{name}" counter name outdrop drop\n'
-            f'add rule inet {TAB} fwd iifname != "{name}" oifname "{name}" counter name indrop drop\n').encode()
+            f'add rule inet {TAB} gf3_lab_fwd iifname "{name}" oifname != "{name}" counter name outdrop drop\n'
+            f'add rule inet {TAB} gf3_lab_fwd iifname != "{name}" oifname "{name}" counter name indrop drop\n').encode()
 def create(network,*labels):
     host();dummy_ready();need(not out("docker","ps","-q"),"foreign running containers before bridge enrollment")
     opts=[v for k,val in OPT.items() for v in ("--opt",k+"="+val)]
     run("docker","network","create","--driver","bridge",*opts,*labels,network)
     net,name=bridge_rows(network);need(not net.get("Containers"),"unfenced bridge must not have endpoints")
-    data=rules(name);run("nft","-c","-f","-",data=data);run("nft","-f","-",data=data)
+    # Both validation and installation are mandatory; expose only bounded categories and rule numbers.
+    data=rules(name)
+    for stage,opts in (("check",("-c",)),("apply",())):
+        result=run("nft",*opts,"-f","-",data=data,check=False)
+        if result.returncode:
+            msg=result.stderr[:8192].lower()
+            family=next((v for k,v in ((b"syntax error","syntax"),(b"operation not permitted","permission"),
+                 (b"not supported","unsupported"),(b"file exists","exists"),(b"no such file","absent")) if k in msg),"other")
+            line=re.search(rb"(?:/dev/stdin|<stdin>|stdin|/proc/self/fd/0):([1-9][0-9]{0,2}):[0-9]",msg)
+            number=int(line[1]) if line and int(line[1])<=len(data.splitlines()) else 0
+            raise ValueError(f"nft {stage} refused {family} rule {number} exit {result.returncode}")
     return seal(network)
 def seal(network):
     net,name=bridge_rows(network);dummy_ready()

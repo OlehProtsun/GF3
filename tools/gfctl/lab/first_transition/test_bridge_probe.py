@@ -59,6 +59,28 @@ class Probe(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"not physically reachable"):self.phase(False,token_valid=False)
         with self.assertRaisesRegex(ValueError,"not physically reachable"):self.phase(False,host_status={"rc":60,"http":0})
 
+    def test_actual_rule_names_and_fail_closed_typed_diagnostics(self):
+        rules=b.rules("br-123456abcdef").splitlines()
+        self.assertEqual([r.split()[4] for r in rules if r.startswith(b"add chain ")],[b"host",b"gf3_lab_fwd"])
+        self.assertEqual([r.split()[4] for r in rules if r.startswith(b"add rule ")],[b"host",b"host",b"gf3_lab_fwd",b"gf3_lab_fwd"])
+        for stage,rc,diagnostic,msg in (("check",1,b"/dev/stdin:6:45-47: Error: syntax error, unexpected fwd\nSECRET",
+                "nft check refused syntax rule 6 exit 1"),("apply",2,b"Error: operation not permitted\nSECRET",
+                "nft apply refused permission rule 0 exit 2")):
+            calls=[]
+            def run(*a,**kw):
+                calls.append(a)
+                if a[0]=="nft":
+                    self.assertEqual(kw["data"],b.rules("br-123456abcdef"));self.assertFalse(kw["check"])
+                    if ("-c" in a)==(stage=="check"):return CompletedProcess(a,rc,b"",diagnostic)
+                return CompletedProcess(a,0,b"",b"")
+            with ExitStack() as st:
+                for k,v in (("host",None),("dummy_ready",None),("out",""),("bridge_rows",({"Containers":{}}, "br-123456abcdef"))):
+                    st.enter_context(patch.object(b,k,return_value=v))
+                st.enter_context(patch.object(b,"run",side_effect=run));seal=st.enter_context(patch.object(b,"seal"))
+                with self.assertRaises(ValueError) as err:b.create("synthetic")
+                self.assertEqual(str(err.exception),msg);seal.assert_not_called()
+            self.assertEqual(sum(a[0]=="nft" for a in calls),1 if stage=="check" else 2)
+
     def test_scoped_host_and_forward_policy(self):
         name="br-123456abcdef";rules=b.rules(name).decode().splitlines();affected=[s for s in rules if s.startswith("add rule")]
         self.assertEqual(len(affected),4);self.assertTrue(all(name in s for s in affected));self.assertNotIn("flush",b.rules(name).decode())
