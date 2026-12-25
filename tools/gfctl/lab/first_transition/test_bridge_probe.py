@@ -184,4 +184,78 @@ class DiagnosticBound(unittest.TestCase):
         self.assertFalse(d["subjects"]["nginx"]["owned_private_subject"]);self.assertEqual(len([v for v in queries if v[1]=="logs"]),1)
         self.assertEqual(d["sqlite_rw_format"],[2,2]);self.assertIsNone(d["wal_size"]);self.assertIsNone(d["shm_size"])
 
+class BeforeSpending(unittest.TestCase):
+    def exercise(self,wal_ok,spent=False):
+        import contextlib,importlib.util,json,os,sqlite3,tempfile
+        from types import ModuleType,SimpleNamespace
+        with ExitStack() as st:
+            if "fcntl" not in sys.modules and importlib.util.find_spec("fcntl") is None:st.enter_context(patch.dict(sys.modules,{"fcntl":ModuleType("fcntl")}))
+            import native as n
+        with tempfile.TemporaryDirectory() as temp,ExitStack() as st:
+            root=Path(temp).resolve();normal=root/"normal-probe-v2";node=root/"enrolled";reg=root/"reg";state=root/"state";meta=root/"in.json"
+            for d in (normal,node,reg,state):d.mkdir()
+            ids=("20260401100000_Synthetic",)
+            for d,mode in ((normal,"DELETE"),(node,"WAL")):
+                (d/"communication-gifs").mkdir()
+                with contextlib.closing(sqlite3.connect(d/"SQLite.db")) as db,db:
+                    db.execute("PRAGMA journal_mode="+mode)
+                    db.execute("CREATE TABLE __EFMigrationsHistory(MigrationId TEXT PRIMARY KEY, ProductVersion TEXT)")
+                    db.execute("INSERT INTO __EFMigrationsHistory VALUES(?,?)",(ids[0],"10"))
+            (reg/"enrolled-volume").write_bytes(b"synthetic\n")
+            meta.write_text(json.dumps({"ids":ids}));(reg/"enrolled-generation").write_bytes(b"v2\n")
+            if spent:(state/"first-transition-consumed.json").write_text("stopped")
+            for k,val in (("R",root),("STATE",state),("REG",reg),("BIN",root),("META",meta)):
+                st.enter_context(patch.object(n,k,val))
+            def m(obj,k,**kw):return st.enter_context(patch.object(obj,k,**kw))
+            m(n.os,"chown",new=lambda *a:None,create=True)
+            if not hasattr(os,"O_NOATIME"):m(os,"O_NOATIME",new=0,create=True)
+            if not hasattr(os,"O_NOFOLLOW"):m(os,"O_NOFOLLOW",new=0,create=True)
+            if not hasattr(os,"pread"):
+                def read(fd,count,offset):os.lseek(fd,offset,0);return os.read(fd,count)
+                m(os,"pread",new=read,create=True)
+            tool=n.mod("gfctl_synthetic_discriminator_stock_maintenance",Path(__file__).resolve().parents[4]/"deploy/security/gf3_maintenance.py")
+            target={"image":"sha256:"+"a"*64,"revision":"c"*40};old={"image":"sha256:"+"b"*64};source_digest=n.digest((node/"SQLite.db").read_bytes());seen=[]
+            catalog=lambda db,*,fenced: ("schema","history") if fenced else self.fail("unfenced scratch read")
+            product=SimpleNamespace(maintenance_tool=lambda *a:tool,container=lambda *a:{"Image":old["image"],"Config":{"Env":[]}})
+            m(n,"modules",return_value=(product,SimpleNamespace(FIRST_USED="first-transition-consumed.json"),SimpleNamespace(_startup_catalog=catalog)))
+            m(n,"subject",side_effect=lambda key:target if key=="v2" else old);m(n,"volume",return_value=node);m(n,"localgit",return_value=n.BASE)
+            m(n,"events",return_value=[{"stage":"per-release-startup-grant","slot":"v2","qualified":{"image_id":target["image"],"http_health":True},"schema":"schema","history":"history"}])
+            m(n,"database_basis",side_effect=lambda:n.digest((node/"SQLite.db").read_bytes()))
+            m(n,"append",side_effect=lambda tag,**d:seen.append({"stage":tag,**d}))
+            states={};started=[]
+            def docker(*args,**kw):
+                if args[0]=="run":
+                    mode=("delete","wal")[len(started)];ident=("d" if mode=="delete" else "e")*64;started.append(mode);scratch=root/("private-readonly-"+mode)
+                    self.assertIn(f"type=bind,src={scratch},dst=/data,readonly",args);self.assertEqual(args[-2:],(target["image"],"--gf3-maintenance-health"))
+                    self.assertEqual(args[args.index("--network")+1],"none");self.assertNotIn("-p",args)
+                    states[ident]={"Image":target["image"],"HostConfig":{"NetworkMode":"none","PortBindings":None},
+                        "Config":{"Labels":{n.LABEL:"yes"},"Cmd":["--gf3-maintenance-health"],"Entrypoint":["dotnet","WebApi.dll"]},
+                        "Mounts":[{"Source":str(scratch),"Destination":"/data","RW":False}]+[{"Source":str(reg/f),"Destination":"/run/gfctl/"+f,"RW":False} for f in ("enrolled-generation","enrolled-volume")],
+                        "State":{"Running":mode=="delete" or wal_ok,"ExitCode":0 if mode=="delete" or wal_ok else 134}}
+                    return ident.encode()
+                if args[0]=="inspect":return json.dumps([states[args[1]]]).encode()
+                if args[0]=="stop":states[args[-1]]["State"]["Running"]=False;return b""
+                if args[0]=="rm":del states[args[1]];return b""
+                self.fail("unreviewed Docker test action")
+            def cmd(args,**kw):
+                if args[1]=="logs":return CompletedProcess(args,0,b"",b"SQLite Error 14: 'unable to open database file' SECRET")
+                if args[1]=="exec":return CompletedProcess(args,0,b'{"canConnect":true}\n200',b"")
+                self.fail("unreviewed process")
+            m(n,"dk",side_effect=docker);m(n.sp,"run",side_effect=cmd)
+            if spent:
+                with self.assertRaisesRegex(ValueError,"before first grant"):n.readonly_discriminator()
+                self.assertEqual(started,[]);return
+            if wal_ok:n.readonly_discriminator()
+            else:
+                with self.assertRaisesRegex(ValueError,"failed before a grant"):n.readonly_discriminator()
+            self.assertEqual(started,["delete","wal"]);self.assertEqual(states,{})
+            self.assertEqual([x["stage"] for x in seen],["pre-spend-private-health","pre-spend-private-health","pre-spend-boundary"])
+            self.assertEqual([x["healthy"] for x in seen[:2]],[True,wal_ok]);self.assertEqual(seen[-1]["source_db_format"],[2,2])
+            self.assertFalse(seen[-1]["first_grant_created"]);self.assertFalse(seen[-1]["one_time_spent"])
+            self.assertEqual(n.digest((node/"SQLite.db").read_bytes()),source_digest);self.assertNotIn("SECRET",json.dumps(seen))
+            if not wal_ok:self.assertEqual(seen[1]["category"],"sqlite-cantopen")
+    def test_exact_discriminator_scratch_positive(self):self.exercise(True)
+    def test_negative_wal_app_stops_without_a_grant(self):self.exercise(False)
+    def test_existing_spend_stops_before_an_endpoint(self):self.exercise(False,spent=True)
+
 if __name__=="__main__":unittest.main(verbosity=2)

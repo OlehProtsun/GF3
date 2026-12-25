@@ -153,7 +153,8 @@ def init(meta,tool,product,pyz):
     with ctrl.both_locks(switching=True):plan=ctrl.plan(ctrl.load(),"activate-v2",secrets.token_hex(16))
     ctrl.apply("activate-v2",plan["request"],plan["issued"],c.digest(plan))
     need(ctrl.load()["generation"]==1 and ctrl.load()["owner"]=="v2","cold analogue is not v2 owner")
-    seal_startup("v2");grant=CTX["pp"].first_transition_delta(r.git,BASE,s["v2"]["revision"]);now=int(time.time())
+    seal_startup("v2");readonly_discriminator()
+    grant=CTX["pp"].first_transition_delta(r.git,BASE,s["v2"]["revision"]);now=int(time.time())
     signed(REG/"first-transition.json",{**grant,"machine_sha256":machine_sha(),"ci":{"run":m_ci()[0],"attempt":m_ci()[1]},"issued":now,"expires":now+1800},"approval","gf3-single-host-first-transition-v1")
     append("BASELINE",before=BASE,git_tree=s["v1"]["tree"],physical_app=s["v1"]["image"],ef=90,stock_installer_admission=False,
            source_db_inode=before["inode"],compiled=m["compiled_sha256"],cold_commission_repeated=False)
@@ -253,29 +254,30 @@ def private_compose_observer(r):
             return result
     r.subprocess=Watch()
 
+def classify_private_error(raw):
+    if not isinstance(raw,(str,bytes)):return "no-output"
+    text=(raw[:65536].decode("utf-8","replace") if isinstance(raw,bytes) else raw[:65536]).lower()
+    for marker,typ in (("attempt to write a readonly database","sqlite-readonly"),("sqlite error 8:","sqlite-readonly"),
+        ("unable to open database file","sqlite-cantopen"),("sqlite error 14:","sqlite-cantopen"),("unhealthy","unhealthy"),
+        ("port is already allocated","port-conflict"),("bind source path does not exist","bind-missing"),
+        ("no such image","image-missing"),("invalid mount","mount-invalid"),("permission denied","permission"),
+        ("exited","process-exited"),("not running","not-running"),("unknown flag","unknown-flag")):
+        if marker in text:return typ
+    for match in re.finditer(r"\bgfctl_v2_refused ([a-z0-9_]+)\b",text):
+        code=match[1].upper()
+        if code in {"DATABASE_MISSING","ENROLLMENT_INVALID","ENROLLMENT_MISSING","ENROLLMENT_UNREADABLE",
+            "EXPECTED_DIGEST_INVALID","GENERATION_MISMATCH","GENERATION_UNKNOWN","HISTORY_DIVERGED","HISTORY_MISSING",
+            "HISTORY_NEWER","HISTORY_UNAUTHORIZED","INTEGRITY_FAILED","LOCK_HELD","LOCK_UNKNOWN","MIGRATIONS_PENDING",
+            "SCHEMA_MISMATCH","VOLUME_MISMATCH"}:return code
+    return "unclassified"
+
 def private_compose_receipt(path,args,result):
     target=subject("v2")
     need(phase()=="v2" and path.parent.parent.name.startswith("release-"+target["revision"][:12]+"-"),"not the enrolled first private stage")
     verbs={"up","create","exec","config","stop"}
     service="both" if "gf3-app" in args and "nginx" in args else next((svc for svc in ("gf3-app","nginx") if svc in args),"none")
-    def classify(raw):
-        if not isinstance(raw,(str,bytes)):return "no-output"
-        text=(raw[:65536].decode("utf-8","replace") if isinstance(raw,bytes) else raw[:65536]).lower()
-        for marker,typ in (("attempt to write a readonly database","sqlite-readonly"),("sqlite error 8:","sqlite-readonly"),
-            ("unable to open database file","sqlite-cantopen"),("sqlite error 14:","sqlite-cantopen"),("unhealthy","unhealthy"),
-            ("port is already allocated","port-conflict"),("bind source path does not exist","bind-missing"),
-            ("no such image","image-missing"),("invalid mount","mount-invalid"),("permission denied","permission"),
-            ("exited","process-exited"),("not running","not-running"),("unknown flag","unknown-flag")):
-            if marker in text:return typ
-        for match in re.finditer(r"\bgfctl_v2_refused ([a-z0-9_]+)\b",text):
-            code=match[1].upper()
-            if code in {"DATABASE_MISSING","ENROLLMENT_INVALID","ENROLLMENT_MISSING","ENROLLMENT_UNREADABLE",
-                "EXPECTED_DIGEST_INVALID","GENERATION_MISMATCH","GENERATION_UNKNOWN","HISTORY_DIVERGED","HISTORY_MISSING",
-                "HISTORY_NEWER","HISTORY_UNAUTHORIZED","INTEGRITY_FAILED","LOCK_HELD","LOCK_UNKNOWN","MIGRATIONS_PENDING",
-                "SCHEMA_MISMATCH","VOLUME_MISMATCH"}:return code
-        return "unclassified"
     record=dict(verb=args[0] if args[0] in verbs else "other",service=service,code=int(result.returncode),
-                compose=classify(result.stderr),subjects={})
+                compose=classify_private_error(result.stderr),subjects={})
     # This first bounded record survives even if already replaced, unavailable, or a later probe fails.
     append("private-compose-refused",**record)
     image=target["image"]
@@ -295,7 +297,7 @@ def private_compose_receipt(path,args,result):
                 "health":health if health in {"none","starting","healthy","unhealthy"} else "other"}
         if governed and svc=="gf3-app":
             low=sp.run(["docker","logs","--tail","60",ident],capture_output=True,timeout=4)
-            sample["application_category"]=classify(low.stderr[:32768]+low.stdout[:32768])
+            sample["application_category"]=classify_private_error(low.stderr[:32768]+low.stdout[:32768])
         record["subjects"][svc]=sample
     # Header & sidecar metadata only: no SQLite connection, no creation/checkpoint, no contents returned.
     db=volume()/"SQLite.db";fd=os.open(db,os.O_NOFOLLOW|os.O_NOATIME|os.O_RDONLY)
@@ -454,6 +456,96 @@ def ordinary_probe(slot,s,schema,history):
     post=list(c._startup_catalog(db,fenced=True))
     need(pre==post==[schema,history] and origin==describe(db),"normal startup changed actual compiled schema, history or inode")
     return {"scope":"synthetic restored directory only","normal_arguments":0,"network":"none","http_health":True,"sqlite_connected":True,"before":pre,"after":post,"copy_inode":origin,"image_id":s["image"]}
+
+def readonly_discriminator():
+    # A discovered source-WAL contract must be tested before a one-time grant is issued or spent.
+    # This is NOT a migration or a compatibility exception. Only new private copies may change mode.
+    r,pp,c=modules();target=subject("v2");old=subject("v1");node=volume()
+    normal=R/"normal-probe-v2";ref=normal/"SQLite.db";ids=tuple(data(META)["ids"])
+    proof=[x for x in events() if x["stage"]=="per-release-startup-grant" and x["slot"]=="v2"]
+    need(len(proof)==1 and proof[0]["qualified"]["image_id"]==target["image"] and proof[0]["qualified"]["http_health"]
+         and normal.is_dir() and not normal.is_symlink() and ref.is_file() and not ref.is_symlink()
+         and describe(ref)!=describe(node/"SQLite.db"),"no separate successful normal startup control")
+    def no_spend():
+        need(not any(os.path.lexists(p) for p in (STATE/pp.FIRST_USED,REG/"first-transition.json",REG/"first-transition.json.sig"))
+             and localgit("rev-parse","HEAD")==BASE and r.container("gf3-app")["Image"]==old["image"],"discriminator must be before first grant or effect")
+    def layout(db):
+        fd=os.open(db,os.O_NOFOLLOW|os.O_NOATIME|os.O_RDONLY)
+        try:
+            st=os.fstat(fd);need(stat.S_ISREG(st.st_mode) and st.st_nlink==1,"unexpected SQLite probe file")
+            raw=os.pread(fd,20,0);need(len(raw)==20 and raw[:16]==b"SQLite format 3\0","unexpected probe SQLite header")
+        finally:os.close(fd)
+        out={"format":list(raw[18:20])}
+        for suffix in ("-wal","-shm"):
+            q=db.with_name(db.name+suffix)
+            try:
+                meta=q.lstat();need(stat.S_ISREG(meta.st_mode) and meta.st_nlink==1,"unexpected SQLite probe sidecar")
+                out[suffix[1:]]=meta.st_size
+            except FileNotFoundError:out[suffix[1:]]=None
+        return out
+    no_spend();before=database_basis();enrolled_format=layout(node/"SQLite.db")["format"]
+    need(enrolled_format in ([1,1],[2,2]),"unrecognized enrolled DB header")
+    tool=r.maintenance_tool(target["revision"],BIN/"gf3_prepare_release.py")
+    schema,history=proof[0]["schema"],proof[0]["history"];observed={}
+    for mode in ("delete","wal"):
+        scratch=R/("private-readonly-"+mode);mkdir(scratch)
+        db=scratch/"SQLite.db";tool.snapshot(ref,db,ids,quiesced=True)
+        need(describe(db) not in (describe(ref),describe(node/"SQLite.db")),"scratch SQLite unexpectedly aliases source")
+        with contextlib.closing(sqlite3.connect(db)) as clone:
+            need(clone.execute("PRAGMA journal_mode="+mode).fetchone()==(mode,),"scratch journal mode was not applied")
+        shutil.copytree(normal/"communication-gifs",scratch/"communication-gifs")
+        write(scratch/".gfctl-volume-id",(REG/"enrolled-volume").read_bytes(),0o444)
+        scratch.chmod(0o755)
+        for f in (scratch,db,scratch/"communication-gifs",*(scratch/"communication-gifs").iterdir()):os.chown(f,1654,1654)
+        need(list(c._startup_catalog(db,fenced=True))==[schema,history],"discriminator scratch catalog differs")
+        tool.checkpoint_for_read_only_health(db);initial=layout(db);sha=digest(db.read_bytes())
+        need(initial=={"format":[2,2] if mode=="wal" else [1,1],"wal":None,"shm":None},"not the checkpointed sidecar-free discriminating case")
+        needed={k:v for k,v in (v.split("=",1) for v in r.container("gf3-app")["Config"]["Env"])
+                if k in {"GF3_ADMIN_DEVELOPER_PASSWORD","GF3_BOOTSTRAP_MANAGER_PASSWORD","Jwt__SigningKey","GF3_TRUSTED_PROXY_CIDR"}}
+        needed.update(ASPNETCORE_ENVIRONMENT="Production",DOTNET_ENVIRONMENT="Production",ASPNETCORE_URLS="http://+:8080",AllowedHosts="localhost;127.0.0.1",
+            ConnectionStrings__Default="Data Source=/data/SQLite.db",GF3_CONNECTION_STRING="Data Source=/data/SQLite.db",DatabaseStartup__Generation="v2",
+            DatabaseStartup__ExpectedSchemaSha256=schema,DatabaseStartup__BeforeSchemaSha256=schema,DatabaseStartup__BeforeHistorySha256=history,
+            DatabaseStartup__RequireExistingDatabase="true",DatabaseStartup__BackupBeforeMigrate="true")
+        env=[v for k,val in needed.items() for v in ("-e",k+"="+val)]
+        mounts=[x for f in ("enrolled-generation","enrolled-volume") for x in ("--mount",f"type=bind,src={REG/f},dst=/run/gfctl/{f},readonly")]
+        ident=dk("run","-d","--label",LABEL+"=yes","--pull","never","--network","none","--user","1654:1654","--cap-drop","ALL",
+            "--security-opt","no-new-privileges","--memory","1g","--pids-limit","192","--mount",f"type=bind,src={scratch},dst=/data,readonly",
+            *mounts,*env,target["image"],"--gf3-maintenance-health").decode().strip()
+        good=False;http=0;reason="no-refusal-observed"
+        try:
+            info,=json.loads(dk("inspect",ident));actual={(m["Source"],m["Destination"],m["RW"]) for m in info["Mounts"]}
+            expected={(str(scratch),"/data",False),*((str(REG/f),"/run/gfctl/"+f,False) for f in ("enrolled-generation","enrolled-volume"))}
+            need(re.fullmatch(r"[a-f0-9]{64}",ident) and info["Image"]==target["image"] and info["Config"]["Labels"].get(LABEL)=="yes"
+                 and info["Config"]["Cmd"]==["--gf3-maintenance-health"] and info["Config"]["Entrypoint"]==["dotnet","WebApi.dll"]
+                 and info["HostConfig"]["NetworkMode"]=="none" and not info["HostConfig"]["PortBindings"] and actual==expected,
+                 "unreviewed private application health profile")
+            until=time.monotonic()+65
+            while time.monotonic()<until:
+                info,=json.loads(dk("inspect",ident))
+                if not info["State"]["Running"]:break
+                res=sp.run(["docker","exec",ident,"curl","--noproxy","*","-sS","--max-time","3","-w","\n%{http_code}","http://127.0.0.1:8080/api/health"],
+                    capture_output=True,timeout=8)
+                if res.returncode==0:
+                    reply,_,code=res.stdout.rpartition(b"\n");http=int(code) if re.fullmatch(rb"[0-9]{3}",code) else 0
+                    try:good=http==200 and json.loads(reply).get("canConnect") is True
+                    except (ValueError,TypeError,AttributeError):good=False
+                    if good:break
+                time.sleep(1)
+            info,=json.loads(dk("inspect",ident));exit_code=int(info["State"]["ExitCode"]) if not info["State"]["Running"] else None
+            if not good:
+                low=sp.run(["docker","logs","--tail","60",ident],capture_output=True,timeout=4)
+                reason=classify_private_error(low.stderr[:32768]+low.stdout[:32768])
+        finally:
+            live,=json.loads(dk("inspect",ident));need(live["Image"]==target["image"] and live["Config"]["Labels"].get(LABEL)=="yes","not the owned scratch subject")
+            if live["State"]["Running"]:dk("stop","--time","12",ident,timeout=20)
+            dk("rm",ident)
+        end=layout(db);need(initial==end and sha==digest(db.read_bytes()),"read-only discriminator changed private SQLite bytes or sidecars")
+        observed[mode]={"healthy":good,"http":http,"exit":exit_code,"category":reason,"before":initial,"after":end,"bytes_unchanged":True}
+        append("pre-spend-private-health",mode=mode,target=target["revision"],image=target["image"],network="none",readonly=True,**observed[mode])
+    no_spend();need(database_basis()==before,"discriminator changed original enrolled data")
+    append("pre-spend-boundary",normal_control_healthy=True,source_db_format=enrolled_format,old_release=BASE,original_data_unchanged=True,
+           first_grant_created=False,one_time_spent=False,readonly_controls={k:v["healthy"] for k,v in observed.items()})
+    need(observed["delete"]["healthy"] and observed["wal"]["healthy"],"private application health failed before a grant or transaction")
 
 def events():
     return [json.loads(x) for x in (R/"steps.jsonl").read_bytes().splitlines()] if (R/"steps.jsonl").exists() else []
