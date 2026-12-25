@@ -5,6 +5,21 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 import native as n
 def run(*a,timeout=600):
     sp.run([sys.executable,"-I","-S","-B",str(n.HERE/"entry.py"),*map(str,a)],check=True,timeout=timeout)
+def finish_menu(process, collect, send, fresh, request, timeout=25):
+    """Use only the real resumed screen: a successful child exit is not a stock ledger readback."""
+    n.need(isinstance(request,str) and re.fullmatch(r"[a-f0-9]{32}",request),"invalid completed request")
+    wanted=('Штатний контролер підтвердив завершення деплою.'.encode(),('Запит: '+request).encode(),b"[11] Deploy PROD2")
+    until=time.monotonic()+timeout
+    while process.poll() is None and time.monotonic()<until:
+        rendered=re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]",b"",fresh())
+        if all(token in rendered for token in wanted):break
+        collect(.15)
+    else:raise ValueError("no fresh matching stock completion, request and menu")
+    send(b"q")
+    # Textual can block writing its final repaint if the PTY master is not read while waiting.
+    until=time.monotonic()+timeout
+    while process.poll() is None and time.monotonic()<until:collect(.15)
+    n.need(process.poll()==0,"resumed console did not exit cleanly")
 def ui():
     revision=n.subject()["revision"];slot=n.phase();master,slave=pty.openpty()
     fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack("HHHH",42,132,0,0))
@@ -41,8 +56,10 @@ def ui():
             returns=[s for s in n.events() if s["stage"]=="terminal-return" and s["role"]==slot]
             if returns:
                 n.need(len(returns)==1 and returns[0]["exit_code"]==0,"native terminal refused")
-                time.sleep(2);send(b"q");p.wait(timeout=25);n.need(p.returncode==0,"console exit failed")
-                n.append("pty-completed",slot=slot,request=returns[0]["request"],keys="11, review, native confirmation",elapsed_seconds=round(time.monotonic()-start,1));return
+                finish_menu(p,collect,send,lambda:out[mark[0]:],returns[0]["request"])
+                n.append("pty-completed",slot=slot,request=returns[0]["request"],keys="11, review, native confirmation",
+                         stock_completed_request_visible=True,resumed_menu_visible=True,quit_keys=1,exit_code=p.returncode,
+                         elapsed_seconds=round(time.monotonic()-start,1));return
         raise ValueError("no finished [11] receipt")
     except BaseException:
         # Never retry, dump terminal/environment, change a real grant, or present the child rc as success.
