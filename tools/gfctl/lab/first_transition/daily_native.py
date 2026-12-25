@@ -8,6 +8,7 @@ from pathlib import Path
 import native as n
 import prepare_images as p
 from primary_network import primary_network_witness
+from compile_diagnostic import observe_compile
 
 ORDINARY=("next","next2")
 ASSETS={"next":p.ASSET,"next2":"FrontEnd/public/gfctl-daily-b-lab.txt"}
@@ -144,7 +145,8 @@ def stage_publisher_subject(checkout, revision, tool, work, slot):
     with tempfile.TemporaryDirectory(prefix="gf3ds-") as scratch:
         with pub.fresh_daemon(Path(scratch)) as (sock,data_root):
             loaded=pub.load_exact(out,sock,tool=tool,data_root=data_root)
-            raw=p.current_catalog_raw(loaded["release_image_id"],socket=sock)
+            with observe_compile(p,"sp",sock=sock,data_root=data_root,identity=loaded,phase="first-clean-import",slot=slot,work=work):
+                raw=p.current_catalog_raw(loaded["release_image_id"],socket=sock)
     subject={ "revision":revision,"tree":tree,"image":loaded["release_image_id"],"config":loaded["config_digest"],
               "platform":loaded["platform_digest"],"semantics":loaded["id_semantics"],"layers":loaded["rootfs_sha256"],
               "archive_sha256":artifact["archive_sha256"] }
@@ -194,7 +196,8 @@ def seal_daily(slot):
     with tempfile.TemporaryDirectory(prefix="gf3dn-") as scratch:
         with pub.fresh_daemon(Path(scratch)) as (sock,data_root):
             loaded=pub.load_exact(out,sock,tool=tool,data_root=data_root)
-            obs=pub.qualify_normal(out,sock,restored,tool=tool,data_root=data_root,before=before["revision"],baseline_compiled=previous_raw)
+            with observe_compile(pub,"subprocess",sock=sock,data_root=data_root,identity=loaded,phase="daily-normal",slot=slot,work=work):
+                obs=pub.qualify_normal(out,sock,restored,tool=tool,data_root=data_root,before=before["revision"],baseline_compiled=previous_raw)
     n.need(obs["image"]==loaded and obs["canonical_push_verified"] is False and n.database_basis()==basis,
            "publisher normal verification did not preserve source/identity/scope")
     # Negative production admission, before signing anything: isolated artifact cannot be canonical.

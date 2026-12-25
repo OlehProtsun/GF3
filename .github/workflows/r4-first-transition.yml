@@ -58,6 +58,7 @@ jobs:
           GFCTL_FIRST_TEST_APP="$GITHUB_WORKSPACE/application" python3 -B harness/tools/gfctl/lab/first_transition/test_main.py
           /usr/bin/python3 -I -S -B harness/tools/gfctl/lab/first_transition/test_bridge_probe.py
           GFCTL_DAILY_FIXTURE="$RUNNER_TEMP/fixture.zip" GF3_PUBLISHER_TOOL_ROOT="$GITHUB_WORKSPACE/tool" /usr/bin/python3 -B harness/tools/gfctl/lab/first_transition/test_daily_native.py
+          /usr/bin/python3 -I -S -B harness/tools/gfctl/lab/first_transition/test_compile_diagnostic.py
           (
             cd harness/tools/gfctl/lab/first_transition/daily_support
             sha256sum --check <<'PINNED_SUPPORT'
@@ -146,6 +147,10 @@ jobs:
           printf '%s\n' "LAB ONLY. Independent publisher build and exact clean import; synthetic canonical fixture is NOT canonical PROD2 push. No ARC/OCI payload publication, no production signers. Frozen source $LEGACY, APP $APP, TOOL $TOOL, Actions $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT." > "$RUNNER_TEMP/first-evidence/scope.txt"
           if sudo test -f "$RUNNER_TEMP/early-daemon.json"; then sudo cat "$RUNNER_TEMP/early-daemon.json" > "$RUNNER_TEMP/first-evidence/early-daemon.json"; fi
           if sudo test -f "$RUNNER_TEMP/first-physical/ef-catalog-contract.json"; then sudo cat "$RUNNER_TEMP/first-physical/ef-catalog-contract.json" > "$RUNNER_TEMP/first-evidence/ef-catalog-contract.json"; fi
+          if sudo test -f "$RUNNER_TEMP/first-physical/compile-observations.jsonl"; then
+            test "$(sudo stat -c '%s' "$RUNNER_TEMP/first-physical/compile-observations.jsonl")" -le 65536
+            sudo cat "$RUNNER_TEMP/first-physical/compile-observations.jsonl" > "$RUNNER_TEMP/first-evidence/compile-observations.jsonl"
+          fi
           if sudo test -f "$RUNNER_TEMP/first-physical/subjects.json"; then sudo cat "$RUNNER_TEMP/first-physical/subjects.json" > "$RUNNER_TEMP/first-evidence/subjects.json"; fi
           if sudo test -f "/var/lib/gfctl-first-lab-$GITHUB_RUN_ID/steps.jsonl"; then sudo cat "/var/lib/gfctl-first-lab-$GITHUB_RUN_ID/steps.jsonl" > "$RUNNER_TEMP/first-evidence/steps.jsonl"; fi
           (cd "$RUNNER_TEMP/first-evidence" && sha256sum ./*.txt ./*.json* 2>/dev/null > checksums || sha256sum ./scope.txt > checksums)
