@@ -89,4 +89,38 @@ class Probe(unittest.TestCase):
         self.assertEqual(b.OPT["com.docker.network.bridge.host_binding_ipv4"],"127.0.0.1")
         self.assertEqual(b.OPT["com.docker.network.bridge.enable_ip_masquerade"],"false")
 
+class NativeBound(unittest.TestCase):
+    def test_native_baseline_network_receipt(self):
+        # Only the injectable observation boundaries are synthetic here; the hosted native run
+        # must still start the actual GF3 pair, check physical counters and execute stock verify_web.
+        import importlib.util
+        from types import ModuleType,SimpleNamespace
+        from unittest.mock import Mock
+        with ExitStack() as st:
+            if importlib.util.find_spec("fcntl") is None:st.enter_context(patch.dict(sys.modules,{"fcntl":ModuleType("fcntl")}))
+            import native as n
+        info={"Id":"n","HostConfig":{"PortBindings":WANT},"NetworkSettings":{"Ports":WANT,"Networks":{n.NET:{"IPAddress":"172.23.0.3"}}}}
+        app={"Id":"a","HostConfig":{"PortBindings":{}},"NetworkSettings":{"Ports":{"8080/tcp":None},"Networks":{n.NET:{"IPAddress":"172.23.0.4"}}}}
+        network={"Containers":{"a":{},"n":{}},"IPAM":{"Config":[{"Subnet":"172.23.0.0/16"}]}}
+        for case in ("ok","wildcard","extra-net","bad-tls","backend-publish"):
+            ng=copy.deepcopy(info);backend=copy.deepcopy(app)
+            if case=="wildcard":ng["NetworkSettings"]["Ports"]={"443/tcp":[{"HostIp":"0.0.0.0","HostPort":"443"}]}
+            if case=="extra-net":ng["NetworkSettings"]["Networks"]["foreign"]={}
+            if case=="backend-publish":backend["NetworkSettings"]["Ports"]={"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"8999"}]}
+            mod=SimpleNamespace(verify_ipv6=Mock(),container=lambda x:ng if x=="nginx" else backend)
+            with ExitStack() as st:
+                def m(obj,k,**kw):return st.enter_context(patch.object(obj,k,**kw))
+                ev=m(n,"append");m(b,"bridge_rows",return_value=(network,"unused"));m(b,"out",return_value="fixture")
+                queries=m(b,"run",return_value=CompletedProcess([],60 if case=="bad-tls" else 0,b"000" if case=="bad-tls" else b"200",b""))
+                closure=m(b,"egress_test",return_value={"outdrop":{"dropped_packets":1},"hostdrop":{"dropped_packets":1}})
+                if case!="ok":
+                    with self.assertRaises(ValueError):n.network_receipt(mod)
+                    closure.assert_not_called();continue
+                n.network_receipt(mod);closure.assert_called_once_with(n.NET,"n");self.assertEqual(mod.verify_ipv6.call_count,2)
+                self.assertEqual([x.args[0] for x in ev.call_args_list],["loopback-map","loopback-transport","synthetic-egress-denial"])
+                self.assertEqual(len(queries.call_args_list),2)
+                for call,addr in zip(queries.call_args_list,("172.23.0.3","127.0.0.1")):
+                    args=call.args;self.assertIn("--noproxy",args);self.assertEqual(args[args.index("--resolve")+1],n.DOMAIN+":443:"+addr)
+                    self.assertIn("--cacert",args);self.assertIn("--fail",args);self.assertNotIn("--insecure",args)
+
 if __name__=="__main__":unittest.main(verbosity=2)

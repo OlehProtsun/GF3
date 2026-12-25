@@ -6,6 +6,7 @@ import base64, contextlib, datetime, fcntl, hashlib, importlib.util, json, os, r
 from pathlib import Path
 from types import SimpleNamespace
 from prepare_images import BASE,ASSET,ASSET_BYTES,REF,check_host,cmd,digest,git,need
+import bridge_scope as transport
 HERE=Path(__file__).resolve().parent
 R=Path("/var/lib/gfctl-first-lab-"+os.environ.get("GITHUB_RUN_ID","invalid"))
 META=R/"inputs.json"; STATE=R/"state"; SRC=R/"source"; BIN=R/"installed"; REG=R/"site"; TRUST=R/"trust"; MIRROR=R/"isolated-mirror.git"
@@ -60,6 +61,7 @@ def init(meta,tool,product,pyz):
         need(not os.path.lexists(p),"foreign GF3 marker/unit")
     need(not dk("ps","-aq").strip() and subprocess_bad("docker","volume","inspect",VOL) and subprocess_bad("docker","network","inspect",NET),"not an empty disposable Docker engine")
     m=data(meta/"subjects.json");need(m["subjects"]["v1"]["revision"]==BASE and git(product,"rev-parse","HEAD")==m["subjects"]["v2"]["revision"] and len(m["ids"])==90,"wrong pinned subjects")
+    transport.prepare()  # empty disposable engine only, before any GF3 marker or serving process
     mkdir(R);write(R/"LAB-ONLY.json",dict(kind="DISPOSABLE_UNAUTHORIZED_PRODUCTION/1",run=os.environ["GITHUB_RUN_ID"],marker=secrets.token_hex(32)))
     write(Path("/etc/gfctl-disposable.json"),dict(test_only=True,release_eligible=False))
     marker_dir=Path("/opt/gf");mkdir(marker_dir)
@@ -96,8 +98,9 @@ def init(meta,tool,product,pyz):
     for filename,body in installed.items():
         dest=BIN/"runtime"/filename;dest.parent.mkdir(parents=True,exist_ok=True);write(dest,body,0o444)
     write(R/"phase.json",{"slot":"v2"});make_ca()
-    dk("network","create","--internal","--driver","bridge","--label","com.docker.compose.project=gf3","--label","com.docker.compose.network=gf3-internal","--label",LABEL+"=yes",NET)
-    net=json.loads(dk("network","inspect",NET))[0];need(net["Internal"] and len(net["IPAM"]["Config"])==1,"network not isolated")
+    kernel=transport.create(NET,"--label","com.docker.compose.project=gf3","--label","com.docker.compose.network=gf3-internal","--label",LABEL+"=yes")
+    net,_=transport.bridge_rows(NET);need(len(net["IPAM"]["Config"])==1,"unreviewed LAB bridge subnet")
+    write(R/"network-scope.json",{"network":net["Id"],"kernel":kernel})
     dk("volume","create","--label",LABEL+"=yes",VOL)
     dbroot=volume();dbroot.chmod(0o755);os.chown(dbroot,1654,1654)
     shutil.copyfile(meta/"SQLite.db",dbroot/"SQLite.db");os.chown(dbroot/"SQLite.db",1654,1654);(dbroot/"SQLite.db").chmod(0o600)
@@ -128,7 +131,10 @@ def init(meta,tool,product,pyz):
          and not os.path.lexists("/var/lib/gf3-deploy"),"stock scheduled Guard did not intentionally skip the disposable fixture")
     append("natural-guard-scope",fixture="inert test WorkingDirectory, no canonical active manifest",timer_enabled=True,stock_ExecCondition="skipped",systemd_result=facts["Result"],
            real_postreboot_guard_requalified=False,transaction_guard="real stock algorithm and three bounded offline fixture feeds")
-    r.verify_web(cur)
+    # Verify production-shaped 127.0.0.1 publication without enabling container egress.
+    network_receipt(r)
+    r.verify_web(cur)  # unchanged: verifies canConnect, served TLS fingerprint and exact HTTP-01 bytes
+    append("baseline-stock-https",stock_verify_web=True,db_connected=True,served_tls_fingerprint=True,exact_http01=True)
     need(r.container("gf3-app")["Image"]==s["v1"]["image"] and len(r.container("gf3-app")["Mounts"])==1,"not real unmodified v1 baseline")
     write(R/"approved-release.conf",("APPROVED_SHA="+BASE+"\nNGINX_IMAGE="+NGINX+"\n").encode())
     before=database_basis();need(before["ef"]==m["ids"] and before["checks"]==["ok",0],"baseline DB not exact EF90")
@@ -151,6 +157,30 @@ def init(meta,tool,product,pyz):
     signed(REG/"first-transition.json",{**grant,"machine_sha256":machine_sha(),"ci":{"run":m_ci()[0],"attempt":m_ci()[1]},"issued":now,"expires":now+1800},"approval","gf3-single-host-first-transition-v1")
     append("BASELINE",before=BASE,git_tree=s["v1"]["tree"],physical_app=s["v1"]["image"],ef=90,stock_installer_admission=False,
            source_db_inode=before["inode"],compiled=m["compiled_sha256"],cold_commission_repeated=False)
+def network_receipt(r):
+    r.verify_ipv6();app=r.container("gf3-app");ng=r.container("nginx");bridge,_=transport.bridge_rows(NET)
+    need(set(bridge["Containers"])=={app["Id"],ng["Id"]} and all(set(x["NetworkSettings"]["Networks"])=={NET} for x in (app,ng)),
+         "unreviewed live LAB endpoint")
+    expected={f"{n}/tcp":[{"HostIp":"127.0.0.1","HostPort":str(n)}] for n in (80,443)}
+    requested=ng["HostConfig"]["PortBindings"]==expected;effective=ng["NetworkSettings"]["Ports"]==expected
+    application_private=not app["HostConfig"]["PortBindings"] and not any((app["NetworkSettings"]["Ports"] or {}).values())
+    append("loopback-map",requested=requested,effective=effective,application_private=application_private)
+    need(requested and effective and application_private,"physical loopback port mapping differs from the declared one")
+    direct=ng["NetworkSettings"]["Networks"][NET]["IPAddress"]
+    import ipaddress
+    ip=ipaddress.ip_address(direct);need(ip.version==4 and ip in ipaddress.ip_network(bridge["IPAM"]["Config"][0]["Subnet"]),
+         "Nginx peer is not on the enrolled LAB bridge")
+    def tls(addr):
+        reply=transport.run("curl","--noproxy","*","--silent","--show-error","--fail","--connect-timeout","3","--max-time","8",
+             "--resolve",DOMAIN+":443:"+addr,"--cacert",R/"fullchain.pem","--output","/dev/null","--write-out","%{http_code}",
+             "https://"+DOMAIN+"/api/health",check=False)
+        return {"rc":reply.returncode,"http":int(reply.stdout or b"0")}
+    probes={"direct":tls(direct),"loopback":tls("127.0.0.1")}
+    append("loopback-transport",engine=transport.out("docker","version","--format","{{.Server.Version}}"),probes=probes)
+    need(all(x=={"rc":0,"http":200} for x in probes.values()),"measured baseline TLS did not return 200")
+    denied=transport.egress_test(NET,ng["Id"]);r.verify_ipv6()
+    append("synthetic-egress-denial",proof=denied,targets="two TCP destinations on a local-only dummy",no_foreign_target=True)
+
 def subprocess_bad(*a):return sp.run(a,stdin=sp.DEVNULL,stdout=sp.DEVNULL,stderr=sp.DEVNULL,timeout=30).returncode!=0
 def volume():
     v,=json.loads(dk("volume","inspect",VOL));p=Path(v["Mountpoint"])
@@ -193,7 +223,8 @@ def modules():
     validate=r.validate;r.validate=lambda config,cidr,vol,*,managed=None:validate(config,cidr,vol,domain=DOMAIN,managed=managed)
     # Never resolve a production hostname. TLS/ACME are still physically verified on private loopback/bridge only.
     def ipv6():
-        b,=r.docker_json("network","inspect",NET);need(b["Internal"] and not b["EnableIPv6"],"unexpected lab network")
+        approved=data(R/"network-scope.json");bridge,_=transport.bridge_rows(NET)
+        need(bridge["Id"]==approved["network"] and transport.seal(NET)==approved["kernel"],"LAB bridge identity or kernel isolation changed")
     r.verify_ipv6=ipv6; r.verify_ssh_and_certbot=runtime_source; pp.check_origin=trusted_mirror
     CTX.update(r=r,pp=pp,c=c);return r,pp,c
 CTX={}
