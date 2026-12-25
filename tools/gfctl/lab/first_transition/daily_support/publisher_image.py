@@ -517,6 +517,36 @@ def clone_restore(source,where,ctl):
          initial["media"]==pre["media"] and initial["db_inode"]!=pre["db_inode"] and initial["ids"]==pre["ids"],"independent restored copy diverged")
     return pre,initial
 
+def verify_normal_image_command(imageinfo):
+    """OCI image Cmd may be omitted; only the exact zero-argument GF3 entry is valid."""
+    need(type(imageinfo) is dict and type(imageinfo.get("Config")) is dict,"missing normal image config")
+    config=imageinfo["Config"];cmd=config.get("Cmd")
+    need(config.get("Entrypoint")==["dotnet","WebApi.dll"] and (cmd is None or type(cmd) is list and not cmd),
+         "normal image entrypoint or default command is not exact zero-argument GF3")
+
+def verify_normal_command(imageinfo,info):
+    """Container API Cmd is required even if null. Attest actual effective process argv and private network."""
+    verify_normal_image_command(imageinfo)
+    need(type(info) is dict and type(info.get("Config")) is dict and type(info.get("HostConfig")) is dict,
+         "missing normal container config")
+    config=info["Config"];cmd=config.get("Cmd")
+    need(config.get("Entrypoint")==["dotnet","WebApi.dll"] and "Cmd" in config and (cmd is None or type(cmd) is list and not cmd) and
+         config.get("User")=="1654:1654" and info.get("Path")=="dotnet" and info.get("Args")==["WebApi.dll"] and
+         info["HostConfig"].get("NetworkMode")=="none","normal container command, user or network differs")
+
+def write_normal_probe_markers(probe,scratch,marker):
+    """The three generated non-secret records must be readable by the disposable nonroot app, even with owner umask077."""
+    need(type(marker) is str and re.fullmatch(r"[a-f0-9]{32}\n",marker) and scratch==probe/"data" and
+         all(p.is_dir() and not p.is_symlink() and p.stat().st_uid==os.geteuid() for p in (probe,scratch)),
+         "unknown private normal probe marker scope")
+    for p,b in ((scratch/".gfctl-volume-id",marker.encode("ascii")),(probe/"enrolled-volume",marker.encode("ascii")),
+                (probe/"enrolled-generation",b"v2\n")):
+        with os.fdopen(os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600),"wb") as f:
+            f.write(b);f.flush();os.fchmod(f.fileno(),0o444);os.fsync(f.fileno())
+            info=os.fstat(f.fileno())
+            need(info.st_uid==os.geteuid() and stat.S_ISREG(info.st_mode) and info.st_nlink==1 and info.st_size==len(b) and
+                 stat.S_IMODE(info.st_mode)==0o444 and stkey(info)==stkey(p.lstat()),"synthetic enrollment marker identity or mode differs")
+
 def qualify_normal(out,socket,restored_dir,*,tool,data_root,before,baseline_compiled=None):
     """Same-schema publisher qualification only: actual Docker startup and readback.
     Never migrates, seeds, or qualifies a changed EF catalog. Unsupported inputs stop.
@@ -541,8 +571,7 @@ def qualify_normal(out,socket,restored_dir,*,tool,data_root,before,baseline_comp
         original,pre=clone_restore(Path(restored_dir),scratch,ctl)
         need(pre["ids"]==ids,"pending or differing schema/history; ordinary verify-only not allowed")
         marker=secrets.token_hex(16)+"\n"
-        for p,b in ((scratch/".gfctl-volume-id",marker.encode("ascii")),(probe/"enrolled-volume",marker.encode("ascii")),(probe/"enrolled-generation",b"v2\n")):
-            write_new(p,b,0o444)
+        write_normal_probe_markers(probe,scratch,marker)
         for p in (scratch,*scratch.rglob("*")):
             if p.name!=".gfctl-volume-id":os.chown(p,1654,1654)
         # Entire env is fixture-generated locally; no real source secrets or service-specific configuration.
@@ -558,6 +587,7 @@ def qualify_normal(out,socket,restored_dir,*,tool,data_root,before,baseline_comp
         mounts=[x for p in ("enrolled-volume","enrolled-generation") for x in ("--mount",f"type=bind,src={probe/p},dst=/run/gfctl/{p},readonly")]
         label="gf3.publisher.private="+secrets.token_hex(16)
         image=q["release_image_id"];imageinfo=daemon.inspect(image);need(imageinfo is not None,"missing locally qualified image")
+        verify_normal_image_command(imageinfo)
         ident=daemon.command("run","-d","--label",label,"--pull","never","--restart","no","--network","none","--user","1654:1654",
             "--cap-drop","ALL","--security-opt","no-new-privileges","--memory","1g","--pids-limit","192",
             "--mount",f"type=bind,src={scratch},dst=/data",*mounts,*envargs,image,timeout=90).stdout.decode("ascii").strip()
@@ -566,9 +596,8 @@ def qualify_normal(out,socket,restored_dir,*,tool,data_root,before,baseline_comp
         def inspect():
             item=daemon.doc("container","inspect",ident)[0];need(item["Id"]==ident and item["Config"]["Labels"].get("gf3.publisher.private")==label.split("=",1)[1],"probe is not owned disposable container");return item
         try:
-            info=inspect();need(info["Image"]==image and info["Config"]["Entrypoint"]==imageinfo["Config"]["Entrypoint"] and
-                info["Config"]["Cmd"]==imageinfo["Config"]["Cmd"] and info["HostConfig"]["NetworkMode"]=="none" and
-                not info["HostConfig"].get("PortBindings") and not any((info["NetworkSettings"].get("Ports") or {}).values()) and
+            info=inspect();verify_normal_command(imageinfo,info)
+            need(info["Image"]==image and not info["HostConfig"].get("PortBindings") and not any((info["NetworkSettings"].get("Ports") or {}).values()) and
                 {(v["Destination"],v["RW"]) for v in info["Mounts"]}=={("/data",True),("/run/gfctl/enrolled-volume",False),("/run/gfctl/enrolled-generation",False)},
                 "unexpected normal startup arguments, network or mounts")
             deadline=time.monotonic()+120

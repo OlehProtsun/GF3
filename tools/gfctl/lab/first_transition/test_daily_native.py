@@ -221,6 +221,33 @@ class EarlyStore(unittest.TestCase):
             with self.subTest(case=case):self.exercise(case)
 
 
+class NormalObservation(unittest.TestCase):
+    def test_only_exact_fixed_refusals_and_bounded_docker_returncode(self):
+        import subprocess
+        cases=(
+            (ValueError("actual normal verify-only app did not return healthy SQLite"),"ValueError","normal-health-refused",None),
+            (ValueError("normal container command, user or network differs"),"ValueError","container-command-user-network-mismatch",None),
+            (ValueError("synthetic enrollment marker identity or mode differs"),"ValueError","marker-identity-mode-mismatch",None),
+            (ValueError("docker --host failed (rc=127); no positive observation"),"ValueError","docker-command-refused",127),
+            (ValueError("docker --host failed (rc=999); no positive observation"),"ValueError","other-normal-refusal",None),
+            (ValueError("actual normal verify-only app did not return healthy SQLite secret=do-not-export"),"ValueError","other-normal-refusal",None),
+            (KeyError("unsafe-raw-field"),"KeyError","required-inspection-field-missing",None),
+            (subprocess.TimeoutExpired(["private-argv","secret"],1),"TimeoutExpired","command-timeout",None),
+            (RuntimeError("private-source-path"),"other","other-normal-refusal",None))
+        for exc,kind,category,rc in cases:
+            with self.subTest(category=category):
+                self.assertEqual(d.publisher_normal_refusal(exc),dict(exception=kind,category=category,returncode=rc))
+    def test_exact_normal_positive_and_no_loose_truth_or_any_extra_field(self):
+        good={"argv_count":0,"network":"none","actual_exit_code":0,"http_status":200,"can_connect":True,
+              "integrity_ok":True,"foreign_key_errors":0,"source_unchanged":True,"db_inode_unchanged":True,"media_unchanged":True}
+        got=d.publisher_normal_readiness({"normal":good})
+        self.assertEqual(got,good);self.assertIsNot(got,good)
+        for modified in ({**good,"can_connect":1},{**good,"argv_count":False},{**good,"raw":"private"},
+                         {k:v for k,v in good.items() if k!="media_unchanged"},{**good,"http_status":503}):
+            with self.assertRaisesRegex(ValueError,"actual normal evidence incomplete"):
+                d.publisher_normal_readiness({"normal":modified})
+
+
 class PrimaryNetwork(unittest.TestCase):
     def test_exact_builder_dns_and_trusted_registry_challenge(self):
         good=b"Server: 168.63.129.16\nAddress: 168.63.129.16:53\n\nNon-authoritative answer:\nName: registry-1.docker.io\nAddress: 54.123.45.67\nName: registry-1.docker.io\nAddress: 54.123.45.68\n"

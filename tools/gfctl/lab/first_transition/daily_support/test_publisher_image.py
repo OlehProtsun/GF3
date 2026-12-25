@@ -262,4 +262,60 @@ print(json.dumps(proof))"""
    launch.assert_called_once();proc.terminate.assert_called_once()
   self.assertFalse(any(self.r.glob("gf3-pub-*/containerd-umask.json")))
   self.assertEqual([x[-1] for x in calls if x[0]=="/usr/bin/ctr"],["version"])
+ def test_25_entrypoint_only_oci_image_and_container_api_zero_cmd(self):
+  import copy
+  entry=["dotnet","WebApi.dll"]
+  base={"Config":{"Entrypoint":entry,"User":"1654:1654","Cmd":None},"Path":"dotnet","Args":["WebApi.dll"],"HostConfig":{"NetworkMode":"none"}}
+  # Actual Docker API asymmetry documented in v29.4.2: OCI image omits zero Cmd, container Config serializes null.
+  for image_config in ({"Entrypoint":entry},{"Entrypoint":entry,"Cmd":None},{"Entrypoint":entry,"Cmd":[]}):
+   image={"Config":image_config};p.verify_normal_image_command(image)
+   for cmd in (None,[]):
+    info=copy.deepcopy(base);info["Config"]["Cmd"]=cmd;p.verify_normal_command(image,info)
+  for bad in (False,0,"",{},(),["--anything"],[""]):
+   with self.assertRaises(ValueError):p.verify_normal_image_command({"Config":{"Entrypoint":entry,"Cmd":bad}})
+   info=copy.deepcopy(base);info["Config"]["Cmd"]=bad
+   with self.assertRaises(ValueError):p.verify_normal_command({"Config":{"Entrypoint":entry}},info)
+  for bad in ({},None,{"Config":None},{"Config":{"Cmd":None}},{"Config":{"Entrypoint":["dotnet"]}}):
+   with self.assertRaises(ValueError):p.verify_normal_image_command(bad)
+  image={"Config":{"Entrypoint":entry}}
+  for bad in (None,{}, {"Config":{},"HostConfig":{}}):
+   with self.assertRaises(ValueError):p.verify_normal_command(image,bad)
+  for field,val in (("Path","/bin/sh"),("Args",["WebApi.dll","--extra"]),("Args",None),("HostConfig",{"NetworkMode":"host"}),("HostConfig",{})):
+   info=copy.deepcopy(base);info[field]=val
+   with self.assertRaises(ValueError):p.verify_normal_command(image,info)
+  for field,val in (("Entrypoint",["/bin/sh"]),("User","0:0"),("User",None),("User",1654)):
+   info=copy.deepcopy(base);info["Config"][field]=val
+   with self.assertRaises(ValueError):p.verify_normal_command(image,info)
+  info=copy.deepcopy(base);del info["Config"]["Cmd"]
+  with self.assertRaises(ValueError):p.verify_normal_command(image,info)
+  info=copy.deepcopy(base);del info["Args"]
+  with self.assertRaises(ValueError):p.verify_normal_command(image,info)
+ def test_26_actual_child_umask_077_three_synthetic_marker_exact_0444(self):
+  script="""import pathlib,sys,os,json,stat
+sys.path.insert(0,sys.argv[1]);import publisher_image as p
+probe=pathlib.Path(sys.argv[2]);probe.mkdir(mode=0o700);scratch=probe/'data';scratch.mkdir(mode=0o700)
+other=probe/'private-evidence';p.write_new(other,b'fixture only');mask=p.process_umask(os.getpid());assert mask=='0077'
+value='a'*32+'\\n';p.write_normal_probe_markers(probe,scratch,value)
+markers=(scratch/'.gfctl-volume-id',probe/'enrolled-volume',probe/'enrolled-generation')
+assert [x.read_bytes() for x in markers]==[value.encode(),value.encode(),b'v2\\n']
+assert all(x.stat().st_uid==os.geteuid() and stat.S_ISREG(x.stat().st_mode) and x.stat().st_nlink==1 and stat.S_IMODE(x.stat().st_mode)==0o444 for x in markers)
+assert stat.S_IMODE(probe.stat().st_mode)==stat.S_IMODE(scratch.stat().st_mode)==0o700
+assert stat.S_IMODE(other.stat().st_mode)==0o600 and p.process_umask(os.getpid())=='0077'
+print(json.dumps({'actual_umask_unchanged':True,'exact_marker_modes':['0444']*3,'private_dirs':['0700']*2,'other_file':'0600'}))"""
+  before=p.process_umask(os.getpid());source=Path(p.__file__).resolve().parent
+  cp=subprocess.run([sys.executable,"-I","-S","-B","-c",script,str(source),str(self.r/"probe")],umask=0o077,capture_output=True,check=True)
+  self.assertEqual(p.process_umask(os.getpid()),before)
+  self.assertEqual(json.loads(cp.stdout),{"actual_umask_unchanged":True,"exact_marker_modes":["0444"]*3,"private_dirs":["0700"]*2,"other_file":"0600"})
+ def test_27_synthetic_marker_no_overwrite_symlink_or_other_scope(self):
+  probe=self.r/"probe";probe.mkdir(mode=0o700);scratch=probe/"data";scratch.mkdir(mode=0o700);value="a"*32+"\n"
+  for bad in ("", "v2\n", "a"*32, "A"*32+"\n", "a"*33+"\n", b"a"*32+b"\n"):
+   with self.assertRaises(ValueError):p.write_normal_probe_markers(probe,scratch,bad)
+  elsewhere=self.r/"other";elsewhere.mkdir()
+  with self.assertRaises(ValueError):p.write_normal_probe_markers(probe,elsewhere,value)
+  outside=self.r/"protected";outside.write_bytes(b"not a marker");outside.chmod(0o600);link=scratch/".gfctl-volume-id";link.symlink_to(outside)
+  with self.assertRaises(FileExistsError):p.write_normal_probe_markers(probe,scratch,value)
+  self.assertEqual(outside.read_bytes(),b"not a marker");self.assertEqual(outside.stat().st_mode&0o777,0o600);self.assertFalse((probe/"enrolled-volume").exists())
+  link.unlink();link.write_bytes(b"prior marker");link.chmod(0o400)
+  with self.assertRaises(FileExistsError):p.write_normal_probe_markers(probe,scratch,value)
+  self.assertEqual(link.read_bytes(),b"prior marker");self.assertEqual(link.stat().st_mode&0o777,0o400)
 if __name__=="__main__":unittest.main(verbosity=2)

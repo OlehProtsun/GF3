@@ -176,6 +176,57 @@ def observed_site(qpath,sigpath,*,expect_divergence=False):
         except (ValueError,c.Refused) as exc:n.need(("checkout/active release mismatch" in str(exc) or "existing stock GF3 checkout" in str(exc)),"site refusal was not the actual divergence")
         else:raise ValueError("site accepted a divergent Git/active release")
 
+def publisher_normal_refusal(exc):
+    """Bounded diagnostic, never raw subprocess stderr, exception text, paths or DB content."""
+    known=("ValueError","KeyError","TypeError","OSError","PermissionError","FileNotFoundError",
+           "TimeoutExpired","OperationalError","DatabaseError","IntegrityError","JSONDecodeError","Refused","ReleaseError")
+    reason=type(exc).__name__ if type(exc).__name__ in known else "other"
+    category="other-normal-refusal";rc=None
+    if type(exc) is ValueError:
+        messages={
+            "missing normal image config":"image-config-missing",
+            "normal image entrypoint or default command is not exact zero-argument GF3":"image-command-mismatch",
+            "missing normal container config":"container-config-missing",
+            "normal container command, user or network differs":"container-command-user-network-mismatch",
+            "unknown private normal probe marker scope":"marker-scope-mismatch",
+            "synthetic enrollment marker identity or mode differs":"marker-identity-mode-mismatch",
+            "unexpected new fixture container":"container-identity-mismatch",
+            "probe is not owned disposable container":"container-ownership-mismatch",
+            "unexpected normal startup arguments, network or mounts":"container-mount-network-mismatch",
+            "actual normal verify-only app did not return healthy SQLite":"normal-health-refused",
+            "normal application did not exit gracefully":"normal-exit-refused",
+            "source or protected data/schema drifted during normal startup":"protected-data-drift",
+            "same OCI disappeared or changed":"archive-identity-mismatch",
+            "new compiled migration catalog differs; no ordinary same-schema qualification":"compiled-baseline-mismatch",
+            "unexpected compiled EF catalog":"compiled-catalog-refused",
+            "invalid exact compiled migrations":"compiled-catalog-refused",
+            "unexpected compiled EF output budget":"compiled-catalog-refused",
+            "pending or differing schema/history; ordinary verify-only not allowed":"restored-schema-history-mismatch",
+            "source restore is not a standalone checkpointed database":"restored-source-sidecars",
+            "restored database integrity failed":"restored-integrity-refused",
+            "restored database foreign key errors":"restored-integrity-refused",
+            "independent restored copy diverged":"restored-copy-mismatch",
+            "unresolved rollback journal":"restored-source-sidecars",
+            "missing locally qualified image":"image-identity-mismatch"}
+        detail=str(exc)
+        category=messages.get(detail,category)
+        match=re.fullmatch(r"docker --host failed \(rc=(-?[0-9]{1,3})\); no positive observation",detail)
+        if match and -255<=int(match[1])<=255:category="docker-command-refused";rc=int(match[1])
+    elif reason=="KeyError":category="required-inspection-field-missing"
+    elif reason=="TimeoutExpired":category="command-timeout"
+    return {"exception":reason,"category":category,"returncode":rc}
+
+
+def publisher_normal_readiness(obs):
+    """Emit only the already verified fixed normal observation, not a local replacement for it."""
+    expected={"argv_count":0,"network":"none","actual_exit_code":0,"http_status":200,"can_connect":True,
+              "integrity_ok":True,"foreign_key_errors":0,"source_unchanged":True,"db_inode_unchanged":True,"media_unchanged":True}
+    normal=obs.get("normal") if type(obs) is dict else None
+    n.need(type(normal) is dict and set(normal)==set(expected) and
+           all(type(normal[k]) is type(v) and normal[k]==v for k,v in expected.items()),"actual normal evidence incomplete")
+    return normal.copy()
+
+
 def seal_daily(slot):
     """Actual publisher and owner-document derivation; disposable role keys stay in the LAB."""
     import tempfile,time
@@ -200,10 +251,16 @@ def seal_daily(slot):
             n.need(umask_proof["parent_umask_before"]=="0077","native LAB parent umask is not unchanged 0077")
             n.append("publisher-daemon-umask",slot=slot,**umask_proof)
             loaded=pub.load_exact(out,sock,tool=tool,data_root=data_root)
-            with observe_compile(pub,"subprocess",sock=sock,data_root=data_root,identity=loaded,phase="daily-normal",slot=slot,work=work):
-                obs=pub.qualify_normal(out,sock,restored,tool=tool,data_root=data_root,before=before["revision"],baseline_compiled=previous_raw)
+            try:
+                with observe_compile(pub,"subprocess",sock=sock,data_root=data_root,identity=loaded,phase="daily-normal",slot=slot,work=work):
+                    obs=pub.qualify_normal(out,sock,restored,tool=tool,data_root=data_root,before=before["revision"],baseline_compiled=previous_raw)
+            except Exception as exc:
+                try:n.append("publisher-normal-refused",slot=slot,**publisher_normal_refusal(exc))
+                except Exception:pass
+                raise
     n.need(obs["image"]==loaded and obs["canonical_push_verified"] is False and n.database_basis()==basis,
            "publisher normal verification did not preserve source/identity/scope")
+    n.append("publisher-normal-observed",slot=slot,normal=publisher_normal_readiness(obs))
     # Negative production admission, before signing anything: isolated artifact cannot be canonical.
     pin=n.digest((out/"publisher-observation.json").read_bytes())
     try:admission.derive_qualification(out,pin,scope="publisher-canonical",previous_catalog=previous_raw)

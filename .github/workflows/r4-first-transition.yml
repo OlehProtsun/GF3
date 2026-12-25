@@ -63,15 +63,15 @@ jobs:
             cd harness/tools/gfctl/lab/first_transition/daily_support
             sha256sum --check <<'PINNED_SUPPORT'
           0b392ca480a0161baee25ce08516bb60698a6d5109a61637aefbb31b4dfdf6db  daily-admission.py
-          b4fae393864c4de3533b4b51a53ee23ff93a7773d7977cd057543abdb1833382  daily-inbox-receive.py
+          9db5ab22dd3abb5b3fdfe6507d91d2962eaf58fd115b0deb6d0225de8271e93d  daily-inbox-receive.py
           f9eac5c2c44a4c2ba1b1fdbd9b95abebd95ab63ce2c0ec6009f337f97e6bbac1  daily-site-observe.py
           2f9c332ea0a1be01a11965e082465aac99338e558ffa24221d0ac8c13bbc85a2  daily-stage-admission.py
           f244d2aa346919e379fa11c6da6c468e7f1233486f813a61899f819a05c1cc7b  ef-evidence.py
           7ce4843a2002ccedaa8475671c873d101bd36a846efc5a73982efc125fc0cfc7  inspect_oci.py
           3f8e91bd240e046716a25281a12de53ed885da61f067788106a5e8371872c671  owner-sshsig.py
-          17d4886ad0b6d96d8fd9497d8fb4dbbb899ec94a445c54897afa3ff0e47a052e  publisher_image.py
-          d3577da2adb0ac650dfed61f99e3b1f27017df6b17e3deb7d8b4f7b2d0e0f5ec  site_image_import.py
-          7bf4e11eb0e6a3f8a60dd64b15ddfb500b1ebb1d1a24ff2d8fe91c6c18af2096  test_publisher_image.py
+          c3f5a966b6de1874a0901bf0cc13efd80f874625cdb53d18ca555e6d12b2e6f8  publisher_image.py
+          5140c0ec65a66df099cd0cc85397016c24cb80e97f646a16086e73efe83031ee  site_image_import.py
+          ef3872f3ed63ce585b1828168e4cccd458cd4736375dcc1733f389e0bb44315b  test_publisher_image.py
           0a1f033a8f18a5bd15246e7386de2f09e69610d94240364302a23456c7fa6263  test_site_image_import.py
           PINNED_SUPPORT
           )
