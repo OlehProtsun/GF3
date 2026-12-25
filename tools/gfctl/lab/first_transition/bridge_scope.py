@@ -1,7 +1,7 @@
 """Isolated hosted test transport only: ordinary bridge for loopback publishing, closed to host/foreign egress."""
 import ipaddress,json,os,re,stat,subprocess as sp
 from pathlib import Path
-NATIVE="refs/heads/codex/gf3-v20-lab-first-transition-1224"
+NATIVE="refs/heads/codex/gf3-daily-e2e-lab-1225"
 PROBE="refs/heads/codex/gf3-net-publish-proof-1224"
 TAB="gf3_lab_isolation"; DUMMY="gf3lab-sink"; DNS="198.18.253.254"; SINK="198.18.253.253"
 OPT={"com.docker.network.bridge.host_binding_ipv4":"127.0.0.1","com.docker.network.bridge.enable_ip_masquerade":"false"}

@@ -1,0 +1,337 @@
+"""Isolated ordinary-release rehearsal, deliberately separate from production authority.
+
+Only this LAB branch may create local synthetic child commits and copied fixtures.
+The native engine and exact installed Textual kit are unchanged from LAB7.
+"""
+import contextlib, json, os, re, shutil, sqlite3, stat, subprocess as sp
+from pathlib import Path
+import native as n
+import prepare_images as p
+
+ORDINARY=("next","next2")
+ASSETS={"next":p.ASSET,"next2":"FrontEnd/public/gfctl-daily-b-lab.txt"}
+PREVIOUS={"next":"v2","next2":"next"}
+REF="refs/heads/codex/gf3-daily-e2e-lab-1225"
+
+def exact_ordinary(repo, previous, target, slot):
+    n.need(slot in ORDINARY and all(re.fullmatch(r"[a-f0-9]{40}",v) for v in (previous,target)) and previous!=target,
+           "expected one exact isolated ordinary child")
+    n.need(p.git(repo,"rev-parse",target+"^")==previous and
+           p.git(repo,"diff","--name-status","--no-renames",previous,target,"--")=="A\t"+ASSETS[slot] and
+           p.git(repo,"rev-parse",previous+":DataAccessLayer/Migrations")==p.git(repo,"rev-parse",target+":DataAccessLayer/Migrations")==p.MIGRATIONS,
+           "ordinary rehearsal must be exactly one new inert asset, no EF or tool changes")
+    return p.git(repo,"rev-parse",target+"^{tree}")
+
+def make_second(repo, first, path):
+    n.need(not path.exists() and re.fullmatch(r"[a-f0-9]{40}",first),"expected unique second child workspace")
+    n.cmd("git","-c","safe.directory="+str(repo),"-C",repo,"worktree","add","--detach",path,first)
+    a=path/ASSETS["next2"]
+    n.need(not a.exists() and a.parent.is_dir() and not a.parent.is_symlink(),"unexpected second asset")
+    with a.open("xb") as f:f.write(b"Disposable second ordinary GF3 release. No product features or migration.\n")
+    env={**os.environ,"GIT_AUTHOR_DATE":"2026-12-25T10:00:00Z","GIT_COMMITTER_DATE":"2026-12-25T10:00:00Z"}
+    git=("git","-c","safe.directory="+str(path),"-C",path,"-c","core.hooksPath=/dev/null")
+    n.cmd(*git,"add","--",ASSETS["next2"])
+    n.cmd(*git,"-c","user.name=GF3 Isolated LAB","-c","user.email=lab@example.invalid",
+          "commit","--no-gpg-sign","-m","Exercise a second ordinary asset-only successor in the isolated lab",env=env)
+    target=p.git(path,"rev-parse","HEAD");exact_ordinary(path,first,target,"next2")
+    n.need(not p.git(path,"status","--porcelain"),"ordinary child checkout is dirty")
+    return target
+
+def restore_fixture(slot, out):
+    """Actual stock referenced SQLite/media snapshot, fresh restore, and no source mutation proof."""
+    n.runtime_source();n.need(slot in ORDINARY and not out.exists() and out.parent==n.R,"not a private synthetic restore root")
+    r,_,c=n.modules();src=n.volume();db=src/"SQLite.db"
+    current=n.localgit("rev-parse","HEAD");n.need(current==n.subject(PREVIOUS[slot])["revision"],"wrong qualification predecessor")
+    before=n.database_basis();physical=n.describe(db),n.describe(src)
+    tool=r.maintenance_tool(current,n.BIN/"gf3_prepare_release.py");ids=tuple(n.data(n.META)["ids"])
+    n.mkdir(out);bundle=out/"snapshot";n.mkdir(bundle)
+    snap=bundle/"SQLite.db"
+    tool.snapshot(db,snap,ids,quiesced=False)
+    media=tool.copy_media_snapshot(snap,src/"communication-gifs",bundle/"communication-gifs",full=False)
+    tool.checkpoint_for_read_only_health(snap)
+    manifest=tool._write_backup_manifest(bundle,snap,media,"referenced")
+    tool.verify_backup_bundle(bundle)
+    def sealed_copy(dbp):
+        # Only the disposable snapshot/copy. No service data or live journal is checkpointed here.
+        tool.checkpoint_for_read_only_health(dbp)
+        n.need(tool.digest_file(dbp)==manifest["database"]["sha256"] and all(not os.path.lexists(dbp.with_name(dbp.name+suffix))
+               for suffix in ("-wal","-shm","-journal")),"private verified database was not standalone")
+    sealed_copy(snap)
+    restored=out/"restored";shutil.copytree(bundle,restored,symlinks=False)
+    for old in (bundle,*bundle.rglob("*")):
+        new=restored/old.relative_to(bundle);info=old.lstat()
+        n.need(stat.S_ISDIR(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink==1),"unsafe source copy type")
+        os.chown(new,info.st_uid,info.st_gid);os.chmod(new,stat.S_IMODE(info.st_mode))
+        n.need(n.describe(old)!=n.describe(new),"restored data aliases snapshot")
+    tool.verify_backup_bundle(restored)
+    with contextlib.closing(sqlite3.connect((restored/"SQLite.db").as_uri()+"?mode=ro",uri=True)) as verify:tool.verify(verify,ids)
+    sealed_copy(restored/"SQLite.db")
+    fingerprints=list(c._startup_catalog(db))
+    n.need(list(c._startup_catalog(restored/"SQLite.db",fenced=True))==fingerprints and n.database_basis()==before
+           and physical==(n.describe(db),n.describe(src)),"synthetic copied fixture or live source changed")
+    n.append("publisher-restored-fixture",slot=slot,schema=fingerprints[0],history=fingerprints[1],
+             source_image=n.subject(PREVIOUS[slot])["image"],backup_verified=True,restore_verified=True,
+             media_count=len(media),db_inode_distinct=n.describe(restored/"SQLite.db")!=n.describe(db),source_unchanged=True)
+    return restored
+
+def assert_first_spend_and_kit(completed):
+    n.wire();_,pp,_=n.modules();used=n.STATE/pp.FIRST_USED
+    saved=n.data(n.R/"spent-once.json");n.need(saved=={"inode":n.describe(used),"sha":n.digest(used.read_bytes()),"tools_and_roles":n.alias_snapshot()},
+                                               "first grant, tool or enrolled roles changed")
+    st=n.CTX["ctrl"].load()
+    rows=[v for v in st["requests"].values() if v["action"]=="deploy"]
+    n.need(st["owner"]=="v2" and st["generation"]==1 and st["active"] is None and len(rows)==completed and
+           all(v["status"]=="release-completed" for v in rows),"controller is not at exact idle completed revision")
+
+def retained_mismatch_negative(site_observe):
+    """Retained-image recovery is not a managed [X] Git rollback. Do not repair it here."""
+    n.runtime_source();n.wire();r,pp,c=n.modules();n.need(n.phase()=="next2","not the second ordinary child")
+    assert_first_spend_and_kit(3);a,b=(n.subject(slot) for slot in ORDINARY)
+    before=n.database_basis();ledger=n.CTX["ctrl"].load()
+    n.need(before["messages"]==3 and len(before["media"])==3 and len(before["ef"])==90 and before["checks"]==["ok",0],"not the three protected synthetic messages/GIFs and EF90 baseline")
+    bundle=Path(n.data(r.active_bundle()/"release.json")["previous"])
+    n.need(bundle.parent==n.STATE and n.data(bundle/"release.json")["sha"]==a["revision"],"wrong retained image bundle")
+    from gfctl.adapters.single_host_rollback import git_pair
+    n.need(git_pair(r.git,b["revision"],a["revision"],b["tree"],a["tree"])==[ASSETS["next2"]],
+           "not a verified asset-only retained pair")
+    with n.CTX["ctrl"].app_locks():
+        n.need(n.CTX["ctrl"].load()["active"] is None and n.CTX["ctrl"].current_v2_ingress() and n.database_basis()==before,
+               "retained image recovery input changed")
+        r.perform(__import__("types").SimpleNamespace(action="rollback",bundle=bundle))
+    def physical():
+        return (n.localgit("rev-parse","HEAD"),n.data(r.active_bundle()/"release.json")["sha"],r.container("gf3-app")["Image"],
+                r.container("gf3-app")["Id"],r.container("nginx")["Id"],n.database_basis())
+    recovered=physical()
+    n.need(recovered[0]==b["revision"] and recovered[1]==a["revision"] and recovered[2]==a["image"] and recovered[5]==before,
+           "retained recovery changed Git or data or selected wrong image")
+    try:
+        # Exact stock ordinary preparation as [11] calls it. This must fail before CI or release engine.
+        pp.prepare_ordinary(True,b["revision"],b["revision"],expected_ci=tuple(n.m_ci()))
+    except r.ReleaseError as e:n.need("Git HEAD differs from the active release" in str(e),"unexpected mismatch refusal")
+    else:raise ValueError("stock ordinary prepare accepted divergent HEAD and active release")
+    # The real stock workload and installed TUI review path must refuse too, before confirmation or a request row.
+    import secrets
+    try:n.CTX["sd"].plan(secrets.token_hex(16))
+    except c.Refused as e:n.need("existing stock GF3 checkout" in str(e),"unexpected installed review refusal")
+    else:raise ValueError("installed [11] review admitted a divergent release")
+    # Independent site observer must refuse before an owner profile can be generated/signed.
+    site_observe(n.REG/"qualification.json",n.REG/"qualification.json.sig",expect_divergence=True)
+    n.need(physical()==recovered and n.CTX["ctrl"].load()==ledger,"divergence refusal changed host effects")
+    n.append("retained-image-divergence-refused",head=recovered[0],manifest=recovered[1],image=recovered[2],
+             stock_prepare_refused=True,installed_review_refused=True,site_observer_refused=True,no_effect=True,data_unchanged=True,
+             note="emergency retained bundle; not managed [X] or stock Git reconciliation")
+
+def publisher():
+    # Support files are exact reviewed source copies, pinned by SHA256 in the hosted entry.
+    import sys
+    d=n.HERE/"daily_support"
+    n.need(d.is_dir() and not d.is_symlink(),"missing reviewed daily support")
+    sys.path.insert(0,str(d))
+    import publisher_image
+    return publisher_image
+
+def stage_publisher_subject(checkout, revision, tool, work, slot):
+    """Build only once and load only in a clean secondary engine; primary site stays absent."""
+    import tempfile
+    n.need(slot in ORDINARY and tool.is_dir() and re.fullmatch(r"[a-f0-9]{40}",revision),"not a fixed ordinary publisher subject")
+    pub=publisher()
+    tree=p.git(checkout,"rev-parse","HEAD^{tree}")
+    out=work/("publisher-"+slot)
+    p.need(not out.exists(),"publisher output must be new")
+    pub.build_once(checkout,revision,out,tool=tool,expected_tree=tree,builder_name="gf3-first-lab-builder",scope="isolated-lab")
+    artifact=n.data(out/"image.json")
+    with tempfile.TemporaryDirectory(prefix="gf3ds-") as scratch:
+        with pub.fresh_daemon(Path(scratch)) as (sock,data_root):
+            loaded=pub.load_exact(out,sock,tool=tool,data_root=data_root)
+            raw=p.current_catalog_raw(loaded["release_image_id"],socket=sock)
+    subject={ "revision":revision,"tree":tree,"image":loaded["release_image_id"],"config":loaded["config_digest"],
+              "platform":loaded["platform_digest"],"semantics":loaded["id_semantics"],"layers":loaded["rootfs_sha256"],
+              "archive_sha256":artifact["archive_sha256"] }
+    n.need(artifact["target"]==revision and artifact["release_tree"]==tree and
+           sp.run(["docker","image","inspect",subject["image"]],capture_output=True,timeout=10).returncode!=0,
+           "publisher target already exists on the site or source does not match")
+    (work/("catalog-"+slot+".json")).write_bytes(raw)
+    return subject
+
+
+def owner_modules():
+    support=n.HERE/"daily_support"
+    return (n.mod("daily_admission_under_lab",support/"daily-admission.py"),
+            n.mod("daily_site_under_lab",support/"daily-site-observe.py"))
+
+def observed_site(qpath,sigpath,*,expect_divergence=False):
+    """Same read-only stock observer core as the public SSH source, synthetic endpoint only."""
+    n.wire();_,_,c=n.modules();control=n.CTX["ctrl"];_,site=owner_modules()
+    # Existing LAB-only controller scope; these fixed fixture paths already bind the stock gate.
+    c.STARTUP_ROOT=n.REG;c.STARTUP_DB=n.volume()/"SQLite.db";c.STARTUP_KEY=n.TRUST/"startup-profile"
+    if not expect_divergence:return site.observe(c,control,qpath.read_bytes(),sigpath.read_bytes())
+    q=n.data(qpath)
+    for act in (lambda:site.incumbent(c,control,q["before"],q["target"]),
+                lambda:site.observe(c,control,qpath.read_bytes(),sigpath.read_bytes())):
+        try:act()
+        except (ValueError,c.Refused) as exc:n.need(("checkout/active release mismatch" in str(exc) or "existing stock GF3 checkout" in str(exc)),"site refusal was not the actual divergence")
+        else:raise ValueError("site accepted a divergent Git/active release")
+
+def seal_daily(slot):
+    """Actual publisher and owner-document derivation; disposable role keys stay in the LAB."""
+    import tempfile,time
+    n.runtime_source();n.wire();n.need(slot==n.phase() and slot in ORDINARY,"wrong ordinary slot")
+    r,_,c=n.modules();control=n.CTX["ctrl"];admission,site=owner_modules()
+    paths=n.data(n.R/"daily-paths.json");work,tool=map(Path,(paths["work"],paths["tool"]))
+    n.need(work.is_dir() and tool.is_dir() and paths["kind"]=="isolated-daily-workspace/1","unknown publisher workspace")
+    before=n.subject(PREVIOUS[slot]);target=n.subject(slot)
+    # First prove the idle exact incumbent with the known LAB-only candidate provider.
+    c.STARTUP_ROOT=n.REG;c.STARTUP_DB=n.volume()/"SQLite.db";c.STARTUP_KEY=n.TRUST/"startup-profile"
+    incumbent=site.incumbent(c,control,before["revision"],target["revision"])
+    n.need(incumbent["before"]==before["revision"] and incumbent["target"]==target["revision"] and
+           incumbent["ci"]==dict(zip(("run","attempt"),n.m_ci())),"incorrect fixture incumbent")
+    basis=n.database_basis()
+    restored=restore_fixture(slot,n.R/("publisher-restore-"+slot))
+    pub=publisher();out=work/("publisher-"+slot);previous_raw=work/("catalog-"+PREVIOUS[slot]+".json")
+    # Also extract the actual current active image again; a stored prior catalog alone is insufficient.
+    n.need(json.loads(p.current_catalog_raw(before["image"]))==json.loads(previous_raw.read_bytes()),"current compiled baseline image no longer matches")
+    with tempfile.TemporaryDirectory(prefix="gf3dn-") as scratch:
+        with pub.fresh_daemon(Path(scratch)) as (sock,data_root):
+            loaded=pub.load_exact(out,sock,tool=tool,data_root=data_root)
+            obs=pub.qualify_normal(out,sock,restored,tool=tool,data_root=data_root,before=before["revision"],baseline_compiled=previous_raw)
+    n.need(obs["image"]==loaded and obs["canonical_push_verified"] is False and n.database_basis()==basis,
+           "publisher normal verification did not preserve source/identity/scope")
+    # Negative production admission, before signing anything: isolated artifact cannot be canonical.
+    pin=n.digest((out/"publisher-observation.json").read_bytes())
+    try:admission.derive_qualification(out,pin,scope="publisher-canonical",previous_catalog=previous_raw)
+    except ValueError:pass
+    else:raise ValueError("production publisher admitted a LAB-only artifact")
+    qraw,ci,meta=admission.derive_qualification(out,pin,scope="isolated-lab",previous_catalog=previous_raw)
+    n.need(ci["canonical_push_verified"] is False and json.loads(qraw)["before"]==before["revision"] and
+           json.loads(qraw)["target"]==target["revision"] and json.loads(qraw)["release_image_id"]==target["image"],
+           "wrong automatically derived LAB qualification")
+    # Sign the exact common publisher-derived receipt in its private LAB-only box (never the live registry).
+    fingerprint=n.cmd("ssh-keygen","-lf",n.R/"keys/publisher.pub").decode().split()[1]
+    rr=admission.make_publisher_receipt(qraw,meta,ci,n.machine_sha(),fingerprint)
+    n.signed(out/"qualification.json",qraw,"publisher","gf3-single-host-startup-qualification-v1")
+    n.signed(out/"publisher-signing-receipt.json",rr,"publisher","gf3-daily-publisher-receipt-v1")
+    received=transfer_to_site(admission,out,previous_raw,target["revision"])
+    importer,receiver=receiver_components()
+    daemon=importer.p.Daemon(Path("/var/run/docker.sock"),Path("/var/lib/docker"))
+    _,preparer,_=n.modules()
+    params=dict(c=c,ctl=control,trust=n.TRUST,box=received,daemon=daemon,tool=tool,target=target["revision"],
+                before_checkout=preparer.check_checkout,scope="isolated-lab")
+    plan=importer.site_step("plan",**params)
+    n.need(plan["subject"]["image_present"] is False,"no clean target-absent site import proof")
+    approval=importer.canon(plan);n.signed(out/"import-approval.json",approval,"approval",importer.APPROVAL_NAMESPACE)
+    import base64,io
+    envelope=receiver.canon({"approval":base64.b64encode(approval).decode("ascii"),
+                            "sig":base64.b64encode((out/"import-approval.json.sig").read_bytes()).decode("ascii")})
+    accepted=receiver.stage_import_approval(importer,c,control,daemon,tool,n.R/"publisher-incoming",n.TRUST,
+                                            target["revision"],io.BytesIO(envelope),scope="isolated-lab")
+    n.need(accepted["approval_sha256"]==n.digest(approval) and not accepted["imported"] and not accepted["deploy_authorized"],
+           "site import approval transfer unexpectedly changed release or image")
+    if slot=="next":
+        try:importer.site_step("apply",confirmation="0"*64,**params)
+        except ValueError as exc:n.need("explicit exact owner import approval hash required" in str(exc),"wrong import denial")
+        else:raise ValueError("unapproved site image import was accepted")
+        n.need(daemon.inspect(target["platform"]) is None and daemon.inspect(target["config"]) is None and n.database_basis()==basis,
+               "failed import approval introduced an image or changed source data")
+        n.append("negative-site-import-approval",slot=slot,rejected_wrong_hash=True,target_absent=True,source_unchanged=True)
+    placement=importer.site_step("apply",confirmation=n.digest(approval),**params)
+    site_loaded=placement["image"]
+    n.need(placement["result"]=="imported-exact" and placement["scope"]=="isolated-lab" and placement["old_images_preserved"] and
+           placement["runtime_inventory_unchanged"] and placement["deploy_authorized"] is False and site_loaded==loaded and
+           pub.verify_loaded(received,Path("/var/run/docker.sock"),tool=tool,data_root=Path("/var/lib/docker"))==loaded,
+           "guarded site's stock exact-image import or inventory proof differs from clean verifier")
+    site_obs=observed_site(received/"qualification.json",received/"qualification.json.sig")
+    n.need(site_obs["before"]==incumbent["before"] and site_obs["before_schema"]==incumbent["before_schema"] and
+           site_obs["before_history"]==incumbent["before_history"] and site_obs["workload_sha256"]==incumbent["workload_sha256"] and
+           site_obs["ledger_sha256"]==incumbent["ledger_sha256"] and site_obs["ingress_sha256"]==incumbent["ingress_sha256"],
+           "site changed during publication")
+    profile=admission.make_profile(qraw,site.canon(site_obs),n.machine_sha(),dict(zip(("run","attempt"),n.m_ci())),int(time.time()))
+    # Shared stage plan/apply/readback places exactly the four signed startup files. No in-place hand-written JSON.
+    box=n.R/("site-stage-input-"+slot);n.mkdir(box)
+    n.signed(box/"profile.json",profile,"site",c.STARTUP_NS)
+    stage=n.mod("daily_stage_under_lab",n.HERE/"daily_support/daily-stage-admission.py")
+    rows={name:(received/name if name.startswith("qualification") else box/name).read_bytes() for name in stage.FILES}
+    extras={name:(received/name).read_bytes() for name in stage.RCPT}
+    plan_stage=stage.plan(site,c,control,rows,extras,lab=True)
+    approve_stage=stage.canon(plan_stage)
+    n.signed(box/"stage-approval.json",approve_stage,"approval",stage.NS)
+    if slot=="next":
+        previous={name:(n.REG/name).read_bytes() for name in stage.FILES}
+        try:stage.apply(site,c,control,rows,extras,approve_stage,(out/"import-approval.json.sig").read_bytes(),lab=True)
+        except c.Refused as exc:n.need("local site signature is not authorized" in str(exc),"wrong stage signature denial")
+        else:raise ValueError("a different purpose's signature staged startup authority")
+        n.need(previous=={name:(n.REG/name).read_bytes() for name in stage.FILES} and not (n.REG/"daily-stage.pending").exists(),
+               "failed stage approval changed the existing signed pair")
+        n.append("negative-site-stage-approval",slot=slot,rejected_other_namespace=True,previous_pair_unchanged=True)
+    result=stage.apply(site,c,control,rows,extras,approve_stage,(box/"stage-approval.json.sig").read_bytes(),lab=True)
+    status=stage.status(site,c,control,rows,extras,request=plan_stage["request"],lab=True)
+    n.need(result["target"]==target["revision"] and not result["deployment_performed"] and not result["installation_grants_other_than_profile"] and
+           status["state"]=="EXACT_COMPLETED_CURRENT_PAIR" and status["ready"] and not status["pending"] and
+           rows=={name:(n.REG/name).read_bytes() for name in stage.FILES} and n.database_basis()==basis,
+           "guarded daily stage readback or data preservation failed")
+    # Export bounded hashes and verified booleans only. No raw q/profile, signatures, machine id, keys, media or OCI.
+    image=n.data(out/"image.json")
+    n.append("automatic-daily-admission",slot=slot,before=before["revision"],target=target["revision"],tree=target["tree"],
+             image=site_loaded,archive_sha256=image["archive_sha256"],archive_bytes=image["archive_bytes"],
+             build_id=image["publisher_build_id"],observed_digest=pin,compiled_digest=obs["compiled_sha256"],
+             baseline_compiled=obs["baseline_catalog_sha256"],normal=obs["normal"],source_unchanged=True,
+             independent_build=True,clean_daemon_import=True,site_exact_import=True,stock_verify_image=True,
+             qualification_sha256=n.digest(qraw),profile_sha256=n.digest(profile),separate_test_roles=True,
+             site_observer_verified=True,old_kit_unchanged=True,owner_import_approval=n.digest(approval),
+             publisher_receipt_sha256=n.digest(rr),stock_site_inventory_preserved=True,
+             stage_approval_sha256=n.digest(approve_stage),stage_terminal_ready=True,stage_deployed=False,
+             canonical_push_verified=False,scope="isolated fixture canonical provider; no production signing or admission")
+
+def prepare_following():
+    n.runtime_source();n.wire();n.need(n.phase()=="next","not at first ordinary successor")
+    assert_first_spend_and_kit(2)
+    a,b=(n.subject(slot) for slot in ORDINARY)
+    exact_ordinary(n.SRC,a["revision"],b["revision"],"next2")
+    n.create_canary("next2",n.volume());n.write(n.R/"before-next2.json",n.database_basis())
+    n.cmd("git","--git-dir",n.MIRROR,"update-ref","refs/heads/PROD2",b["revision"],a["revision"])
+    n.write(n.R/"phase.json",{"slot":"next2"});seal_daily("next2")
+
+
+def receiver_components():
+    support=n.HERE/"daily_support"
+    return (n.mod("daily_site_import_under_lab",support/"site_image_import.py"),
+            n.mod("daily_inbox_under_lab",support/"daily-inbox-receive.py"))
+
+def receive_process(target, manifest_sha):
+    """Actual protected receiver on a local child pipe instead of a real SSH connection."""
+    import sys
+    n.runtime_source();n.wire()
+    n.need(n.phase() in ORDINARY and target==n.subject()["revision"] and re.fullmatch(r"[a-f0-9]{64}",manifest_sha),
+           "isolated receiver target or manifest mismatch")
+    _,_,c=n.modules();control=n.CTX["ctrl"];importer,receiver=receiver_components()
+    paths=n.data(n.R/"daily-paths.json")
+    daemon=importer.p.Daemon(Path("/var/run/docker.sock"),Path("/var/lib/docker"))
+    result=receiver.stream_receive(importer,c,control,daemon,Path(paths["tool"]),n.R/"publisher-incoming",n.TRUST,
+                                   target,manifest_sha,sys.stdin.buffer,scope="isolated-lab")
+    sys.stdout.buffer.write(receiver.canon(result));sys.stdout.buffer.flush()
+
+def transfer_to_site(admission,out,previous_raw,target):
+    """Exercise exact owner sender and protected receiver; no real network or host key is simulated as trusted."""
+    import sys
+    n.need(re.fullmatch(r"[a-f0-9]{40}",target),"invalid isolated transfer target")
+    inbox=n.R/"publisher-incoming"
+    if not inbox.exists():n.mkdir(inbox)
+    n.need(inbox.is_dir() and not inbox.is_symlink() and not (inbox/target).exists(),"unexpected existing private inbox")
+    paths,stamps,manifest=admission.artifact_roster(out,out,previous_raw)
+    pin=n.digest(manifest);expected=f"/usr/bin/python3 -I -S -B {admission.FIXED_SITE_TOOL}/daily-inbox-receive.py receive --target {target} --manifest-sha256 {pin}"
+    # This is the only substituted transport boundary. The owner writes its actual streaming archive
+    # to this local child's stdin; the actual guarded receiver validates and writes a *different* inode.
+    def local_pipe(host,command):
+        n.need(host=="root@isolated.invalid" and command==expected,"unexpected outgoing LAB transfer target/argv")
+        return [sys.executable,"-I","-S","-B",str(n.HERE/"entry.py"),"daily-receive",target,pin]
+    admission.ssh_command=local_pipe
+    receipt=admission.transfer_remote("root@isolated.invalid",target,paths,stamps,manifest)
+    box=inbox/target
+    n.need(receipt["kind"]=="gf3-publisher-incoming-received/1" and receipt["target"]==target and receipt["manifest_sha256"]==pin and
+           not receipt["imported"] and not receipt["deploy_authorized"] and receipt["files"]==len(paths) and receipt["machine_sha256"]==n.machine_sha() and
+           receipt["archive_sha256"]==n.data(out/"image.json")["archive_sha256"] and n.describe(box/"image.oci.tar")!=n.describe(out/"image.oci.tar") and
+           all((box/name).is_file() and not (box/name).is_symlink() for name in paths),
+           "publisher and isolated site did not transfer different exact private archive nodes")
+    n.append("immutable-site-transfer",slot=n.phase(),target=target,manifest_sha256=pin,archive_sha256=receipt["archive_sha256"],
+             payload_inode_distinct=True,files=receipt["files"],imported=False,deploy_authorized=False,
+             transport="actual owner streaming bytes and protected receiver over local isolated child pipe; no real SSH host")
+    return box

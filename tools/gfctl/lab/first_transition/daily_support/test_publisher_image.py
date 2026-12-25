@@ -1,0 +1,107 @@
+"""Non-effect checks with real Git trees, SQLite and stock OCI validation (no Docker mock counts as physical qualification)."""
+import io,json,os,sqlite3,subprocess,sys,stat,tarfile,tempfile,types,unittest
+from pathlib import Path
+import publisher_image as p
+TOOL=Path(os.environ.get("GF3_PUBLISHER_TOOL_ROOT",str(Path(__file__).resolve().parents[1]/"first-bridge-linux-76e48eb/tree-wal")))
+class Case(unittest.TestCase):
+ def setUp(self):
+  self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.r=Path(self.temp.name)
+ def git(self,*a):
+  e={**os.environ,"GIT_CONFIG_GLOBAL":"/dev/null","GIT_CONFIG_NOSYSTEM":"1"}
+  return subprocess.run(("git","-C",str(self.r),*a),check=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=e).stdout.decode().strip()
+ def source(self):
+  self.git("init")
+  (self.r/"Dockerfile").write_text("FROM scratch\n");(self.r/".dockerignore").write_text("example\n")
+  (self.r/"script").write_text("#!/bin/sh\n");(self.r/"script").chmod(0o755)
+  self.git("add","--all");self.git("-c","user.name=fixture","-c","user.email=fixture@example.invalid","commit","-m","fixture")
+  return self.git("rev-parse","HEAD"),self.git("rev-parse","HEAD^{tree}")
+ def fake_oci(self,revision,where):
+  # Synthetic archive with actual correct OCI structure and byte/diff hashes; no actual Docker app.
+  blobs={}
+  def desc(data,kind):
+   d="sha256:"+p.sha(data);blobs[d]=data;return {"mediaType":kind,"digest":d,"size":len(data)}
+  d=desc(b"fixture layer bytes","application/vnd.oci.image.layer.v1.tar")
+  cfg=desc(p.canonical({"architecture":"amd64","os":"linux","config":{"Labels":{"org.opencontainers.image.revision":revision,"io.gf3.publisher.build-id":"publisher-"+revision+"-"+"1"*24}},"rootfs":{"type":"layers","diff_ids":[d["digest"]]}}),"application/vnd.oci.image.config.v1+json")
+  man=desc(p.canonical({"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":cfg,"layers":[d]}),"application/vnd.oci.image.manifest.v1+json")
+  idx=p.canonical({"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{**man,"platform":{"architecture":"amd64","os":"linux"}}]})
+  with tarfile.open(where/"image.oci.tar","w") as ar:
+   for n,b in {"oci-layout":b'{"imageLayoutVersion":"1.0.0"}',"index.json":idx,**{"blobs/sha256/"+n[7:]:b for n,b in blobs.items()}}.items():
+    t=tarfile.TarInfo(n);t.size=len(b);ar.addfile(t,io.BytesIO(b))
+  q,raw=p.measured_archive(where,TOOL,revision)
+  for n,b in raw.items():p.write_new(where/n,b)
+  row={"kind":"gf3-publisher-oci/1","scope":"isolated-lab","release_tree":"b"*40,"git_source_file_count":3,
+       "provenance":"independent-publisher-build-once",**q}
+  p.write_new(where/"image.json",p.canonical(row))
+  p.write_new(where/"canonical-ci.json",p.canonical(p.canonical_ci(revision,TOOL,"isolated-lab")))
+  return row
+ def test_01_reviewed_tool_pins(self):
+  self.assertEqual(p.tool_pin(TOOL),TOOL.resolve())
+ def test_02_git_source_blobs_and_modes(self):
+  rev,tree=self.source();(self.r/"untracked-secret").write_text("fixture, never exported")
+  out=self.r/"context";self.assertEqual(p.git_source(self.r,rev,tree,out),3)
+  self.assertFalse((out/"untracked-secret").exists());self.assertEqual((out/"Dockerfile").read_text(),"FROM scratch\n")
+  self.assertTrue((out/"script").stat().st_mode&0o111)
+ def test_03_wrong_tree_refused(self):
+  rev,tree=self.source()
+  with self.assertRaises((ValueError,TypeError)):p.git_roster(self.r,rev,"0"*40)
+ def test_04_symlink_git_refused(self):
+  self.source();(self.r/"symlink").symlink_to("script")
+  self.git("add","symlink");self.git("-c","user.name=fixture","-c","user.email=fixture@example.invalid","commit","-m","bad")
+  with self.assertRaises(ValueError):p.git_roster(self.r,self.git("rev-parse","HEAD"),self.git("rev-parse","HEAD^{tree}"))
+ def test_05_export_ignore_refused(self):
+  self.source();(self.r/".gitattributes").write_text("script export-ignore\n")
+  self.git("add",".gitattributes");self.git("-c","user.name=fixture","-c","user.email=fixture@example.invalid","commit","-m","bad")
+  with self.assertRaises(ValueError):p.git_source(self.r,self.git("rev-parse","HEAD"),self.git("rev-parse","HEAD^{tree}"),self.r/"export")
+ def test_06_archive_actual_stock_content_checks(self):
+  row=self.fake_oci("a"*40,self.r);q,_,ci,_=p.verify_archive(self.r,TOOL);self.assertEqual(q,row);self.assertFalse(ci["canonical_push_verified"])
+ def test_07_changed_archive_refused(self):
+  self.fake_oci("a"*40,self.r);k=self.r/"image.oci.tar";b=bytearray(k.read_bytes());b[-1]=1;k.write_bytes(b)
+  with self.assertRaises(ValueError):p.verify_archive(self.r,TOOL)
+ def test_08_wrong_raw_config_refused(self):
+  self.fake_oci("a"*40,self.r);k=self.r/"installed-oci-config.json";k.write_bytes(k.read_bytes()+b" ")
+  with self.assertRaises(ValueError):p.verify_archive(self.r,TOOL)
+ def test_09_lab_cannot_claim_canonical(self):
+  self.fake_oci("a"*40,self.r);k=self.r/"canonical-ci.json";v=json.loads(k.read_bytes());v["canonical_push_verified"]=True;k.write_bytes(p.canonical(v))
+  with self.assertRaisesRegex(ValueError,"scope mismatch"):p.verify_archive(self.r,TOOL)
+ def test_10_ci_attempt_invalidation(self):
+  a={"target":"a"*40,"attempt":1,"observed_utc":1};b={**a,"observed_utc":2};p.same_ci(a,b)
+  with self.assertRaises(ValueError):p.same_ci(a,{**b,"attempt":2})
+ def test_11_compiled_catalog_actual_format_validation(self):
+  v={"hasRuntimeSeed":False,"migrations":[{"id":"20261123140000_Test"}]}
+  self.assertEqual(p.compiled_ids(p.canonical(v))[1],["20261123140000_Test"])
+  for v2 in ({**v,"hasRuntimeSeed":True},{**v,"migrations":v["migrations"]*2}):
+   with self.assertRaises(ValueError):p.compiled_ids(p.canonical(v2))
+ def test_12_restored_source_sqlite_real_and_independent_clone(self):
+  s=self.r/"source";s.mkdir();(s/"communication-gifs").mkdir();(s/"communication-gifs"/"lab.gif").write_bytes(b"synthetic test")
+  with sqlite3.connect(s/"SQLite.db") as db:
+   db.execute('CREATE TABLE "__EFMigrationsHistory" ("MigrationId" text primary key, "ProductVersion" text)')
+   db.execute('INSERT INTO "__EFMigrationsHistory" VALUES (?,?)',("20261123140000_Test","10.0.0"))
+  db.close();ctl=p.stock(TOOL,"deploy/security/gf3_same_host_control.py")
+  before,clone=p.clone_restore(s,self.r/"clone",ctl);self.assertEqual(before["db_sha256"],clone["db_sha256"]);self.assertNotEqual(before["db_inode"],clone["db_inode"])
+  self.assertEqual(before["media"],clone["media"]);self.assertEqual(before["history"],clone["history"])
+ def test_13_source_sidecar_refused(self):
+  s=self.r/"source";s.mkdir();(s/"communication-gifs").mkdir()
+  with sqlite3.connect(s/"SQLite.db") as db:db.execute("CREATE TABLE a(b)")
+  (s/"SQLite.db-wal").touch()
+  ctl=p.stock(TOOL,"deploy/security/gf3_same_host_control.py")
+  with self.assertRaisesRegex(ValueError,"not a standalone"):p.clone_restore(s,self.r/"clone",ctl)
+ def test_14_path_escape_duplicate_props_and_special_refused(self):
+  for x in ("../a","a/../b","/x","a\\b","a/.git/x","a:1"):
+   with self.assertRaises(ValueError):p.safe_name(x)
+  with self.assertRaises(ValueError):p.json_doc(b'{"x":1,"x":2}')
+  x=self.r/"one";p.write_new(x,b"original")
+  with self.assertRaises(FileExistsError):p.write_new(x,b"replacement")
+  self.assertEqual(x.read_bytes(),b"original")
+ def test_15_vetted_local_builder_and_remote_or_multinode_refused(self):
+  from unittest.mock import Mock
+  sock=self.r/"dock.sock";sock.touch()
+  d=Mock(socket=sock)
+  def result(info):d.command.return_value=types.SimpleNamespace(stdout=info.encode())
+  result("Name: test\nDriver: docker-container\nNodes:\nName: test0\nEndpoint: unix://"+str(sock)+"\n")
+  self.assertEqual(p.verify_builder(d,"test"),("docker-container",str(sock)))
+  result("Name: test\nDriver: docker\nEndpoint: default\n");d.doc.return_value=[{"Name":"default","Endpoints":{"docker":{"Host":"unix://"+str(sock)}}}]
+  self.assertEqual(p.verify_builder(d,"test"),("docker",str(sock)))
+  for bad in ("Driver: remote\nEndpoint: tcp://example.invalid:2376\n","Driver: docker-container\nEndpoint: unix://"+str(sock)+"\nEndpoint: default\n","Driver: docker-container\nEndpoint: tcp://example.invalid:2376\n"):
+   result(bad)
+   with self.assertRaises(ValueError):p.verify_builder(d,"test")
+if __name__=="__main__":unittest.main(verbosity=2)

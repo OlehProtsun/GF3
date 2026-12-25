@@ -3,6 +3,10 @@ import contextlib, os, sys, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
 import prepare_images as subject
+import importlib.util
+from types import ModuleType
+if importlib.util.find_spec("fcntl") is None:sys.modules["fcntl"]=ModuleType("fcntl")
+import daily_native as daily
 
 class StopBeforeOci(Exception):
     pass
@@ -46,18 +50,24 @@ class NativeEntry(unittest.TestCase):
             def stub(f,**kw):return stack.enter_context(patch.object(subject,f,**kw))
             host=stub("check_host");stub("git",side_effect=checked_git)
             fixture=stub("fixture");child=stub("make_child",return_value="d"*40)
+            next2=stack.enter_context(patch.object(daily,"make_second",return_value="e"*40))
+            exact=stack.enter_context(patch.object(daily,"exact_ordinary"))
+            deliver=stack.enter_context(patch.object(daily,"stage_publisher_subject"))
             image=stub("image",side_effect=StopBeforeOci)
             argv=["prepare_images.py","--product",str(app),"--tool",str(tool),"--old",str(old),"--out",str(out),
                   "--fixture",str(fx),"--target",target,"--tool-sha",toolsha]
             stack.enter_context(patch.object(sys,"argv",argv))
             if bad_sha or changed_checkout:
                 with self.assertRaisesRegex(ValueError,"wrong/dirty fixed checkout"):subject.main()
-                fixture.assert_not_called();child.assert_not_called();image.assert_not_called()
+                fixture.assert_not_called();child.assert_not_called();next2.assert_not_called();exact.assert_not_called();deliver.assert_not_called();image.assert_not_called()
             else:
                 with self.assertRaises(StopBeforeOci):subject.main()
                 self.assertEqual(heads,[old,app,tool]);self.assertEqual(clean,[old,app,tool])
                 fixture.assert_called_once_with(fx.read_bytes(),out)
-                child.assert_called_once_with(app,out/"child-src");image.assert_called_once_with("v1",old,subject.BASE,out)
+                child.assert_called_once_with(app,out/"child-src")
+                next2.assert_called_once_with(app,"d"*40,out/"child2-src")
+                exact.assert_called_once_with(out/"child-src",target,"d"*40,"next")
+                deliver.assert_not_called();image.assert_called_once_with("v1",old,subject.BASE,out)
             host.assert_called_once_with()
 
     def test_exact_arguments_reach_physical_build_boundary(self):self.exercise()

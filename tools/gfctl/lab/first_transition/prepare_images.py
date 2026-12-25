@@ -8,7 +8,7 @@ MIGRATIONS = "a9e55199cd6af8a3f0c021a7aa9deb6865433b1c"
 FIXTURE_RUN, FIXTURE_ID, FIXTURE_SIZE = 51613364173,17778803467,879682
 FIXTURE_DIGEST = "4dab7c683effca46844b5a90b4dae25210fd32c2a017c3bc3a2ceff954703c5c"
 ASSET = "FrontEnd/public/gfctl-next-lab.txt"; ASSET_BYTES=b"Disposable next release: installed gfctl v2 daily deploy.\n"
-REF="refs/heads/codex/gf3-v20-lab-first-transition-1224"
+REF="refs/heads/codex/gf3-daily-e2e-lab-1225"
 def need(ok,msg):
     if not ok: raise ValueError(msg)
 def cmd(*args, capture=True, timeout=90, env=None, data=None):
@@ -57,7 +57,7 @@ def fixture(archive,out):
             items=[i for i in z.infolist() if i.filename==k];need(len(items)==1 and 0<items[0].file_size<12<<20,"missing or oversized synthetic member")
             raw=z.read(items[0]);(out/v).write_bytes(raw)
 def make_child(repo,child):
-    cmd("git","-C",repo,"worktree","add","--detach",child,"HEAD")
+    cmd("git","-c","safe.directory="+str(repo),"-C",repo,"worktree","add","--detach",child,"HEAD")
     a=child/ASSET;need(not a.exists(),"child asset already exists");a.write_bytes(ASSET_BYTES)
     cmd("git","-C",child,"add","--",ASSET)
     env={**os.environ,"GIT_AUTHOR_DATE":"2026-12-24T21:59:00Z","GIT_COMMITTER_DATE":"2026-12-24T21:59:00Z"}
@@ -124,9 +124,11 @@ def old_catalog(old,source,w):
                 "--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=32m","--entrypoint","dotnet","--mount",f"type=bind,src={reader},dst=/app/Reader.dll,readonly",
                 old["image"],"exec","--runtimeconfig","/app/WebApi.runtimeconfig.json","--depsfile","/app/WebApi.deps.json","/app/Reader.dll",timeout=120)
     return json.loads(reading),file_digest(binaries/"DataAccessLayer.dll")
-def current_catalog(image_id):
-    return json.loads(cmd("docker","run","--rm","--pull","never","--network","none","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges",
-        "--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=32m","-e","ASPNETCORE_ENVIRONMENT=GfctlEvidenceLab","-e","DOTNET_ENVIRONMENT=GfctlEvidenceLab",image_id,"--gfctl-v2-inspect-ef",timeout=120))
+def current_catalog_raw(image_id, socket=None):
+    docker=("docker",) if socket is None else ("docker","--host","unix://"+str(socket))
+    return cmd(*docker,"run","--rm","--pull","never","--network","none","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges",
+        "--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=32m","-e","ASPNETCORE_ENVIRONMENT=GfctlEvidenceLab","-e","DOTNET_ENVIRONMENT=GfctlEvidenceLab",image_id,"--gfctl-v2-inspect-ef",timeout=120)
+def current_catalog(image_id,socket=None):return json.loads(current_catalog_raw(image_id,socket))
 # Immutable raw Git diff of final app-only projection. Test fixture bytes are not permissions.
 ROSTER_SHA256="4e75712084ef2e613d0df3f4c5bf0f905e20268dd2bac709d039a9b5aaf56f64"
 HERO_TEST="deploy/security/tests/rehearse_release.py"
@@ -150,13 +152,22 @@ def main():
     roster=checked_roster(git(repo,*roster_args(a.target)))
     path="GF3.WebApi/Infrastructure/GfctlEfCatalog.cs";need(git(repo,"rev-parse",a.target+":"+path)==git(tool,"rev-parse",FROZEN+":"+path),"runtime catalog reader is not checkpoint code")
     fixture(Path(a.fixture).read_bytes(),w);child=w/"child-src";nxt=make_child(repo,child)
-    subjects={k:image(k,p,s,w) for k,p,s in (("v1",old,BASE),("v2",repo,a.target),("next",child,nxt))}
+    from daily_native import make_second,stage_publisher_subject,exact_ordinary
+    second=w/"child2-src";nxt2=make_second(repo,nxt,second)
+    exact_ordinary(child,a.target,nxt,"next")
+    subjects={k:image(k,p,s,w) for k,p,s in (("v1",old,BASE),("v2",repo,a.target))}
+    raw_v2=current_catalog_raw(subjects["v2"]["image"])
+    (w/"catalog-v2.json").write_bytes(raw_v2)
+    for slot,checkout,revision in (("next",child,nxt),("next2",second,nxt2)):
+        subjects[slot]=stage_publisher_subject(checkout,revision,tool,w,slot)
     legacy,dll_hash=old_catalog(subjects["v1"],repo/path,w)
-    new=current_catalog(subjects["v2"]["image"]);after=current_catalog(subjects["next"]["image"])
+    new=json.loads(raw_v2);after=json.loads((w/"catalog-next.json").read_bytes())
+    need(after==json.loads((w/"catalog-next2.json").read_bytes()),"second ordinary compiled catalog differs from first")
     from compiled_contract import compare, h as catalog_digest
     candidates=(legacy,new,after)
     diagnostic={"status":"not-qualified","scope":"raw observations only","canonical_raw_sha256":[catalog_digest(v) for v in candidates],
-                "row_counts":[len(v["migrations"]) for v in candidates],"runtime_seed":[v.get("hasRuntimeSeed") for v in candidates]}
+                "row_counts":[len(v["migrations"]) for v in candidates],"runtime_seed":[v.get("hasRuntimeSeed") for v in candidates],
+                "additional_ordinary_successor":{"compiled_sha256":catalog_digest(json.loads((w/"catalog-next2.json").read_bytes())), "matches_first_successor":True}}
     target_report=w/"ef-catalog-contract.json";target_report.write_text(json.dumps(diagnostic,sort_keys=True)+"\n")
     proof=compare(legacy,new,after,repo,tool,a.target)
     target_report.write_text(json.dumps({**diagnostic,"status":"qualified","proof":proof},sort_keys=True)+"\n")
@@ -164,5 +175,5 @@ def main():
              compiled_sha256=catalog_digest(new),legacy_compiled_sha256=catalog_digest(legacy),compiled_contract_sha256=file_digest(target_report),ids=[m["id"] for m in legacy["migrations"]],
              old_data_access_assembly_sha256=dll_hash,fixture_zip_sha256=FIXTURE_DIGEST,product_delta=roster)
     (w/"subjects.json").write_text(json.dumps(doc,sort_keys=True,indent=2)+"\n")
-    print("Three actual OCI images qualified. The raw legacy catalog is distinct; all 90 enrolled target rows, the original raw LF subject and the exact previously verified 330 safe separators match.")
+    print("Four actual OCI subjects: legacy and bootstrap on site primary, two archive-built ordinary successors imported only to separate clean publisher daemons. Both actual compiled successors match all 90 enrolled rows.")
 if __name__=="__main__":main()

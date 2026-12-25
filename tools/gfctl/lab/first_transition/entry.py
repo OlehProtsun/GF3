@@ -21,6 +21,10 @@ def main():
         except r.ReleaseError as e:n.need("No PROD2 push CI run" in str(e) and len(calls)==1,"wrong authority refusal")
         else:raise ValueError("stock release authority incorrectly accepted no canonical CI result")
         n.append("stock-authority-negative",no_canonical_result="refused",source="isolated empty API fixture",production_admitted=False);return 0
+    if mode=="daily-receive":
+        n.need(len(sys.argv)==4,"exact target/manifest required")
+        from daily_native import receive_process
+        receive_process(*sys.argv[2:]);return 0
     n.wire();r,pp,c=n.modules();ctrl=n.CTX["ctrl"]
     if mode=="prepare":
         sys.argv=[pp.__file__,*sys.argv[2:]];return pp.main()
@@ -31,7 +35,16 @@ def main():
         n.CTX["sd"].verify_tools()
         ManagedConsole(n.CTX["sd"].status(),ctrl.current_v2_ingress).run();return 0
     if mode=="check-v2":n.appcheck("v2");return 0
-    if mode=="next":n.prepare_next();return 0
+    if mode in ("next","next2","daily-mismatch"):
+        import daily_native as daily
+        if mode=="next":
+            n.seal_startup=daily.seal_daily
+            n.prepare_next()
+        elif mode=="next2":daily.prepare_following()
+        else:daily.retained_mismatch_negative(daily.observed_site)
+        return 0
+    if mode in ("check-next","check-next2"):
+        n.appcheck(mode[6:]);return 0
     if mode=="rollback":n.rollback();return 0
     raise ValueError("unknown LAB routine")
 

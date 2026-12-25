@@ -1,4 +1,4 @@
-"""Type the real [11] keys twice in the installed immutable Textual console using a Linux PTY."""
+"""Three real [11] keys: accepted first entry plus two independently published ordinary candidates."""
 import errno, fcntl, os, pty, re, select, socket, struct, subprocess as sp, sys, termios, time
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
@@ -74,10 +74,15 @@ def ui():
 def main():
     n.runtime_source()
     paths=sys.argv[1:];n.need(len(paths)==4,"need pinned subjects, tool, product, PYZ");run("init",*paths);run("stock-negative")
-    ui();run("check-v2");run("next");ui();run("rollback")
+    work,tool=map(lambda p:str(Path(p).resolve(strict=True)),paths[:2])
+    n.write(n.R/"daily-paths.json",{"kind":"isolated-daily-workspace/1","work":work,"tool":tool})
+    ui();run("check-v2");run("next",timeout=1200);ui();run("check-next")
+    run("next2",timeout=1200);ui();run("check-next2");run("daily-mismatch")
     steps=n.events();verbs=[(s["role"],s["verb"]) for s in steps if s["stage"]=="native-child-enter"]
-    n.need(verbs==[("v2","preflight"),("v2","maintenance-deploy"),("next","preflight"),("next","deploy")],"unexpected [11] native authority route")
-    n.append("terminal",result="LAB_QUALIFIED",never_current_prod_approval=True,first_once=True,second_ordinary=True,
-        frozen_checkpoint="65ce1ad6c5b8ead42ca1fd8e53b3329f2e110d5f",scope="local CI/mirror and test controller subject, not PROD2 or real installer")
-    print("Both installed TUI [11] paths and physical code-only recovery passed. LAB mechanics only.")
+    n.need(verbs==[(slot,verb) for slot,action in (("v2","maintenance-deploy"),("next","deploy"),("next2","deploy")) for verb in ("preflight",action)],
+           "unexpected [11] native authority route")
+    n.append("terminal",result="LAB_DAILY_QUALIFIED",never_current_prod_approval=True,first_once=True,two_ordinary=True,
+        frozen_checkpoint="65ce1ad6c5b8ead42ca1fd8e53b3329f2e110d5f",
+        scope="actual isolated artifact import and automatic disposable role proofs only; no canonical PROD2 positive")
+    print("First entry, two automatic ordinary [11] paths, exact retained-image mismatch refusal. LAB mechanics only.")
 if __name__=="__main__":main()

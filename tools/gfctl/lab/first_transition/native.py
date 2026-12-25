@@ -11,7 +11,7 @@ HERE=Path(__file__).resolve().parent
 R=Path("/var/lib/gfctl-first-lab-"+os.environ.get("GITHUB_RUN_ID","invalid"))
 META=R/"inputs.json"; STATE=R/"state"; SRC=R/"source"; BIN=R/"installed"; REG=R/"site"; TRUST=R/"trust"; MIRROR=R/"isolated-mirror.git"
 DOMAIN="gfctl-first.invalid"; VOL="gf3-data"; NET="gf3_gf3-internal"
-ORDER=("v1","v2","next"); LABEL="org.gf3.disposable.first-transition"
+ORDER=("v1","v2","next","next2"); LABEL="org.gf3.disposable.first-transition"
 NGINX="nginx@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce"
 GIF=bytes.fromhex("47494638396101000100800000000000ffffff21ff0b")+b"NETSCAPE2.0"+bytes.fromhex("0301000000")+bytes.fromhex("2c0000000001000100000202440100")*2+b"\x3b"
 def canon(x):return json.dumps(x,ensure_ascii=True,sort_keys=True,separators=(",",":")).encode()
@@ -188,7 +188,7 @@ def volume():
     need(v["Name"]==VOL and v["Driver"]=="local" and not v.get("Options") and v["Labels"].get(LABEL)=="yes" and
          p==Path("/var/lib/docker/volumes/gf3-data/_data") and p.is_dir() and not p.is_symlink(),"foreign Docker volume");return p
 def create_canary(tag,root):
-    need(tag in ("first","next") and root==volume(),"canary outside disposable volume")
+    need(tag in ("first","next","next2") and root==volume(),"canary outside disposable volume")
     import uuid
     key=uuid.uuid5(uuid.NAMESPACE_URL,"https://gfctl-first.invalid/"+tag);file=root/"communication-gifs"/(key.hex+".gif")
     with file.open("xb") as out:out.write(GIF)
@@ -336,10 +336,14 @@ def wire():
         def stock_preparer(self):self.reviewed_tools();return pp
     files={"control":BIN/"gf3_same_host_control.py","prepare":BIN/"gf3_prepare_release.py","engine":BIN/"gf3_release.py","maintenance":BIN/"gf3_maintenance.py","menu":BIN/"gfctl-live-r4.pyz"}
     def workload():
+        # Ordinary publisher/site rechecks and [11] use the real stock workload gate, including
+        # matching active manifest, checkout, HTTPS, DB and Guard. Only the already accepted first
+        # bootstrap analogue retains the prior local fixture witness.
+        if phase() in ("next","next2"):return ctrl.stock_workload()
         app=r.container("gf3-app");ng=r.container("nginx");return digest(canon([localgit("rev-parse","HEAD"),app["Id"],app["Image"],ng["Id"],describe(volume()/"SQLite.db")]))
     def local_ci(t):
         trusted_mirror();tip=git(MIRROR,"rev-parse","refs/heads/PROD2")
-        need(t in (None,tip) and tip==subject()["revision"] and phase() in ("v2","next"),"scope or exact laboratory tip changed")
+        need(t in (None,tip) and tip==subject()["revision"] and phase() in ("v2","next","next2"),"scope or exact laboratory tip changed")
         return (tip,*m_ci())
     def ingress():return digest(canon([data(R/"LAB-ONLY.json")["marker"],"LAB-only test signer; canonical PROD2 not authorized",describe(volume())]))
     ctrl=Lab(uid=0,state=STATE/"control.json",policy=R/"site-review.json",prepare=STATE/"gfctl-prepare.lock",deploy=STATE/"deploy.lock",files=files,
@@ -570,7 +574,7 @@ def prepare_next():
 def appcheck(slot):
     r,pp,_=modules();s=subject(slot);p=r.active_bundle();manifest=data(p/"release.json")
     pp.verify_health(s["revision"],r.topology(),NGINX);need(manifest["sha"]==s["revision"] and r.container("gf3-app")["Image"]==s["image"],"app image or manifest mismatch")
-    before=data(R/("original-basis.json" if slot=="v2" else "before-next.json"));after=database_basis();need(before==after,"DB inode, protected lab rows, referenced GIF, or EF changed")
+    before=data(R/("original-basis.json" if slot=="v2" else "before-"+slot+".json"));after=database_basis();need(before==after,"DB inode, protected lab rows, referenced GIF, or EF changed")
     append("release-and-content",slot=slot,sha=s["revision"],image=s["image"],ef=90,db_inode=after["inode"],volume_inode=after["volume_inode"],
            messages=after["messages"],rows_sha256=after["rows"],media=after["media"],https=True,can_connect=True,nginx_running=True,guard_timer=True,integrity="ok",foreign_key_errors=0)
 def rollback():
