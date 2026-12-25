@@ -1,0 +1,73 @@
+name: GF3 isolated private containerd startup diagnostic
+on:
+  push:
+    branches: [codex/gf3-daily-daemon-diagnostic-1225]
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    if: github.repository == 'OlehProtsun/GF3' && github.event_name == 'push' && github.ref == 'refs/heads/codex/gf3-daily-daemon-diagnostic-1225'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: harness
+          persist-credentials: false
+          sparse-checkout: |
+            tools/gfctl/lab/first_transition
+      - name: Verify unchanged private-daemon implementation and exact diagnostic source
+        run: |
+          set -euo pipefail
+          test "$(git -C "$GITHUB_WORKSPACE/harness" rev-parse HEAD)" = "$GITHUB_SHA"
+          cd "$GITHUB_WORKSPACE/harness/tools/gfctl/lab/first_transition"
+          printf '%s\n' 'df6709e9308b06ac245c8fb2ec219db03d328e81f079f21851b2309984fb1974  daily_support/publisher_image.py' 'b2d2ad8f2b31969d00d1f115b1204244ff2916eae85e80ab8a67bba65cd05157  probe_private_containerd.py' 'b8c66a60ecbfb589e129f81d314212d19b303133ab36f893965b9d9316ccfce8  test_probe_private_containerd.py' | sha256sum --check
+          /usr/bin/python3 -I -S -B - <<'PY'
+          from pathlib import Path
+          for p in (Path('daily_support/publisher_image.py'), Path('probe_private_containerd.py')):
+              compile(p.read_bytes(), str(p), 'exec')
+          PY
+          /usr/bin/python3 -B test_probe_private_containerd.py
+      - name: Match original disposable Docker runner and create only a Buildx fixture
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REPOSITORY" = OlehProtsun/GF3
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/codex/gf3-daily-daemon-diagnostic-1225
+          test "$(hostname)" != gf-prod-01
+          test ! -e /opt/gf && test ! -e /etc/gfctl && test ! -e /var/lib/gf3-deploy
+          test ! -e /etc/gfctl-v2-managed-hooks && test ! -e /etc/gfctl-disposable.json
+          test -z "$(docker ps -aq)" && test "$(docker context inspect -f '{{.Endpoints.docker.Host}}')" = unix:///var/run/docker.sock
+          test "$(docker info --format '{{.DockerRootDir}}')" = /var/lib/docker
+          docker info -f '{{json .DriverStatus}}' | grep -q 'io.containerd.snapshotter.v1'
+          command -v containerd && command -v ctr
+          sudo docker buildx version
+          sudo docker buildx create --use --name gf3-daemon-diagnostic --driver docker-container
+          sudo docker buildx inspect --bootstrap
+      - name: Observe only private containerd startup, readiness and primary inventory
+        run: |
+          set -euo pipefail
+          sudo env GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            /usr/bin/python3 -I -S -B "$GITHUB_WORKSPACE/harness/tools/gfctl/lab/first_transition/probe_private_containerd.py" \
+            --out "$RUNNER_TEMP/daemon-diagnostic.json"
+      - name: Retain only bounded typed private startup evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/daemon-evidence"
+          printf '%s\n' "LAB ONLY. Specific containerd private startup diagnostic of frozen df6709 helper; no GF3 sources built, no OCI/key/database uploads, no deployment. Actions $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT." > "$RUNNER_TEMP/daemon-evidence/scope.txt"
+          if sudo test -f "$RUNNER_TEMP/daemon-diagnostic.json"; then
+            test "$(sudo stat -c '%s' "$RUNNER_TEMP/daemon-diagnostic.json")" -le 32768
+            sudo cat "$RUNNER_TEMP/daemon-diagnostic.json" > "$RUNNER_TEMP/daemon-evidence/daemon-diagnostic.json"
+          fi
+          (cd "$RUNNER_TEMP/daemon-evidence" && sha256sum ./*.txt ./*.json 2>/dev/null > checksums || sha256sum ./scope.txt > checksums)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: isolated-containerd-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/daemon-evidence
+          if-no-files-found: error
+          retention-days: 30
