@@ -123,4 +123,65 @@ class NativeBound(unittest.TestCase):
                     args=call.args;self.assertIn("--noproxy",args);self.assertEqual(args[args.index("--resolve")+1],n.DOMAIN+":443:"+addr)
                     self.assertIn("--cacert",args);self.assertIn("--fail",args);self.assertNotIn("--insecure",args)
 
+class DiagnosticBound(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        from types import ModuleType
+        with ExitStack() as st:
+            if "fcntl" not in sys.modules and importlib.util.find_spec("fcntl") is None:st.enter_context(patch.dict(sys.modules,{"fcntl":ModuleType("fcntl")}))
+            import native
+        cls.n=native
+
+    def test_exact_private_child_result_only_and_original_failure(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        n=self.n;private=n.STATE/"release-cdf7182fbec1-known"/"health"/"compose.json";res=CompletedProcess([],1,"SECRET", "SECRET")
+        raw=Mock();raw.run.return_value=res;r=SimpleNamespace(subprocess=raw);n.private_compose_observer(r)
+        prefix=("docker","compose","-p","gf3","--env-file","/dev/null","-f")
+        arg=(*prefix,str(private),"up","-d","gf3-app");kw={"input":object(),"env":object(),"capture_output":True,"timeout":120,"text":True}
+        with patch.object(n,"private_compose_receipt") as diag:
+            self.assertIs(r.subprocess.run(arg,**kw),res);raw.run.assert_called_once_with(arg,**kw);diag.assert_called_once_with(private,arg[8:],res)
+            for outside in (n.STATE/"release-cdf7182fbec1-known"/"closed-public"/"compose.json",
+                            n.STATE.parent/"foreign"/"release-cdf7182fbec1-known"/"health"/"compose.json",private.with_name("not-compose.json")):
+                diag.reset_mock();other=(*prefix,str(outside),"up","gf3-app");self.assertIs(r.subprocess.run(other,**kw),res);diag.assert_not_called()
+            diag.reset_mock();success=CompletedProcess([],0,"SECRET","SECRET");raw.run.return_value=success
+            self.assertIs(r.subprocess.run(arg,**kw),success);diag.assert_not_called()
+            raw.run.return_value=res;diag.side_effect=ValueError("SENSITIVE")
+            with patch.object(n,"append",side_effect=RuntimeError("SENSITIVE")):self.assertIs(r.subprocess.run(arg,**kw),res)
+            original=TimeoutError("unchanged original exception");raw.run.side_effect=original
+            with self.assertRaises(TimeoutError) as err:r.subprocess.run(arg,**kw)
+            self.assertIs(err.exception,original)
+
+    def test_diag_redaction_owned_logs_and_no_database_operation(self):
+        import json
+        from types import SimpleNamespace
+        n=self.n;path=n.STATE/"release-cdf7182fbec1-1bcd"/"health"/"compose.json";img="sha256:"+"2"*64
+        unsafe="SENSITIVE-DO-NOT-EXPORT";seen=[];queries=[]
+        def docker(argv,**kw):
+            queries.append(argv)
+            if argv[1]=="logs":
+                self.assertEqual(argv[-1],"a"*64)
+                return CompletedProcess(argv,0,b"",("SQLite Error 8: 'attempt to write a readonly database' "+unsafe).encode())
+            self.assertEqual(argv[1],"inspect");svc="nginx" if argv[-1].endswith("nginx-1") else "gf3-app"
+            fields=["a"*64 if svc=="gf3-app" else "b"*64,"gf3",svc,str(path) if svc=="gf3-app" else "/unrelated/"+unsafe,
+                    img,"exited","1","false","unhealthy"]
+            return CompletedProcess(argv,0,"|".join(fields).encode(),b"")
+        with ExitStack() as st:
+            def m(obj,k,**kw):return st.enter_context(patch.object(obj,k,**kw))
+            m(n,"subject",return_value={"image":img,"revision":"cdf7182fbec1"+"f"*28});m(n,"phase",return_value="v2")
+            m(n,"append",side_effect=lambda tag,**d:seen.append((tag,copy.deepcopy(d))))
+            root=Path("/synthetic-only");m(n,"volume",return_value=root);m(n.sp,"run",side_effect=docker)
+            m(n.os,"O_NOATIME",new=1<<18,create=True);m(n.os,"O_NOFOLLOW",new=1<<17,create=True)
+            op=m(n.os,"open",return_value=9);m(n.os,"fstat",return_value=SimpleNamespace(st_mode=0o100600,st_nlink=1))
+            rd=m(n.os,"pread",return_value=b"SQLite format 3\0"+bytes((16,0,2,2)),create=True);m(n.os,"close")
+            m(Path,"lstat",side_effect=FileNotFoundError)
+            n.private_compose_receipt(path,["up","--wait","gf3-app"],CompletedProcess([],1,"ignored "+unsafe,"container exited "+unsafe))
+            op.assert_called_once_with(root/"SQLite.db",n.os.O_NOFOLLOW|n.os.O_NOATIME|n.os.O_RDONLY);rd.assert_called_once_with(9,20,0)
+        self.assertNotIn(unsafe,json.dumps(seen));self.assertEqual([x[0] for x in seen],["private-compose-refused","private-compose-details"])
+        d=seen[-1][1];self.assertEqual((d["verb"],d["service"],d["code"],d["compose"]),("up","gf3-app",1,"process-exited"))
+        self.assertEqual(d["subjects"]["gf3-app"]["application_category"],"sqlite-readonly")
+        self.assertFalse(d["subjects"]["nginx"]["owned_private_subject"]);self.assertEqual(len([v for v in queries if v[1]=="logs"]),1)
+        self.assertEqual(d["sqlite_rw_format"],[2,2]);self.assertIsNone(d["wal_size"]);self.assertIsNone(d["shm_size"])
+
 if __name__=="__main__":unittest.main(verbosity=2)

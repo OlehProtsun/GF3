@@ -233,9 +233,88 @@ def machine_sha():
 def m_ci():return data(META)["lab_ci"]
 def phase():return data(R/"phase.json")["slot"]
 def subject(slot=None):return data(META)["subjects"][slot or phase()]
+def private_compose_observer(r):
+    # Test-only observation of the original stock subprocess result, BEFORE recovery replaces the
+    # failed private stack. No capture, args, stdin, env, result, exception or control flow is changed.
+    original=r.subprocess
+    class Watch:
+        def __getattr__(self,key):return getattr(original,key)
+        def run(self,argv,*a,**kw):
+            result=original.run(argv,*a,**kw)
+            prefix=("docker","compose","-p","gf3","--env-file","/dev/null","-f")
+            if result.returncode and isinstance(argv,(tuple,list)) and tuple(argv[:7])==prefix and len(argv)>=9:
+                path=Path(argv[7])
+                if path.parent.name=="health" and path.name=="compose.json" and path.parent.parent.parent==STATE and re.fullmatch(r"release-[a-f0-9]{12}-[a-zA-Z0-9_-]+",path.parent.parent.name):
+                    try:private_compose_receipt(path,argv[8:],result)
+                    except Exception:
+                        # Diagnostics must never replace a product result or modify fail-closed recovery.
+                        try:append("private-compose-diagnosis-unavailable")
+                        except Exception:pass
+            return result
+    r.subprocess=Watch()
+
+def private_compose_receipt(path,args,result):
+    target=subject("v2")
+    need(phase()=="v2" and path.parent.parent.name.startswith("release-"+target["revision"][:12]+"-"),"not the enrolled first private stage")
+    verbs={"up","create","exec","config","stop"}
+    service="both" if "gf3-app" in args and "nginx" in args else next((svc for svc in ("gf3-app","nginx") if svc in args),"none")
+    def classify(raw):
+        if not isinstance(raw,(str,bytes)):return "no-output"
+        text=(raw[:65536].decode("utf-8","replace") if isinstance(raw,bytes) else raw[:65536]).lower()
+        for marker,typ in (("attempt to write a readonly database","sqlite-readonly"),("sqlite error 8:","sqlite-readonly"),
+            ("unable to open database file","sqlite-cantopen"),("sqlite error 14:","sqlite-cantopen"),("unhealthy","unhealthy"),
+            ("port is already allocated","port-conflict"),("bind source path does not exist","bind-missing"),
+            ("no such image","image-missing"),("invalid mount","mount-invalid"),("permission denied","permission"),
+            ("exited","process-exited"),("not running","not-running"),("unknown flag","unknown-flag")):
+            if marker in text:return typ
+        for match in re.finditer(r"\bgfctl_v2_refused ([a-z0-9_]+)\b",text):
+            code=match[1].upper()
+            if code in {"DATABASE_MISSING","ENROLLMENT_INVALID","ENROLLMENT_MISSING","ENROLLMENT_UNREADABLE",
+                "EXPECTED_DIGEST_INVALID","GENERATION_MISMATCH","GENERATION_UNKNOWN","HISTORY_DIVERGED","HISTORY_MISSING",
+                "HISTORY_NEWER","HISTORY_UNAUTHORIZED","INTEGRITY_FAILED","LOCK_HELD","LOCK_UNKNOWN","MIGRATIONS_PENDING",
+                "SCHEMA_MISMATCH","VOLUME_MISMATCH"}:return code
+        return "unclassified"
+    record=dict(verb=args[0] if args[0] in verbs else "other",service=service,code=int(result.returncode),
+                compose=classify(result.stderr),subjects={})
+    # This first bounded record survives even if already replaced, unavailable, or a later probe fails.
+    append("private-compose-refused",**record)
+    image=target["image"]
+    for svc in ("gf3-app","nginx"):
+        fmt=('{{.Id}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|'
+             '{{index .Config.Labels "com.docker.compose.project.config_files"}}|{{.Image}}|{{.State.Status}}|{{.State.ExitCode}}|'
+             '{{.State.OOMKilled}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}')
+        probe=sp.run(["docker","inspect","--type","container","--format",fmt,"gf3-"+svc+"-1"],capture_output=True,timeout=4)
+        vals=probe.stdout[:4096].decode("utf-8","replace").strip().split("|")
+        if probe.returncode or len(vals)!=9 or vals[1:3]!=["gf3",svc] or not re.fullmatch(r"[a-f0-9]{64}",vals[0]):
+            record["subjects"][svc]={"observed":False};continue
+        ident,_,_,source,img,status,code,oom,health=vals
+        governed=source==str(path) and (svc=="nginx" or img==image)
+        sample={"observed":True,"owned_private_subject":governed,"state":status if status in
+                {"created","running","paused","restarting","removing","exited","dead"} else "other",
+                "exit":int(code) if re.fullmatch(r"[0-9]{1,3}",code) else None,"oom":oom=="true",
+                "health":health if health in {"none","starting","healthy","unhealthy"} else "other"}
+        if governed and svc=="gf3-app":
+            low=sp.run(["docker","logs","--tail","60",ident],capture_output=True,timeout=4)
+            sample["application_category"]=classify(low.stderr[:32768]+low.stdout[:32768])
+        record["subjects"][svc]=sample
+    # Header & sidecar metadata only: no SQLite connection, no creation/checkpoint, no contents returned.
+    db=volume()/"SQLite.db";fd=os.open(db,os.O_NOFOLLOW|os.O_NOATIME|os.O_RDONLY)
+    try:
+        st=os.fstat(fd);need(stat.S_ISREG(st.st_mode) and st.st_nlink==1,"unexpected diagnostic database file")
+        h=os.pread(fd,20,0);need(len(h)==20 and h[:16]==b"SQLite format 3\0","unexpected diagnostic database header")
+        record["sqlite_rw_format"]=[h[18],h[19]]
+    finally:os.close(fd)
+    for suffix in ("-wal","-shm"):
+        q=db.with_name(db.name+suffix)
+        try:
+            t=q.lstat();record[suffix[1:]+"_size"]=t.st_size if stat.S_ISREG(t.st_mode) and t.st_nlink==1 else "unknown"
+        except FileNotFoundError:record[suffix[1:]+"_size"]=None
+    append("private-compose-details",**record)
+
 def wire():
     runtime_source();r,pp,c=modules()
     if "ctrl" in CTX:return
+    private_compose_observer(r)
     # The stock default controller must refuse the present marker. Never remove the marker to get admission.
     Need=c.Control
     try:Need().reviewed_tools()
