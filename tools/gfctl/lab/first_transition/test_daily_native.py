@@ -71,4 +71,70 @@ class RestoredFixture(unittest.TestCase):
             with self.assertRaises((ValueError,tool.MaintenanceError)):
                 d.restore_fixture("next",root/"copy")
 
+
+class EarlyStore(unittest.TestCase):
+    def exercise(self,mode):
+        import contextlib,json,os,subprocess
+        n=d.n
+        with tempfile.TemporaryDirectory() as td, ExitStack() as st:
+            root=Path(td);a,b=(root/"primary.sock",root/"secondary.sock");a.touch();b.touch();calls=[]
+            class Daemon:
+                def __init__(self,sock,data_root):
+                    self.secondary=str(sock).endswith("secondary.sock")
+                    self.socket=b if self.secondary else a
+                    self.root=root/("secondary" if self.secondary else "primary")
+                def doc(self,*args,**kw):return {"ServerVersion":"synthetic"}
+                def command(self,*args):
+                    calls.append((self.secondary,args))
+                    kind=args[0];value=""
+                    if not self.secondary:
+                        if kind=="image":value="builder"
+                        if kind=="container":value="builder-container"
+                        if mode=="drift" and len(calls)>8 and kind=="image":value="changed"
+                    elif mode=="shared" and kind=="image":value="old-primary"
+                    return subprocess.CompletedProcess(args,0,value.encode()+ (b"\n" if value else b""),b"")
+            @contextlib.contextmanager
+            def fresh(parent):
+                if mode=="unavailable":raise ValueError("new Docker engine is not empty")
+                yield b,root/"secondary"
+            st.enter_context(patch.object(n,"runtime_source",lambda:None))
+            st.enter_context(patch.object(d,"publisher",lambda:types.SimpleNamespace(Daemon=Daemon,fresh_daemon=fresh)))
+            st.enter_context(patch.object(d,"private_containerd_inventory",lambda *args:{"containerd_socket_distinct":True,"containerd_roots_distinct":True,"containerd_namespace_proven":True,"containerd_namespace_count":1,"containerd_objects":0}))
+            if os.name=="nt":st.enter_context(patch.object(os,"O_NOFOLLOW",0,create=True))
+            path=root/"early-daemon.json"
+            if mode=="ok":d.early_clean_daemon(path)
+            else:
+                with self.assertRaises(ValueError):d.early_clean_daemon(path)
+            data=json.loads(path.read_bytes());self.assertEqual(data["result"],"qualified" if mode=="ok" else "refused")
+            self.assertTrue(data["primary_nonempty"])
+            if mode=="ok":
+                self.assertEqual(data["secondary_image_rows"],0);self.assertEqual(data["secondary_containers"],0)
+                self.assertTrue(data["primary_unchanged_during"] and data["primary_unchanged_after"])
+            if mode=="drift":self.assertFalse(data["primary_unchanged_after"])
+    def test_exact_ctr_namespace_and_no_global_endpoint_fallback(self):
+        import stat
+        with tempfile.TemporaryDirectory() as td:
+            h=Path(td);sock=h/"docker.sock";ct=h/"ct.sock";root=h/"data"
+            sock.touch();ct.touch()
+            for z in (root,h/"ct-root",h/"ct-state"):z.mkdir()
+            name="gf3-pub-"+"a"*12;seen=[];orig=Path.lstat;foreign=[False]
+            def lstat(p,*a,**kw):
+                if p==ct:return types.SimpleNamespace(st_mode=stat.S_IFSOCK|0o600)
+                return orig(p,*a,**kw)
+            def ctr(*args,**kw):
+                self.assertEqual(args[:3],("/usr/bin/ctr","--address",str(ct)));seen.append(args[3:])
+                if args[3:]==("namespaces","list","-q"):return (name+"\n"+name+"-plugins\n").encode()
+                self.assertIn(args[4],(name,name+"-plugins"))
+                if foreign[0] and args[-3:]==("images","ls","-q"):return b"unexpected\n"
+                return b""
+            with patch.object(Path,"lstat",lstat),patch.object(d.n,"cmd",side_effect=ctr):
+                result=d.private_containerd_inventory(sock,root)
+                self.assertEqual(result["containerd_objects"],0);self.assertEqual(result["containerd_namespace_count"],2);self.assertEqual(len(seen),5)
+                foreign[0]=True
+                with self.assertRaisesRegex(ValueError,"contain objects"):d.private_containerd_inventory(sock,root)
+    def test_isolated_empty_secondary_and_stable_primary(self):self.exercise("ok")
+    def test_shared_or_unavailable_secondary_refuses(self):
+        for case in ("shared","unavailable","drift"):
+            with self.subTest(case=case):self.exercise(case)
+
 if __name__=="__main__":unittest.main(verbosity=2)

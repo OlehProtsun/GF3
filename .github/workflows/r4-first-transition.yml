@@ -61,16 +61,16 @@ jobs:
           (
             cd harness/tools/gfctl/lab/first_transition/daily_support
             sha256sum --check <<'PINNED_SUPPORT'
-          eb0a69f994a92dc23a246b8b491f8d007a7c399582f58ef4ace23c616347c691  daily-admission.py
-          73efa3a0bcf91bb54288de8c4ead1dabd213cdebcc9678ecdeaabb44c00a6ab2  daily-inbox-receive.py
-          c79a9f3d8b1904bba7b035d7151c5326f16264d0857594f922ceeb1bf41a00e6  daily-site-observe.py
-          aa91a77bda189b2e14c7e06be00688b9511dbee9b096bd8fef0025523860e648  daily-stage-admission.py
+          0b392ca480a0161baee25ce08516bb60698a6d5109a61637aefbb31b4dfdf6db  daily-admission.py
+          23578f62f5f4b4cd2c17b5ca63c29a543aec2f107cd6f95612b51c608e3f22e6  daily-inbox-receive.py
+          f9eac5c2c44a4c2ba1b1fdbd9b95abebd95ab63ce2c0ec6009f337f97e6bbac1  daily-site-observe.py
+          2f9c332ea0a1be01a11965e082465aac99338e558ffa24221d0ac8c13bbc85a2  daily-stage-admission.py
           f244d2aa346919e379fa11c6da6c468e7f1233486f813a61899f819a05c1cc7b  ef-evidence.py
           7ce4843a2002ccedaa8475671c873d101bd36a846efc5a73982efc125fc0cfc7  inspect_oci.py
           3f8e91bd240e046716a25281a12de53ed885da61f067788106a5e8371872c671  owner-sshsig.py
-          99083ed439ef916555654cb28934b1b6b67ead645d616bfa2cf665869dfad176  publisher_image.py
-          a2b8b1d263aa3569238a45d7c5a992811d2ceffebd0e480bf0860fa7c7cbe353  site_image_import.py
-          75ed89c180546bc6d2885712497c48cf35d905afb97c0ea1aab8e71ca3543b0d  test_publisher_image.py
+          df6709e9308b06ac245c8fb2ec219db03d328e81f079f21851b2309984fb1974  publisher_image.py
+          10e99df6167c3ac4528dba55deeb19983fdfdc6a228e4338a1ecb4766495a69d  site_image_import.py
+          e785bac37dab537e6e8b2b91a3be09b52b75605f46f35db6bccf76649fe9b21c  test_publisher_image.py
           0a1f033a8f18a5bd15246e7386de2f09e69610d94240364302a23456c7fa6263  test_site_image_import.py
           PINNED_SUPPORT
           )
@@ -109,8 +109,17 @@ jobs:
           docker info -f '{{json .DriverStatus}}'
           sudo dotnet --list-sdks | grep '^10[.]' >/dev/null
           sudo docker buildx version
+          command -v containerd && command -v ctr
           sudo docker buildx create --use --name gf3-first-lab-builder --driver docker-container
           sudo docker buildx inspect --bootstrap
+      - name: Refuse shared secondary storage before expensive GF3 builds
+        run: |
+          set -euo pipefail
+          sudo env GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GF3_BRIDGE_LAB="$GF3_BRIDGE_LAB" \
+            /usr/bin/python3 -I -S -B "$GITHUB_WORKSPACE/harness/tools/gfctl/lab/first_transition/entry.py" \
+            early-clean-daemon "$RUNNER_TEMP/early-daemon.json"
       - name: Build actual legacy and bootstrap and build each ordinary OCI exactly once
         run: |
           set -euo pipefail
@@ -135,6 +144,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/first-evidence"
           printf '%s\n' "LAB ONLY. Independent publisher build and exact clean import; synthetic canonical fixture is NOT canonical PROD2 push. No ARC/OCI payload publication, no production signers. Frozen source $LEGACY, APP $APP, TOOL $TOOL, Actions $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT." > "$RUNNER_TEMP/first-evidence/scope.txt"
+          if sudo test -f "$RUNNER_TEMP/early-daemon.json"; then sudo cat "$RUNNER_TEMP/early-daemon.json" > "$RUNNER_TEMP/first-evidence/early-daemon.json"; fi
           if sudo test -f "$RUNNER_TEMP/first-physical/ef-catalog-contract.json"; then sudo cat "$RUNNER_TEMP/first-physical/ef-catalog-contract.json" > "$RUNNER_TEMP/first-evidence/ef-catalog-contract.json"; fi
           if sudo test -f "$RUNNER_TEMP/first-physical/subjects.json"; then sudo cat "$RUNNER_TEMP/first-physical/subjects.json" > "$RUNNER_TEMP/first-evidence/subjects.json"; fi
           if sudo test -f "/var/lib/gfctl-first-lab-$GITHUB_RUN_ID/steps.jsonl"; then sudo cat "/var/lib/gfctl-first-lab-$GITHUB_RUN_ID/steps.jsonl" > "$RUNNER_TEMP/first-evidence/steps.jsonl"; fi

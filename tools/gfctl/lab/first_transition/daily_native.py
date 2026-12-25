@@ -335,3 +335,73 @@ def transfer_to_site(admission,out,previous_raw,target):
              payload_inode_distinct=True,files=receipt["files"],imported=False,deploy_authorized=False,
              transport="actual owner streaming bytes and protected receiver over local isolated child pipe; no real SSH host")
     return box
+
+def private_containerd_inventory(socket,data_root):
+    """Independent actual ctr readback ONLY through the helper-owned private socket."""
+    home=socket.parent;ct=home/"ct.sock";ctroot=home/"ct-root";ctstate=home/"ct-state"
+    n.need(stat.S_ISSOCK(ct.lstat().st_mode) and not ct.is_symlink() and ct!=socket and
+           all(z.is_dir() and not z.is_symlink() for z in (ctroot,ctstate)) and len({data_root,ctroot,ctstate})==3,
+           "private containerd endpoint or storage roots not distinct")
+    def ctr(*args):return n.cmd("/usr/bin/ctr","--address",str(ct),*args,timeout=10).decode("ascii").splitlines()
+    names=ctr("namespaces","list","-q")
+    matches=[v for v in names if re.fullmatch(r"gf3-pub-[0-9a-f]{12}",v)]
+    n.need(len(names)==len(set(names))<=8 and len(matches)==1 and all(re.fullmatch(r"[a-zA-Z0-9_.-]{1,80}",v) for v in names),
+           "unknown private containerd namespace inventory")
+    counts=[len(ctr("--namespace",v,"images","ls","-q"))+len(ctr("--namespace",v,"containers","ls","-q")) for v in names]
+    n.need(not any(counts),"secondary containerd namespaces contain objects")
+    return {"containerd_socket_distinct":True,"containerd_roots_distinct":True,"containerd_namespace_proven":True,
+            "containerd_namespace_count":len(names),"containerd_objects":sum(counts)}
+
+def early_clean_daemon(out):
+    """Physical secondary-store discriminator before any expensive GF3 image build."""
+    import tempfile
+    n.runtime_source()
+    n.need(out.name=="early-daemon.json" and out.parent.is_dir() and not out.parent.is_symlink() and not os.path.lexists(out),"unsafe bounded early receipt")
+    pub=publisher()
+    primary=pub.Daemon(Path("/var/run/docker.sock"),Path("/var/lib/docker"))
+    def inventory(d):
+        return {key:sorted(d.command(*args).stdout.decode("ascii").splitlines()) for key,args in {
+            "images":("image","ls","--no-trunc","--digests","--format","{{.ID}}|{{.Repository}}|{{.Tag}}|{{.Digest}}"),
+            "containers":("container","ls","-aq","--no-trunc"),"volumes":("volume","ls","-q"),
+            "networks":("network","ls","-q","--no-trunc")}.items()}
+    before=inventory(primary)
+    proof={"kind":"gf3-isolated-clean-daemon-preflight/1","scope":"hosted disposable LAB only, no GF3 build or deploy",
+           "result":"refused","primary_engine":primary.doc("info","--format","{{json .}}",timeout=30)["ServerVersion"],
+           "primary_nonempty":bool(before["images"] and before["containers"]),
+           "primary_image_rows":len(before["images"]),"primary_containers":len(before["containers"]),
+           "primary_before_sha256":n.digest(n.canon(before))}
+    def finish():
+        after=inventory(primary);proof.update(primary_after_sha256=n.digest(n.canon(after)),primary_unchanged_after=after==before)
+        n.need(after==before,"primary inventory changed during independent daemon qualification")
+    try:
+        n.need(proof["primary_nonempty"],"the existing primary Buildx fixture must be nonempty before isolation test")
+        with tempfile.TemporaryDirectory(prefix="gf3de-") as scratch:
+            with pub.fresh_daemon(Path(scratch)) as (sock,data_root):
+                other=pub.Daemon(sock,data_root);seen=inventory(other)
+                proof.update(secondary_engine=other.doc("info","--format","{{json .}}",timeout=30)["ServerVersion"],
+                             secondary_image_rows=len(seen["images"]),secondary_containers=len(seen["containers"]),
+                             distinct_socket=n.describe(primary.socket)!=n.describe(other.socket),distinct_data_root=primary.root!=other.root,
+                             primary_unchanged_during=inventory(primary)==before)
+                proof.update(private_containerd_inventory(sock,data_root))
+                n.need(not seen["images"] and not seen["containers"] and proof["distinct_socket"] and proof["distinct_data_root"] and proof["primary_unchanged_during"],
+                       "secondary store is not physically isolated/empty")
+        finish()
+        proof["result"]="qualified"
+    except BaseException as e:
+        proof["error_type"]=type(e).__name__
+        # No raw dockerd/containerd log or endpoint paths cross the artifact boundary.
+        for marker in ("new Docker engine is not empty","clean isolated containerd Docker engine did not start",
+                       "isolated explicit containerd endpoint did not start","new separate containerd namespace is not empty",
+                       "new separate Docker/containerd engine not empty","clean local dockerd with explicit private containerd did not start",
+                       "clean secondary Docker lacks actual containerd snapshotter","isolated Docker/containerd did not cleanly stop",
+                       "secondary store is not physically isolated/empty","the existing primary Buildx fixture must be nonempty before isolation test"):
+            if marker in str(e):proof["category"]=marker;break
+        else:proof["category"]="other-isolation-refusal"
+        if m:=re.fullmatch(r"new separate Docker/containerd engine not empty counts=\[([0-9]{1,6}), ([0-9]{1,6}), ([0-9]{1,6}), ([0-9]{1,6})\]",str(e)):
+            proof["secondary_inventory_counts"]=list(map(int,m.groups()))
+        finish()
+        raise
+    finally:
+        fd=os.open(out,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+        with os.fdopen(fd,"wb") as stream:
+            stream.write(n.canon(proof)+b"\n");stream.flush();os.fsync(stream.fileno())

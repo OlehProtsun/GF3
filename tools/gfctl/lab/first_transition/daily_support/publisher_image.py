@@ -258,45 +258,95 @@ def verify_loaded(out,socket,*,tool,data_root):
     row,_,_,_=verify_archive(out,tool);scope_guard(row["scope"]);daemon=Daemon(socket,data_root)
     return identity_for(out,daemon,tool,row)
 
+def isolated_daemon_spec(home,version,namespace):
+    """Docker29's data-root is not an independent containerd image-store root."""
+    home=Path(home).resolve(strict=True)
+    need(type(version) is int and version in (3,4) and re.fullmatch(r"gf3-pub-[0-9a-f]{12}",namespace),
+         "unsupported private containerd config version/namespace")
+    root=home/"data";ctroot=home/"ct-root";ctstate=home/"ct-state";csock=home/"ct.sock";sock=home/"docker.sock"
+    for endpoint in (sock,csock):
+        need(len(os.fsencode(endpoint))<100 and not os.path.lexists(endpoint),"short NEW private daemon endpoint required")
+    # Only current config v3/v4. Refuse unverified older config rather than risk shared plugin sockets.
+    disabled=["io.containerd.grpc.v1.cri","io.containerd.cri.v1.images","io.containerd.cri.v1.runtime","io.containerd.nri.v1.nri"]
+    config=("\n".join(["version = "+str(version),
+        "disabled_plugins = "+json.dumps(disabled),
+        "root = "+json.dumps(str(ctroot)), "state = "+json.dumps(str(ctstate)),
+        "[grpc]","address = "+json.dumps(str(csock)),""]) ).encode("ascii")
+    cmd=("/usr/bin/dockerd","--config-file",str(home/"daemon.json"),"--host","unix://"+str(sock),
+        "--data-root",str(root),"--exec-root",str(home/"exec"),"--pidfile",str(home/"dockerd.pid"),
+        "--feature=containerd-snapshotter=true","--containerd",str(csock),
+        "--containerd-namespace",namespace,"--containerd-plugins-namespace",namespace+"-plugins",
+        "--bridge=none","--iptables=false","--ip6tables=false","--ip-forward=false","--ip-masq=false")
+    need(len({root,ctroot,ctstate})==3,"containerd and Docker roots must be different")
+    return {"root":root,"ctroot":ctroot,"ctstate":ctstate,"csock":csock,"sock":sock,"config":config,"dockerd":cmd}
+
+def owned_stop(process):
+    if process is None:return True
+    if process.poll() is None:
+        process.terminate()
+        try:process.wait(timeout=45)
+        except subprocess.TimeoutExpired:
+            # Only the PID we just created in this disposable runner. Never delete or stop primary images/daemon.
+            process.kill();process.wait(timeout=10);return False
+    return process.poll() in (0,-15)
+
 @contextlib.contextmanager
 def fresh_daemon(parent):
-    """Actual clean local containerd-snapshotter Docker instance on an isolated hosted Linux LAB.
-    Uses distinct immutable data/exec roots and does not change installed daemon configuration.
-    Caller must remove the disposable hosted VM, not production. No registry endpoint/publish.
+    """Actual clean local Docker and separately owned containerd on disposable hosted Linux LAB.
+    Docker29 separate --data-root alone was physically refused for sharing image-store contents.
     """
     scope_guard("isolated-lab")
     need(os.geteuid()==0 and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and
          os.environ.get("GITHUB_REPOSITORY")=="OlehProtsun/GF3","fresh daemon requires disposable hosted LAB root")
     parent=Path(parent).resolve(strict=True);need(parent.is_dir(),"parent for isolated daemon")
-    home=Path(tempfile.mkdtemp(prefix="gf3-pub-",dir=parent));root=home/"data";root.mkdir(mode=0o700)
-    # Linux Unix socket path <108 bytes. Config is explicitly blank; no inherited daemon JSON.
-    sock=home/"docker.sock";need(len(os.fsencode(sock))<100,"short private Docker endpoint required")
-    config=home/"daemon.json";write_new(config,b"{}\n");log=home/"dockerd-private.log"
+    home=Path(tempfile.mkdtemp(prefix="gf3-pub-",dir=parent));namespace="gf3-pub-"+secrets.token_hex(6)
+    # Determine the installed official containerd config schema, not a mutable global production config.
+    default=run(("/usr/bin/containerd","config","default"),timeout=15).stdout.decode("ascii")
+    versions=re.findall(r"^version\s*=\s*([0-9]+)\s*$",default,re.M)
+    need(len(versions)==1,"could not identify official containerd config version")
+    plan=isolated_daemon_spec(home,int(versions[0]),namespace);sock=plan["sock"];root=plan["root"];ct=plan["csock"]
+    for folder in (root,plan["ctroot"],plan["ctstate"]):folder.mkdir(mode=0o700)
+    write_new(home/"daemon.json",b"{}\n");write_new(home/"containerd.toml",plan["config"])
     e={k:v for k,v in os.environ.items() if k in LOCAL};e.update(LC_ALL="C")
-    with log.open("xb") as f:
-        p=subprocess.Popen(("/usr/bin/dockerd","--config-file",str(config),"--host","unix://"+str(sock),
-            "--data-root",str(root),"--exec-root",str(home/"exec"),"--pidfile",str(home/"dockerd.pid"),
-            "--feature=containerd-snapshotter=true","--bridge=none",
-            "--iptables=false","--ip6tables=false","--ip-forward=false","--ip-masq=false"),
-            stdin=subprocess.DEVNULL,stdout=f,stderr=f,env=e,start_new_session=True)
+    cp=dp=None
+    def ctr(*args,**kw):return run(("/usr/bin/ctr","--address",str(ct),"--namespace",namespace,*args),**kw)
+    with (home/"containerd-private.log").open("xb") as cl, (home/"dockerd-private.log").open("xb") as dl:
         try:
-            deadline=time.monotonic()+80;d=None
-            while p.poll() is None and time.monotonic()<deadline:
+            cp=subprocess.Popen(("/usr/bin/containerd","--config",str(home/"containerd.toml")),
+                stdin=subprocess.DEVNULL,stdout=cl,stderr=cl,env=e,start_new_session=True)
+            until=time.monotonic()+70;ready=False
+            while cp.poll() is None and time.monotonic()<until:
+                if ct.exists():
+                    try:ready=stat.S_ISSOCK(ct.lstat().st_mode) and ctr("version",timeout=8,check=False).returncode==0
+                    except (OSError,ValueError,subprocess.TimeoutExpired):ready=False
+                    if ready:break
+                time.sleep(1)
+            need(ready and cp.poll() is None,"isolated explicit containerd endpoint did not start")
+            # Namespace creation and reads refer ONLY to the newly started private socket.
+            ctr("namespaces","create",namespace,timeout=10)
+            need(not ctr("images","ls","-q",timeout=10).stdout.strip() and
+                 not ctr("containers","ls","-q",timeout=10).stdout.strip(),"new separate containerd namespace is not empty")
+            dp=subprocess.Popen(plan["dockerd"],stdin=subprocess.DEVNULL,stdout=dl,stderr=dl,env=e,start_new_session=True)
+            deadline=time.monotonic()+90;d=None
+            while cp.poll() is None and dp.poll() is None and time.monotonic()<deadline:
                 if sock.exists():
                     try:d=Daemon(sock,root)
                     except (OSError,ValueError,subprocess.TimeoutExpired):pass
                     if d is not None:break
                 time.sleep(1)
-            need(d is not None and d.root==root,"clean isolated containerd Docker engine did not start")
-            need(not d.command("container","ls","-aq").stdout.strip() and not d.command("image","ls","-aq").stdout.strip(),
-                 "new Docker engine is not empty")
+            need(d is not None and d.root==root and cp.poll() is None and dp.poll() is None,"clean local dockerd with explicit private containerd did not start")
+            info=d.doc("info","--format","{{json .}}",timeout=30)
+            need(any(isinstance(v,list) and "io.containerd.snapshotter.v1" in v for v in info.get("DriverStatus",())),"clean secondary Docker lacks actual containerd snapshotter")
+            counts=[len(d.command("container","ls","-aq").stdout.strip().split()),len(d.command("image","ls","-aq").stdout.strip().split()),
+                    len(ctr("images","ls","-q",timeout=10).stdout.strip().split()),len(ctr("containers","ls","-q",timeout=10).stdout.strip().split())]
+            need(counts==[0,0,0,0],"new separate Docker/containerd engine not empty counts="+str(counts))
             yield sock,root
         finally:
-            if p.poll() is None:
-                p.terminate()
-                try:p.wait(timeout=45)
-                except subprocess.TimeoutExpired:p.kill();p.wait(timeout=10)
-            need(p.poll() in (0,-15),"isolated daemon did not cleanly stop")
+            # Daemon is a client of this exact containerd; shut it down first. No command targets system containerd.
+            graceful_docker=owned_stop(dp)
+            graceful_containerd=owned_stop(cp)
+            if sys.exc_info()[0] is None:need(graceful_docker and graceful_containerd,"isolated Docker/containerd did not cleanly stop")
+
 
 def compiled_ids(raw):
     obj=json_doc(raw);need(type(obj) is dict and obj.get("hasRuntimeSeed") is False and type(obj.get("migrations")) is list,"unexpected compiled EF catalog")

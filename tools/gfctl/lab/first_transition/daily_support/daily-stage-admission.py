@@ -148,7 +148,7 @@ def main(mode,rows,extras,approval,sig,observer_raw):
     # Only owner-local exact streamed invocation; no path substitutions or LAB switch exposed.
     from types import ModuleType
     try:
-        need(type(observer_raw) is bytes and sha(observer_raw)=='c79a9f3d8b1904bba7b035d7151c5326f16264d0857594f922ceeb1bf41a00e6','reviewed observer bytes differ')
+        need(type(observer_raw) is bytes and sha(observer_raw)=='f9eac5c2c44a4c2ba1b1fdbd9b95abebd95ab63ce2c0ec6009f337f97e6bbac1','reviewed observer bytes differ')
         observer=ModuleType('_gfctl_stage_observer');exec(compile(observer_raw,'daily-site-observe.py','exec'),observer.__dict__);ctrl,control=observer.boot_stock()
         need(mode in ('plan','apply','status'),'unknown staging action')
         if mode=='plan':need(approval is sig is None,'read-only plan cannot carry effect approval');answer=plan(observer,ctrl,control,rows,extras)

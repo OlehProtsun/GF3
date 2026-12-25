@@ -82,17 +82,17 @@ def observe(ctrl,control,qraw,qsig,*,fds=None):
 
 def incumbent(ctrl,control,before,target):
     """Independent read-only source check *before* publisher signs, not a startup site grant."""
-    need(hx(before,40) and hx(target,40) and before!=target,'distinct exact release subjects required')
+    need((before is None or hx(before,40)) and hx(target,40) and before!=target,'distinct exact release subjects required')
     def facts():
         review,tools=control.reviewed_tools();need(all(sha(tools[k])==v for k,v in PINNED.items()),'unrecognized stock hooks')
         state=control.load();need(state['owner']=='v2' and state['active'] is None and state['review']==review and pos(state['generation']),'v2 owner is not idle')
         control.maintenance_idle();ingress=control.current_v2_ingress();workload=control.workload();need(hx(ingress) and hx(workload),'unknown workload/queue')
         p=control.stock_preparer();r=p.release;head=p.check_checkout();_,manifest=p.active_release()
-        need(head==manifest['sha']==before,'checkout/active release mismatch; reconcile before qualification')
+        need(head==manifest['sha'] and (before is None or before==head) and hx(head,40) and head!=target,'checkout/active release mismatch; reconcile before qualification')
         need(r.topology()[2]=='gf3-data' and r.maintenance_database('gf3-data')==ctrl.STARTUP_DB,'unexpected active data volume')
         schema,history=ctrl._startup_catalog(ctrl.STARTUP_DB,fenced=False)
         mid=ctrl.sealed_read(control.machine,control.uid,64).decode('ascii').strip();need(hx(mid,32),'invalid machine identity')
-        return {'kind':'gf3-daily-site-incumbent/1','scope':'read-only-before-publisher-consent','owner':'v2','before':before,'target':target,'machine_sha256':sha(('gf3-same-host-release-v1:'+mid).encode('ascii')),'boot':control.boot_id(),'generation':state['generation'],'review':review,'before_schema':schema,'before_history':history,'workload_sha256':workload,'ingress_sha256':ingress,'ledger_sha256':ctrl.digest(state)}
+        return {'kind':'gf3-daily-site-incumbent/1','scope':'read-only-before-publisher-consent','owner':'v2','before':head,'target':target,'machine_sha256':sha(('gf3-same-host-release-v1:'+mid).encode('ascii')),'boot':control.boot_id(),'generation':state['generation'],'review':review,'before_schema':schema,'before_history':history,'workload_sha256':workload,'ingress_sha256':ingress,'ledger_sha256':ctrl.digest(state)}
     start=int(time.time())
     with control.both_locks(switching=True):
         one=facts();tip,run,attempt=control.candidate(target);need(tip==target and pos(run) and pos(attempt),'no canonical target CI');need(one==facts() and int(time.time())-start<=120,'incumbent changed or observation expired')

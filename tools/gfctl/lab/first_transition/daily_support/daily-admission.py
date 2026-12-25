@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Owner-local GF3 daily admission, explicit publisher and site signing roles. No live write or deployment."""
+"""Owner-local GF3 release preparation. Explicit role/operation approvals; never executes Deploy."""
 import argparse,hashlib,json,os,re,socket,stat,subprocess,sys,tempfile,time
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import build_opener,ProxyHandler,HTTPRedirectHandler,Request
 
 HERE=Path(__file__).resolve().parent
-PINS={'owner-sshsig.py':'3f8e91bd240e046716a25281a12de53ed885da61f067788106a5e8371872c671','inspect_oci.py':'7ce4843a2002ccedaa8475671c873d101bd36a846efc5a73982efc125fc0cfc7','ef-evidence.py':'f244d2aa346919e379fa11c6da6c468e7f1233486f813a61899f819a05c1cc7b','daily-site-observe.py':'c79a9f3d8b1904bba7b035d7151c5326f16264d0857594f922ceeb1bf41a00e6','daily-stage-admission.py':'aa91a77bda189b2e14c7e06be00688b9511dbee9b096bd8fef0025523860e648'}
+PINS={'owner-sshsig.py':'3f8e91bd240e046716a25281a12de53ed885da61f067788106a5e8371872c671','inspect_oci.py':'7ce4843a2002ccedaa8475671c873d101bd36a846efc5a73982efc125fc0cfc7','ef-evidence.py':'f244d2aa346919e379fa11c6da6c468e7f1233486f813a61899f819a05c1cc7b','daily-site-observe.py':'f9eac5c2c44a4c2ba1b1fdbd9b95abebd95ab63ce2c0ec6009f337f97e6bbac1','daily-stage-admission.py':'2f9c332ea0a1be01a11965e082465aac99338e558ffa24221d0ac8c13bbc85a2'}
 QWHO='gf3-managed-startup-publisher';QNS='gf3-single-host-startup-qualification-v1';RECEIPT_NS='gf3-daily-publisher-receipt-v1';SWHO='gf3-managed-startup-site';SNS='gf3-single-host-managed-startup-v1';BASE='https://api.github.com/repos/OlehProtsun/GF3/';MAX_AGE=180
 
 def need(ok,msg):
@@ -315,6 +315,16 @@ def import_release(a,qualification):
     need(res.get('kind')=='gf3-publisher-image-placement/1' and res.get('result') in ('already-exact','imported-exact') and res.get('scope')=='publisher-canonical' and res.get('target')==q['target'] and res.get('approval_sha256')==sha(raw) and res.get('archive_sha256')==rr['archive_sha256'] and res.get('image')=={k:q[k] for k in ('release_image_id','platform_digest','config_digest','id_semantics','rootfs_sha256')} and res.get('old_images_preserved') is res.get('runtime_inventory_unchanged') is True and res.get('owner')=='v2' and res.get('boot')==sub['boot'] and res.get('generation')==sub['generation'] and res.get('site_profile_required_after_import') is True and res.get('deploy_authorized') is False,'import/readback not confirmed; do not stage or deploy')
     print('Exact immutable OCI local identity verified; no deployment. Now fresh site role signing.');return res
 
+def publisher_request(a):
+    site=obj(data(a.site,8192),False);need(set(site)=={'host','machine_sha256'} and type(site['host']) is str and hx(site['machine_sha256']),'use independently verified stored site identity')
+    # No signature, no Git mutation, no Docker action. The local commander decides to run this read-only request.
+    ref=gh('git/ref/heads/PROD2');target=ref.get('object',{}).get('sha');need(ref.get('ref')=='refs/heads/PROD2' and ref.get('object',{}).get('type')=='commit' and hx(target,40),'unknown exact canonical target');run=ci(target)
+    raw=remote_source(site['host'],b'main_incumbent(None,'+repr(target).encode('ascii')+b')');v=obj(raw)
+    subject={k:v[k] for k in ('before','target','before_schema','before_history')};need(hx(subject['before'],40) and hx(subject['target'],40) and subject['before']!=target==subject['target'] and all(hx(subject[k]) for k in ('before_schema','before_history')) and ci(target)==run,'invalid/incumbent changed');validate_incumbent(raw,subject,site['machine_sha256'],run,int(time.time()))
+    p=Path(a.out).absolute();need(not os.path.lexists(p) and p.parent.is_dir(),'use new private owner request file');
+    with os.fdopen(os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
+    print('Observed exact canonical candidate and actual incumbent for independent publisher. No signatures, transfer, import or deploy. Request SHA256',sha(raw))
+
 def prepare_release(a):
     # This command starts only after actual publisher build/clean-import/normal-rehearsal evidence and one-time approved support placement.
     # If two distinct custodians hold the keys, use the separate publisher/profile/stage subcommands instead of sharing/forwarding them.
@@ -331,17 +341,23 @@ def prepare_release(a):
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__,allow_abbrev=False);sub=parser.add_subparsers(dest='operation',required=True)
-    for verb in ('publisher','profile','stage'):
-        p=sub.add_parser(verb,allow_abbrev=False);p.add_argument('--host',required=True,help='already verified direct root SSH target (read-only connection only)');p.add_argument('--machine-sha256',required=True,help='independently enrolled managed machine identity from genuine preflight; use stored value, no raw machine-id');p.add_argument('--keys',required=True,help='owner-local .pub files and independently recorded role pins.json');p.add_argument('--out',required=(verb!='stage'),help='new private local output directory');p.add_argument('--owner-key-file',help='dedicated owner-local key fallback; no key copy/reading by Python')
+    for verb in ('publisher','profile','stage','stage-status'):
+        p=sub.add_parser(verb,allow_abbrev=False);p.add_argument('--host',required=True,help=('previously verified root SSH target; explicit staging only after approval' if verb=='stage' else 'previously verified direct root SSH target (read-only connection)'));p.add_argument('--machine-sha256',required=True,help='independently enrolled managed machine identity from genuine preflight; use stored value, no raw machine-id');p.add_argument('--keys',required=True,help='owner-local .pub files and independently recorded role pins.json');p.add_argument('--out',required=(verb in ('publisher','profile')),help='new private local output directory');p.add_argument('--owner-key-file',help='dedicated owner-local key fallback; no key copy/reading by Python')
         if verb=='publisher':
             p.add_argument('--evidence',required=True);p.add_argument('--observation-sha256',required=True,help='exact verified digest from authenticated actual publisher run, not caller booleans');p.add_argument('--previous-catalog',help='exact raw independently observed prior compiled catalog if not in evidence bundle')
         elif verb=='profile':p.add_argument('--qualification',required=True,help='local output from publisher signing role, with receipt')
         else:p.add_argument('--profile',required=True,help='exact local output from site sign step, with receipt')
-        if verb=='stage':p.set_defaults(out='not-used')
+        if verb=='stage-status':p.add_argument('--request',help='exact stage request ID from reviewed approval, optional if pending')
+    p=sub.add_parser('publisher-request',allow_abbrev=False);p.add_argument('--site',required=True,help='private previously verified site.json with host and machine_sha256');p.add_argument('--out',required=True,help='new private read-only source request file')
     p=sub.add_parser('prepare-release',allow_abbrev=False);p.add_argument('--site',required=True,help='private previously verified site.json with host and machine_sha256');p.add_argument('--keys',required=True);p.add_argument('--evidence',required=True,help='actual authenticated publisher output directory');p.add_argument('--observation-pin-file',required=True,help='SHA256 receipt text from authenticated exact publisher result, no hand typing');p.add_argument('--previous-catalog');p.add_argument('--out',required=True);p.add_argument('--publisher-key-file');p.add_argument('--site-key-file');p.add_argument('--approval-key-file')
     p=parser.parse_args(argv)
     if p.operation=='prepare-release':prepare_release(p)
-    else:need(hx(p.machine_sha256),'use independently verified machine digest');{'publisher':publisher,'profile':profile,'stage':stage_local}[p.operation](p)
+    elif p.operation=='publisher-request':publisher_request(p)
+    else:
+        need(hx(p.machine_sha256),'use independently verified machine digest')
+        if p.operation=='stage-status':
+            h,pub,_=roles(p.keys,stage=True);f=Path(p.profile);rows={n:data(f/n,16384) for n in STAGE_FILES};extras={n:data(f/n,8192) for n in RECEIPT_FILES};q=obj(rows['qualification.json']);site=obj(rows['profile.json']);need(site['machine_sha256']==p.machine_sha256 and (p.request is None or hx(p.request,32)),'status subject differs');check_sig(h['kg'](),pub['publisher'],QWHO,QNS,rows['qualification.json'],rows['qualification.json.sig']);check_sig(h['kg'](),pub['site'],SWHO,SNS,rows['profile.json'],rows['profile.json.sig']);r=obj(stage_remote(p.host,'status',rows,extras,p.request));need(r.get('kind')=='gf3-daily-stage-status/1','unknown stage status');print(json.dumps(r,sort_keys=True));return
+        {'publisher':publisher,'profile':profile,'stage':stage_local}[p.operation](p)
 
 if __name__=='__main__':
     try:main()

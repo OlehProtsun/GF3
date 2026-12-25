@@ -104,4 +104,22 @@ class Case(unittest.TestCase):
   for bad in ("Driver: remote\nEndpoint: tcp://example.invalid:2376\n","Driver: docker-container\nEndpoint: unix://"+str(sock)+"\nEndpoint: default\n","Driver: docker-container\nEndpoint: tcp://example.invalid:2376\n"):
    result(bad)
    with self.assertRaises(ValueError):p.verify_builder(d,"test")
+ def test_16_dedicated_private_containerd_and_namespaces(self):
+  import tomllib
+  h=self.r/"home";h.mkdir();ns="gf3-pub-123456abcdef"
+  for version in (3,4):
+   spec=p.isolated_daemon_spec(h,version,ns);doc=tomllib.loads(spec["config"].decode("ascii"));cmd=spec["dockerd"]
+   self.assertEqual(doc["root"],str(h/"ct-root"));self.assertEqual(doc["state"],str(h/"ct-state"))
+   self.assertEqual(doc["grpc"]["address"],str(h/"ct.sock"));self.assertIn("io.containerd.grpc.v1.cri",doc["disabled_plugins"])
+   self.assertIn("io.containerd.nri.v1.nri",doc["disabled_plugins"])
+   def value(flag):return cmd[cmd.index(flag)+1]
+   self.assertEqual(value("--containerd"),str(h/"ct.sock"));self.assertEqual(value("--containerd-namespace"),ns)
+   self.assertEqual(value("--containerd-plugins-namespace"),ns+"-plugins")
+   self.assertEqual(value("--data-root"),str(h/"data"));self.assertNotEqual(doc["root"],value("--data-root"))
+   for flag in ("--bridge=none","--iptables=false","--ip6tables=false","--ip-forward=false","--ip-masq=false"):
+    self.assertIn(flag,cmd)
+  for version,ns2 in ((1,ns),(2,ns),(3,"moby"),(True,ns)):
+   with self.assertRaises(ValueError):p.isolated_daemon_spec(h,version,ns2)
+  (h/"ct.sock").touch()
+  with self.assertRaises(ValueError):p.isolated_daemon_spec(h,3,ns)
 if __name__=="__main__":unittest.main(verbosity=2)

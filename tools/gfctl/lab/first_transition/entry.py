@@ -10,6 +10,10 @@ def main():
     mode=sys.argv[1]
     if mode=="init":
         n.need(len(sys.argv)==6,"init exact paths required");n.init(*(Path(v).resolve() for v in sys.argv[2:]));return 0
+    if mode=="early-clean-daemon":
+        n.need(len(sys.argv)==3,"one early clean discriminator receipt path required")
+        from daily_native import early_clean_daemon
+        early_clean_daemon(Path(sys.argv[2]).absolute());return 0
     n.need(n.data(n.R/"LAB-ONLY.json")["run"]==os.environ["GITHUB_RUN_ID"],"unowned LAB")
     if mode=="stock-negative":
         r,pp,c=n.modules();target=n.subject("v2")["revision"];calls=[]
