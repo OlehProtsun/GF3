@@ -1,0 +1,68 @@
+name: GF3 isolated private daemon umask A-B diagnostic
+on:
+  push:
+    branches: [codex/gf3-daily-umask-diagnostic-1225]
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    if: github.repository == 'OlehProtsun/GF3' && github.event_name == 'push' && github.ref == 'refs/heads/codex/gf3-daily-umask-diagnostic-1225'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: harness
+          persist-credentials: false
+          sparse-checkout: |
+            tools/gfctl/lab/first_transition
+      - name: Verify the exact frozen helper and synthetic umask discriminator
+        run: |
+          set -euo pipefail
+          test "$(git -C "$GITHUB_WORKSPACE/harness" rev-parse HEAD)" = "$GITHUB_SHA"
+          cd "$GITHUB_WORKSPACE/harness/tools/gfctl/lab/first_transition"
+          printf '%s\n' '036c8d1d25dc1025593ed889724217bc42ad9638ebc0aa045725e6d928ad29df  daily_support/publisher_image.py' 'f746232bb844144e6b425c292a515a84d3b328b780e99ba8b75515ed040b48a2  primary_network.py' '6535cee0293c70c2b0c847bb6a68e9e6c660a0b2a9161f035d39aafd7bf3ae22  probe_umask_ab.py' '2790687a89048cb882c138402b15959de816b5aeb05ac4f9573d6acac0f78463  test_probe_umask_ab.py' | sha256sum --check
+          /usr/bin/python3 -I -S -B test_probe_umask_ab.py
+      - name: Match original disposable Docker runner and create only the local Buildx fixture
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REPOSITORY" = OlehProtsun/GF3
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/codex/gf3-daily-umask-diagnostic-1225
+          test "$(hostname)" != gf-prod-01
+          test ! -e /opt/gf && test ! -e /etc/gfctl && test ! -e /var/lib/gf3-deploy
+          test ! -e /etc/gfctl-v2-managed-hooks && test ! -e /etc/gfctl-disposable.json
+          test -z "$(docker ps -aq)" && test "$(docker context inspect -f '{{.Endpoints.docker.Host}}')" = unix:///var/run/docker.sock
+          test "$(docker info --format '{{.DockerRootDir}}')" = /var/lib/docker
+          docker info -f '{{json .DriverStatus}}' | grep -q 'io.containerd.snapshotter.v1'
+          command -v as && command -v ld && command -v containerd && command -v ctr && command -v unshare && command -v nsenter && command -v ip && command -v curl
+          sudo docker buildx version
+          sudo docker buildx create --use --name gf3-first-lab-builder --driver docker-container
+          sudo docker buildx inspect --bootstrap
+      - name: Single synthetic scratch OCI and two private daemon child umasks
+        run: |
+          set -euo pipefail
+          sudo env GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            /usr/bin/python3 -I -S -B "$GITHUB_WORKSPACE/harness/tools/gfctl/lab/first_transition/probe_umask_ab.py" \
+            --out "$RUNNER_TEMP/umask-probe.json"
+      - name: Retain only bounded typed synthetic A-B receipts
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/umask-evidence"
+          printf '%s\n' "LAB ONLY. Static synthetic nonroot probe, one private OCI, two actual owned daemon child umasks; no GF3 build or deploy, no OCI/key/database uploads. Actions $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT." > "$RUNNER_TEMP/umask-evidence/scope.txt"
+          if sudo test -f "$RUNNER_TEMP/umask-probe.json"; then
+            test "$(sudo stat -c '%s' "$RUNNER_TEMP/umask-probe.json")" -le 65536
+            sudo cat "$RUNNER_TEMP/umask-probe.json" > "$RUNNER_TEMP/umask-evidence/umask-probe.json"
+          fi
+          (cd "$RUNNER_TEMP/umask-evidence" && sha256sum ./*.txt ./*.json 2>/dev/null > checksums || sha256sum ./scope.txt > checksums)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: isolated-umask-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/umask-evidence
+          if-no-files-found: error
+          retention-days: 30
