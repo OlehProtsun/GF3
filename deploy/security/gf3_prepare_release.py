@@ -270,11 +270,11 @@ FIRST_PINNED = {
     "DataAccessLayer/DataAccessLayer.csproj": "1714c115cb6d6b448ed5ff050a5bc9362e18e913",
     "DataAccessLayer/Gf3LegacyMigrationSources.targets": "a3d5aa57407c92f91d94c9c149333e1c382eeb2e",
     "DataAccessLayer/Models/DataBaseContext/Extensions.cs": "b5523dfa1fcedc031bd79c04b8cd17aa7e21ac1d",
-    "GF3.Tests/GfctlV2MigrationTests.cs": "e8bdc76d61b37ec0515bd6dead582b177a8b27f5",
+    "GF3.Tests/GfctlV2MigrationTests.cs": "a013280063fcd8e40dc0f0d0a6054dd3656192f2",
     "GF3.WebApi/Infrastructure/DatabaseMigrationStartup.cs": "9a3e42cb36674effc3d1a533ff4e4e4918d1f46b",
     "GF3.WebApi/Infrastructure/GfctlEfCatalog.cs": "cbb97171d42b63a6aefa8a372beeca18735759bf",
-    "GF3.WebApi/Infrastructure/GfctlV2Startup.cs": "9dde80c12b914a470995d2948175538a6f8b14f7",
-    "GF3.WebApi/Program.cs": "8af1a34d6ef1c25b139487c81c61499a22e05db3",
+    "GF3.WebApi/Infrastructure/GfctlV2Startup.cs": "07ff389ae727c67c87af3dd6b7c99453592ff8d2",
+    "GF3.WebApi/Program.cs": "a214cf3923c01163e4b60e333b7112194363ee6d",
     "deploy/security/tests/rehearse_release.py": "3a66ed9308ba6f3be9b0be586045feea6664da33",
 }
 FIRST_HOOKS = {"prepare": HELPER_PATH, "engine": ENGINE_PATH, "control": "deploy/security/gf3_same_host_control.py"}
