@@ -128,7 +128,7 @@ def current_catalog(image_id):
     return json.loads(cmd("docker","run","--rm","--pull","never","--network","none","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges",
         "--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=32m","-e","ASPNETCORE_ENVIRONMENT=GfctlEvidenceLab","-e","DOTNET_ENVIRONMENT=GfctlEvidenceLab",image_id,"--gfctl-v2-inspect-ef",timeout=120))
 # Immutable raw Git diff of final app-only projection. Test fixture bytes are not permissions.
-ROSTER_SHA256="f9209424d8d6404b9ff2c9c86e6233c55a7678a07075285f99769b24f602e82c"
+ROSTER_SHA256="4e75712084ef2e613d0df3f4c5bf0f905e20268dd2bac709d039a9b5aaf56f64"
 HERO_TEST="deploy/security/tests/rehearse_release.py"
 HERO_ROW=":100644 100644 4a7a75eb30a05e681337ee8d4e56e98b78938f03 3a66ed9308ba6f3be9b0be586045feea6664da33 M"
 def roster_args(target):return ("diff","--raw","--no-abbrev","--no-renames","--no-ext-diff","-z",BASE,target,"--")

@@ -6,8 +6,8 @@ permissions:
   contents: read
   actions: read
 env:
-  APP: cdf7182fbec1fb1305ed355f8db8c3fc7cb44809
-  TOOL: fe3c38163706f760984315f69e372f40dfe94d96
+  APP: 566390e0ac3be1c75311c712b7a52234b904e24f
+  TOOL: c0032b93b2e866aa142fdb204436b6061c241349
   LEGACY: 1a8d5da3f2a1e874bba2a8e59232fee01cec880f
   GF3_BRIDGE_LAB: retained-synthetic-only
 jobs:
@@ -50,11 +50,11 @@ jobs:
           test "$(git -C tool rev-parse HEAD)" = "$TOOL"
           test "$(git -C application rev-parse HEAD)" = "$APP"
           test "$(git -C legacy rev-parse HEAD)" = "$LEGACY"
-          test "$(git -C application rev-parse HEAD^{tree})" = a934d9b19a4256b4dca884049dce5a35a62b787c
-          test "$(git -C tool rev-parse HEAD^{tree})" = 2cc4a1cf008b8004b138a7d0a1bfd3dd237076c1
+          test "$(git -C application rev-parse HEAD^{tree})" = 7ac0982e4c1369a6f57ecd8e51f4e83401fc3d09
+          test "$(git -C tool rev-parse HEAD^{tree})" = 0cbf9e3ca751b1658997fac584963d4ee335b961
           python3 -m pip --isolated download --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r tool/tools/gfctl/requirements-tui.lock -d "$RUNNER_TEMP/wheels"
           python3 -B tool/tools/gfctl-live-placement/build.py --repo "$GITHUB_WORKSPACE/tool" --revision "$TOOL" --wheels "$RUNNER_TEMP/wheels" --out "$RUNNER_TEMP/gfctl-live-r4.pyz"
-          echo "b5ec09338a35dce7211817c6a2e4c1c9e5e246f2644818bdc357262bfd54f1e5  $RUNNER_TEMP/gfctl-live-r4.pyz" | sha256sum --check
+          echo "f99b6d41faa8840589cb67e9bd729b3260227e1a02ddfe9f1321533d91864095  $RUNNER_TEMP/gfctl-live-r4.pyz" | sha256sum --check
           GFCTL_FIRST_TEST_APP="$GITHUB_WORKSPACE/application" python3 -B harness/tools/gfctl/lab/first_transition/test_main.py
           /usr/bin/python3 -I -S -B harness/tools/gfctl/lab/first_transition/test_bridge_probe.py
           command -v dotnet && dotnet --list-sdks
