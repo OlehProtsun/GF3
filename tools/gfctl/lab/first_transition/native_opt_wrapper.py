@@ -16,8 +16,8 @@ import subprocess as sp
 import sys
 
 # Root updates these two constants from the independently verified final TOOL and built kit.
-PIN_TOOL="59c1c62adf2ee5cbd97f238cf493faa113c2e8e1"
-PIN_KIT="4da09f63f0517ed07269cda495e631608fd5726ad60d271d53b7010ccd8d848d"
+PIN_TOOL="5ed42ce5470a6511246ae8357f3db61af812aef8"
+PIN_KIT="b6d5f8b127a13c251d31e19deaf0b925ebe42e40b02257beddc65fc3ed6d5c19"
 PIN_FIXTURE="aed5de23aa81216eb9a5c3eefc66b1af7b0a58d03b833ec246830252464225ad"
 BRANCH="refs/heads/codex/gf3-single-server-simplified-offsite-1226"
 ACL=("system.posix_acl_access","system.posix_acl_default")

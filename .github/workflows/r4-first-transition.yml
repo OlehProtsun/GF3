@@ -50,7 +50,7 @@ jobs:
           echo "f17917335c73621d7c6711a7ef481ec99d5136a07a262c43554bc168915810ad  tool/tools/gfctl/lab/native_single_host_offsite.py" | sha256sum --check
           echo "aed5de23aa81216eb9a5c3eefc66b1af7b0a58d03b833ec246830252464225ad  harness/tools/gfctl/lab/first_transition/native_offsite_fixture.py" | sha256sum --check
           install -m 0644 harness/tools/gfctl/lab/first_transition/native_offsite_fixture.py tool/tools/gfctl/lab/native_single_host_offsite-push.py
-          echo "3722c18ea051d232e33edfa21e3745775dbc6c2bc9ccaea9a6f751f912c75b51  harness/tools/gfctl/lab/first_transition/native_opt_wrapper.py" | sha256sum --check
+          echo "fde83d64e37d846be915921c523b80f122810d439b3c5fd4a0f5f6b0b1bad58d  harness/tools/gfctl/lab/first_transition/native_opt_wrapper.py" | sha256sum --check
           install -m 0644 harness/tools/gfctl/lab/first_transition/native_opt_wrapper.py tool/tools/gfctl/lab/native_opt_wrapper.py
           sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REF="$GITHUB_REF" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 -I -S -B "$GITHUB_WORKSPACE/tool/tools/gfctl/lab/native_opt_wrapper.py" --kit "$RUNNER_TEMP/gfctl-live-r4.pyz" --tool-sha "$TOOL" --receipt /var/lib/gfctl-native-offsite-receipt.json
           test "$(sudo stat -c '%s' /var/lib/gfctl-native-offsite-receipt.json)" -le 65536
