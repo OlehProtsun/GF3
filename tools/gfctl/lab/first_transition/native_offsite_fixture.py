@@ -338,6 +338,27 @@ def placement_observation(target,launcher):
     print(json.dumps({"lab_operator_placement":report},sort_keys=True),flush=True);return report
 
 
+
+def isolated_opt_source(e):
+    # The wrapper makes a *private* bind in its own mount namespace, never over PID1's /opt.
+    # The systemd service gets the same source through a LAB-only BindReadOnlyPaths drop-in.
+    require(e.get("GFCTL_NATIVE_LAB_PRIVATE_OPT")=="private-opt-bind-v1" and
+            re.fullmatch(r"[1-9][0-9]{1,19}",e.get("GITHUB_RUN_ID","")) and
+            re.fullmatch(r"[1-9][0-9]{0,5}",e.get("GITHUB_RUN_ATTEMPT","")),"private native LAB wrapper required")
+    source=Path("/run")/("gfctl-native-opt-"+e["GITHUB_RUN_ID"]+"-"+e["GITHUB_RUN_ATTEMPT"])
+    sudo_uid=int(e.get("SUDO_UID","0"));sudo_gid=int(e.get("SUDO_GID","0"));require(0<sudo_uid<65534 and 0<sudo_gid<65534,"expected isolated sudo-runner identity")
+    fd=os.open(source,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        st=verify_fixture_fd(fd,source,directory=True,require_private=True)
+        require(stat.S_IMODE(st.st_mode)==0o700 and os.path.samestat(st,Path("/opt").stat()) and
+                not os.path.samestat(st,Path("/proc/1/root/opt").stat()) and
+                not os.path.samestat(Path("/proc/self/ns/mnt").stat(),Path("/proc/1/ns/mnt").stat()),
+                "private /opt bind not proven; PID1 must keep original /opt")
+        require(not any(acl_flags(fd)),"new private /opt unexpectedly has ACL")
+    finally:os.close(fd)
+    return source
+
+
 def main():
     a=argparse.ArgumentParser();a.add_argument("--kit",type=Path,required=True,help="newly built exact gfctl-live-r4.pyz")
     a.add_argument("--tool-sha",required=True);a.add_argument("--receipt",type=Path,required=True);opts=a.parse_args()
@@ -356,9 +377,11 @@ def main():
     target=Path("/opt/gfctl-v2-operator");site=Path("/etc/gfctl-v2-managed-hooks/trust/site")
     lk1=Path("/var/lib/gf3-deploy/gfctl-prepare.lock");lk2=Path("/run/lock/gf3-prod-deploy.lock")
     runtime_enable=timer.parent/"timers.target.wants"/timer.name
+    service_drop=service.with_name(service.name+".d")
+    source=isolated_opt_source(e)
     require(opts.receipt==Path("/var/lib/gfctl-native-offsite-receipt.json"),"exact disposable root receipt only")
     for p in (opts.receipt,base,target,ctr,okit.parent,adm.parents[1],launcher.parent,site.parents[1],roll.parent,lk1.parent,lk2,service,timer,
-              timer.with_name(timer.name+".d"),runtime_enable,Path("/opt/gf"),Path("/usr/local/bin/gfctl"),
+              timer.with_name(timer.name+".d"),service_drop,runtime_enable,Path("/opt/gf"),Path("/usr/local/bin/gfctl"),
               Path("/usr/local/bin/gfctl-v2"),Path("/etc/gfctl-v2-offsite"),Path("/etc/gfctl-v2/notifications.json"),
               Path("/var/lib/docker/volumes/gf3-data")):
         require(not os.path.lexists(p),"not an empty disposable GF3 runner")
@@ -414,14 +437,17 @@ def main():
     for name,path in (("gfctl-v2-offsite.service",service),("gfctl-v2-offsite.timer",timer)):
         write(path,(root/"tools/gfctl/controller-systemd"/name).read_bytes(),0o644)
     write(launcher,(sroot/"offsite-run").read_bytes(),0o700);write(lk1,b"");write_stock_lock(lk2)
-    # LAB acceleration is fixed and added BEFORE fingerprinting, not a bypass for a previous cold signature.
+    # Both LAB-only drop-ins are created BEFORE fingerprinting. Product service bytes stay exact;
+    # real PID1 service must observe the same private read-only source as the fixture process.
+    bind_config=("[Service]\nBindReadOnlyPaths="+str(source)+":/opt\n").encode("ascii")
+    write(service_drop/"private-opt.conf",bind_config,0o644)
     write(timer.with_name(timer.name+".d")/"qualify.conf",b"[Timer]\nOnActiveSec=3s\nAccuracySec=100ms\n",0o644)
     fd=fixture_directory(runtime_enable.parent)
     try:runtime_enable.symlink_to(timer)
     finally:os.close(fd)
     run("systemctl","daemon-reload");run("systemd-analyze","verify",str(service),str(timer))
     gate=runpy.run_path(str(ctr/"gf3_same_host_control.py"))
-    roots=(service,timer,timer.with_name(timer.name+".d"),runtime_enable)
+    roots=(service,service_drop,timer,timer.with_name(timer.name+".d"),runtime_enable)
     def measured():return gate["scheduler_inventory"](uid=0,roots=roots,at_spools=(),jobs=gate["EMPTY_JOBS"])
     # Real systemd transactions can last far longer than six seconds immediately after
     # daemon-reload. Wait for the unchanged stock guard's true quiet readback, not a bypass.
@@ -439,7 +465,8 @@ def main():
         require(busy.returncode==3 and b'offsite-entry-not-admitted' in busy.stdout and
                 b'offsite-not-enrolled' not in busy.stdout,"entry ran during EX update")
     finally:os.close(exfd)
-    got=threading.Event();done=threading.Event();st=base.stat()
+    got=threading.Event();effective_opt=threading.Event();done=threading.Event();st=base.stat()
+    expected_opt=source.stat();entry_sha=h((sroot/"gfctl").read_bytes())
     def monitor_kernel():
         while not done.is_set() and not got.is_set():
             for row in Path("/proc/locks").read_text().splitlines():
@@ -451,7 +478,13 @@ def main():
                 try:
                     if ("gfctl-v2-offsite.service" not in Path("/proc",pid,"cgroup").read_text() or
                             str(launcher).encode() not in Path("/proc",pid,"cmdline").read_bytes()):continue
-                except FileNotFoundError:continue
+                    effective=Path("/proc",pid,"root","opt")
+                    if not os.path.samestat(effective.stat(),expected_opt):continue
+                    ep=effective/"gfctl-v2-operator/bin/gfctl"
+                    with ep.open("rb") as f:raw=f.read(32769)
+                    if len(raw)>32768 or h(raw)!=entry_sha:continue
+                    effective_opt.set()
+                except (FileNotFoundError,ProcessLookupError,PermissionError):continue
                 other=os.open(base,os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY)
                 try:
                     try:fcntl.flock(other,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -485,7 +518,8 @@ def main():
         print(json.dumps({"lab_timer_terminal_success":last},sort_keys=True),flush=True)
         require(placement["outside_systemd_admission_probe"]["passed"] and
                 quiet("after-timer")==pinned and not Path("/var/lib/gfctl-v2-offsite/ledger.json").exists(),"wrong terminal evidence")
-        require(got.is_set(),"no observed EX refusal during the actual systemd service SH lease")
+        require(got.is_set() and effective_opt.is_set(),"no observed exact private /opt, entry bytes and EX refusal during actual systemd SH lease")
+        require(not os.path.samestat(source.stat(),Path("/proc/1/root/opt").stat()),"PID1 original /opt was overlaid")
         require(not Path("/var/lib/gfctl-v2-notify").exists(),"unexpected mail/SMTP activation")
         # No writes to the selected generation or signed bytes. Add an orphaned fixture claim;
         # the same fully verified observer may diagnose but may NOT tick or send mail.
@@ -497,6 +531,8 @@ def main():
                 b'offsite-not-enrolled' not in busy.stdout,"entry ran despite unresolved TOOL claim")
         write(opts.receipt,canon({"kind":"gfctl-native-offsite-unsigned-lab-only","tool_sha":rev,"package_sha256":sha,
              "workflow_run":e["GITHUB_RUN_ID"],"attempt":e.get("GITHUB_RUN_ATTEMPT"),"type":"exec","real_systemd_trigger":True,"timer_terminal_observation":last,"placed_inode_custody":placement,
+             "actual_service_private_opt_inode_verified":True,"actual_service_entry_sha256":entry_sha,
+             "lab_service_bind_dropin_sha256":h(bind_config),"pid1_original_opt_separate":True,
              "tested_scheduler_projection":pinned,"signed_operator":True,"explicit_runner_ancestor_custody":custody,"real_stock_lock_contention":True,
              "real_exclusive_update_refused_during_timer":True,"timer_refused_while_exclusive":True,"timer_refused_unselected_claim":True,
              "no_offsite_enrollment":True,"prod_cold_qualification":False})+b"\n")

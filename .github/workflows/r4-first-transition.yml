@@ -8,7 +8,7 @@ permissions:
   actions: read
 env:
   APP: 566390e0ac3be1c75311c712b7a52234b904e24f
-  TOOL: 47b74f502a4fe9436249baede235c7b8bd2204a6
+  TOOL: 59c1c62adf2ee5cbd97f238cf493faa113c2e8e1
   LEGACY: 1a8d5da3f2a1e874bba2a8e59232fee01cec880f
   GF3_BRIDGE_LAB: retained-synthetic-only
 jobs:
@@ -31,20 +31,26 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git -C tool rev-parse HEAD)" = "$TOOL"
-          test "$(git -C tool rev-parse HEAD^{tree})" = 33cc3f5d3f48cc2cfd8fa2153631c853506eb0b3
+          test "$(git -C tool rev-parse HEAD^{tree})" = 6af128f0d5ad49fedc69c9120005d37151f1b8bd
           python3 -m pip --isolated download --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r tool/tools/gfctl/requirements-tui.lock -d "$RUNNER_TEMP/wheels"
           python3 -B tool/tools/gfctl-live-placement/build.py --repo "$GITHUB_WORKSPACE/tool" --revision "$TOOL" --wheels "$RUNNER_TEMP/wheels" --out "$RUNNER_TEMP/gfctl-live-r4.pyz"
-          echo "161e1506954487a4733388bb4cbc629da7689935694f175bb1e8a8f2448271f7  $RUNNER_TEMP/gfctl-live-r4.pyz" | sha256sum --check
+          echo "4da09f63f0517ed07269cda495e631608fd5726ad60d271d53b7010ccd8d848d  $RUNNER_TEMP/gfctl-live-r4.pyz" | sha256sum --check
           # Verified separate LAB-only fixture; original product source remains untouched.
           echo "f17917335c73621d7c6711a7ef481ec99d5136a07a262c43554bc168915810ad  tool/tools/gfctl/lab/native_single_host_offsite.py" | sha256sum --check
-          echo "d2f8e4af275c173c6bf0cf899791dbc12b7fd648bf9b64538575bc6de0bbcc43  harness/tools/gfctl/lab/first_transition/native_offsite_fixture.py" | sha256sum --check
+          echo "aed5de23aa81216eb9a5c3eefc66b1af7b0a58d03b833ec246830252464225ad  harness/tools/gfctl/lab/first_transition/native_offsite_fixture.py" | sha256sum --check
           install -m 0644 harness/tools/gfctl/lab/first_transition/native_offsite_fixture.py tool/tools/gfctl/lab/native_single_host_offsite-push.py
-          sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REF="$GITHUB_REF" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 -I -S -B "$GITHUB_WORKSPACE/tool/tools/gfctl/lab/native_single_host_offsite-push.py" --kit "$RUNNER_TEMP/gfctl-live-r4.pyz" --tool-sha "$TOOL" --receipt /var/lib/gfctl-native-offsite-receipt.json
+          echo "3722c18ea051d232e33edfa21e3745775dbc6c2bc9ccaea9a6f751f912c75b51  harness/tools/gfctl/lab/first_transition/native_opt_wrapper.py" | sha256sum --check
+          install -m 0644 harness/tools/gfctl/lab/first_transition/native_opt_wrapper.py tool/tools/gfctl/lab/native_opt_wrapper.py
+          sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REF="$GITHUB_REF" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 -I -S -B "$GITHUB_WORKSPACE/tool/tools/gfctl/lab/native_opt_wrapper.py" --kit "$RUNNER_TEMP/gfctl-live-r4.pyz" --tool-sha "$TOOL" --receipt /var/lib/gfctl-native-offsite-receipt.json
           test "$(sudo stat -c '%s' /var/lib/gfctl-native-offsite-receipt.json)" -le 65536
           sudo cat /var/lib/gfctl-native-offsite-receipt.json > "$RUNNER_TEMP/offsite-native.json"
+          test "$(sudo stat -c '%s' /var/lib/gfctl-native-offsite-mount-receipt.json)" -le 65536
+          sudo cat /var/lib/gfctl-native-offsite-mount-receipt.json > "$RUNNER_TEMP/offsite-native-mount.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: isolated-offsite-native-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/offsite-native.json
+          path: |
+            ${{ runner.temp }}/offsite-native.json
+            ${{ runner.temp }}/offsite-native-mount.json
           if-no-files-found: error
           retention-days: 30
