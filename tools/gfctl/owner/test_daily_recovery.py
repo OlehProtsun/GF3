@@ -59,6 +59,10 @@ class Recovery(unittest.TestCase):
         self.pre();self.q['ci']['attempt']=99;put(self.active,self.q)
         with self.assertRaises((ValueError,OSError)):self.through_entry()
         self.assertTrue(self.active.is_file());self.assertFalse(self.calls)
+    def test_numeric_zero_is_not_a_positive_no_transfer_statement(self):
+        fact=d.expected_no_transfer(self.active.read_bytes(),self.q);fact["any_outward_effect"]=0;put(self.review/"no-transfer-exit.json",fact)
+        with self.assertRaises(ValueError):self.through_entry()
+        self.assertTrue(self.active.is_file());self.assertEqual(self.calls,[])
     def test_no_transfer_contradicted_by_intent_refused(self):
         self.pre();put(self.review/'intent-transfer.json',{'unexpected':True})
         with self.assertRaises(ValueError):self.through_entry()
@@ -178,5 +182,68 @@ class Lease(unittest.TestCase):
                 with patch.object(p,'scope_guard'),patch.object(p,'tool_pin',return_value=root),patch.object(p,'Daemon',Daemon),patch.object(p,'canonical_ci',side_effect=phase('ci',{})),patch.object(p,'verify_builder',side_effect=phase('builder','known')),patch.object(p,'git_source',side_effect=phase('git',1)),self.assertRaises(ValueError):
                     p.build_once(root,'a'*40,out,tool=root,expected_tree='b'*40,scope='publisher-canonical',claim=lambda:target.mkdir(mode=0o700))
                 self.assertEqual(target.exists(),at=='docker');self.assertEqual(called,[('buildx','build')] if at=='docker' else [])
+
+class BeforeChildDisk(unittest.TestCase):
+    def public_fixture(self):
+        c=base.Case();c.setUp();self.addCleanup(c.doCleanups);c.seed();return c
+    def test_owner_pin_enospc_before_claim_allows_new_explicit_invocation_only(self):
+        c=self.public_fixture();open_=Path.open
+        def fail(path,*args,**kw):
+            if path.name=="observation.sha256" and path.parent.name.startswith("issuer-review-"):raise OSError(28,"LAB ENOSPC before child")
+            return open_(path,*args,**kw)
+        with patch.object(Path,"open",new=fail),self.assertRaises(OSError):c.exercise()
+        self.assertEqual(c.calls,["publisher-request"]);self.assertFalse((c.home/"active-admission.json").exists())
+        self.assertFalse((c.home/"runs"/c.q["target"]/"admission").exists());c.exercise()
+        self.assertEqual(c.calls,["publisher-request","publisher-request","prepare-release"])
+    @unittest.skipIf(os.name=="nt","requires POSIX directory fsync")
+    def test_global_active_parent_must_sync_before_child_known_failure_retires_own_file_only(self):
+        c=self.public_fixture();active=c.home/"active-admission.json";order=[];real=d.sync_dirs
+        def fail(*paths):
+            if paths==(c.home,) and active.exists():
+                order.append("exclusive-complete-unpublished-to-child");self.assertEqual(d.read(active),raw(c.q));raise OSError(28,"LAB failed directory fsync")
+            return real(*paths)
+        with patch.object(d,"sync_dirs",side_effect=fail),self.assertRaises(OSError):c.exercise()
+        self.assertEqual(order,["exclusive-complete-unpublished-to-child"]);self.assertEqual(c.calls,["publisher-request"])
+        self.assertFalse(active.exists());self.assertEqual(list(c.home.glob(".admission-*.pending")),[]);c.exercise()
+        self.assertEqual(c.calls.count("prepare-release"),1)
+    def test_global_active_never_replaces_unrelated_prior_subject(self):
+        c=self.public_fixture();active=c.home/"active-admission.json";active.write_bytes(b"other subject")
+        with self.assertRaises((FileExistsError,OSError)):d.publish_active(active,raw(c.q))
+        self.assertEqual(active.read_bytes(),b"other subject");self.assertEqual(list(c.home.glob(".admission-*.pending")),[])
+    @unittest.skipUnless(sys.platform=="linux","enrolled Linux issuer")
+    def test_real_atomic_build_claim_material_enospc_no_build_new_manual_retry_builds_once(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);target=root/("c"*40);out=target/"material";seen=[];cap=[]
+            class Engine:
+                def __init__(self,*args):pass
+                def command(self,*args,**kw):
+                    seen.append(args[:2]);self_path=target/"incumbent.json";assert self_path.read_bytes()==b"subject\n" and out.is_dir()
+                    raise ValueError("uncertain physical build")
+            mkdir=Path.mkdir
+            def fail(path,*args,**kw):
+                if path.name=="material" and path.parent.name.startswith(".before-build-"):cap.append("ENOSPC");raise OSError(28,"LAB before Buildx")
+                return mkdir(path,*args,**kw)
+            def invoke():
+                return p.build_once(root,target.name,out,tool=root,expected_tree="b"*40,scope="publisher-canonical",claim=lambda:cc.publish_build_claim(out,b"subject\n"))
+            with patch.object(p,"scope_guard"),patch.object(p,"tool_pin",return_value=root),patch.object(p,"Daemon",Engine),patch.object(p,"canonical_ci",return_value={}),patch.object(p,"verify_builder",return_value="fixture"),patch.object(p,"git_source",return_value=1):
+                with patch.object(Path,"mkdir",new=fail),self.assertRaises(OSError):invoke()
+                self.assertEqual(cap,["ENOSPC"]);self.assertFalse(target.exists());self.assertFalse(seen);self.assertEqual(list(root.glob(".before-build-*")),[])
+                with self.assertRaisesRegex(ValueError,"uncertain physical build"):invoke()
+                self.assertEqual(seen,[("buildx","build")]);self.assertTrue(out.is_dir())
+                with self.assertRaisesRegex(ValueError,"managed output already claimed"):invoke()
+                self.assertEqual(len(seen),1)
+    @unittest.skipUnless(sys.platform=="linux","enrolled Linux issuer")
+    def test_atomic_sha_parent_sync_error_quarantines_only_own_prebuild_directory(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);target=root/("b"*40);out=target/"material";real=os.fsync;stop=[]
+            def fail(fd):
+                if os.path.samefile(root,f"/proc/self/fd/{fd}") and target.exists() and not stop:
+                    stop.append(True);raise OSError(28,"LAB new dentry not confirmed")
+                return real(fd)
+            with patch.object(os,"fsync",side_effect=fail),self.assertRaises(OSError):cc.publish_build_claim(out,b"subject\n")
+            self.assertTrue(stop);self.assertFalse(target.exists());self.assertEqual(list(root.iterdir()),[])
+            target.mkdir(mode=0o700);id_=target.lstat()
+            with self.assertRaises(FileExistsError):cc.publish_build_claim(out,b"irrelevant\n")
+            self.assertTrue(os.path.samestat(id_,target.lstat()));self.assertFalse(out.exists());self.assertEqual(list(root.iterdir()),[target])
 
 if __name__=='__main__':unittest.main(verbosity=2)

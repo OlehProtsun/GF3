@@ -420,6 +420,10 @@ def prepare_release(a):
               hx(req.get('target'),40) and hx(req.get('before'),40) and Path(active).absolute()==base.parent.parent.parent/'active-admission.json' and
               base.parent.name==req['target'],'wrong active observation for admission journal')
     try:
+        if os.name!="nt":
+            fd=os.open(base.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:os.fsync(fd)  # publish the new journal directory before any outward operation
+            finally:os.close(fd)
         return perform(common,base,pubdir,sitedir,stageout,a)
     except (ValueError,OSError,RuntimeError,KeyError,AttributeError,TypeError,subprocess.SubprocessError,EOFError,KeyboardInterrupt):
         if observed is not None and not any(os.path.lexists(base/('intent-'+kind+'.json')) for kind in ('transfer','import','stage')) and not os.path.lexists(base/'image-import-result.json'):

@@ -298,6 +298,63 @@ def expected_no_transfer(raw,q):
             "machine_sha256":q["machine_sha256"],"any_outward_effect":False}
 
 
+def sync_dirs(*paths):
+    # POSIX directory entries, not just file data, must be durable before an outward operation.
+    # Windows uses a non-replacing write-through move for the global active marker.
+    if os.name!="nt":
+        for path in paths:
+            fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:os.fsync(fd)
+            finally:os.close(fd)
+
+
+def write_review_pin(run,pin):
+    # Inert, distinct, retained local review only. A partial write is not a request or a lock.
+    # Never replace or treat a pre-existing, legacy fixed review as safe after a crash.
+    need(not os.path.lexists(run/"issuer-review"),"наявний старий розгляд; HOLD, не повторюйте ефекти")
+    review=Path(tempfile.mkdtemp(prefix="issuer-review-",dir=run));out=review/"observation.sha256"
+    raw=(pin+"\n").encode("ascii")
+    with out.open("xb") as f:f.write(raw);f.flush();os.fsync(f.fileno())
+    need(read(out,128)==raw,"пошкоджено локальний pin; підготовку не запускали")
+    sync_dirs(review,run,run.parent,run.parent.parent)
+    return out
+
+
+def publish_active(active,raw):
+    # This function is called inside the exclusive owner session as the last action before spawn.
+    # Prepared file is complete, private and durable before its name can become globally active.
+    fd,tmp=tempfile.mkstemp(prefix=".admission-",suffix=".pending",dir=active.parent);tmp=Path(tmp)
+    ident=os.fstat(fd);published=False
+    def owned(path):return os.path.lexists(path) and os.path.samestat(path.lstat(),ident)
+    try:
+        with os.fdopen(fd,"wb") as f:f.write(raw);f.flush();os.fsync(f.fileno())
+        need(read(tmp,16384)==raw,"не вдалося підтвердити локальний запит")
+        if os.name=="nt":
+            import ctypes
+            from ctypes import wintypes as w
+            k=ctypes.WinDLL("kernel32.dll",use_last_error=True,winmode=0x800)
+            k.MoveFileExW.argtypes=[w.LPCWSTR,w.LPCWSTR,w.DWORD];k.MoveFileExW.restype=w.BOOL
+            if not k.MoveFileExW(str(tmp),str(active),0x8):raise OSError("не вдалося ексклюзивно записати active")
+            published=True
+        else:
+            os.link(tmp,active,follow_symlinks=False);published=True;tmp.unlink()
+        sync_dirs(active.parent)
+        need(owned(active) and read(active,16384)==raw,"невідома локальна активна операція; HOLD")
+    except BaseException:
+        # Positive local knowledge: the child cannot have been invoked by this call. Never retire
+        # a pre-existing/concurrent/different file. An unrepairable filesystem itself remains HOLD.
+        try:
+            if published and owned(active):active.unlink();sync_dirs(active.parent)
+        finally:
+            if owned(tmp):tmp.unlink()
+        raise
+
+
+def close_active(active,raw):
+    need(read(active,16384)==raw,"локальний активний запит змінився; HOLD")
+    active.unlink();sync_dirs(active.parent)
+
+
 def local_record(file,doc):
     raw=(json.dumps(doc,sort_keys=True,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")
     # Fail closed on partial/local unknown. Re-running reconciliation may confirm a previously written exact record.
@@ -315,12 +372,14 @@ def retire_pretransfer(home,run,active,q,raw):
     base=history/digest(raw);src=run if os.path.lexists(run) else base
     need(src.resolve(strict=True)==src and not (src==run and os.path.lexists(base)),"неоднозначна локальна історія; HOLD")
     review=src/"admission"
-    need(unpack(read(review/"no-transfer-exit.json"))==expected_no_transfer(raw,q) and not any(
+    proof=unpack(read(review/"no-transfer-exit.json"))
+    need(proof==expected_no_transfer(raw,q) and proof.get("any_outward_effect") is False and not any(
          os.path.lexists(review/n) for n in ("intent-transfer.json","intent-import.json","intent-stage.json","image-import-result.json","stage-issued.json","stage")),
          "немає позитивної квитанції зупинки до передачі; без повтору")
     need(read(active)==raw,"локальний запит змінився")
     if src==run:run.rename(base)
-    active.unlink()
+    sync_dirs(history,run.parent,home)
+    close_active(active,raw)
     print("Підтверджено вихід до першої передачі; локальну історію збережено. Тільки нова команда daily почне новий розгляд.")
 
 
@@ -352,7 +411,7 @@ def reconcile_only(home,enrolled,active):
         read(active)==raw and read(review/"stage-issued.json")==issued_raw and prof["expires"]>time.time(),
         "відсутнє точне поточне підтвердження; active залишено, не повторюйте apply")
     local_record(review/"reconciled-terminal.json",{"kind":"gf3-owner-reconciled-stage/1","subject_sha256":digest(raw),"readback":answer})
-    active.unlink();print("Незалежно перечитано точну квитанцію stage; локальну операцію закрито. Deploy не виконувався. [11] окремо перевірить стан і план.")
+    close_active(active,raw);print("Незалежно перечитано точну квитанцію stage; локальну операцію закрито. Deploy не виконувався. [11] окремо перевірить стан і план.")
 
 
 def owner_session(home,site,enrolled,current,active,policy,*,status,reconcile):
@@ -413,21 +472,15 @@ def owner_session(home,site,enrolled,current,active,policy,*,status,reconcile):
         pin = read(out.parent/"ready.pin",128).decode("ascii").strip()
     need(hexid(pin,64) and capture_pin(out) == pin, "не підтверджено pin справжнього publisher result")
     validate_material(out,pin,q["before"],q["ci"])
-    # Save the pin received through the authenticated issuer channel, not a mutable adjacent copy.
-    # Exclusive directory inside the private history; prevent starting again after an uncertain effect.
-    consent = run/"issuer-review"
-    need(not os.path.lexists(consent), "власник уже розпочинав підготовку цього SHA; status, без повтору ефектів")
-    # A single local writer only; survives loss of this terminal. Do not clear an
-    # uncertain attempt or substitute a new target for it. Server journals remain authoritative.
-    with active.open("xb") as f:
-        f.write(raw); f.flush(); os.fsync(f.fileno())
-    consent.mkdir(mode=0o700)
-    local_pin = consent/"observation.sha256"; local_pin.write_bytes((pin+"\n").encode("ascii"))
+    # Keep the authenticated pin evidence local. No global claim exists for pin/console/dir errors.
+    local_pin=write_review_pin(run,pin)
     print("Точний APP:", q["before"][:12], "→", q["target"][:12], "CI:", q["ci"],
           "\nП’ять окремих рішень власника: видавець → передача → імпорт → site → stage. Це не Deploy.", flush=True)
+    args=("daily-admission.py","prepare-release","--operator-console","--site",site,"--keys",home/"public-roles",
+          "--evidence",out,"--observation-pin-file",local_pin,"--out",review,"--active-observation",active)
+    publish_active(active,raw)
     try:
-        invoke("daily-admission.py","prepare-release","--operator-console","--site",site,"--keys",home/"public-roles",
-               "--evidence",out,"--observation-pin-file",local_pin,"--out",review,"--active-observation",active)
+        invoke(*args)
     except subprocess.CalledProcessError as e:
         if e.returncode != 4:
             raise
@@ -437,12 +490,12 @@ def owner_session(home,site,enrolled,current,active,policy,*,status,reconcile):
              "стан скасування невідомий: не повторюйте дію")
         history = home/"canceled"; history.mkdir(mode=0o700,exist_ok=True)
         archived = Path(tempfile.mkdtemp(prefix="before-transfer-",dir=history))/"local-review"
-        run.rename(archived); active.unlink()
+        run.rename(archived);sync_dirs(archived.parent,history,run.parent,home);close_active(active,raw)
         print("Скасовано до першої передачі. Дані на сервері не змінювались. За потреби запустіть daily окремо.")
         raise SystemExit(4)
     ident = stage_result(q,review)
     need(read(active) == raw, "локальний ID активної операції змінився")
-    active.unlink()  # only after the stock exact terminal pair and our bound readback
+    close_active(active,raw)  # only after the stock exact terminal pair and our bound readback
     print("Підготовку завершено; GF3 не розгорнуто. Stage", ident,
           "\nУ перевіреній SSH-сесії: gfctl-v2 → [11] → переглянути план і підтвердити.")
 

@@ -215,7 +215,7 @@ def build_once(source_checkout,target,out,*,tool,expected_tree,builder_socket=Pa
         build_id="publisher-"+target+"-"+secrets.token_hex(12)
         if claim is not None:
             # All CI, Buildx node checks and exact source materialization above are still non-effectful.
-            claim();out.mkdir(mode=0o700,parents=False,exist_ok=False)
+            claim()  # commits the already prepared incumbent + material directory without replacing any SHA
         daemon.command("buildx","build","--builder",builder_name,"--platform=linux/amd64","-t","gf3-publisher-local:"+target,"--provenance=false","--sbom=false",
                       "--label","org.opencontainers.image.revision="+target,"--label","io.gf3.publisher.build-id="+build_id,"--build-arg","GF3_BUILD_ID="+build_id,
                       "--output","type=oci,oci-mediatypes=true,dest="+str(out/"image.oci.tar"),

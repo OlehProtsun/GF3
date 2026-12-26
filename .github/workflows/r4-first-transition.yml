@@ -8,7 +8,7 @@ permissions:
   actions: read
 env:
   APP: 566390e0ac3be1c75311c712b7a52234b904e24f
-  TOOL: 59c1c62adf2ee5cbd97f238cf493faa113c2e8e1
+  TOOL: 5ed42ce5470a6511246ae8357f3db61af812aef8
   LEGACY: 1a8d5da3f2a1e874bba2a8e59232fee01cec880f
   GF3_BRIDGE_LAB: retained-synthetic-only
 jobs:
@@ -52,10 +52,10 @@ jobs:
           test "$(git -C application rev-parse HEAD)" = "$APP"
           test "$(git -C legacy rev-parse HEAD)" = "$LEGACY"
           test "$(git -C application rev-parse HEAD^{tree})" = 7ac0982e4c1369a6f57ecd8e51f4e83401fc3d09
-          test "$(git -C tool rev-parse HEAD^{tree})" = 6af128f0d5ad49fedc69c9120005d37151f1b8bd
+          test "$(git -C tool rev-parse HEAD^{tree})" = cc936c0e70f69b9ebc1471dcd4a594c99e32a486
           python3 -m pip --isolated download --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r tool/tools/gfctl/requirements-tui.lock -d "$RUNNER_TEMP/wheels"
           python3 -B tool/tools/gfctl-live-placement/build.py --repo "$GITHUB_WORKSPACE/tool" --revision "$TOOL" --wheels "$RUNNER_TEMP/wheels" --out "$RUNNER_TEMP/gfctl-live-r4.pyz"
-          echo "4da09f63f0517ed07269cda495e631608fd5726ad60d271d53b7010ccd8d848d  $RUNNER_TEMP/gfctl-live-r4.pyz" | sha256sum --check
+          echo "b6d5f8b127a13c251d31e19deaf0b925ebe42e40b02257beddc65fc3ed6d5c19  $RUNNER_TEMP/gfctl-live-r4.pyz" | sha256sum --check
           GFCTL_FIRST_TEST_APP="$GITHUB_WORKSPACE/application" python3 -B harness/tools/gfctl/lab/first_transition/test_main.py
           /usr/bin/python3 -I -S -B harness/tools/gfctl/lab/first_transition/test_bridge_probe.py
           GFCTL_DAILY_FIXTURE="$RUNNER_TEMP/fixture.zip" GF3_PUBLISHER_TOOL_ROOT="$GITHUB_WORKSPACE/tool" /usr/bin/python3 -B harness/tools/gfctl/lab/first_transition/test_daily_native.py
@@ -63,17 +63,17 @@ jobs:
           (
             cd harness/tools/gfctl/lab/first_transition/daily_support
             sha256sum --check <<'PINNED_SUPPORT'
-          480a614a6375b96b47272a53a629144535439662ac3614e12e053f2e30da3d43  daily-admission.py
-          923b0b84f7ad5535b7797abc468d2d37a7a77fd30cfd79dee7417a8fcd19bc86  daily-inbox-receive.py
+          78fcc950beb8ea613d9a5cccef9fdd200eea69eeccaaa2847c6049ad982cccaf  daily-admission.py
+          b158a82c35cbc57cd8cd1ce83778cde4cdc3db65187d7e0e05fe4f9cdc5fdbfc  daily-inbox-receive.py
           9fb9c8a2ad4e41ed3f85109169ec6fafd90b33213c0e16f3bed573463110ad16  daily-site-observe.py
           49663839195c1b248cf16b872e5a0e38888d59578490fa73c4445495c798fb24  daily-stage-admission.py
           e43346fe9008b9533fbfa87642ac1afd182af912b22fdec146e5ebf5420559df  daily_rest.py
           f244d2aa346919e379fa11c6da6c468e7f1233486f813a61899f819a05c1cc7b  ef-evidence.py
           7ce4843a2002ccedaa8475671c873d101bd36a846efc5a73982efc125fc0cfc7  inspect_oci.py
           3f8e91bd240e046716a25281a12de53ed885da61f067788106a5e8371872c671  owner-sshsig.py
-          145c4a52cc0443f514bd90dc470ac151a4c9f4fac29b2237456e7881711c97cb  prepare_canonical.py
-          0e771d21d30ba1b6807ce33b1e54b21fa46087872925482f889f0e9373504903  publisher_image.py
-          085c31bfb4e5caa6934aa22ba296830b9aa7337b21a42a46ae1c94ff465cd4ec  site_image_import.py
+          212075b214cda2775f3106e2a9b1c59412d9bad31ef4267abbda0376555a18d0  prepare_canonical.py
+          f554c8e8f2dfb34244ddf946a5319411a631959e5f73ee2c7eb9a26de68e960b  publisher_image.py
+          cc820b59bf948ed6f2638185ab080430f5b2dc35020c1f2d5b2efe96041de549  site_image_import.py
           14c7be3dacbc3c6e5b54a3fc908d1ced36e8c6efd4468ed193b39711470bce0d  test_daily_quota_route.py
           b83349edf5e2be4db236548cc626c0f81af7c048f642f72056b855b926c0c783  test_daily_quota_transport.py
           ef3872f3ed63ce585b1828168e4cccd458cd4736375dcc1733f389e0bb44315b  test_publisher_image.py

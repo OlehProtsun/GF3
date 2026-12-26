@@ -3,7 +3,7 @@
 from __future__ import annotations
 import argparse, contextlib, importlib.util, hashlib, os, re, sys, tempfile, time
 from pathlib import Path
-SOURCE_SHA="0e771d21d30ba1b6807ce33b1e54b21fa46087872925482f889f0e9373504903"
+SOURCE_SHA="f554c8e8f2dfb34244ddf946a5319411a631959e5f73ee2c7eb9a26de68e960b"
 source=Path(__file__).resolve().with_name("publisher_image.py")
 if hashlib.sha256(source.read_bytes()).hexdigest()!=SOURCE_SHA:raise SystemExit("unreviewed publisher implementation")
 spec=importlib.util.spec_from_file_location("publisher_image",source);p=importlib.util.module_from_spec(spec);spec.loader.exec_module(p)
@@ -43,6 +43,43 @@ def exact_checkout(existing,target,temp):
     p.run(("git","-C",repo,"-c","credential.helper=","-c","http.followRedirects=false","fetch","--no-tags","--depth=1",REPO_URL,target),env=env,timeout=600)
     p.need(p.readref(repo,"FETCH_HEAD^{commit}")==target,"fetched exact canonical commit not matched")
     tree=p.readref(repo,target+"^{tree}");p.git_roster(repo,target,tree);return repo,tree
+def publish_build_claim(out,raw):
+    """Keyless Linux issuer only. Existing SHA, including an empty one, is never replaced."""
+    import ctypes
+    dest=out.parent;parent=dest.parent
+    p.need(out.name=="material" and bool(p.SHA40.fullmatch(dest.name)),"wrong managed claim location")
+    fn=getattr(ctypes.CDLL(None,use_errno=True),"renameat2",None)
+    p.need(fn is not None,"exclusive directory publication unavailable; no build")
+    fn.argtypes=(ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint);fn.restype=ctypes.c_int
+    fd=os.open(parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    def rename(old,new):
+        if fn(fd,os.fsencode(old),fd,os.fsencode(new),1):  # RENAME_NOREPLACE, same held directory
+            e=ctypes.get_errno();raise OSError(e,os.strerror(e))
+    try:
+        p.need(os.path.samestat(parent.lstat(),os.fstat(fd)),"publisher release root changed")
+        tmp=Path(tempfile.mkdtemp(prefix=".before-build-",dir=parent))
+        ident=tmp.lstat();published=False
+        try:
+            p.write_new(tmp/"incumbent.json",raw);(tmp/"material").mkdir(mode=0o700)
+            for path in (tmp/"material",tmp):
+                leaf=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+                try:os.fsync(leaf)
+                finally:os.close(leaf)
+            rename(tmp.name,dest.name);published=True
+            os.fsync(fd)  # stdin, output and all ancestor entries are stable before the build subprocess
+        except BaseException:
+            # Synchronous local failure only: no caller could have issued Buildx yet. Retain
+            # unknown nodes; never touch another SHA, image, live daemon or previously issued claim.
+            if published and os.path.samestat(dest.lstat(),ident):rename(dest.name,tmp.name)
+            if os.path.lexists(tmp) and os.path.samestat(tmp.lstat(),ident):
+                marker=tmp/"incumbent.json";folder=tmp/"material"
+                if os.path.lexists(marker):marker.unlink()
+                if os.path.lexists(folder):folder.rmdir()
+                tmp.rmdir();os.fsync(fd)
+            raise
+    finally:os.close(fd)
+
+
 def prepare(args):
     tool=p.tool_pin(args.tool);p.scope_guard("publisher-canonical")
     ci=discover(tool);target=ci["target"];raw=p.read_bounded(args.incumbent,16384);o=incumbent(raw,ci,int(time.time()))
@@ -76,13 +113,7 @@ def prepare(args):
             clean=p.Daemon(sock,rt)
             p.need(build.socket!=clean.socket and build.root!=clean.root and not clean.command("image","ls","-aq").stdout.strip()
                   and not clean.command("container","ls","-aq").stdout.strip(),"distinct empty local qualification daemon required")
-            def claim():
-                before_claim.mkdir(mode=0o700)  # exclusive before the actual Buildx subprocess; never replay an uncertain build
-                p.write_new(before_claim/"incumbent.json",raw)
-                for folder in (before_claim,before_claim.parent):
-                    fd=os.open(folder,os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY)
-                    try:os.fsync(fd)
-                    finally:os.close(fd)
+            def claim():publish_build_claim(out,raw)
             image=p.build_once(repo,target,out,tool=tool,expected_tree=tree,builder_socket=build.socket,builder_root=build.root,
                                builder_name=args.builder,scope="publisher-canonical",**({"claim":claim} if managed else {}))
             loaded=p.load_exact(out,clean.socket,tool=tool,data_root=clean.root,require_empty=True)
