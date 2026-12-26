@@ -8,7 +8,7 @@ permissions:
   actions: read
 env:
   APP: 566390e0ac3be1c75311c712b7a52234b904e24f
-  TOOL: 59c1c62adf2ee5cbd97f238cf493faa113c2e8e1
+  TOOL: 5ed42ce5470a6511246ae8357f3db61af812aef8
   LEGACY: 1a8d5da3f2a1e874bba2a8e59232fee01cec880f
   GF3_BRIDGE_LAB: retained-synthetic-only
 jobs:
@@ -27,14 +27,23 @@ jobs:
           fetch-depth: 0
           path: tool
           persist-credentials: false
+      - name: Verify isolated publisher custody with real Unix users
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git -C tool rev-parse HEAD)" = "$TOOL"
+          P=tool/tools/gfctl-existing-v1/preparation
+          echo "48a06dcab4fc59735b92f15b76d4481606a21323624a4e15458aefdb623b51aa  $P/test-first-publisher-custody.py" | sha256sum --strict -c -
+          sudo env -i PATH=/usr/bin:/bin GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted /usr/bin/python3 -ISB "$PWD/$P/test-first-publisher-custody.py" --mode hosted-multiuid --helper "$PWD/$P/first-publisher-handoff.py" --expect-sha256 3f03e5149459fe9ac608e5ee9ede365c204a2dd8168daa8a431ca3c8960cf93d | tee "$RUNNER_TEMP/first-publisher-custody.json"
       - name: Build pinned unsigned LAB tool and qualify actual systemd timer
         run: |
           set -euo pipefail
           test "$(git -C tool rev-parse HEAD)" = "$TOOL"
-          test "$(git -C tool rev-parse HEAD^{tree})" = 6af128f0d5ad49fedc69c9120005d37151f1b8bd
+          test "$(git -C tool rev-parse HEAD^{tree})" = cc936c0e70f69b9ebc1471dcd4a594c99e32a486
           python3 -m pip --isolated download --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r tool/tools/gfctl/requirements-tui.lock -d "$RUNNER_TEMP/wheels"
           python3 -B tool/tools/gfctl-live-placement/build.py --repo "$GITHUB_WORKSPACE/tool" --revision "$TOOL" --wheels "$RUNNER_TEMP/wheels" --out "$RUNNER_TEMP/gfctl-live-r4.pyz"
-          echo "4da09f63f0517ed07269cda495e631608fd5726ad60d271d53b7010ccd8d848d  $RUNNER_TEMP/gfctl-live-r4.pyz" | sha256sum --check
+          echo "b6d5f8b127a13c251d31e19deaf0b925ebe42e40b02257beddc65fc3ed6d5c19  $RUNNER_TEMP/gfctl-live-r4.pyz" | sha256sum --check
           # Verified separate LAB-only fixture; original product source remains untouched.
           echo "f17917335c73621d7c6711a7ef481ec99d5136a07a262c43554bc168915810ad  tool/tools/gfctl/lab/native_single_host_offsite.py" | sha256sum --check
           echo "aed5de23aa81216eb9a5c3eefc66b1af7b0a58d03b833ec246830252464225ad  harness/tools/gfctl/lab/first_transition/native_offsite_fixture.py" | sha256sum --check
@@ -52,5 +61,6 @@ jobs:
           path: |
             ${{ runner.temp }}/offsite-native.json
             ${{ runner.temp }}/offsite-native-mount.json
+            ${{ runner.temp }}/first-publisher-custody.json
           if-no-files-found: error
           retention-days: 30
