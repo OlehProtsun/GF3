@@ -239,6 +239,105 @@ def wait_quiet_inventory(measured,refused,jobs,phase,*,seconds=100):
             raise RuntimeError("stock scheduler observation timed out; no retry") from None
 
 
+# Bounded diagnostic only, never raw systemd/journal output, private paths or credentials.
+UNIT_STATES={"active","inactive","failed","activating","deactivating","maintenance","reloading","refreshing"}
+UNIT_SUBSTATES={"waiting","elapsed","running","dead","failed","start","start-pre","start-post","exited","stop","stop-sigterm","stop-sigkill","auto-restart","final-sigterm","final-sigkill"}
+UNIT_RESULTS={"success","exit-code","signal","core-dump","timeout","watchdog","resources","protocol","start-limit-hit","dependency","oom-kill","condition","assert","skip-condition","exec-condition"}
+JOURNAL_MARKERS={"unenrolled":b'{"result":"offsite-not-enrolled"}',"entry_refused":b'{"result":"offsite-entry-not-admitted"}',
+                 "offsite_refused":b'{"result":"offsite-not-confirmed"}',"mail_not_confirmed":b'{"mail":"not-confirmed"}'}
+
+
+def diagnostic_read(argv):
+    try:
+        with tempfile.TemporaryFile() as out:
+            proc=sp.run(argv,stdout=out,stderr=sp.DEVNULL,timeout=8,check=False,
+                        env={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","LC_ALL":"C","SYSTEMD_PAGER":"cat"})
+            out.seek(0);raw=out.read(65537)
+        if proc.returncode!=0:return {"status":"nonzero-exit","rc":proc.returncode},b""
+        if len(raw)>65536:return {"status":"oversize"},b""
+        return {"status":"ok"},raw
+    except sp.TimeoutExpired:return {"status":"timeout"},b""
+    except OSError as exc:return {"status":"os-error","errno":exc.errno},b""
+
+
+def unit_view(raw,*,timer):
+    try:
+        rows=dict(line.decode("ascii").split("=",1) for line in raw.splitlines() if b"=" in line)
+    except (UnicodeError,ValueError):return {"status":"malformed"}
+    def enum(k,values):
+        x=rows.get(k);return x if x in values else (None if x in (None,"") else "other")
+    def number(k):
+        x=rows.get(k,"");return int(x) if re.fullmatch(r"[0-9]{1,10}",x) else None
+    signed={"status":"ok","active":enum("ActiveState",UNIT_STATES),"sub":enum("SubState",UNIT_SUBSTATES),
+            "result":enum("Result",UNIT_RESULTS)}
+    if timer:
+        signed.update(triggered=rows.get("LastTriggerUSec","") not in ("","n/a","0"),
+                      trigger_monotonic=rows.get("LastTriggerUSecMonotonic","") not in ("","0","n/a"),
+                      scheduled=rows.get("NextElapseUSecRealtime","") not in ("","0","n/a"),
+                      monotonic_scheduled=rows.get("NextElapseUSecMonotonic","") not in ("","0","n/a"))
+    else:
+        signed.update(code=number("ExecMainCode"),exit_status=number("ExecMainStatus"),
+                      execution_started=rows.get("ExecMainStartTimestampMonotonic","") not in ("","0","n/a"),
+                      type=enum("Type",{"exec","oneshot","simple","notify","forking","dbus","idle"}))
+    return signed
+
+
+def journal_view(raw):
+    lines=raw.splitlines()
+    known={k:sum(line.strip()==v for line in lines) for k,v in JOURNAL_MARKERS.items()}
+    cats={"namespace":b"NAMESPACE","exec_setup":b"203/EXEC","permission":b"Permission denied",
+          "resource":b"Failed to set up","exit_code":b"Failed with result 'exit-code'",
+          "condition":b"skipped because of an unmet condition","timeout":b"timed out"}
+    flags={k:any(v in line for line in lines) for k,v in cats.items()}
+    return {"status":"ok","line_count":len(lines),"markers":known,"categories":flags}
+
+
+def timer_observation(service,timer):
+    require(service.name=="gfctl-v2-offsite.service" and timer.name=="gfctl-v2-offsite.timer","not fixed native units")
+    o={}
+    for unit,is_timer in ((service,False),(timer,True)):
+        props=("ActiveState,SubState,Result,LastTriggerUSec,LastTriggerUSecMonotonic,NextElapseUSecRealtime,NextElapseUSecMonotonic"
+               if is_timer else "ActiveState,SubState,Result,Type,ExecMainCode,ExecMainStatus,ExecMainStartTimestampMonotonic")
+        status,raw=diagnostic_read(["/usr/bin/systemctl","show",unit.name,"--no-pager","--property="+props])
+        o["timer" if is_timer else "service"]=unit_view(raw,timer=is_timer) if status["status"]=="ok" else status
+    status,raw=diagnostic_read(["/usr/bin/journalctl","-b","-u",service.name,"--no-pager","-n","40","-o","cat"])
+    o["journal"]=journal_view(raw) if status["status"]=="ok" else status
+    return o
+
+
+def placement_observation(target,launcher):
+    # Inspect only the five known installed inode kinds. The false impression of a successful
+    # placement with inherited ACL on stock-owned files must not be hidden by cleaning them.
+    fixed=((target,True,0o700),(target/"bin",True,0o700),(target/"bin/gfctl",False,0o700),
+           (target/"admission.json",False,0o600),(target/"admission.json.sig",False,0o600))
+    facts=[]
+    for i,(p,directory,mode) in enumerate(fixed):
+        row={"installed_index":i}
+        try:
+            st=p.lstat();row.update(expected_type=stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode),
+                 root_owned=st.st_uid==st.st_gid==0,mode_exact=stat.S_IMODE(st.st_mode)==mode,
+                 single_link=st.st_nlink==1 if not directory else None,
+                 acl=[name in os.listxattr(p,follow_symlinks=False) for name in ACL_NAMES])
+        except OSError as exc:row.update(errno=exc.errno)
+        facts.append(row)
+    # Exact pinned installed entry/active binding/verified-runtime are read-only; never dispatch mail or backup here.
+    # This is diagnostic OUTSIDE systemd sandbox, not evidence that the actual timer worked.
+    try:
+        entry=runpy.run_path(str(launcher));raw=entry["pinned"]();op={"__file__":str(entry["ENTRY"]),"__name__":"_inert_native_probe"}
+        exec(compile(raw,str(entry["ENTRY"]),"exec"),op)
+        with op["view_lease"]():
+            require(op["checked_command"](),"operator alias not confirmed")
+            _,_,(slot,meta)=op["active_binding"](raw);op["verified_runtime"](slot,meta)
+        admission={"passed":True}
+    except Exception as exc:
+        names={str(launcher):"offsite-launcher",str(target/"bin/gfctl"):"operator-entry"}
+        admission={"passed":False,"type":type(exc).__name__,"frames":[[names[x.filename],x.name,x.lineno]
+            for x in traceback.extract_tb(exc.__traceback__) if x.filename in names][-8:]}
+        if isinstance(exc,OSError):admission["errno"]=exc.errno
+    report={"installed_inodes":facts,"outside_systemd_admission_probe":admission}
+    print(json.dumps({"lab_operator_placement":report},sort_keys=True),flush=True);return report
+
+
 def main():
     a=argparse.ArgumentParser();a.add_argument("--kit",type=Path,required=True,help="newly built exact gfctl-live-r4.pyz")
     a.add_argument("--tool-sha",required=True);a.add_argument("--receipt",type=Path,required=True);opts=a.parse_args()
@@ -359,18 +458,32 @@ def main():
                     except BlockingIOError:got.set()
                 finally:os.close(other)
             done.wait(.01)
+    placement=placement_observation(target,launcher)
+    before=timer_observation(service,timer)
+    print(json.dumps({"lab_timer_before":before},sort_keys=True),flush=True)
+    require(all(before[x]["status"]=="ok" for x in ("timer","service","journal")) and
+            not before["timer"]["triggered"] and not before["service"]["execution_started"] and
+            before["journal"]["markers"]["unenrolled"]==0,"cannot attribute trigger to fresh timer")
     sampler=threading.Thread(target=monitor_kernel,daemon=True);sampler.start()
     try:
         run("systemctl","start",timer.name)
         require(run("systemctl","show",service.name,"-p","Type","--value").strip()==b"exec","wrong service type")
-        until=time.monotonic()+80
+        until=time.monotonic()+80;last=before
         while time.monotonic()<until:
-            logs=run("journalctl","-u",service.name,"--no-pager","-n","40","-o","cat")
-            if b'{"result":"offsite-not-enrolled"}' in logs and run("systemctl","show",service.name,"-p","ActiveState","--value").strip()==b"inactive":break
+            last=timer_observation(service,timer);t=last["timer"];v=last["service"];j=last["journal"]
+            if any(last[x]["status"]!="ok" for x in ("timer","service","journal")):
+                print(json.dumps({"lab_timer_observation_invalid":last},sort_keys=True),flush=True)
+                raise RuntimeError("native timer evidence unavailable")
+            if v["active"]=="failed" or t["active"]=="failed":
+                print(json.dumps({"lab_timer_terminal_failure":last},sort_keys=True),flush=True)
+                raise RuntimeError("actual systemd service/timer failed")
+            if t["triggered"] and v["execution_started"] and v["active"]=="inactive" and v["result"]=="success" and j["markers"]["unenrolled"]>0:break
             time.sleep(.25)
-        else:raise RuntimeError("timer never completed a read-only unenrolled result")
-        require(run("systemctl","show",service.name,"-p","Result","--value").strip()==b"success" and
-                run("systemctl","show",timer.name,"-p","LastTriggerUSec","--value").strip() not in (b"",b"n/a") and
+        else:
+            print(json.dumps({"lab_timer_timeout":last},sort_keys=True),flush=True)
+            raise RuntimeError("timer never completed a read-only unenrolled result")
+        print(json.dumps({"lab_timer_terminal_success":last},sort_keys=True),flush=True)
+        require(placement["outside_systemd_admission_probe"]["passed"] and
                 quiet("after-timer")==pinned and not Path("/var/lib/gfctl-v2-offsite/ledger.json").exists(),"wrong terminal evidence")
         require(got.is_set(),"no observed EX refusal during the actual systemd service SH lease")
         require(not Path("/var/lib/gfctl-v2-notify").exists(),"unexpected mail/SMTP activation")
@@ -383,7 +496,7 @@ def main():
         require(busy.returncode==3 and b'offsite-entry-not-admitted' in busy.stdout and
                 b'offsite-not-enrolled' not in busy.stdout,"entry ran despite unresolved TOOL claim")
         write(opts.receipt,canon({"kind":"gfctl-native-offsite-unsigned-lab-only","tool_sha":rev,"package_sha256":sha,
-             "workflow_run":e["GITHUB_RUN_ID"],"attempt":e.get("GITHUB_RUN_ATTEMPT"),"type":"exec","real_systemd_trigger":True,
+             "workflow_run":e["GITHUB_RUN_ID"],"attempt":e.get("GITHUB_RUN_ATTEMPT"),"type":"exec","real_systemd_trigger":True,"timer_terminal_observation":last,"placed_inode_custody":placement,
              "tested_scheduler_projection":pinned,"signed_operator":True,"explicit_runner_ancestor_custody":custody,"real_stock_lock_contention":True,
              "real_exclusive_update_refused_during_timer":True,"timer_refused_while_exclusive":True,"timer_refused_unselected_claim":True,
              "no_offsite_enrollment":True,"prod_cold_qualification":False})+b"\n")
