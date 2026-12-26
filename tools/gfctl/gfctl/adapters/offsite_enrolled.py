@@ -4,7 +4,7 @@ Fixed write target on the existing Box, one signed profile, no default role or d
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import json
 import os
 from pathlib import Path
@@ -30,6 +30,10 @@ SFTP="/usr/bin/sftp"
 DRILLS=Path("/var/lib/gfctl-v2-restore-drills")
 
 
+def enrollment_deadline(d):
+    return r.when(d["boundary_observed_utc"])+timedelta(days=30)
+
+
 def enrollment():
     # Normal stock admission governs all actual control operations. Only read an equally pinned stock
     # controller to acquire its EXISTING locks and inspect its state; no fabricated TTY, plan, apply or deploy.
@@ -53,7 +57,7 @@ def enrollment():
             and d["sftp_delete_assurance"]=="NOT-WORM-owner-accepted-external-protection"
             and d["legacy_separation"]=="old-principal-denied-new-namespace-old-timer-preserved"
             and type(d["quota_bytes"]) is int and 0<d["quota_bytes"]<=2**50
-            and 0<=(datetime.now(timezone.utc)-r.when(d["boundary_observed_utc"])).total_seconds()<=30*86400,
+            and r.when(d["boundary_observed_utc"])<=datetime.now(timezone.utc)<enrollment_deadline(d),
             "missing/stale independently signed enrollment; no network access")
     r.policy(d["policy"]);fs.need(r.digest(trusted_file(CFG/"known_hosts",8192))==d["known_hosts_sha256"],
                                   "wrong host-key trust file")
@@ -81,9 +85,11 @@ def writer(d):
     host=d["account"]+"@"+d["hostname"]
     command=" ".join([SSH,*opts,"-p","23","-s",host,"sftp"])
     def execute(argv,cwd=None):
+        def current_upload():
+            transport.require_write_lease(datetime.now(timezone.utc),enrollment_deadline(d))
         return transport.process([str(BIN),"-r","sftp:"+ALIAS+":"+NS,"-o","sftp.command="+command,
                                   "--password-file",str(CFG/"repository.pass"),"--cache-dir",str(job.HOME/"cache"),*argv],
-                                 cwd=cwd or job.HOME,env=env)
+                                 cwd=cwd or job.HOME,env=env,before_spawn=current_upload if argv[:1]==["backup"] else None)
     def capacity():
         raw=transport.process([SFTP,*opts,"-P","23","-b","-",host],cwd=job.HOME,env=env,input=("df "+NS+"\n").encode())
         used,free,total=transport.available(raw)
@@ -161,7 +167,8 @@ def main(revalidate):
     dispatched=False
     try:
         revalidate();d=enrollment();repo=writer(d);revalidate();dispatched=True
-        job.tick(job.HOME,repo,d["policy"],context(d,now,revalidate),DRILLS,now)
+        job.tick(job.HOME,repo,d["policy"],context(d,now,revalidate),DRILLS,now,
+                 enrollment_expires_utc=r.stamp(enrollment_deadline(d)))
     except Exception:
         if not dispatched:
             try:job.failure(fs.private(job.HOME,True),now,"offsite-unavailable")

@@ -13,6 +13,14 @@ from gfctl.core import backup_fs as fs
 from gfctl.core import single_host_retention as r
 
 
+class EnrollmentExpiredBeforeUpload(fs.BackupError):
+    """Fixed local provider has NOT started the backup process. Never raised for child/remote failures."""
+
+
+def require_write_lease(now, deadline):
+    if now>=deadline:raise EnrollmentExpiredBeforeUpload("enrollment expired before starting upload")
+
+
 class Writer:
     def __init__(self, execute, capacity, expected):
         fs.need(r.HEX.fullmatch(str(expected)), "full approved repository id required")
@@ -52,9 +60,10 @@ class Writer:
         self.__execute(["restore",sid,"--target",str(target),"--verify"])
 
 
-def process(argv,*,cwd,env,seconds=600,input=None):
+def process(argv,*,cwd,env,seconds=600,input=None,before_spawn=None):
     """Fixed argv assembled by the enrolled adapter. No shell, prompts, inherited key agent, URL or debug output."""
     with __import__("tempfile").TemporaryFile(dir=env["TMPDIR"]) as out:
+        if before_spawn is not None:before_spawn() # local staging may have taken time; still no child here
         p = subprocess.run(argv,cwd=cwd,env=env,input=input,stdin=subprocess.DEVNULL if input is None else None,
                            stdout=out,stderr=subprocess.DEVNULL,timeout=seconds,check=False,shell=False)
         fs.need(p.returncode==0,"offsite command did not complete")

@@ -18,6 +18,7 @@ import subprocess
 import time
 
 from gfctl.adapters.installed_identity import trusted_file
+from gfctl.adapters.single_host_offsite import MAX_STATUS_AGE, RENEW_LEAD
 from gfctl.core.backup_fs import pairs
 from gfctl.core.lab import Blocked
 from gfctl.monitor_signals import epoch, utc
@@ -30,11 +31,15 @@ HEX = re.compile(r'[a-f0-9]{64}')
 CAP = 131072
 MAX_PENDING=64
 MAX_RECENT=128
-TITLES = {'deploy':'Deploy','backup':'Резервування','missed':'Пропуск копії','restore':'Пробне відновлення',
+TITLES = {'deploy':'Deploy','backup':'Резервування','missed':'Немає свіжого підтвердження копії','restore':'Пробне відновлення',
           'disk':'Вільний локальний диск','offsite-space':'Запас BX11','gf3':'Стан GF3','guard':'Стан Guard',
-          'tls':'Термін HTTPS-сертифіката'}
+          'tls':'Термін HTTPS-сертифіката','weekly':'Перевірена тижнева копія',
+          'enrollment':'Строк дозволу backup','gap':'Історія пропусків backup'}
 ACTIONS = {'deploy':'Перевірте квитанцію [R], поточний реліз та HTTPS. Не повторюйте невідому операцію.',
-           'backup':'Відкрийте [S] → O і перевірте останню повну копію; не вимикайте старий backup.',
+           'backup':'Відкрийте [S] → O. Невизначений upload: не повторюйте й не очищайте журнал; дочекайтеся звірки. Не вимикайте старий backup.',
+           'weekly':'Перевірте дату останньої відновленої weekly у [S] → O. Не видаляйте тижневі точки.',
+           'gap':'Копіювання відновилося після пропуску. Перевірте історію та розклад у [S] → O.',
+           'enrollment':'Повторно перевірте межі BX11 і погодьте новий підпис власника; не продовжуйте старе підтвердження автоматично.',
            'missed':'Перевірте розклад та час останньої успішної offsite-копії.',
            'restore':'Перевірте квитанцію restore. Не замінюйте робочу БД.',
            'disk':'Перегляньте [S]. Не видаляйте БД, томи, образи відкату чи копії.',
@@ -42,7 +47,7 @@ ACTIONS = {'deploy':'Перевірте квитанцію [R], поточний
            'gf3':'Перевірте [M] → GF3, HTTPS та SQLite.', 'guard':'Відкрийте [M] → Guard і перегляньте запуски.',
            'tls':'Перевірте строк сертифіката через [M].'}
 RESULTS = {'alert':'Потребує уваги','recovery':'Відновлено','completed':'Завершено за квитанцією',
-           'refused':'Відмовлено до змін','unknown':'Результат невідомий: не повторюйте'}
+           'recorded':'Зафіксовано','refused':'Відмовлено до змін','unknown':'Результат невідомий: не повторюйте'}
 
 def need(ok):
     if not ok: raise ValueError('invalid fixed notification configuration or state')
@@ -63,7 +68,7 @@ def policy():
          and 300<=cfg['cooldown_seconds']<=86400)
     return cfg if cfg['enabled'] else None
 
-def new_state(): return {'format':1,'host':None,'active':{},'recent':[],'queue':[],'last_accepted':None}
+def new_state(): return {'format':2,'last_gap_end':None,'host':None,'active':{},'recent':[],'queue':[],'last_accepted':None}
 
 def status():
     # Strictly read-only for Diagnostics: no directories, locks, retries or messages here.
@@ -77,18 +82,28 @@ def status():
 
 
 def checked_event(e):
-    need(type(e) is dict and e.keys()=={'id','host','topic','state','when','sha','duration_s','request'}
+    standard={'id','host','topic','state','when','sha','duration_s','request'}
+    need(type(e) is dict and set(e) in (standard,standard|{'gap'})
          and type(e['id']) is str and HEX.fullmatch(e['id']) and type(e['host']) is str and HOST.fullmatch(e['host'])
          and e['topic'] in TITLES and e['state'] in RESULTS and type(e['when']) is int and 0<e['when']<2**32
          and (e['sha'] is None or type(e['sha']) is str and re.fullmatch('[a-f0-9]{40}',e['sha']))
          and (e['request'] is None or type(e['request']) is str and re.fullmatch('[a-f0-9]{32}',e['request']))
          and (e['duration_s'] is None or type(e['duration_s']) is int and 0<=e['duration_s']<=604800))
+    if e['topic']=='gap':
+        gap=e.get('gap')
+        need(e['state']=='recorded' and type(gap) is list and len(gap)==3 and
+             all(type(t) is int and 0<t<2**32 for t in gap) and gap[0]<gap[1]<=e['when'] and
+             gap[2]==gap[1]//3600-gap[0]//3600-1)
+    else:need('gap' not in e and e['state']!='recorded')
     return e
 
 def checked(doc):
-    need(type(doc) is dict and doc.keys()==new_state().keys() and type(doc['format']) is int and doc['format']==1
+    if type(doc) is dict and type(doc.get('format')) is int and doc['format']==1 and doc.keys()==new_state().keys()-{'last_gap_end'}:
+        doc=dict(doc,format=2,last_gap_end=None) # never lose existing queued, ambiguous or accepted events
+    need(type(doc) is dict and doc.keys()==new_state().keys() and type(doc['format']) is int and doc['format']==2
+         and (doc['last_gap_end'] is None or type(doc['last_gap_end']) is int and 0<doc['last_gap_end']<2**32)
          and (doc['host'] is None or type(doc['host']) is str and HOST.fullmatch(doc['host']))
-         and type(doc['active']) is dict and doc['active'].keys()<=TITLES.keys()-{'deploy'}
+         and type(doc['active']) is dict and doc['active'].keys()<=TITLES.keys()-{'deploy','gap'}
          and all(type(t) is int and 0<t<2**32 for t in doc['active'].values())
          and type(doc['recent']) is list and len(doc['recent'])<=MAX_RECENT
          and all(type(k) is str and HEX.fullmatch(k) for k in doc['recent'])
@@ -135,32 +150,34 @@ def store(root,uid=0):
         finally: os.close(lock)
     finally:os.close(base)
 
-def event(host,topic,status,now,key,*,sha=None,request=None,duration=None):
+def event(host,topic,status,now,key,*,sha=None,request=None,duration=None,gap=None):
     ident=hashlib.sha256(f'gfctl-mail-v1:{host}:{topic}:{status}:{key}'.encode('ascii')).hexdigest()
     return checked_event({'id':ident,'topic':topic,'state':status,'host':host,'when':now,
-                          'sha':sha,'request':request,'duration_s':duration})
+                          'sha':sha,'request':request,'duration_s':duration}|({'gap':gap} if gap is not None else {}))
 
-def put(doc,e):
+def put(doc,e,*,backpressure=False):
     checked_event(e)
     if doc['host'] is None:doc['host']=e['host']
     need(doc['host']==e['host'])
     if e['id'] in doc['recent'] or any(q['event']['id']==e['id'] for q in doc['queue']): return False
-    if len(doc['queue'])>=MAX_PENDING: raise ValueError('notification queue full')
+    if len(doc['queue'])>=MAX_PENDING:
+        if backpressure:return None   # no acknowledgement: active incident/ledger gap remains eligible
+        raise ValueError('notification queue full')
     doc['queue'].append({'event':e,'phase':'queued','next':0});return True
 
 def incidents(doc,checks,host,now,cooldown):
     need(doc['host'] in (None,host))
     changed=False
     for topic,bad in checks.items():
-        need(topic in TITLES and topic!='deploy' and (bad is None or type(bad) is bool))
+        need(topic in TITLES and topic not in ('deploy','gap') and (bad is None or type(bad) is bool))
         if bad is None: continue # Missing evidence is not a recovery, failure or zero.
         last=doc['active'].get(topic)
         if bad and (last is None or now>=last+cooldown):
             if any(q['event']['topic']==topic and q['event']['state']=='alert' for q in doc['queue']): continue
-            if put(doc,event(host,topic,'alert',now,now)):
+            if put(doc,event(host,topic,'alert',now,now),backpressure=True):
                 doc['active'][topic]=now;changed=True
         elif not bad and last is not None and now>=last:
-            if put(doc,event(host,topic,'recovery',now,last)):
+            if put(doc,event(host,topic,'recovery',now,last),backpressure=True):
                 del doc['active'][topic];changed=True
     return changed
 
@@ -172,6 +189,8 @@ def render(e,alias):
     title=TITLES[e['topic']]; status=RESULTS[e['state']]
     m['Subject']=f"GF3 · {e['host']} · {title}: {status}"
     lines=[f"GF3 / {e['host']}",utc(e['when']),f'{title}: {status}']
+    if 'gap' in e:
+        a,b,count=e['gap'];lines.append(f"Між {utc(a)} і {utc(b)} UTC пропущено годинних точок: {count}.")
     if e['sha']:lines.append('SHA: '+e['sha'])
     if e['request']:lines.append('ID: '+e['request'])
     if e['duration_s'] is not None:lines.append(f"Від підтвердження у меню: {e['duration_s']} с (не простій).")
@@ -238,6 +257,13 @@ def drain(doc,save,alias,now,transport=send):
     else: q.update(phase='ambiguous',next=0)
     save();return result
 
+def fresh_status(off,now):
+    if (type(off) is not dict or off.get('state') not in ('ok','warning','hold') or
+        off.get('reason')=='stale-observation'):return False
+    age=epoch(off.get('observed_utc'))
+    return age is not None and 0<=now-age<=MAX_STATUS_AGE
+
+
 def checks(signals,off,now):
     def v(name):
         from gfctl.monitor_signals import sample
@@ -251,17 +277,44 @@ def checks(signals,off,now):
             guard=outcome=='failed'
     if v('guard_service_state')=='failed' or v('guard_cycle')=='failed': guard=True
     free=v('disk_free_percent'); tls=v('tls_remaining_days')
-    fresh_off=(type(off) is dict and off.get('state') in ('ok','warning','hold') and
-               0<=now-(epoch(off.get('observed_utc')) or 0)<=7200)
+    fresh_off=fresh_status(off,now)
     miss=off.get('missed_hours') if fresh_off else None
     rs=off.get('reason') if fresh_off else None
-    return {'disk': free<=10 if free is not None else None,
+    # If some other scheduled tick still runs mail but the admitted backup worker stopped publishing, report
+    # absent confirmation, never an invented repository failure. A never-enrolled/missing receipt is unknown.
+    stale=(type(off) is dict and off.get('reason')=='stale-observation' and
+           (observed:=epoch(off.get('observed_utc'))) is not None and now-observed>7200 and
+           bool(off.get('pending_upload') or off.get('last_success_utc') or off.get('enrollment_expires_utc')))
+    week=epoch(off.get('weekly_deadline_utc')) if fresh_off else None
+    expires=epoch(off.get('enrollment_expires_utc')) if fresh_off else None
+    verified=epoch(off.get('last_verified_weekly_utc')) if fresh_off else None
+    return {'weekly':True if week is not None and now>=week else
+                     False if week is not None and verified is not None and off.get('state')!='hold' else None,
+            'enrollment':True if expires is not None and expires-now<=RENEW_LEAD.total_seconds() else
+                         False if expires is not None and off.get('state')!='hold' else None,
+            'disk': free<=10 if free is not None else None,
             'tls':tls<=14 if tls is not None else None,'guard':guard,
             'gf3':True if 'fail' in vals or v('app_state')=='stopped' else False if vals==['ok']*3 else None,
-            'missed':miss>0 if type(miss) is int and miss>=0 else None,
+            'missed':True if stale else miss>0 if type(miss) is int and miss>=0 else None,
             'offsite-space':off['high_water'] if fresh_off and type(off.get('high_water')) is bool else None,
-            'backup':True if rs in ('backup-failed','offsite-unavailable','capacity-hold') else None,
+            'backup':True if rs in ('backup-failed','offsite-unavailable','capacity-hold','unresolved-operation') else None,
             'restore':True if rs=='restore-failed' else None}
+
+def historical_gap(doc,off,host,now):
+    if not fresh_status(off,now):return False
+    g=off.get('last_gap')
+    if type(g) is not dict:return False
+    start,end=epoch(g.get('after_utc')),epoch(g.get('resumed_utc'))
+    if start is None or end is None:return False
+    a,b=int(start),int(end);count=g.get('missing_slots')
+    need(0<a<b<=now and type(count) is int and count>0 and count==b//3600-a//3600-1)
+    if b<=(doc['last_gap_end'] or 0):return False
+    # The durable watermark is committed with the queued notification, not at delivery. Retain across restarts
+    # and eviction of old message IDs. This is measured history, NOT a continuing outage or another recovery.
+    accepted=put(doc,event(host,'gap','recorded',now,f'{a}:{b}',gap=[a,b,count]),backpressure=True)
+    if accepted is None:return False  # saturated; a future observation can still enqueue this durable gap
+    doc['last_gap_end']=b;return True
+
 
 def tick(signals,off,*,wall=None):
     """One opt-in tick on the existing observer schedule; no wait/retry in a transaction."""
@@ -270,14 +323,25 @@ def tick(signals,off,*,wall=None):
         if not cfg:return 'disabled'
         now=int(time.time() if wall is None else wall); host=host_name()
         with store(STATE) as (doc,save):
-            changed=incidents(doc,checks(signals,off,now),host,now,cfg['cooldown_seconds'])
+            need(doc['host'] in (None,host))
+            # Make progress even if new observations would overflow a full queue. Drain at most ONE
+            # deliverable item. Ambiguous/sending entries are neither removed nor re-submitted.
+            had_ready=any(q['phase']=='queued' and q['next']<=now for q in doc['queue'])
+            sent=drain(doc,save,cfg['recipient_alias'],now) if had_ready and len(doc['queue'])>=MAX_PENDING-len(TITLES) else None
+            live=checks(signals,off,now)
+            if live['weekly'] is False and 'weekly' in doc['active']:
+                # Merely moving a signed schedule, clearing a HOLD or restoring a nonweekly point is not recovery.
+                verified=epoch(off.get('last_weekly_restore_utc'))
+                if verified is None or not doc['active']['weekly']<verified<=now:live['weekly']=None
+            changed=incidents(doc,live,host,now,cfg['cooldown_seconds'])
             for topic,stamp in (('backup','last_success_utc'),('restore','last_restore_utc')):
                 proof = epoch(off.get(stamp))
                 if (topic in doc['active'] and proof is not None and doc['active'][topic]<proof<=now
-                    and off.get('state')=='ok' and 0<=now-(epoch(off.get('observed_utc')) or 0)<=7200):
+                    and off.get('state')=='ok' and fresh_status(off,now)):
                     changed=incidents(doc,{topic:False},host,now,cfg['cooldown_seconds']) or changed
+            changed=historical_gap(doc,off,host,now) or changed
             if changed:save()
-            return drain(doc,save,cfg['recipient_alias'],now)
+            return sent if sent is not None else drain(doc,save,cfg['recipient_alias'],now)
     except (OSError,ValueError,TypeError,KeyError,Blocked,RecursionError): return 'notification-error'
 
 def deploy(request,sha,result,elapsed=None):

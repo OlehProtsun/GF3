@@ -136,6 +136,9 @@ def q(exe,out):
                 expected[sid]={"db":fs.digest_file(pt/p.db.DB),"stock":fs.digest_file(pt/p.META),
                                "gif":{g.name:fs.digest_file(g) for g in (pt/p.db.MEDIA).iterdir()}}
                 if i==0:
+                    # A second accelerated invocation must not wind the clock back BEFORE the real restore receipt.
+                    # Production rejects a weekly proof dated after the observation, including after clock rollback.
+                    now=max(now,r.when(data["drills"][sid]["restored_utc"])+timedelta(seconds=1))
                     assert job.tick(home,writer,r.DEFAULT,ctxfn,target,now)[0]==sid
                     known_slot=True
                 if i==1:

@@ -115,7 +115,22 @@ def site_lines(s, detail=False):
     if detail:
         lines += [f"Знімків: {number(s.get('snapshots'))} · захищених weekly: {number(s.get('weekly'))}",
                   f"Місткість: {size(s.get('capacity_bytes'))} · прогноз до межі: {number(s.get('days_to_full'),' дн.')}",
-                  'Історія копій (до 12):']
+                  "Перевірена weekly, дані від: "+stamp(s.get("last_verified_weekly_utc")),
+                  "Наступна межа перевірки weekly: "+stamp(s.get("weekly_deadline_utc")),
+                  "Чинність дозволу backup: "+stamp(s.get("enrollment_expires_utc"))]
+        reasons={"unresolved-operation":"Непідтверджена операція. Не повторюйте і не стирайте журнал.",
+                 "weekly-verification-overdue":"Прострочено перевірену тижневу копію.",
+                 "enrollment-renewal-due":"Потрібно поновити незалежно підписаний дозвіл.",
+                 "backup-overdue":"Немає свіжої погодинної копії."}
+        if s.get("reason") in reasons:lines.append(reasons[s["reason"]])
+        pending=s.get("pending_upload")
+        if type(pending) is dict and type(pending.get("manifest")) is str and re.fullmatch('[a-f0-9]{64}',pending["manifest"]):
+            lines.append("Звірка: "+stamp(pending.get("captured_utc"))+" · manifest "+pending["manifest"][:12])
+        gap=s.get("last_gap")
+        if type(gap) is dict:
+            lines.append("Останній пропуск: "+number(gap.get("missing_slots")," год.")+
+                         " між "+stamp(gap.get("after_utc"))+" та "+stamp(gap.get("resumed_utc")))
+        lines.append('Історія копій (до 12):')
         rows = s.get('history')
         if not isinstance(rows,list) or not rows:
             lines.append('Немає перевіреної історії.')
@@ -123,7 +138,7 @@ def site_lines(s, detail=False):
             if not isinstance(r,dict): continue
             sid=r.get('snapshot'); tags=r.get('classes')
             if type(sid) is not str or not re.fullmatch('[a-f0-9]{64}',sid) or type(tags) is not list: continue
-            classes='/'.join(x for x in ('hourly','daily','weekly','pre-deploy') if x in tags) or UNKNOWN
+            classes='/'.join(x for x in ('hourly','nightly','weekly','pre-deploy') if x in tags) or UNKNOWN
             lines.append(f"{stamp(r.get('captured_utc'))} · {sid[:12]} · {classes}"+
                          (' · захищено' if r.get('protected') is True else ''))
     return lines
