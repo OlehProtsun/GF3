@@ -83,9 +83,9 @@ jobs:
           )
           GF3_PUBLISHER_TOOL_ROOT="$GITHUB_WORKSPACE/tool" /usr/bin/python3 -B harness/tools/gfctl/lab/first_transition/daily_support/test_publisher_image.py
           GF3_PUBLISHER_TOOL_ROOT="$GITHUB_WORKSPACE/tool" /usr/bin/python3 -B harness/tools/gfctl/lab/first_transition/daily_support/test_site_image_import.py
-          /usr/bin/python3 -B harness/tools/gfctl/lab/first_transition/daily_support/test_daily_quota_route.py
+          GFCTL_TEST_FROZEN_TOOL="$GITHUB_WORKSPACE/tool" /usr/bin/python3 -B harness/tools/gfctl/lab/first_transition/daily_support/test_daily_quota_route.py
           /usr/bin/python3 -B harness/tools/gfctl/lab/first_transition/daily_support/test_daily_quota_transport.py
-          /usr/bin/python3 -B harness/tools/gfctl/lab/first_transition/daily_support/test_windows_quota.py
+          # Native Windows quota test is separately attested on a disposable Windows process.
           /usr/bin/python3 -B harness/tools/gfctl/owner/test_daily_owner.py
           command -v dotnet && dotnet --list-sdks
           dotnet --list-sdks | grep '^10[.]' >/dev/null
@@ -178,6 +178,10 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
           ref: ${{ env.TOOL }}
           fetch-depth: 0
           path: tool
@@ -190,21 +194,10 @@ jobs:
           python3 -m pip --isolated download --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r tool/tools/gfctl/requirements-tui.lock -d "$RUNNER_TEMP/wheels"
           python3 -B tool/tools/gfctl-live-placement/build.py --repo "$GITHUB_WORKSPACE/tool" --revision "$TOOL" --wheels "$RUNNER_TEMP/wheels" --out "$RUNNER_TEMP/gfctl-live-r4.pyz"
           echo "161e1506954487a4733388bb4cbc629da7689935694f175bb1e8a8f2448271f7  $RUNNER_TEMP/gfctl-live-r4.pyz" | sha256sum --check
-          # Adapt only the LAB event guard to the exact isolated branch; never alter product code or spoof Actions context.
-          python3 -B - <<'PYTHON'
-          import hashlib
-          from pathlib import Path
-          p=Path('tool/tools/gfctl/lab/native_single_host_offsite.py')
-          src=p.read_bytes()
-          assert hashlib.sha256(src).hexdigest() == 'f17917335c73621d7c6711a7ef481ec99d5136a07a262c43554bc168915810ad'
-          a=b'e.get("GITHUB_EVENT_NAME")=="workflow_dispatch"'
-          b=b'e.get("GITHUB_REF","").startswith("refs/heads/codex/")'
-          assert src.count(a)==src.count(b)==1
-          src=src.replace(a,b'e.get("GITHUB_EVENT_NAME") in ("workflow_dispatch","push")').replace(b,b'e.get("GITHUB_REF")=="refs/heads/codex/gf3-single-server-simplified-lab-1225"')
-          out=p.with_name('native_single_host_offsite-push.py')
-          with out.open('xb') as f:f.write(src)
-          print('Isolated harness guard SHA256',hashlib.sha256(src).hexdigest())
-          PYTHON
+          # Verified separate LAB-only fixture; original product source remains untouched.
+          echo "f17917335c73621d7c6711a7ef481ec99d5136a07a262c43554bc168915810ad  tool/tools/gfctl/lab/native_single_host_offsite.py" | sha256sum --check
+          echo "ec979c1b0a5e4aea3dad64e90baceea21310f10d0b1b7e31fc5694355847e8b3  harness/tools/gfctl/lab/first_transition/native_offsite_fixture.py" | sha256sum --check
+          install -m 0644 harness/tools/gfctl/lab/first_transition/native_offsite_fixture.py tool/tools/gfctl/lab/native_single_host_offsite-push.py
           sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REF="$GITHUB_REF" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 -I -S -B "$GITHUB_WORKSPACE/tool/tools/gfctl/lab/native_single_host_offsite-push.py" --kit "$RUNNER_TEMP/gfctl-live-r4.pyz" --tool-sha "$TOOL" --receipt "$RUNNER_TEMP/offsite-native.json"
           sudo chmod 644 "$RUNNER_TEMP/offsite-native.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
