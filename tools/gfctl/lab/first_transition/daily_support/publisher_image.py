@@ -201,17 +201,21 @@ def measured_archive(out,tool,target):
     return {"target":report["source_sha"],"publisher_build_id":build,"archive_sha256":orig[0],"archive_bytes":orig[1],"platform_digest":report["platform_digest"],
             "config_digest":report["config_digest"],"rootfs_layers":layers,
             "rootfs_sha256":sha(json.dumps(layers,separators=(",",":")).encode("ascii"))},raw
-def build_once(source_checkout,target,out,*,tool,expected_tree,builder_socket=Path("/var/run/docker.sock"),builder_root=Path("/var/lib/docker"),builder_name="default",scope="isolated-lab"):
+def build_once(source_checkout,target,out,*,tool,expected_tree,builder_socket=Path("/var/run/docker.sock"),builder_root=Path("/var/lib/docker"),builder_name="default",scope="isolated-lab",claim=None):
     scope_guard(scope);tool=tool_pin(tool);source_checkout=Path(source_checkout).resolve(strict=True);out=Path(out).absolute()
     need(SHA40.fullmatch(target) and SHA40.fullmatch(expected_tree),"pin exact source and tree")
     ci=canonical_ci(target,tool,scope);daemon=Daemon(builder_socket,builder_root)
     need(type(builder_name) is str and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}",builder_name),"explicit named local Buildx builder required")
     builder_endpoint=verify_builder(daemon,builder_name)
-    out.mkdir(mode=0o700,parents=False,exist_ok=False)
+    if claim is None:out.mkdir(mode=0o700,parents=False,exist_ok=False)
+    else:need(callable(claim) and scope=="publisher-canonical" and not os.path.lexists(out.parent),"managed output already claimed")
     # Persistent new dir prevents an invisible retry/rebuild under the same evidence identity.
-    with tempfile.TemporaryDirectory(prefix="git-input-",dir=out) as td:
+    with tempfile.TemporaryDirectory(prefix="git-input-",dir=out if claim is None else None) as td:
         context=Path(td)/"tree";files=git_source(source_checkout,target,expected_tree,context)
         build_id="publisher-"+target+"-"+secrets.token_hex(12)
+        if claim is not None:
+            # All CI, Buildx node checks and exact source materialization above are still non-effectful.
+            claim();out.mkdir(mode=0o700,parents=False,exist_ok=False)
         daemon.command("buildx","build","--builder",builder_name,"--platform=linux/amd64","-t","gf3-publisher-local:"+target,"--provenance=false","--sbom=false",
                       "--label","org.opencontainers.image.revision="+target,"--label","io.gf3.publisher.build-id="+build_id,"--build-arg","GF3_BUILD_ID="+build_id,
                       "--output","type=oci,oci-mediatypes=true,dest="+str(out/"image.oci.tar"),
@@ -404,7 +408,88 @@ def fresh_daemon(parent):
     need(os.geteuid()==0 and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and
          os.environ.get("GITHUB_REPOSITORY")=="OlehProtsun/GF3","fresh daemon requires disposable hosted LAB root")
     parent=Path(parent).resolve(strict=True);need(parent.is_dir(),"parent for isolated daemon")
-    home=Path(tempfile.mkdtemp(prefix="gf3-pub-",dir=parent));namespace="gf3-pub-"+secrets.token_hex(6)
+    with _isolated_daemon(Path(tempfile.mkdtemp(prefix="gf3-pub-",dir=parent))) as engine:yield engine
+
+def _private_anchor(path, *, mode=None):
+    path=Path(path);need(path.is_absolute() and path.resolve(strict=True)==path,"unexpected receiver path")
+    for node in (path,*path.parents):
+        st=node.lstat();need(st.st_uid==0 and stat.S_ISDIR(st.st_mode) and not st.st_mode&0o022,"untrusted receiver ancestors")
+        names=os.listxattr(node,follow_symlinks=False)
+        need(not any(n in names for n in ("system.posix_acl_access","system.posix_acl_default")),"receiver ancestor ACL is not qualified")
+    if mode is not None:need(stat.S_IMODE(path.stat().st_mode)==mode,"private receiver directory mode differs")
+    return path
+
+def _no_submounts(path):
+    raw=Path("/proc/self/mountinfo").read_bytes();need(0<len(raw)<=4<<20,"unavailable mount inventory")
+    for line in raw.splitlines():
+        fields=line.split(b" ");need(len(fields)>=10,"unknown mount inventory")
+        # Kernel escapes whitespace and backslash in mountpoints (mountinfo(5)).
+        mount=re.sub(rb"\\([0-7]{3})",lambda m:bytes([int(m[1],8)]),fields[4]);p=Path(os.fsdecode(mount))
+        need(p.is_absolute() and p!=path and path not in p.parents,"mount still present under private receiver")
+
+def _check_owner_receiver():
+    import socket, configparser
+    scope_guard("publisher-canonical")
+    need(sys.platform=="linux" and os.getuid()==os.geteuid()==0 and
+         socket.gethostname().split(".")[0].lower()!="gf-prod-01" and not any(os.environ.get(k) for k in
+         ("SSH_AUTH_SOCK","SSH_CONNECTION","SSH_CLIENT","SSH_TTY","WSL_INTEROP","GITHUB_ACTIONS","CI","GITHUB_RUN_ID","RUNNER_ENVIRONMENT","GF3_BRIDGE_LAB","DOCKER_HOST","DOCKER_CONTEXT")),
+         "dedicated local keyless publisher required; not CI, not a site")
+    here=Path(__file__).resolve().parent
+    need(here==Path("/opt/gfctl-owner/OWNER"),"owner receiver can run only from the fixed installed issuer")
+    _private_anchor(here);cfg=Path("/etc/gfctl-owner-publisher.json");_private_anchor(cfg.parent)
+    files=[cfg,here/"publisher_image.py",here/"prepare_canonical.py",here/"daily.py"]
+    if "microsoft" in Path("/proc/sys/kernel/osrelease").read_text().lower():files.append(Path("/etc/wsl.conf"))
+    for f in files:
+        st=distinct(f);need(st.st_uid==0 and not st.st_mode&0o022 and not set(os.listxattr(f,follow_symlinks=False))&{"system.posix_acl_access"},"untrusted owner issuer input")
+    if len(files)>4:
+        conf=configparser.ConfigParser();conf.read(files[-1]);need(not conf.getboolean("interop","enabled",fallback=True) and
+          not conf.getboolean("automount","enabled",fallback=True) and "drvfs" not in Path("/proc/self/mountinfo").read_text() and
+          not any(p.read_text().startswith("enabled") for p in Path("/proc/sys/fs/binfmt_misc").glob("WSLInterop*")),"WSL isolation not proved")
+    enrollment=json_doc(read_bounded(cfg,65536));need(enrollment.get("receiver")=="per-request-private-v1" and
+      set(enrollment)=={"receiver","builder","builder_socket","builder_root","restore","reader_gid"},"per-request receiver not enrolled")
+    return _private_anchor(Path("/var/lib/gfctl-owner-publisher/receivers"),mode=0o700)
+
+@contextlib.contextmanager
+def owner_receiver():
+    """Only a pre-enrolled keyless issuer: exclusive root, unique socket, namespace and filesystem.
+    No system daemon, registry, prune or shared store. An interrupted teardown is HOLD, never guessed cleanup.
+    """
+    with _receiver_lease(_check_owner_receiver()) as engine:yield engine
+
+@contextlib.contextmanager
+def _receiver_lease(parent):
+    import fcntl
+    fd=os.open(parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        need(os.path.samestat(parent.stat(),os.fstat(fd)) and not os.listdir(fd),"private receiver busy or unfinished; do not remove or replay")
+        home=Path(tempfile.mkdtemp(prefix="gf3-pub-",dir=parent));stamp=home.lstat()
+        # Do not destroy unknown running processes or any arbitrary imported image. Cleanup only after
+        # _isolated_daemon positively returned having stopped its two owned PIDs and closed its netns fd.
+        launch_issued=False
+        def before_launch():
+            nonlocal launch_issued
+            launch_issued=True  # immediately before first Popen, not from inference about an absent PID file
+        try:
+            with _isolated_daemon(home,retire=True,before_launch=before_launch) as engine:
+                try:yield engine
+                except Exception as e:failure=(e,e.__traceback__)
+                else:failure=None
+        except Exception as e:
+            # A synchronous config/identity failure before the first Popen can release ONLY this newly
+            # allocated workspace. On a crash, unknown startup or failed teardown keep it for inspection.
+            if launch_issued:raise
+            failure=(e,e.__traceback__)
+        need(os.path.samestat(home.lstat(),stamp) and os.path.samestat(parent.stat(),os.fstat(fd)) and
+             home.parent==parent and home.name.startswith("gf3-pub-") and shutil.rmtree.avoids_symlink_attacks,
+             "private receiver identity changed; no cleanup")
+        _no_submounts(home);shutil.rmtree(home.name,dir_fd=fd);os.fsync(fd)
+        if failure is not None:raise failure[0].with_traceback(failure[1])
+    finally:os.close(fd)
+
+@contextlib.contextmanager
+def _isolated_daemon(home,*,retire=False,before_launch=None):
+    namespace="gf3-pub-"+secrets.token_hex(6)
     # Determine the installed official containerd config schema, not a mutable global production config.
     default=run(("/usr/bin/containerd","config","default"),timeout=15).stdout.decode("ascii")
     versions=re.findall(r"^version\s*=\s*([0-9]+)\s*$",default,re.M)
@@ -425,6 +510,7 @@ def fresh_daemon(parent):
             # unshare without --fork execs only after the kernel creates a new netns; never start a second daemon in the host namespace.
             # Overlay snapshots use mkdir(0755) and inherit this process's umask. Keep the caller's private 077 unchanged.
             parent_mask=process_umask(os.getpid())
+            if before_launch is not None:before_launch()
             cp=subprocess.Popen(("/usr/bin/unshare","--net","--","/usr/bin/containerd","--config",str(home/"containerd.toml")),
                 stdin=subprocess.DEVNULL,stdout=cl,stderr=cl,env=e,start_new_session=True,umask=0o022)
             until=time.monotonic()+70;ready=False
@@ -466,6 +552,10 @@ def fresh_daemon(parent):
                     len(ctr("images","ls","-q",timeout=10).stdout.strip().split()),len(ctr("containers","ls","-q",timeout=10).stdout.strip().split())]
             need(counts==[0,0,0,0],"new separate Docker/containerd engine not empty counts="+str(counts))
             yield sock,root
+            if retire:
+                need(cp.poll() is None and dp.poll() is None and not d.command("container","ls","-aq").stdout.strip() and
+                     not ctr("tasks","ls","-q",timeout=10).stdout.strip() and not ctr("containers","ls","-q",timeout=10).stdout.strip(),
+                     "private receiver not idle; no retirement")
         finally:
             # Daemon is a client of this exact containerd; shut it down first. No command targets system containerd.
             try:

@@ -5,7 +5,7 @@ Never creates an authority, changes daemon settings, modifies a container/volume
 from __future__ import annotations
 import argparse, base64, hashlib, importlib.util, json, os, re, stat, sys, tarfile, time
 from pathlib import Path
-SOURCE_SHA="17a1ef09a6199844a9b62ccb7ee131bc2a6f75468b1bffe7d9f8ba36eb4f4cc1"
+SOURCE_SHA="0e771d21d30ba1b6807ce33b1e54b21fa46087872925482f889f0e9373504903"
 helper=Path(__file__).resolve().with_name("publisher_image.py")
 if hashlib.sha256(helper.read_bytes()).hexdigest()!=SOURCE_SHA:raise SystemExit("unreviewed publisher implementation")
 spec=importlib.util.spec_from_file_location("publisher_image",helper);p=importlib.util.module_from_spec(spec);spec.loader.exec_module(p)

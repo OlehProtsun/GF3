@@ -142,7 +142,8 @@ def status(observer,ctrl,control,rows,extras,request=None,*,lab=False):
             validate_pair(observer,ctrl,control,rows,fresh=True);o=observer.observe(ctrl,control,rows['qualification.json'],rows['qualification.json.sig'],fds=fds);receipt(ctrl,control,rows,extras,o,lab=lab)
             need(all(p.get(k)==o[k] for k in ('before','target','machine_sha256','boot','owner','generation','review','volume','before_schema','before_history','volume_uid','volume_inode','database_inode','marker_inode','generation_file_inode','volume_file_inode','stamp_sha256','qualification_sha256')) and o['ci']==a['ci'],'staged pair no longer binds actual host')
         except Exception:return {**out,'state':'HOLD_LIVE_FACTS_CHANGED'}
-        return {**out,'state':'EXACT_COMPLETED_CURRENT_PAIR','ready':True}
+        # The protected result is bound to the exact approval and all four signed hashes above.
+        return {**out,'state':'EXACT_COMPLETED_CURRENT_PAIR','ready':True,'terminal':result}
 
 def main(mode,rows,extras,approval,sig,observer_raw):
     # Only owner-local exact streamed invocation; no path substitutions or LAB switch exposed.

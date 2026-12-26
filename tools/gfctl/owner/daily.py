@@ -2,6 +2,7 @@
 """Single-owner ordinary release entry. Two trust contexts, never an installer or Deploy."""
 import argparse
 import configparser
+import contextlib
 import hashlib
 import json
 import os
@@ -116,7 +117,7 @@ def issuer(raw):
     """Installed only in the independently prepared, keyless local Linux publisher."""
     need(sys.platform == "linux" and os.getuid() == os.geteuid() == 0 and
          socket.gethostname().split(".")[0].lower() != "gf-prod-01" and not any(os.environ.get(k) for k in
-         ("SSH_AUTH_SOCK","SSH_CONNECTION","SSH_CLIENT","SSH_TTY","WSL_INTEROP","GITHUB_ACTIONS","CI")),
+         ("SSH_AUTH_SOCK","SSH_CONNECTION","SSH_CLIENT","SSH_TTY","WSL_INTEROP","GITHUB_ACTIONS","CI","GITHUB_RUN_ID","RUNNER_ENVIRONMENT","GF3_BRIDGE_LAB","DOCKER_HOST","DOCKER_CONTEXT")),
          "потрібен окремий локальний Linux-видавець без ключів та agent forwarding")
     if "microsoft" in Path("/proc/sys/kernel/osrelease").read_text().lower():
         conf = configparser.ConfigParser(); conf.read(anchor(Path("/etc/wsl.conf"), 0))
@@ -128,10 +129,10 @@ def issuer(raw):
     for n in ("daily.py", "prepare_canonical.py", "publisher_image.py"):
         anchor(HERE/n, 0)
     cfg = unpack(read(anchor(GUEST_CONFIG, 0)))
-    need(set(cfg) == {"builder","builder_socket","builder_root","clean_socket","clean_root","restore","reader_gid"}
+    need(set(cfg) == {"builder","builder_socket","builder_root","receiver","restore","reader_gid"} and cfg["receiver"]=="per-request-private-v1"
          and type(cfg["reader_gid"]) is int and cfg["reader_gid"] > 0,
          "перевірте окремо встановлену конфігурацію видавця та приватну групу читача")
-    for n in ("builder_socket", "clean_socket", "builder_root", "clean_root", "restore"):
+    for n in ("builder_socket", "builder_root", "restore"):
         need(isinstance(cfg[n], str) and Path(cfg[n]).is_absolute(), "потрібні точні локальні шляхи")
     q = subject(raw); root = anchor(GUEST/"releases", 0, directory=True)
     before = root / q["before"] / "material"
@@ -151,35 +152,47 @@ def issuer(raw):
         ns["verify_backup_bundle"](restore)
     except ns["MaintenanceError"]:
         raise ValueError("не пройдено перевірку SQLite/GIF/backup-manifest у відновленій копії") from None
-    home = root / q["target"]; out = home / "material"; gid = cfg["reader_gid"]
-    if os.path.lexists(home):
-        # No retry of a partial build/import, nor reuse for a different before or CI attempt.
-        anchor(home, 0, directory=True)
-        for n in MEMBERS:
-            anchor(out/n, 0)
-        validate_material(out, capture_pin(out), q["before"], q["ci"])
-        need(read(home/"ready.pin", 128) == (capture_pin(out)+"\n").encode("ascii"),
-             "видавець має незавершений результат; повторно не виконано")
-    else:
-        home.mkdir(mode=0o700)
-        request = home/"incumbent.json"; request.write_bytes(raw)
-        invoke("prepare_canonical.py", "--tool", HERE/"stock-tool", "--incumbent", request,
-               "--restored-dir", restore, "--baseline-compiled", before/"compiled-catalog.json", "--out", out,
-               "--builder", cfg["builder"], "--builder-socket", cfg["builder_socket"], "--builder-root", cfg["builder_root"],
-               "--clean-socket", cfg["clean_socket"], "--clean-root", cfg["clean_root"],
-               stdout=sys.stderr, timeout=3600)
-        pin = capture_pin(out); validate_material(out, pin, q["before"], q["ci"])
-        # Expose only completed OCI/evidence to one previously configured local reader group.
-        # Neither restored data nor signing keys are copied. Check the final marker last.
-        for f in [*(out/n for n in MEMBERS), home/"material.publisher-observation.sha256"]:
-            s = f.lstat(); need(stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and s.st_uid == 0,
-                               "небезпечний файл у результаті видавця")
-            os.chown(f, 0, gid); f.chmod(0o440)
-        for f in (out, home):
-            os.chown(f, 0, gid); f.chmod(0o710)
+    # Serialize both issuer processes and the separately running child. A parent crash cannot
+    # race finalization against an in-flight child that inherited this same open-file-description.
+    import fcntl
+    fd=os.open(root,os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        return issue_locked(q,raw,root,before,restore,cfg,fd)
+    finally:os.close(fd)
+
+
+def issue_locked(q,raw,root,before,restore,cfg,fd):
+    home=root/q["target"];out=home/"material";gid=cfg["reader_gid"]
+    if not os.path.lexists(home):
+        # Do not publish even an empty target directory before validation. Only the child, at
+        # the boundary immediately preceding build_once, is allowed to create the claim.
+        with tempfile.TemporaryDirectory(prefix="request-",dir=GUEST) as td:
+            request=Path(td)/"incumbent.json";request.write_bytes(raw)
+            invoke("prepare_canonical.py","--tool",HERE/"stock-tool","--incumbent",request,
+                   "--restored-dir",restore,"--baseline-compiled",before/"compiled-catalog.json","--out",out,
+                   "--builder",cfg["builder"],"--builder-socket",cfg["builder_socket"],"--builder-root",cfg["builder_root"],
+                   "--owner-managed-receiver",stdout=sys.stderr,timeout=3600,pass_fds=(fd,),
+                   env={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","HOME":"/root","LANG":"C.UTF-8","LC_ALL":"C"})
+    # Missing/partial build or final observation: no retry, do not delete the claim. Complete
+    # pinned bytes after clean receiver teardown may be finalized without building or importing again.
+    anchor(home,0,directory=True);anchor(out,0,directory=True)
+    for n in MEMBERS:anchor(out/n,0)
+    anchor(home/"material.publisher-observation.sha256",0)
+    pin=capture_pin(out);validate_material(out,pin,q["before"],q["ci"])
+    if not os.path.lexists(home/"ready.pin"):
+        retirement=unpack(read(anchor(home/"receiver-retired.json",0)))
+        need(retirement=={"kind":"gf3-owner-qualification-closed/1","target":q["target"],"before":q["before"],"ci":q["ci"],
+            "observation_sha256":pin,"receiver_retired":True,"site_effects":False} and
+            retirement["receiver_retired"] is True and retirement["site_effects"] is False,"немає квитанції завершення приватного receiver")
+        for f in [*(out/n for n in MEMBERS),home/"material.publisher-observation.sha256"]:
+            s=f.lstat();need(stat.S_ISREG(s.st_mode) and s.st_nlink==1 and s.st_uid==0,"небезпечний файл у результаті видавця")
+            os.chown(f,0,gid);f.chmod(0o440)
+        for f in (out,home):os.chown(f,0,gid);f.chmod(0o710)
         with (home/"ready.pin").open("xb") as f:
-            os.fchown(f.fileno(), 0, gid); os.fchmod(f.fileno(), 0o440)
-            f.write((pin+"\n").encode("ascii")); f.flush(); os.fsync(f.fileno())
+            os.fchown(f.fileno(),0,gid);os.fchmod(f.fileno(),0o440);f.write((pin+"\n").encode("ascii"));f.flush();os.fsync(f.fileno())
+    anchor(home/"ready.pin",0)
+    need(read(home/"ready.pin",128)==(pin+"\n").encode("ascii"),"видавець не підтвердив результат; без повтору")
     return capture_pin(out)
 
 
@@ -243,7 +256,7 @@ def stage_result(q, review):
     return status["request"]
 
 
-def owner(config, *, status=False):
+def owner(config, *, status=False, reconcile=False):
     owner_terminal()
     home = config.absolute().parent
     need(home.resolve(strict=True) == home and not str(home).startswith(("//", "\\\\")),
@@ -256,6 +269,94 @@ def owner(config, *, status=False):
     need(set(enrolled) == {"host","machine_sha256"} and hexid(enrolled["machine_sha256"],64), "не встановлено site identity")
     current = home/"last-request.json"
     active = home/"active-admission.json"
+    if status:return owner_session(home,site,enrolled,current,active,policy,status=True,reconcile=False)
+    # Compare-and-retire is never raced by another normal/reconcile launcher on this PC.
+    # A terminated child may only release a no-transfer exit or exact terminal receipt, not an intent.
+    with session_lock(home):return owner_session(home,site,enrolled,current,active,policy,status=False,reconcile=reconcile)
+
+
+@contextlib.contextmanager
+def session_lock(home):
+    name=home/"daily-session.lock"
+    fd=os.open(name,os.O_CREAT|os.O_RDWR|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_BINARY",0),0o600)
+    try:
+        st=os.fstat(fd);need(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and not name.is_symlink() and
+             os.path.samestat(name.lstat(),st) and (os.name=="nt" or (st.st_uid==os.getuid() and not st.st_mode&0o077)),
+             "неоднозначний локальний замок; HOLD")
+        if os.name=="nt":
+            import msvcrt
+            os.lseek(fd,0,os.SEEK_SET);msvcrt.locking(fd,msvcrt.LK_NBLCK,1)
+        else:
+            import fcntl
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        yield
+    finally:os.close(fd)
+
+
+def expected_no_transfer(raw,q):
+    return {"kind":"gf3-owner-no-transfer-exit/1","subject_sha256":digest(raw),"target":q["target"],
+            "machine_sha256":q["machine_sha256"],"any_outward_effect":False}
+
+
+def local_record(file,doc):
+    raw=(json.dumps(doc,sort_keys=True,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")
+    # Fail closed on partial/local unknown. Re-running reconciliation may confirm a previously written exact record.
+    if os.path.lexists(file):need(read(file)==raw,"інша квитанція завершення; HOLD");return
+    with file.open("xb") as f:f.write(raw);f.flush();os.fsync(f.fileno())
+    if os.name!="nt":
+        fd=os.open(file.parent,os.O_RDONLY|os.O_DIRECTORY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+
+
+def retire_pretransfer(home,run,active,q,raw):
+    history=home/"closed-before-transfer";history.mkdir(mode=0o700,exist_ok=True)
+    need(history==history.resolve(strict=True),"неоднозначний архів; HOLD")
+    base=history/digest(raw);src=run if os.path.lexists(run) else base
+    need(src.resolve(strict=True)==src and not (src==run and os.path.lexists(base)),"неоднозначна локальна історія; HOLD")
+    review=src/"admission"
+    need(unpack(read(review/"no-transfer-exit.json"))==expected_no_transfer(raw,q) and not any(
+         os.path.lexists(review/n) for n in ("intent-transfer.json","intent-import.json","intent-stage.json","image-import-result.json","stage-issued.json","stage")),
+         "немає позитивної квитанції зупинки до передачі; без повтору")
+    need(read(active)==raw,"локальний запит змінився")
+    if src==run:run.rename(base)
+    active.unlink()
+    print("Підтверджено вихід до першої передачі; локальну історію збережено. Тільки нова команда daily почне новий розгляд.")
+
+
+def reconcile_only(home,enrolled,active):
+    raw=read(active);q=subject(raw,fresh=False);run=home/"runs"/q["target"];review=run/"admission"
+    need(q["machine_sha256"]==enrolled["machine_sha256"],"ідентичність хоста змінилася")
+    if os.path.lexists(review/"no-transfer-exit.json") or os.path.lexists(home/"closed-before-transfer"/digest(raw)):
+        return retire_pretransfer(home,run,active,q,raw)
+    # All other paths require a real ID-bound positive terminal from the authenticated site now.
+    # No remote effect/signature/approval is reissued. A partial import/transfer or missing receipt is not enough.
+    intent=unpack(read(review/"intent-stage.json"));rid=intent.get("identity");prof=unpack(read(review/"site/profile.json"))
+    issued_raw=read(review/"stage-issued.json");plan=unpack(issued_raw)
+    pair={n:digest(read(review/"site"/n)) for n in ("qualification.json","qualification.json.sig","profile.json","profile.json.sig")}
+    need(hexid(rid,32) and intent=={"kind":"stage","target":q["target"],"identity":rid,"state":"intent-not-a-receipt"} and
+         plan.get("request")==rid and plan.get("next")==pair and plan.get("ci")==q["ci"] and
+         plan.get("kind")=="gf3-single-host-daily-site-stage-v1/1" and plan.get("scope")=="stage-four-startup-documents-only;no-deploy" and
+         type(q.get("generation")) is int and q["generation"]>0 and hexid(q.get("review"),64) and isinstance(q.get("boot"),str) and
+         all(k in q and k in prof and plan.get(k)==prof[k]==q[k] for k in ("before","target","machine_sha256","owner","boot","generation","review")) and
+         type(prof.get("expires")) is int and prof["expires"]>time.time(),"план/хост/покоління/пара не збігаються; HOLD")
+    ans=invoke("daily-admission.py","stage-status","--host",enrolled["host"],"--machine-sha256",enrolled["machine_sha256"],
+               "--keys",home/"public-roles","--profile",review/"site","--request",rid,stdout=subprocess.PIPE,timeout=420).stdout
+    need(isinstance(ans,bytes) and 0<len(ans)<=16384,"відсутній обмежений stage-status")
+    answer=unpack(ans);terminal={"kind":"gf3-daily-stage-result/1","request":rid,"target":q["target"],"approval_sha256":digest(issued_raw),
+        "installed_pair":pair,"deployment_performed":False,"installation_grants_other_than_profile":False}
+    need(answer=={"kind":"gf3-daily-stage-status/1","request":rid,"target":q["target"],"state":"EXACT_COMPLETED_CURRENT_PAIR",
+        "ready":True,"pending":False,"completed_receipt":True,"pair":"exact-new","deployment_performed":False,"terminal":terminal} and
+        all(type(answer[k]) is bool for k in ("ready","pending","completed_receipt","deployment_performed")) and
+        all(type(answer["terminal"][k]) is bool for k in ("deployment_performed","installation_grants_other_than_profile")) and
+        read(active)==raw and read(review/"stage-issued.json")==issued_raw and prof["expires"]>time.time(),
+        "відсутнє точне поточне підтвердження; active залишено, не повторюйте apply")
+    local_record(review/"reconciled-terminal.json",{"kind":"gf3-owner-reconciled-stage/1","subject_sha256":digest(raw),"readback":answer})
+    active.unlink();print("Незалежно перечитано точну квитанцію stage; локальну операцію закрито. Deploy не виконувався. [11] окремо перевірить стан і план.")
+
+
+def owner_session(home,site,enrolled,current,active,policy,*,status,reconcile):
+    if reconcile:return reconcile_only(home,enrolled,active)
     if status:
         q = subject(read(active if os.path.lexists(active) else current), fresh=False); review = home/"runs"/q["target"]/"admission"
         need(q["machine_sha256"] == enrolled["machine_sha256"], "ідентичність хоста змінилася")
@@ -326,7 +427,7 @@ def owner(config, *, status=False):
           "\nП’ять окремих рішень власника: видавець → передача → імпорт → site → stage. Це не Deploy.", flush=True)
     try:
         invoke("daily-admission.py","prepare-release","--operator-console","--site",site,"--keys",home/"public-roles",
-               "--evidence",out,"--observation-pin-file",local_pin,"--out",review)
+               "--evidence",out,"--observation-pin-file",local_pin,"--out",review,"--active-observation",active)
     except subprocess.CalledProcessError as e:
         if e.returncode != 4:
             raise
@@ -348,7 +449,7 @@ def owner(config, *, status=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("action", choices=("daily","status","issuer"), nargs="?", default="daily")
+    parser.add_argument("action", choices=("daily","status","reconcile","issuer"), nargs="?", default="daily")
     parser.add_argument("--config", type=Path, default=Path.home()/".gfctl-v2"/"daily.json")
     args = parser.parse_args()
     if os.name == "nt" and sys.stderr and not sys.stderr.isatty():
@@ -358,7 +459,7 @@ def main():
         q = subject(raw); pin = issuer(raw)
         print(json.dumps({"before":q["before"],"target":q["target"],"ci":q["ci"],"observation_sha256":pin,"deploy_authorized":False}))
     else:
-        owner(args.config, status=args.action=="status")
+        owner(args.config, status=args.action=="status",reconcile=args.action=="reconcile")
 
 
 if __name__ == "__main__":

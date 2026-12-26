@@ -245,19 +245,29 @@ def seal_daily(slot):
     pub=publisher();out=work/("publisher-"+slot);previous_raw=work/("catalog-"+PREVIOUS[slot]+".json")
     # Also extract the actual current active image again; a stored prior catalog alone is insufficient.
     n.need(json.loads(p.current_catalog_raw(before["image"]))==json.loads(previous_raw.read_bytes()),"current compiled baseline image no longer matches")
-    with tempfile.TemporaryDirectory(prefix="gf3dn-") as scratch:
-        with pub.fresh_daemon(Path(scratch)) as (sock,data_root):
-            umask_proof=private_umask_receipt(pub,sock)
-            n.need(umask_proof["parent_umask_before"]=="0077","native LAB parent umask is not unchanged 0077")
-            n.append("publisher-daemon-umask",slot=slot,**umask_proof)
-            loaded=pub.load_exact(out,sock,tool=tool,data_root=data_root)
-            try:
-                with observe_compile(pub,"subprocess",sock=sock,data_root=data_root,identity=loaded,phase="daily-normal",slot=slot,work=work):
-                    obs=pub.qualify_normal(out,sock,restored,tool=tool,data_root=data_root,before=before["revision"],baseline_compiled=previous_raw)
-            except Exception as exc:
-                try:n.append("publisher-normal-refused",slot=slot,**publisher_normal_refusal(exc))
-                except Exception:pass
-                raise
+    # No canonical grants/issuer shortcuts: this is the hosted LAB gate, using the *same* private
+    # receiver lease/cleanup as the owner. Reuse one root (but never a daemon/store) across both real releases.
+    pub.scope_guard("isolated-lab");n.need(os.geteuid()==0 and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and
+        os.environ.get("GITHUB_REF")==REF,"not the isolated two-release hosted rehearsal")
+    receiver_root=n.R/"daily-receivers"
+    if slot=="next":receiver_root.mkdir(mode=0o700)
+    n.need(receiver_root.resolve(strict=True)==receiver_root and receiver_root.stat().st_uid==0 and
+        receiver_root.stat().st_mode&0o777==0o700 and not list(receiver_root.iterdir()),"receiver root not private and empty before release")
+    with pub._receiver_lease(receiver_root) as (sock,data_root):
+        umask_proof=private_umask_receipt(pub,sock)
+        n.need(umask_proof["parent_umask_before"]=="0077","native LAB parent umask is not unchanged 0077")
+        n.append("publisher-daemon-umask",slot=slot,**umask_proof)
+        loaded=pub.load_exact(out,sock,tool=tool,data_root=data_root)
+        try:
+            with observe_compile(pub,"subprocess",sock=sock,data_root=data_root,identity=loaded,phase="daily-normal",slot=slot,work=work):
+                obs=pub.qualify_normal(out,sock,restored,tool=tool,data_root=data_root,before=before["revision"],baseline_compiled=previous_raw)
+        except Exception as exc:
+            try:n.append("publisher-normal-refused",slot=slot,**publisher_normal_refusal(exc))
+            except Exception:pass
+            raise
+    n.need(not list(receiver_root.iterdir()),"private receiver was not retired cleanly")
+    n.append("owner-receiver-retired",slot=slot,reused_parent=True,new_isolated_socket=True,
+        containerd_separately_owned=True,private_root_empty=True,source_unchanged=n.database_basis()==basis,archive_sha256=target["archive_sha256"])
     n.need(obs["image"]==loaded and obs["canonical_push_verified"] is False and n.database_basis()==basis,
            "publisher normal verification did not preserve source/identity/scope")
     n.append("publisher-normal-observed",slot=slot,normal=publisher_normal_readiness(obs))
@@ -330,7 +340,7 @@ def seal_daily(slot):
     result=stage.apply(site,c,control,rows,extras,approve_stage,(box/"stage-approval.json.sig").read_bytes(),lab=True)
     status=stage.status(site,c,control,rows,extras,request=plan_stage["request"],lab=True)
     n.need(result["target"]==target["revision"] and not result["deployment_performed"] and not result["installation_grants_other_than_profile"] and
-           status["state"]=="EXACT_COMPLETED_CURRENT_PAIR" and status["ready"] and not status["pending"] and
+           status["state"]=="EXACT_COMPLETED_CURRENT_PAIR" and status["ready"] and not status["pending"] and status.get("terminal")==result and
            rows=={name:(n.REG/name).read_bytes() for name in stage.FILES} and n.database_basis()==basis,
            "guarded daily stage readback or data preservation failed")
     # Export bounded hashes and verified booleans only. No raw q/profile, signatures, machine id, keys, media or OCI.

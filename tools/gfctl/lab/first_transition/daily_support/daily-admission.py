@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 from urllib.request import build_opener,ProxyHandler,HTTPRedirectHandler,Request
 
 HERE=Path(__file__).resolve().parent
-PINS={'daily_rest.py':'e43346fe9008b9533fbfa87642ac1afd182af912b22fdec146e5ebf5420559df','owner-sshsig.py':'3f8e91bd240e046716a25281a12de53ed885da61f067788106a5e8371872c671','inspect_oci.py':'7ce4843a2002ccedaa8475671c873d101bd36a846efc5a73982efc125fc0cfc7','ef-evidence.py':'f244d2aa346919e379fa11c6da6c468e7f1233486f813a61899f819a05c1cc7b','daily-site-observe.py':'9fb9c8a2ad4e41ed3f85109169ec6fafd90b33213c0e16f3bed573463110ad16','daily-stage-admission.py':'63a661062f90b341884c03b9887020b0640b349d56a019094f905b61bf6cdf45'}
+PINS={'daily_rest.py':'e43346fe9008b9533fbfa87642ac1afd182af912b22fdec146e5ebf5420559df','owner-sshsig.py':'3f8e91bd240e046716a25281a12de53ed885da61f067788106a5e8371872c671','inspect_oci.py':'7ce4843a2002ccedaa8475671c873d101bd36a846efc5a73982efc125fc0cfc7','ef-evidence.py':'f244d2aa346919e379fa11c6da6c468e7f1233486f813a61899f819a05c1cc7b','daily-site-observe.py':'9fb9c8a2ad4e41ed3f85109169ec6fafd90b33213c0e16f3bed573463110ad16','daily-stage-admission.py':'49663839195c1b248cf16b872e5a0e38888d59578490fa73c4445495c798fb24'}
 QWHO='gf3-managed-startup-publisher';QNS='gf3-single-host-startup-qualification-v1';RECEIPT_NS='gf3-daily-publisher-receipt-v1';SWHO='gf3-managed-startup-site';SNS='gf3-single-host-managed-startup-v1';BASE='https://api.github.com/repos/OlehProtsun/GF3/';MAX_AGE=180
 
 def need(ok,msg):
@@ -276,6 +276,9 @@ def stage_local(a):
     prompt('approval-stage',q['target'],raw,finger['approval']);need(ci(q['target'])==run and int(time.time())<d['expires'],'current CI or stage consent changed')
     for n,b in {**rows,**extras}.items():need(data(p/n,16384)==b,'local exact signed input changed during consent')
     sig=sign(h,pub['approval'],STAGE_WHO,STAGE_NS,raw,a.owner_key_file);need(int(time.time())<d['expires'],'approval expired; no stage')
+    if getattr(a,'journal',None) is not None:
+        # Preserve the reviewed plan *before* apply: a lost ACK must never cause a second apply.
+        owner_record(Path(a.journal)/'stage-issued.json',d)
     effect_intent(a,'stage',q['target'],d['request'])
     result=obj(stage_remote(a.host,'apply',rows,extras,raw,sig));need(result=={'kind':'gf3-daily-stage-result/1','request':d['request'],'approval_sha256':sha(raw),'target':q['target'],'installed_pair':d['next'],'deployment_performed':False,'installation_grants_other_than_profile':False},'unconfirmed stage effect; inspect protected remote receipt, do not replay')
     readback=obj(stage_remote(a.host,'status',rows,extras,d['request']));need(readback.get('kind')=='gf3-daily-stage-status/1' and readback.get('request')==d['request'] and readback.get('target')==q['target'] and readback.get('state')=='EXACT_COMPLETED_CURRENT_PAIR' and readback.get('ready') is True and readback.get('pending') is False and readback.get('completed_receipt') is True and readback.get('pair')=='exact-new' and readback.get('deployment_performed') is False,'no exact completed stage receipt/readback; no TUI guidance; inspect pending')
@@ -408,9 +411,21 @@ def prepare_release(a):
     base=Path(a.out).absolute();need(not os.path.lexists(base) and base.parent.is_dir(),'new local review output directory required');base.mkdir(mode=0o700)
     common={'journal':base,'host':site['host'],'machine_sha256':site['machine_sha256'],'keys':a.keys,'evidence':a.evidence,'observation_sha256':pin,'previous_catalog':a.previous_catalog}
     pubdir=base/'publisher';sitedir=base/'site';stageout=base/'stage'
+    # For unified entry only: record a positive, subject-bound statement on *ordinary exit before
+    # any outbound effect*. Absence of an intent after process death is not a no-effect receipt.
+    active=getattr(a,'active_observation',None)
+    observed=None if active is None else data(active,16384)
+    if observed is not None:
+        req=obj(observed);need(req.get('kind')=='gf3-daily-site-incumbent/1' and req.get('machine_sha256')==site['machine_sha256'] and
+              hx(req.get('target'),40) and hx(req.get('before'),40) and Path(active).absolute()==base.parent.parent.parent/'active-admission.json' and
+              base.parent.name==req['target'],'wrong active observation for admission journal')
     try:
         return perform(common,base,pubdir,sitedir,stageout,a)
     except (ValueError,OSError,RuntimeError,KeyError,AttributeError,TypeError,subprocess.SubprocessError,EOFError,KeyboardInterrupt):
+        if observed is not None and not any(os.path.lexists(base/('intent-'+kind+'.json')) for kind in ('transfer','import','stage')) and not os.path.lexists(base/'image-import-result.json'):
+            need(data(active,16384)==observed,'active subject changed; no no-transfer proof')
+            owner_record(base/'no-transfer-exit.json',{'kind':'gf3-owner-no-transfer-exit/1','subject_sha256':sha(observed),
+              'target':req['target'],'machine_sha256':site['machine_sha256'],'any_outward_effect':False})
         # One read-only reconciliation, never repeat a transfer/import/stage. A dead SSH path may remain UNKNOWN.
         for kind in ('stage','import','transfer'):
             intent=base/('intent-'+kind+'.json')
@@ -447,7 +462,7 @@ def main(argv=None):
         else:p.add_argument('--profile',required=True,help='exact local output from site sign step, with receipt')
         if verb=='stage-status':p.add_argument('--request',help='exact stage request ID from reviewed approval, optional if pending')
     p=sub.add_parser('publisher-request',allow_abbrev=False);p.add_argument('--site',required=True,help='private previously verified site.json with host and machine_sha256');p.add_argument('--out',required=True,help='new private read-only source request file')
-    p=sub.add_parser('prepare-release',allow_abbrev=False);p.add_argument('--operator-console',action='store_true',help='show exact target and confirm each effect separately by its own verb, without retyping the SHA');p.add_argument('--site',required=True,help='private previously verified site.json with host and machine_sha256');p.add_argument('--keys',required=True);p.add_argument('--evidence',required=True,help='actual authenticated publisher output directory');p.add_argument('--observation-pin-file',required=True,help='SHA256 receipt text from authenticated exact publisher result, no hand typing');p.add_argument('--previous-catalog');p.add_argument('--out',required=True);p.add_argument('--publisher-key-file');p.add_argument('--site-key-file');p.add_argument('--approval-key-file')
+    p=sub.add_parser('prepare-release',allow_abbrev=False);p.add_argument('--active-observation',help='optional exact local unified request for durable no-transfer exit proof');p.add_argument('--operator-console',action='store_true',help='show exact target and confirm each effect separately by its own verb, without retyping the SHA');p.add_argument('--site',required=True,help='private previously verified site.json with host and machine_sha256');p.add_argument('--keys',required=True);p.add_argument('--evidence',required=True,help='actual authenticated publisher output directory');p.add_argument('--observation-pin-file',required=True,help='SHA256 receipt text from authenticated exact publisher result, no hand typing');p.add_argument('--previous-catalog');p.add_argument('--out',required=True);p.add_argument('--publisher-key-file');p.add_argument('--site-key-file');p.add_argument('--approval-key-file')
     p=parser.parse_args(argv)
     if p.operation=='prepare-release':
         token=OPERATOR_CONSOLE.set(p.operator_console)
