@@ -4,6 +4,7 @@ import fcntl
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import tempfile
 import uuid
@@ -82,36 +83,49 @@ def generation(name):
     return d
 
 
+def owned_directory(p):
+    with opened(p,directory=True) as (_,s):
+        need(s.st_gid==0 and stat.S_IMODE(s.st_mode)==0o755,'unexpected-live-slot-directory-mode')
+
+
 def full_tree(p, wanted):
-    protected(p,directory=True)
+    owned_directory(p)
     expected_dirs={d.as_posix() for key in wanted for d in Path(key).parents if d!=Path('.')}
     seen=set()
     for here,dirs,fs in os.walk(p,followlinks=False):
         for name in dirs:
             sub=Path(here)/name
             need(sub.relative_to(p).as_posix() in expected_dirs,'foreign-live-slot-directory')
-            protected(sub,directory=True)
+            owned_directory(sub)
         for name in fs:
             sub=Path(here)/name;key=sub.relative_to(p).as_posix()
             need(key in wanted,'foreign-live-slot-file');seen.add(key)
             raw,mode=wanted[key]
-            need(stat.S_IMODE(sub.lstat().st_mode)==mode and read(sub,max(1,len(raw)),allow_empty=True)==raw,'foreign-live-slot-content-or-mode')
+            info=sub.lstat()
+            need(info.st_gid==0 and stat.S_IMODE(info.st_mode)==mode and read(sub,max(1,len(raw)),allow_empty=True)==raw,'foreign-live-slot-content-or-mode')
     need(seen==wanted.keys(),'incomplete-live-slot')
 
 
 def tree(p, wanted, *, checkpoint=lambda _label:None):
     if not os.path.lexists(p):
         stage=Path(tempfile.mkdtemp(prefix='.stage-',dir=HOME));dirs={stage}
-        for name,(raw,mode) in sorted(wanted.items()):
-            leaf=stage/name
-            for q in reversed(leaf.parents):
-                if stage in q.parents and q not in dirs:
-                    q.mkdir(mode=0o755);q.chmod(0o755);dirs.add(q)
-            write(leaf,raw,mode)
-        for d in sorted(dirs,key=lambda q:len(q.parts),reverse=True):sync(d)
-        stage.chmod(0o755);sync(stage)
-        checkpoint('before-directory-publish')
-        os.rename(stage,p);sync(HOME)
+        made=stage.lstat()
+        try:
+            for name,(raw,mode) in sorted(wanted.items()):
+                leaf=stage/name
+                for q in reversed(leaf.parents):
+                    if stage in q.parents and q not in dirs:
+                        q.mkdir(mode=0o755);q.chmod(0o755);dirs.add(q)
+                write(leaf,raw,mode)
+            for d in sorted(dirs,key=lambda q:len(q.parts),reverse=True):sync(d)
+            stage.chmod(0o755);sync(stage)
+            checkpoint('before-directory-publish')
+            full_tree(stage,wanted)  # Do not publish a tree that the protected reader would refuse.
+            os.rename(stage,p);sync(HOME)
+        finally:
+            if os.path.lexists(stage):
+                need(os.path.samestat(made,stage.lstat()),'unpublished-live-stage-identity-changed')
+                shutil.rmtree(stage)  # Only this invocation's unrenamed exclusively created directory.
     full_tree(p,wanted)
 
 
@@ -144,6 +158,7 @@ def admit_current(state,host,enrollment,release_key,action):
 def plan(context,action,request,expires,now):
     need(action in ACTIONS and match(HEX32,request) and request!='0'*32 and type(expires) is int and
       type(now) is int and now<expires<=now+120 and expires<=context['site']['expires'],'unbounded-live-plan')
+    with opened(HOME.parent,directory=True):pass  # Refuse inherited ACL before proposing any write.
     name,state=inspect_current()
     before=admit_current(state,context['host'],context['site'],context['keys']['release'],action)
     previous=state['previous_slot'] if state else None
@@ -193,6 +208,7 @@ def apply(initial,approval_blob,approval_sig,confirm,recheck,now,checkpoint=lamb
     approve_action(approval_blob,p,now())
     if p['unchanged']:return {'result':'NO_CHANGE','scope':SCOPE,'plan_sha256':confirm,'slot':p['target'],
                               'activation_authorized':False,'v1_changed':False}
+    with opened(HOME.parent,directory=True):pass  # Independent of the earlier plan; no poisoned HOME or claim.
     try:
         HOME.mkdir(mode=0o755);HOME.chmod(0o755);sync(HOME.parent)
     except FileExistsError:pass

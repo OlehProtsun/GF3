@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -170,7 +171,7 @@ class KitPreflightTest(unittest.TestCase):
     def inspect(self,request=None):
         return kit.inspect(request,now=lambda:NOW)
 
-    def seed_slot(self):
+    def seed_slot(self,*,before_apply=lambda:None,before_publish=lambda _:None):
         with zipfile.ZipFile(io.BytesIO(self.parts["passive-package"])) as archive:
             inputs=[(n,archive.read(n+".py")) for n in ("live_wire","live_bundle","live_policy","live_slots")]
         with self.captured(inputs) as (wire,bundle,policy,slots):
@@ -187,7 +188,8 @@ class KitPreflightTest(unittest.TestCase):
                    "writer_authorized":False,"activation_authorized":False}
             a=self.live/"fixture-action.json";a.write_bytes(wire.canonical(proof));self.sign(a,"live-operation","gfctl-live-placement-operation-v1")
             raw=a.read_bytes();s=Path(str(a)+".sig").read_bytes()
-            r=slots.apply((plan,ctx),raw,s,proof["plan_sha256"],lambda:(plan,ctx,raw,s),lambda:NOW)
+            before_apply()
+            r=slots.apply((plan,ctx),raw,s,proof["plan_sha256"],lambda:(plan,ctx,raw,s),lambda:NOW,checkpoint=before_publish)
             self.assertEqual(slots.inspect_current()[0],"gen-"+proof["plan_sha256"])
             return self.slots/("slot-"+kit.sha(body))
 
@@ -392,6 +394,80 @@ class KitPreflightTest(unittest.TestCase):
         after=self.inspect()
         self.assertEqual(after["hooks"]["installed"]["owner"],"v1")
         self.assertEqual(after["operator"]["state"],"exact-operator-entry-verified")
+
+    @staticmethod
+    def add_default_acl(path):
+        # Linux ACL xattr v2: named user 0 in a single-UID mapped namespace, read mask.
+        # This is set only by the fixture on its own newly created directory.
+        acl=struct.pack("<I",2)+b"".join(struct.pack("<HHI",tag,perm,uid) for tag,perm,uid in
+                ((1,7,0xffffffff),(2,4,0),(4,5,0xffffffff),(16,5,0xffffffff),(32,5,0xffffffff)))
+        os.setxattr(path,"system.posix_acl_default",acl,follow_symlinks=False)
+        return os.getxattr(path,"system.posix_acl_default",follow_symlinks=False)
+
+    def test_acl_parent_refuses_signed_inspect_plan_and_apply_before_namespace_or_claim(self):
+        opt=self.home/"private-opt";opt.mkdir(mode=0o755);self.slots=opt/"selected"
+        acl=self.add_default_acl(opt)
+        self.assertEqual(self.inspect()["passive"]["runtime"],{"state":"blocked","reason":"unexpected-placement-acl"})
+        self.assertFalse(any(opt.iterdir()))
+        with self.assertRaisesRegex(ValueError,"unexpected-placement-acl"):self.seed_slot()
+        self.assertFalse(any(opt.iterdir()));self.assertEqual(os.getxattr(opt,"system.posix_acl_default"),acl)
+        os.removexattr(opt,"system.posix_acl_default")  # fixture-only; product never touches existing ACL
+        with self.assertRaisesRegex(ValueError,"unexpected-placement-acl"):
+            self.seed_slot(before_apply=lambda:self.add_default_acl(opt))
+        self.assertFalse(any(opt.iterdir()));self.assertEqual(os.getxattr(opt,"system.posix_acl_default"),acl)
+
+    def test_acl_before_live_slot_rename_refuses_unpublished_stage_and_keeps_durable_claim(self):
+        opt=self.home/"private-opt";opt.mkdir(mode=0o755);self.slots=opt/"selected"
+        def inherited(phase):
+            if phase=="before-directory-publish":
+                stage,=self.slots.glob(".stage-*")
+                self.add_default_acl(stage/"lib")
+        with self.assertRaisesRegex(ValueError,"unexpected-placement-acl"):self.seed_slot(before_publish=inherited)
+        self.assertFalse(os.path.lexists(self.slots/"current"))
+        self.assertEqual({p.name for p in self.slots.iterdir()},{"claim-"+REQUEST+".json"})
+
+    def test_exact_signed_operator_acl_refusals_before_and_after_atomic_placement(self):
+        opt=self.home/"private-opt";opt.mkdir(mode=0o755);self.slots=opt/"selected";self.operator=opt/"operator"
+        self.seed_slot();self.seed_control()
+        directory=self.hooks_inbox/"operator-console-v1";directory.mkdir()
+        path=directory/"admission.json"
+        mods=(("gfctl_inspected_operator",self.parts["operator-entry"]),("gfctl_inspected_entry_install",self.parts["operator-installer"]))
+        with self.captured(mods) as (op,inst):
+            payload=self.parts["operator-entry"];doc=inst.proposal(payload,vars(op))
+            path.write_bytes(kit.canonical(doc));path.chmod(0o600)
+            self.sign(path,"hooks-site","gf3-same-host-operator-entry-v2");path.with_suffix(".json.sig").chmod(0o600)
+            confirmation=kit.sha(path.read_bytes())
+            saved_acl=self.add_default_acl(opt)
+            with self.assertRaisesRegex(ValueError,"unexpected-operator-placement-parent-acl"):inst.proposal(payload,vars(op))
+            with self.assertRaisesRegex(ValueError,"unexpected-operator-placement-parent-acl"):
+                inst.place(payload,vars(op),expected=doc,confirm=confirmation)
+            self.assertEqual({p.name for p in opt.iterdir()},{"selected"})
+            self.assertFalse(os.path.lexists(self.opalias));self.assertEqual(os.getxattr(opt,"system.posix_acl_default"),saved_acl)
+            os.removexattr(opt,"system.posix_acl_default")  # exact private test parent only
+            original=inst.flush_dir
+            def inject_unpublished(p):
+                original(p)
+                if p.parent==opt and p.name.startswith(".gfctl-operator-stage-"):self.add_default_acl(p/"bin")
+            with patch.object(inst,"flush_dir",side_effect=inject_unpublished):
+                with self.assertRaisesRegex(ValueError,"unexpected-operator-placement-directory-acl"):
+                    inst.place(payload,vars(op),expected=doc,confirm=confirmation)
+            self.assertEqual({p.name for p in opt.iterdir()},{"selected"})
+            self.assertFalse(os.path.lexists(self.opalias))
+            def inject_published(p):
+                original(p)
+                if p==opt and self.operator.exists():self.add_default_acl(self.operator/"bin")
+            with patch.object(inst,"flush_dir",side_effect=inject_published):
+                with self.assertRaisesRegex(ValueError,"unexpected-operator-placement-directory-acl"):
+                    inst.place(payload,vars(op),expected=doc,confirm=confirmation)
+            self.assertFalse(os.path.lexists(self.opalias))
+            self.assertEqual(os.getxattr(self.operator/"bin","system.posix_acl_default"),saved_acl)
+            with self.assertRaisesRegex(ValueError,"unexpected-operator-placement-directory-acl"):
+                inst.place(payload,vars(op),expected=doc,confirm=confirmation)
+            self.assertEqual(os.getxattr(self.operator/"bin","system.posix_acl_default"),saved_acl)
+            self.assertFalse(os.path.lexists(self.opalias))
+            os.removexattr(self.operator/"bin","system.posix_acl_default")  # simulate clean LAB repair, never prod
+            self.assertEqual(inst.place(payload,vars(op),expected=doc,confirm=confirmation),"OPERATOR_ENTRY_ALREADY_PLACED_NO_HANDOVER")
+            self.assertTrue(op.checked_command());self.assertEqual(op.read(op.ENTRY,32768,0o700),payload)
 
     def test_exact_signed_material_untouched_legacy_and_no_writes(self):
         a=self.snapshot();r=self.inspect();self.assertEqual(a,self.snapshot())

@@ -43,7 +43,31 @@ def flush_dir(p):
     finally: os.close(fd)
 
 
+def placement_directory(tool, path, *, private=False):
+    tool["protected_dir"](path)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        st=os.fstat(fd)
+        need(stat.S_ISDIR(st.st_mode) and st.st_uid==st.st_gid==0 and not st.st_mode&0o022 and
+             (not private or stat.S_IMODE(st.st_mode)==0o700) and os.path.samestat(st,path.lstat()))
+        if {"system.posix_acl_access","system.posix_acl_default"}.intersection(os.listxattr(fd)):
+            raise ValueError("unexpected-operator-placement-directory-acl" if private else "unexpected-operator-placement-parent-acl")
+        end=os.fstat(fd)
+        need(st.st_ctime_ns==end.st_ctime_ns and os.path.samestat(end,path.lstat()))
+    finally:
+        os.close(fd)
+
+
+def checked_tree(tool, root, files):
+    placement_directory(tool,root,private=True)
+    placement_directory(tool,root/"bin",private=True)
+    need({p.name for p in root.iterdir()}=={"admission.json","admission.json.sig","bin"}
+         and {p.name for p in (root/"bin").iterdir()}=={"gfctl"})
+    need(all(tool["read"](root/key,len(data),mode)==data for key,(data,mode) in files.items()))
+
+
 def proposal(payload,tool):
+    placement_directory(tool,TARGET.parent)
     live=tool["LIVE"]
     tool["protected_dir"](live)
     pointer=os.readlink(live/"current")
@@ -77,6 +101,7 @@ def place(payload,tool,*,expected=None,confirm=None):
     raw = read(INBOX/"admission.json", 4096, 0o600)
     sig = read(INBOX/"admission.json.sig", 2048, 0o600)
     def validate():
+        placement_directory(tool,TARGET.parent)
         doc = tool["admission"](raw, sig, payload)
         need(expected is None or doc==expected)
         need(confirm is None or tool["sha"](raw)==confirm)
@@ -84,15 +109,9 @@ def place(payload,tool,*,expected=None,confirm=None):
         slot, meta = tool["selection"](doc)
         tool["verified_runtime"](slot, meta)
     validate()
-    tool["protected_dir"](TARGET.parent)
     files = {"admission.json":(raw,0o600), "admission.json.sig":(sig,0o600), "bin/gfctl":(payload,0o700)}
     if os.path.lexists(TARGET):
-        tool["protected_dir"](TARGET/"bin")
-        need(stat.S_IMODE(TARGET.lstat().st_mode) == stat.S_IMODE((TARGET/"bin").lstat().st_mode) == 0o700)
-        need({p.name for p in TARGET.iterdir()} == {"admission.json","admission.json.sig","bin"}
-             and {p.name for p in (TARGET/"bin").iterdir()} == {"gfctl"})
-        need(all(read(TARGET/key, len(data), mode) == data for key,(data,mode) in files.items()))
-        validate();publish_command(tool)
+        validate();checked_tree(tool,TARGET,files);publish_command(tool)
         return "OPERATOR_ENTRY_ALREADY_PLACED_NO_HANDOVER"
     temp = Path(tempfile.mkdtemp(prefix=".gfctl-operator-stage-", dir=TARGET.parent))
     try:
@@ -106,6 +125,7 @@ def place(payload,tool,*,expected=None,confirm=None):
         flush_dir(temp/"bin")
         flush_dir(temp)
         validate()
+        checked_tree(tool,temp,files)
         # One atomic appearance, with no possible replacement of a foreign path.
         rename = ctypes.CDLL(None,use_errno=True).renameat2
         rc = rename(-100,os.fsencode(temp),-100,os.fsencode(TARGET),1)  # RENAME_NOREPLACE
@@ -115,7 +135,7 @@ def place(payload,tool,*,expected=None,confirm=None):
     finally:
         if temp.exists():
             shutil.rmtree(temp)  # exclusively our 0700 unpublished staging directory
-    validate();publish_command(tool)
+    validate();checked_tree(tool,TARGET,files);publish_command(tool)
     return "OPERATOR_ENTRY_PLACED_NO_HANDOVER"
 
 
@@ -135,8 +155,10 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
-        print("GFCTL_OPERATOR_INSTALL_NOT_CONFIRMED", file=sys.stderr)
+    except Exception as fault:
+        reason=str(fault)
+        print(reason if reason in {"unexpected-operator-placement-parent-acl","unexpected-operator-placement-directory-acl"}
+              else "GFCTL_OPERATOR_INSTALL_NOT_CONFIRMED", file=sys.stderr)
         sys.exit(3)
 
 

@@ -34,7 +34,7 @@ STARTUP_NAMES = ("enrolled-generation","enrolled-volume","profile.json","profile
 
 # Tool-only updater code is part of the installed bootstrap trust boundary, not just inbox release material.
 TOOL_PINS=("transactions","hooks-builder","hooks-stage","hooks-control","operator-entry","operator-installer")
-TOOL_TX = "eb6c23f70d889d0dec1f4187bec321d9551c243b54857fdf34e19521c91d227c"
+TOOL_TX = "96158b36bebd9b4313817d4812ea852853ff8951f89d97d7ccd52ebdeecccfde"
 KIT_NS = "gfctl-existing-v1-kit-manifest-v1"
 WHO = "gfctl-live-release"
 RELEASE_NS = "gfctl-live-placement-release-v1"
@@ -256,6 +256,7 @@ def checked_stage(stage,kit,parts,request):
 
 
 def checked_slot(wire,policy,slots,kit,parts,h,now):
+    with wire.opened(slots.HOME.parent,directory=True):pass
     name,d=slots.inspect_current()
     if name is None or d["slot"] is None:
         return {"state":"absent" if name is None else "withdrawn"}
