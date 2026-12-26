@@ -172,6 +172,73 @@ def invoke_install(okit,*,propose=False):
     raise RuntimeError("actual installed operator refused; no LAB effect")
 
 
+QUEUE_REFUSAL="system scheduler transaction active or unknown; no ownership change"
+JOB_COMMAND=("/usr/bin/systemctl","--system","--plain","--no-pager","--no-legend","list-jobs")
+UNIT_KINDS={"service","target","mount","socket","timer","scope","device","path","slice","automount","swap"}
+JOB_ACTIONS={"start","stop","restart","reload","try-restart","reload-or-start","verify-active","nop"}
+
+
+def summarize_queue(rc,raw):
+    # Never disclose raw unit names, job IDs, unknown string fields or stderr.
+    if rc!=0:return {"status":"nonzero-exit","rc":rc}
+    if len(raw)>65536:return {"status":"oversize"}
+    try:rows=raw.decode("ascii").strip().splitlines()
+    except UnicodeError:return {"status":"malformed"}
+    if not rows or rows==["No jobs running."]:return {"status":"quiet","count":0}
+    if len(rows)>256:return {"status":"too-many"}
+    kinds={};states={};actions={}
+    for row in rows:
+        m=re.fullmatch(r"\s*([0-9]{1,16})\s+([^\s\x00-\x1f]{1,255})\s+([a-z-]{1,24})\s+(waiting|running)\s*",row,flags=re.ASCII)
+        if m is None:return {"status":"malformed"}
+        _id,unit,action,state=m.groups();kind=unit.rsplit(".",1)[-1]
+        if kind not in UNIT_KINDS:kind="other"
+        if action not in JOB_ACTIONS:action="other"
+        for counts,k in ((kinds,kind),(states,state),(actions,action)):counts[k]=counts.get(k,0)+1
+    return {"status":"active","count":len(rows),"unit_kinds":kinds,"actions":actions,"states":states}
+
+
+def observe_queue(jobs):
+    require(tuple(jobs)==JOB_COMMAND,"unexpected stock list-jobs command")
+    try:
+        # Same command, environment and timeout as stock _quiet_scheduler. This is diagnostic
+        # only; a quiet result DOES NOT authorize the next step (real stock inventory must pass).
+        with tempfile.TemporaryFile() as out:
+            proc=sp.run(jobs,stdout=out,stderr=sp.DEVNULL,env={"LC_ALL":"C","PATH":os.defpath,
+                        "HOME":"/nonexistent","SYSTEMD_PAGER":"cat"},cwd="/",timeout=8,check=False)
+            out.seek(0);return summarize_queue(proc.returncode,out.read(65537))
+    except sp.TimeoutExpired:return {"status":"probe-timeout"}
+    except OSError as exc:return {"status":"probe-os-error","errno":exc.errno}
+
+
+def wait_quiet_inventory(measured,refused,jobs,phase,*,seconds=100):
+    began=time.monotonic();deadline=began+seconds;attempts=0;last=None
+    while True:
+        attempts+=1
+        try:
+            # ONLY this unmodified stock guard can furnish the pinned fingerprint.
+            result=measured()
+            if attempts>1:print(json.dumps({"lab_scheduler_quiet":{"phase":phase,"attempts":attempts,
+                            "wait_seconds":round(time.monotonic()-began,2)}},sort_keys=True),flush=True)
+            return result
+        except refused as exc:
+            if str(exc)!=QUEUE_REFUSAL:raise  # unrelated custody/hash/job types must not be retried
+            last=observe_queue(jobs)
+            if last["status"] not in ("active","quiet"):
+                print(json.dumps({"lab_scheduler_refused":{"phase":phase,"attempts":attempts,"queue":last}},sort_keys=True),flush=True)
+                raise RuntimeError("actual systemd queue observation is invalid; no retry") from None
+            remaining=deadline-time.monotonic()
+            if remaining<=0:
+                print(json.dumps({"lab_scheduler_timeout":{"phase":phase,"attempts":attempts,
+                    "wait_seconds":round(time.monotonic()-began,2),"queue":last}},sort_keys=True),flush=True)
+                raise  # actual stock refusal; do not cancel, suppress, skip or fabricate any job
+            if attempts==1:print(json.dumps({"lab_scheduler_wait":{"phase":phase,"queue":last}},sort_keys=True),flush=True)
+            time.sleep(min(1.0,remaining))
+        except sp.TimeoutExpired:
+            print(json.dumps({"lab_scheduler_refused":{"phase":phase,"attempts":attempts,
+                             "queue":{"status":"stock-timeout"}}},sort_keys=True),flush=True)
+            raise RuntimeError("stock scheduler observation timed out; no retry") from None
+
+
 def main():
     a=argparse.ArgumentParser();a.add_argument("--kit",type=Path,required=True,help="newly built exact gfctl-live-r4.pyz")
     a.add_argument("--tool-sha",required=True);a.add_argument("--receipt",type=Path,required=True);opts=a.parse_args()
@@ -257,14 +324,10 @@ def main():
     gate=runpy.run_path(str(ctr/"gf3_same_host_control.py"))
     roots=(service,timer,timer.with_name(timer.name+".d"),runtime_enable)
     def measured():return gate["scheduler_inventory"](uid=0,roots=roots,at_spools=(),jobs=gate["EMPTY_JOBS"])
-    # Native queue can be temporarily non-empty (e.g. runner housekeeping); never ignore it.
-    def quiet():
-        last=None
-        for i in range(24):
-            try:return measured()
-            except Exception as exc:last=exc;time.sleep(.25)
-        raise last
-    pinned=quiet();ctl=gate["Control"]()
+    # Real systemd transactions can last far longer than six seconds immediately after
+    # daemon-reload. Wait for the unchanged stock guard's true quiet readback, not a bypass.
+    def quiet(phase):return wait_quiet_inventory(measured,gate["Refused"],gate["EMPTY_JOBS"],phase)
+    pinned=quiet("before-timer");ctl=gate["Control"]()
     with ctl.app_locks():
         busy=sp.run(["/usr/bin/python3","-I","-S","-B","-c","import runpy; m=runpy.run_path("+repr(str(ctr/"gf3_same_host_control.py"))+"); m['Control']().app_locks().__enter__()"],capture_output=True,timeout=10)
         require(busy.returncode!=0,"stock incumbent exclusion missing")
@@ -308,7 +371,7 @@ def main():
         else:raise RuntimeError("timer never completed a read-only unenrolled result")
         require(run("systemctl","show",service.name,"-p","Result","--value").strip()==b"success" and
                 run("systemctl","show",timer.name,"-p","LastTriggerUSec","--value").strip() not in (b"",b"n/a") and
-                quiet()==pinned and not Path("/var/lib/gfctl-v2-offsite/ledger.json").exists(),"wrong terminal evidence")
+                quiet("after-timer")==pinned and not Path("/var/lib/gfctl-v2-offsite/ledger.json").exists(),"wrong terminal evidence")
         require(got.is_set(),"no observed EX refusal during the actual systemd service SH lease")
         require(not Path("/var/lib/gfctl-v2-notify").exists(),"unexpected mail/SMTP activation")
         # No writes to the selected generation or signed bytes. Add an orphaned fixture claim;
