@@ -35,7 +35,9 @@ jobs:
           test "$(git -C tool rev-parse HEAD)" = "$TOOL"
           P=tool/tools/gfctl-existing-v1/preparation
           echo "48a06dcab4fc59735b92f15b76d4481606a21323624a4e15458aefdb623b51aa  $P/test-first-publisher-custody.py" | sha256sum --strict -c -
-          sudo env -i PATH=/usr/bin:/bin GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted /usr/bin/python3 -ISB "$PWD/$P/test-first-publisher-custody.py" --mode hosted-multiuid --helper "$PWD/$P/first-publisher-handoff.py" --expect-sha256 3f03e5149459fe9ac608e5ee9ede365c204a2dd8168daa8a431ca3c8960cf93d | tee "$RUNNER_TEMP/first-publisher-custody.json"
+          H=harness/tools/gfctl/lab/test_first_publisher_custody_hosted.py
+          echo "8f5e2281cb848e0c2c5e0db7119b3103848fc0c6276663f1f55c962d8aa1c4de  $H" | sha256sum --strict -c -
+          sudo env -i PATH=/usr/bin:/bin GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted /usr/bin/python3 -ISB "$PWD/$H" --mode hosted-multiuid --helper "$PWD/$P/first-publisher-handoff.py" --expect-sha256 3f03e5149459fe9ac608e5ee9ede365c204a2dd8168daa8a431ca3c8960cf93d | tee "$RUNNER_TEMP/first-publisher-custody.json"
       - name: Build pinned unsigned LAB tool and qualify actual systemd timer
         run: |
           set -euo pipefail
