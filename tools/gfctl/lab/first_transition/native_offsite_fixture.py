@@ -24,10 +24,79 @@ def require(x,msg):
 def canon(obj):return json.dumps(obj,separators=(",",":"),sort_keys=True).encode()
 def h(raw):return hashlib.sha256(raw).hexdigest()
 def run(*cmd,**kw):return sp.run(list(cmd),stdout=sp.PIPE,stderr=sp.PIPE,check=True,timeout=60,**kw).stdout
+ACL_NAMES=("system.posix_acl_access","system.posix_acl_default")
+
+def acl_flags(fd):
+    present=set(os.listxattr(fd));return [name in present for name in ACL_NAMES]
+
+
+def verify_fixture_fd(fd,path,*,directory,require_private=False):
+    st=os.fstat(fd)
+    require((stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode) and st.st_nlink==1)
+            and st.st_uid==st.st_gid==0 and not st.st_mode&0o022 and os.path.samestat(st,path.lstat()),
+            "untrusted fixture inode or unexpected writable mode")
+    if require_private:require(not any(acl_flags(fd)),"fixture inode still has extended ACL")
+    return st
+
+
+def clean_created(fd,path,*,directory,mode):
+    # ONLY a newly atomically created inode; creation used 0700 directory / 0600 file.
+    # A hostile/default inherited ACL may exist even with umask. Do not remove any ACL on
+    # an existing path; fd ownership, name, link count, type and effective write mask first.
+    st=verify_fixture_fd(fd,path,directory=directory)
+    require(stat.S_IMODE(st.st_mode)&0o077==0,"unexpected initially shared fixture inode")
+    for name,present in zip(ACL_NAMES,acl_flags(fd)):
+        if present:os.removexattr(fd,name)
+    os.fchmod(fd,mode)
+    end=verify_fixture_fd(fd,path,directory=directory,require_private=True)
+    require(os.path.samestat(st,end) and stat.S_IMODE(end.st_mode)==mode,"private fixture permissions not confirmed")
+
+
+def fixture_directory(path):
+    """Return verified directory fd, making only missing LAB fixture components one at a time."""
+    flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC
+    try:fd=os.open(path,flags)
+    except FileNotFoundError:
+        require(path!=path.parent,"fixture parent missing")
+        parent=fixture_directory(path.parent)
+        try:
+            os.mkdir(path.name,0o700,dir_fd=parent)  # EEXIST is a refusal, never cleanup of raced data.
+            fd=os.open(path.name,flags,dir_fd=parent)
+            try:clean_created(fd,path,directory=True,mode=0o700)
+            except BaseException:os.close(fd);raise
+        finally:os.close(parent)
+        return fd
+    try:verify_fixture_fd(fd,path,directory=True)
+    except BaseException:os.close(fd);raise
+    return fd  # existing root-owned ACL/mode is not touched here.
+
+
+def write_created(parent,p,b,mode):
+    fd=os.open(p.name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600,dir_fd=parent)
+    try:clean_created(fd,p,directory=False,mode=mode)
+    except BaseException:os.close(fd);raise
+    with os.fdopen(fd,"wb") as f:f.write(b)
+
+
 def write(p,b,mode=0o600):
-    p.parent.mkdir(mode=0o755,parents=True,exist_ok=True)
-    with p.open("xb") as f:f.write(b)
-    p.chmod(mode)
+    parent=fixture_directory(p.parent)
+    try:write_created(parent,p,b,mode)
+    finally:os.close(parent)
+
+
+def write_stock_lock(p):
+    # Match the stock lock's exact sticky parent exception; do NOT normalize /run/lock.
+    # This particular name was checked absent before any hosted fixture setup.
+    require(p==Path("/run/lock/gf3-prod-deploy.lock"),"not the exact disposable stock lock")
+    parent=os.open(p.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        st=os.fstat(parent)
+        require(stat.S_ISDIR(st.st_mode) and st.st_uid==st.st_gid==0 and
+                (not st.st_mode&0o022 or st.st_mode&stat.S_ISVTX) and os.path.samestat(st,p.parent.lstat()),
+                "stock sticky lock parent not trusted")
+        write_created(parent,p,b"",0o600)
+        require(os.path.samestat(st,p.parent.lstat()),"stock lock parent identity changed")
+    finally:os.close(parent)
 
 
 # Exact parent paths of the stock operator, runner-only units and reviewed machine file.
@@ -36,24 +105,28 @@ def write(p,b,mode=0o600):
 ANCESTORS=("/","/etc","/opt","/usr","/usr/local","/usr/local/bin","/usr/local/libexec",
            "/var","/var/lib","/run","/run/systemd","/run/systemd/system")
 
-def seal_fixture_directory(path,runner_uid,runner_gid,*,permit_change=True):
+def seal_fixture_directory(path,runner_uid,runner_gid,*,permit_change=True,report=None):
     fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
     try:
         st=os.fstat(fd)
+        before=[st.st_uid==0,st.st_gid==0,not bool(st.st_mode&0o022)];acl_before=acl_flags(fd)
+        if report is not None:report({"before":before,"acl_before":acl_before})
         require(stat.S_ISDIR(st.st_mode) and os.path.samestat(st,path.lstat()) and
                 st.st_uid in (0,runner_uid) and st.st_gid in (0,runner_gid),"unknown runner ancestor ownership")
-        require(not {"system.posix_acl_access","system.posix_acl_default"}.intersection(os.listxattr(fd)),
-                "unexpected runner ancestor ACL; no automatic fix")
-        before=[st.st_uid==0,st.st_gid==0,not bool(st.st_mode&0o022)]
+        # The stock protected_dir checks root:root and mode &022; POSIX ACL's mask is encoded
+        # in group mode bits. A safe existing access/default ACL is not a reason to delete it.
+        # A narrowly required fchmod on a hosted ancestor can reduce the effective ACL mask;
+        # never delete its access/default ACL. New descendants are scrubbed separately.
         if not all(before):
             require(permit_change,"untrusted hosted root; no automatic fix")
             if not (before[0] and before[1]):os.fchown(fd,0,0)
             if not before[2]:os.fchmod(fd,stat.S_IMODE(os.fstat(fd).st_mode)&~0o022)
         end=os.fstat(fd)
         after=[end.st_uid==0,end.st_gid==0,not bool(end.st_mode&0o022)]
-        require(all(after) and os.path.samestat(end,st) and os.path.samestat(end,path.lstat()),
-                "runner ancestor custody not confirmed")
-        return {"before":before,"after":after}
+        acl_after=acl_flags(fd)
+        require(all(after) and acl_after==acl_before and os.path.samestat(end,st) and os.path.samestat(end,path.lstat()),
+                "runner ancestor custody/ACL preservation not confirmed")
+        return {"before":before,"after":after,"acl_before":acl_before,"acl_after":acl_after}
     finally:os.close(fd)
 
 
@@ -64,7 +137,11 @@ def prepare_fixture_ancestors():
     for i,name in enumerate(ANCESTORS):
         p=Path(name)
         if name=="/usr/local/libexec" and not os.path.lexists(p):continue  # created below by fixed umask
-        facts.append({"ancestor_index":i,**seal_fixture_directory(p,uid,gid,permit_change=i!=0)})
+        def report(row):print(json.dumps({"lab_ancestor_before":{"ancestor_index":i,**row}},sort_keys=True),flush=True)
+        try:facts.append({"ancestor_index":i,**seal_fixture_directory(p,uid,gid,permit_change=i!=0,report=report)})
+        except Exception as exc:
+            print(json.dumps({"lab_ancestor_refused":{"ancestor_index":i,"type":type(exc).__name__}},sort_keys=True),flush=True)
+            raise
     # Path identifiers are fixed indices in ANCESTORS; only root/private flags, never uid/host-id or arbitrary output.
     print(json.dumps({"lab_ancestor_custody":facts},sort_keys=True),flush=True)
     return facts
@@ -102,7 +179,7 @@ def main():
     require(os.getuid()==os.geteuid()==0 and Path("/proc/1/comm").read_text().strip()=="systemd" and
             e.get("GITHUB_ACTIONS")=="true" and e.get("RUNNER_ENVIRONMENT")=="github-hosted" and
             e.get("GITHUB_REPOSITORY")=="OlehProtsun/GF3" and e.get("GITHUB_EVENT_NAME") in ("workflow_dispatch","push") and
-            e.get("GITHUB_REF")=="refs/heads/codex/gf3-single-server-simplified-lab-1225" and re.fullmatch(r"[1-9][0-9]+",e.get("GITHUB_RUN_ID","")) and
+            e.get("GITHUB_REF")=="refs/heads/codex/gf3-single-server-simplified-offsite-1226" and re.fullmatch(r"[1-9][0-9]+",e.get("GITHUB_RUN_ID","")) and
             Path("/proc/sys/kernel/hostname").read_text().strip()!="gf-prod-01","only a new isolated hosted Actions VM")
     rev=run("git","-c","safe.directory="+str(root),"-C",str(root),"rev-parse","HEAD").decode().strip()
     require(re.fullmatch(r"[a-f0-9]{40}",opts.tool_sha) and rev==opts.tool_sha,"exact product checkout required")
@@ -113,7 +190,8 @@ def main():
     target=Path("/opt/gfctl-v2-operator");site=Path("/etc/gfctl-v2-managed-hooks/trust/site")
     lk1=Path("/var/lib/gf3-deploy/gfctl-prepare.lock");lk2=Path("/run/lock/gf3-prod-deploy.lock")
     runtime_enable=timer.parent/"timers.target.wants"/timer.name
-    for p in (base,target,ctr,okit.parent,adm.parents[1],launcher.parent,site.parents[1],roll.parent,lk1.parent,lk2,service,timer,
+    require(opts.receipt==Path("/var/lib/gfctl-native-offsite-receipt.json"),"exact disposable root receipt only")
+    for p in (opts.receipt,base,target,ctr,okit.parent,adm.parents[1],launcher.parent,site.parents[1],roll.parent,lk1.parent,lk2,service,timer,
               timer.with_name(timer.name+".d"),runtime_enable,Path("/opt/gf"),Path("/usr/local/bin/gfctl"),
               Path("/usr/local/bin/gfctl-v2"),Path("/etc/gfctl-v2-offsite"),Path("/etc/gfctl-v2/notifications.json"),
               Path("/var/lib/docker/volumes/gf3-data")):
@@ -156,7 +234,10 @@ def main():
     files["menu"]=h(b"unused inert LAB no writer");machine=h(b"gf3-same-host-release-v1:"+Path("/etc/machine-id").read_bytes().strip())
     write(roll,canon(dict(engine="gf3-stock-same-host-release-v1",schema=1,source=rev,machine_sha256=machine,sha256=files)))
     with tempfile.TemporaryDirectory(prefix="gfctl-fake-owner-") as home:
-        key=Path(home)/"site"
+        private=Path(home);fd=os.open(private,os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY|os.O_CLOEXEC)
+        try:clean_created(fd,private,directory=True,mode=0o700)
+        finally:os.close(fd)
+        key=private/"site"
         run("ssh-keygen","-q","-t","ed25519","-N","","-f",str(key))
         pub=key.with_suffix(".pub").read_bytes().split()[:2]
         write(site,b'gf3-hook-site namespaces="gf3-same-host-managed-hooks-site-v1" '+b" ".join(pub)+b"\n")
@@ -166,10 +247,12 @@ def main():
         write(adm/"admission.json.sig",sig);require(invoke_install(okit).strip()==b"OPERATOR_ENTRY_PLACED_NO_HANDOVER","unexpected signed placement result")
     for name,path in (("gfctl-v2-offsite.service",service),("gfctl-v2-offsite.timer",timer)):
         write(path,(root/"tools/gfctl/controller-systemd"/name).read_bytes(),0o644)
-    write(launcher,(sroot/"offsite-run").read_bytes(),0o700);write(lk1,b"");write(lk2,b"")
+    write(launcher,(sroot/"offsite-run").read_bytes(),0o700);write(lk1,b"");write_stock_lock(lk2)
     # LAB acceleration is fixed and added BEFORE fingerprinting, not a bypass for a previous cold signature.
     write(timer.with_name(timer.name+".d")/"qualify.conf",b"[Timer]\nOnActiveSec=3s\nAccuracySec=100ms\n",0o644)
-    runtime_enable.parent.mkdir(mode=0o755,parents=True,exist_ok=True);runtime_enable.symlink_to(timer)
+    fd=fixture_directory(runtime_enable.parent)
+    try:runtime_enable.symlink_to(timer)
+    finally:os.close(fd)
     run("systemctl","daemon-reload");run("systemd-analyze","verify",str(service),str(timer))
     gate=runpy.run_path(str(ctr/"gf3_same_host_control.py"))
     roots=(service,timer,timer.with_name(timer.name+".d"),runtime_enable)

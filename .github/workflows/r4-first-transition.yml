@@ -1,8 +1,8 @@
-name: GF3 isolated automated ordinary release
+name: GF3 isolated native offsite timer
 on:
   workflow_dispatch:
   push:
-    branches: [codex/gf3-single-server-simplified-lab-1225]
+    branches: [codex/gf3-single-server-simplified-offsite-1226]
 permissions:
   contents: read
   actions: read
@@ -12,167 +12,8 @@ env:
   LEGACY: 1a8d5da3f2a1e874bba2a8e59232fee01cec880f
   GF3_BRIDGE_LAB: retained-synthetic-only
 jobs:
-  exact:
-    if: github.repository == 'OlehProtsun/GF3' && github.event_name == 'push' && github.ref == 'refs/heads/codex/gf3-single-server-simplified-lab-1225'
-    runs-on: ubuntu-26.04
-    timeout-minutes: 70
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          path: harness
-          persist-credentials: false
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ env.APP }}
-          fetch-depth: 0
-          path: application
-          persist-credentials: false
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ env.TOOL }}
-          fetch-depth: 0
-          path: tool
-          persist-credentials: false
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ env.LEGACY }}
-          path: legacy
-          persist-credentials: false
-      - name: Fetch digest-pinned synthetic qualification fixture only
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh api repos/OlehProtsun/GF3/actions/artifacts/17778803467/zip > "$RUNNER_TEMP/fixture.zip"
-          echo "4dab7c683effca46844b5a90b4dae25210fd32c2a017c3bc3a2ceff954703c5c  $RUNNER_TEMP/fixture.zip" | sha256sum --check
-      - name: Build exact signed-placement payload locally without owner keys
-        run: |
-          set -euo pipefail
-          test "$(git -C tool rev-parse HEAD)" = "$TOOL"
-          test "$(git -C application rev-parse HEAD)" = "$APP"
-          test "$(git -C legacy rev-parse HEAD)" = "$LEGACY"
-          test "$(git -C application rev-parse HEAD^{tree})" = 7ac0982e4c1369a6f57ecd8e51f4e83401fc3d09
-          test "$(git -C tool rev-parse HEAD^{tree})" = 33cc3f5d3f48cc2cfd8fa2153631c853506eb0b3
-          python3 -m pip --isolated download --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r tool/tools/gfctl/requirements-tui.lock -d "$RUNNER_TEMP/wheels"
-          python3 -B tool/tools/gfctl-live-placement/build.py --repo "$GITHUB_WORKSPACE/tool" --revision "$TOOL" --wheels "$RUNNER_TEMP/wheels" --out "$RUNNER_TEMP/gfctl-live-r4.pyz"
-          echo "161e1506954487a4733388bb4cbc629da7689935694f175bb1e8a8f2448271f7  $RUNNER_TEMP/gfctl-live-r4.pyz" | sha256sum --check
-          GFCTL_FIRST_TEST_APP="$GITHUB_WORKSPACE/application" python3 -B harness/tools/gfctl/lab/first_transition/test_main.py
-          /usr/bin/python3 -I -S -B harness/tools/gfctl/lab/first_transition/test_bridge_probe.py
-          GFCTL_DAILY_FIXTURE="$RUNNER_TEMP/fixture.zip" GF3_PUBLISHER_TOOL_ROOT="$GITHUB_WORKSPACE/tool" /usr/bin/python3 -B harness/tools/gfctl/lab/first_transition/test_daily_native.py
-          /usr/bin/python3 -I -S -B harness/tools/gfctl/lab/first_transition/test_compile_diagnostic.py
-          (
-            cd harness/tools/gfctl/lab/first_transition/daily_support
-            sha256sum --check <<'PINNED_SUPPORT'
-          28f005e4591aa11438e5aecb03d86975b9cb593c8a09e51a7150a8782913353a  daily-admission.py
-          fd92f1186074607a27b5240018297d0fe4932a7d1821fe0e5e0ea11b0cfd6c75  daily-inbox-receive.py
-          9fb9c8a2ad4e41ed3f85109169ec6fafd90b33213c0e16f3bed573463110ad16  daily-site-observe.py
-          63a661062f90b341884c03b9887020b0640b349d56a019094f905b61bf6cdf45  daily-stage-admission.py
-          e43346fe9008b9533fbfa87642ac1afd182af912b22fdec146e5ebf5420559df  daily_rest.py
-          f244d2aa346919e379fa11c6da6c468e7f1233486f813a61899f819a05c1cc7b  ef-evidence.py
-          7ce4843a2002ccedaa8475671c873d101bd36a846efc5a73982efc125fc0cfc7  inspect_oci.py
-          3f8e91bd240e046716a25281a12de53ed885da61f067788106a5e8371872c671  owner-sshsig.py
-          a5fa24c9a2b4d56667df67b226927aa71735f0c9c08b6a33634fc511ff4631f6  prepare_canonical.py
-          17a1ef09a6199844a9b62ccb7ee131bc2a6f75468b1bffe7d9f8ba36eb4f4cc1  publisher_image.py
-          22cee7408e24be030c370b87045c22b323e18906ea2759889750b6a81884d960  site_image_import.py
-          14c7be3dacbc3c6e5b54a3fc908d1ced36e8c6efd4468ed193b39711470bce0d  test_daily_quota_route.py
-          b83349edf5e2be4db236548cc626c0f81af7c048f642f72056b855b926c0c783  test_daily_quota_transport.py
-          ef3872f3ed63ce585b1828168e4cccd458cd4736375dcc1733f389e0bb44315b  test_publisher_image.py
-          0a1f033a8f18a5bd15246e7386de2f09e69610d94240364302a23456c7fa6263  test_site_image_import.py
-          29696179ea223e9124508512f13326c943c15e655438ad9be8cc4b45e656dc60  test_windows_quota.py
-          PINNED_SUPPORT
-          )
-          GF3_PUBLISHER_TOOL_ROOT="$GITHUB_WORKSPACE/tool" /usr/bin/python3 -B harness/tools/gfctl/lab/first_transition/daily_support/test_publisher_image.py
-          GF3_PUBLISHER_TOOL_ROOT="$GITHUB_WORKSPACE/tool" /usr/bin/python3 -B harness/tools/gfctl/lab/first_transition/daily_support/test_site_image_import.py
-          GFCTL_TEST_FROZEN_TOOL="$GITHUB_WORKSPACE/tool" /usr/bin/python3 -B harness/tools/gfctl/lab/first_transition/daily_support/test_daily_quota_route.py
-          /usr/bin/python3 -B harness/tools/gfctl/lab/first_transition/daily_support/test_daily_quota_transport.py
-          # Native Windows quota test is separately attested on a disposable Windows process.
-          /usr/bin/python3 -B harness/tools/gfctl/owner/test_daily_owner.py
-          command -v dotnet && dotnet --list-sdks
-          dotnet --list-sdks | grep '^10[.]' >/dev/null
-          command -v nft >/dev/null || { sudo apt-get -o Acquire::Retries=3 update && sudo apt-get install -y --no-install-recommends nftables; }
-      - name: Prepare local-only standard disposable Docker image store
-        run: |
-          set -euo pipefail
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$(hostname)" != gf-prod-01
-          test ! -e /opt/gf && test ! -e /etc/gfctl && test ! -e /var/lib/gf3-deploy
-          test -z "$(docker ps -aq)" && test "$(docker context inspect -f '{{.Endpoints.docker.Host}}')" = unix:///var/run/docker.sock
-          # Releases support the actual OCI instance descriptor, not a local tag guessed after docker load.
-          if ! docker info -f '{{json .DriverStatus}}' | grep -q 'io.containerd.snapshotter.v1'; then
-            sudo /usr/bin/python3 -I -S -B - <<'PY'
-          import json, os, stat
-          from pathlib import Path
-          p=Path('/etc/docker/daemon.json')
-          if p.exists():
-              st=p.lstat()
-              assert stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode & 0o022 and st.st_nlink==1
-              x=json.loads(p.read_bytes())
-          else:x={}
-          assert isinstance(x,dict) and isinstance(x.get('features',{}),dict)
-          x.setdefault('features',{})['containerd-snapshotter']=True
-          p.parent.mkdir(parents=True,exist_ok=True)
-          q=p.with_name('gfctl-lab-daemon-next.json')
-          with q.open('x') as out:json.dump(x,out)
-          q.chmod(0o644);os.replace(q,p)
-          PY
-            sudo systemctl restart docker
-          fi
-          docker info -f '{{json .DriverStatus}}'
-          sudo dotnet --list-sdks | grep '^10[.]' >/dev/null
-          sudo docker buildx version
-          command -v containerd && command -v ctr && command -v unshare && command -v nsenter && command -v ip && command -v curl
-          sudo docker buildx create --use --name gf3-first-lab-builder --driver docker-container
-          sudo docker buildx inspect --bootstrap
-      - name: Refuse shared secondary storage before expensive GF3 builds
-        run: |
-          set -euo pipefail
-          sudo env GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
-            GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
-            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GF3_BRIDGE_LAB="$GF3_BRIDGE_LAB" \
-            /usr/bin/python3 -I -S -B "$GITHUB_WORKSPACE/harness/tools/gfctl/lab/first_transition/entry.py" \
-            early-clean-daemon "$RUNNER_TEMP/early-daemon.json"
-      - name: Build actual legacy and bootstrap and build each ordinary OCI exactly once
-        run: |
-          set -euo pipefail
-          sudo env GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
-            GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
-            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GF3_BRIDGE_LAB="$GF3_BRIDGE_LAB" \
-            /usr/bin/python3 -B "$GITHUB_WORKSPACE/harness/tools/gfctl/lab/first_transition/prepare_images.py" \
-            --product "$GITHUB_WORKSPACE/application" --old "$GITHUB_WORKSPACE/legacy" --tool "$GITHUB_WORKSPACE/tool" \
-            --target "$APP" --tool-sha "$TOOL" --out "$RUNNER_TEMP/first-physical" --fixture "$RUNNER_TEMP/fixture.zip"
-          sudo docker buildx rm gf3-first-lab-builder
-      - name: Actual publisher normal proof, automatic disposable role grants, two daily 11 deploys and mismatch refusal
-        run: |
-          set -euo pipefail
-          sudo env GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
-            GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
-            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GF3_BRIDGE_LAB="$GF3_BRIDGE_LAB" \
-            /usr/bin/python3 -I -S -B "$GITHUB_WORKSPACE/harness/tools/gfctl/lab/first_transition/driver.py" \
-            "$RUNNER_TEMP/first-physical" "$GITHUB_WORKSPACE/tool" "$GITHUB_WORKSPACE/application" "$RUNNER_TEMP/gfctl-live-r4.pyz"
-      - name: Export only bounded LAB witnesses, never DBs, credentials or signatures
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/first-evidence"
-          printf '%s\n' "LAB ONLY. Independent publisher build and exact clean import; synthetic canonical fixture is NOT canonical PROD2 push. No ARC/OCI payload publication, no production signers. Frozen source $LEGACY, APP $APP, TOOL $TOOL, Actions $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT." > "$RUNNER_TEMP/first-evidence/scope.txt"
-          if sudo test -f "$RUNNER_TEMP/early-daemon.json"; then sudo cat "$RUNNER_TEMP/early-daemon.json" > "$RUNNER_TEMP/first-evidence/early-daemon.json"; fi
-          if sudo test -f "$RUNNER_TEMP/first-physical/ef-catalog-contract.json"; then sudo cat "$RUNNER_TEMP/first-physical/ef-catalog-contract.json" > "$RUNNER_TEMP/first-evidence/ef-catalog-contract.json"; fi
-          if sudo test -f "$RUNNER_TEMP/first-physical/compile-observations.jsonl"; then
-            test "$(sudo stat -c '%s' "$RUNNER_TEMP/first-physical/compile-observations.jsonl")" -le 65536
-            sudo cat "$RUNNER_TEMP/first-physical/compile-observations.jsonl" > "$RUNNER_TEMP/first-evidence/compile-observations.jsonl"
-          fi
-          if sudo test -f "$RUNNER_TEMP/first-physical/subjects.json"; then sudo cat "$RUNNER_TEMP/first-physical/subjects.json" > "$RUNNER_TEMP/first-evidence/subjects.json"; fi
-          if sudo test -f "/var/lib/gfctl-first-lab-$GITHUB_RUN_ID/steps.jsonl"; then sudo cat "/var/lib/gfctl-first-lab-$GITHUB_RUN_ID/steps.jsonl" > "$RUNNER_TEMP/first-evidence/steps.jsonl"; fi
-          (cd "$RUNNER_TEMP/first-evidence" && sha256sum ./*.txt ./*.json* 2>/dev/null > checksums || sha256sum ./scope.txt > checksums)
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: isolated-daily-release-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/first-evidence
-          if-no-files-found: error
-          retention-days: 30
   offsite-native:
-    if: github.repository == 'OlehProtsun/GF3' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/codex/gf3-single-server-simplified-lab-1225'
+    if: github.repository == 'OlehProtsun/GF3' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/codex/gf3-single-server-simplified-offsite-1226'
     runs-on: ubuntu-26.04
     timeout-minutes: 12
     steps:
@@ -196,10 +37,11 @@ jobs:
           echo "161e1506954487a4733388bb4cbc629da7689935694f175bb1e8a8f2448271f7  $RUNNER_TEMP/gfctl-live-r4.pyz" | sha256sum --check
           # Verified separate LAB-only fixture; original product source remains untouched.
           echo "f17917335c73621d7c6711a7ef481ec99d5136a07a262c43554bc168915810ad  tool/tools/gfctl/lab/native_single_host_offsite.py" | sha256sum --check
-          echo "ec979c1b0a5e4aea3dad64e90baceea21310f10d0b1b7e31fc5694355847e8b3  harness/tools/gfctl/lab/first_transition/native_offsite_fixture.py" | sha256sum --check
+          echo "78249f245d6c12bbb1e20b35e043034b0cbc04322772b3f569fd2b4c82c7cbd9  harness/tools/gfctl/lab/first_transition/native_offsite_fixture.py" | sha256sum --check
           install -m 0644 harness/tools/gfctl/lab/first_transition/native_offsite_fixture.py tool/tools/gfctl/lab/native_single_host_offsite-push.py
-          sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REF="$GITHUB_REF" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 -I -S -B "$GITHUB_WORKSPACE/tool/tools/gfctl/lab/native_single_host_offsite-push.py" --kit "$RUNNER_TEMP/gfctl-live-r4.pyz" --tool-sha "$TOOL" --receipt "$RUNNER_TEMP/offsite-native.json"
-          sudo chmod 644 "$RUNNER_TEMP/offsite-native.json"
+          sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REF="$GITHUB_REF" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 -I -S -B "$GITHUB_WORKSPACE/tool/tools/gfctl/lab/native_single_host_offsite-push.py" --kit "$RUNNER_TEMP/gfctl-live-r4.pyz" --tool-sha "$TOOL" --receipt /var/lib/gfctl-native-offsite-receipt.json
+          test "$(sudo stat -c '%s' /var/lib/gfctl-native-offsite-receipt.json)" -le 65536
+          sudo cat /var/lib/gfctl-native-offsite-receipt.json > "$RUNNER_TEMP/offsite-native.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: isolated-offsite-native-${{ github.run_id }}-${{ github.run_attempt }}
