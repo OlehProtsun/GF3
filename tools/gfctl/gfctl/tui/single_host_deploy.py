@@ -24,6 +24,7 @@ MESSAGES = {
     "no-live-intent": "Деплой не починався: підтвердження відхилено або реліз уже активний.",
     "refused-before-live-intent": "Перевірка відмовила до зміни застосунку. Деплой не розпочато.",
     "running": "Результат ще не підтверджено. Не запускайте повторно.",
+    "deploy-recovered": "Попередній реліз знову працює. HTTPS, БД та образ перевірено. Цей самий SHA не повторюється; можна підготувати виправлений реліз.",
     "live-intent": "Можлива зміна застосунку, результат не підтверджено. Не запускайте повторно.",
     "unknown": "Не вдалося підтвердити результат. Не запускайте повторно.",
 }
@@ -44,6 +45,38 @@ class ConfirmRelease(ReleaseChoice):
                          continue_label="До штатного підтвердження")
 
 
+DAILY_HOLD={
+    "owner":"перевірте, що v2 має керування, а попередній запит завершено",
+    "release":"перевірте GitHub, останній push CI у PROD2 і докази видавця",
+    "registry":"перевірте доступ до приватного GHCR, вільне місце й відповідність digest",
+    "site":"перевірте стан GF3, обраний том і первинну реєстрацію сервера",
+    "writer":"не підтверджено, який процес пише в SQLite; перевірте Diagnostics",
+    "first":"перевірте одноразовий дозвіл на перший перехід і точний склад релізу",
+    "migration":"міграцію не допущено до автоматичного виконання; потрібна окрема перевірка",
+    "capacity":"недостатньо підтвердженого запасу диска або RAM; відкрийте Storage",
+    "backup":"не вдалося перевірити копію SQLite та GIF; відкрийте Backup",
+    "restore":"відновлена копія не пройшла перевірку міграцій або запуск GF3",
+    "unknown":"не вдалося звірити останній стан; відкрийте Diagnostics",
+}
+
+
+class ConfirmDaily(ReleaseChoice):
+    """Single consent for the exact accepted OCI and the rehearsed EF delta; Cancel has initial focus."""
+    def __init__(self, value):
+        doc,details=value.plan,value.detail
+        release=details["release"]
+        pending=details["pending"]
+        migrations=", ".join(pending[:6]) + (f" (+{len(pending)-6})" if len(pending)>6 else "") if pending else "немає"
+        text=(f"Зараз: {details['before'][:12]} · CI №{release['ci_run_id']}, спроба {release['ci_attempt']}\n"
+              f"Перевірений образ: {release['platform_digest']}\n"
+              f"Міграції EF ({len(pending)}): {migrations}\n"
+              "Копію SQLite і GIF перевірено. Нова версія пройшла запуск на відновленій копії.")
+        text+="\nДля контрольованого переходу запити HTTPS і SignalR буде ненадовго призупинено."
+        super().__init__(title="Встановити перевірений реліз GF3?",target=doc["target"],request=doc["request"],
+                         evidence=text,instruction="Це єдине підтвердження. Escape: залишити чинну версію.",
+                         continue_label="Встановити"+(" з міграцією" if pending else " реліз"))
+
+
 def deploy_receipt_text(receipt):
     if not receipt.terminal:
         outcome = ("Нетермінальний стан: виконання або невизначений результат. "
@@ -51,6 +84,7 @@ def deploy_receipt_text(receipt):
     else:
         final = {
             "release-completed": "завершено за журналом контролера",
+            "deploy-recovered": "попередній реліз перевірено після відновлення",
             "no-live-intent": "зміни застосунку не розпочато",
             "refused-before-live-intent": "відмовлено до змін застосунку",
         }
@@ -218,7 +252,20 @@ class DeployConsole(App):
         value = None
         try:
             self._admitted()
-            value = stock.plan(secrets.token_hex(16))
+            if isinstance(self,ManagedConsole):
+                from gfctl.adapters import ssh_daily_deploy as daily
+                if daily.enabled():
+                    try:
+                        value=daily.plan(secrets.token_hex(16))
+                    except daily.DailyHold as e:
+                        value=("daily-hold",e.step if e.step in DAILY_HOLD else "unknown")
+                    except Exception:
+                        # External error text and native command arguments must never enter a TUI or e-mail.
+                        value=("daily-hold","unknown")
+                else:
+                    value=stock.plan(secrets.token_hex(16))
+            else:
+                value=stock.plan(secrets.token_hex(16))
         except (Blocked,OSError,ValueError,TypeError):
             pass
         try:
@@ -227,17 +274,20 @@ class DeployConsole(App):
             pass  # The foreground console closed; a review has no live effect.
 
     def _review_ready(self,value):
-        if type(value) is not stock.Review or value.plan["generation"] != self.ownership["generation"]:
+        from gfctl.adapters.ssh_daily_deploy import DailyReview
+        daily_hold=value[1] if type(value) is tuple and len(value)==2 and value[0]=="daily-hold" else None
+        if type(value) not in (stock.Review,DailyReview) or value.plan["generation"] != self.ownership["generation"]:
             value = None  # An old SSH menu must not start a later owner's operation.
         self.pending = value
         if value is None:
             self.busy = False
-            self.note = "Не підтверджено реліз, CI або право керування. Деплой не розпочато."
+            self.note = (f"HOLD: {DAILY_HOLD.get(daily_hold,DAILY_HOLD['unknown'])}. Чинний застосунок не перемикали." if daily_hold else
+                         "Не підтверджено реліз, CI або право керування. Деплой не розпочато.")
             self._draw()
             return
         # The callback captures the immutable plan that was actually displayed.
         # A modal returns a choice, not a mutable target or a new candidate.
-        self.push_screen(ConfirmRelease(value),
+        self.push_screen(ConfirmDaily(value) if type(value) is DailyReview else ConfirmRelease(value),
                          lambda proceed: self._confirmed(value if proceed is True else None))
 
     def _deploy_notification(self,review,result,elapsed):
@@ -258,7 +308,16 @@ class DeployConsole(App):
                 # resumes even when the exact stock handoff refuses.
                 try:
                     self._admitted()
-                    result = stock.apply(review,selected.plan["target"])
+                    from gfctl.adapters import ssh_daily_deploy as daily
+                    if type(review) is daily.DailyReview:
+                        try:
+                            result = daily.apply(review)
+                        except Exception:
+                            # Never imply "old app is healthy" from a caught exception after a possible effect.
+                            try: result = stock.readback(review.native)
+                            except Exception: result="unknown"
+                    else:
+                        result = stock.apply(review,selected.plan["target"])
                 except Blocked:
                     refused = True
                 except (OSError,ValueError,TypeError):

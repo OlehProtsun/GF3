@@ -301,3 +301,133 @@ def update_view(k,tx,a,old,new,pair,expanded,w,b,lp,slots,stage,c,op,keys,h,gen,
             k.need(result["slot"]==end["bundle_sha256"] and doc==cap and k.document(chosen)==cap and
                    k.sha(anchor)==base["founding_admission"] and c.digest(ctrl.load())==base["ledger"],"unknown-tool-selection-read-status")
             return dict(result,version=end["version"],managed_console_updated=True,application_data_changed=False)
+
+# The existing-v1 setup captures this file from its signed kit. These four
+# explicit actions change neither the native stock command nor writer ownership.
+SSH_PROFILE = Path("/etc/profile.d/gfctl-ssh-entry.sh")
+SSH_ALIASES = b"""# gfctl: interactive root SSH login only. No PATH, SSH or service changes.
+case $- in *i*)
+ if [ -n "${SSH_CONNECTION-}" ] && [ -n "${SSH_TTY-}" ] && [ -t 0 ] && [ -t 1 ] && [ -t 2 ] && [ "$(/usr/bin/id -u)" = 0 ]; then
+  alias gfctl='/usr/local/libexec/gfctl-v2-setup ssh-menu'
+  alias gfctl-v1='/usr/local/libexec/gfctl-v2-setup ssh-v1'
+ fi
+;; esac
+"""
+
+
+def ssh_console_tty():
+    # Environment only narrows eligibility. Root + one actual terminal are
+    # required; SSH variables are never authorization or command arguments.
+    tty = os.environ.get("SSH_TTY")
+    return (os.getuid()==os.geteuid()==0 and bool(os.environ.get("SSH_CONNECTION"))
+            and all(os.isatty(fd) for fd in (0,1,2)) and tty==os.ttyname(0)
+            and all(os.path.samestat(os.fstat(0),os.fstat(fd)) for fd in (1,2)))
+
+
+def ssh_profile(op, mode):
+    """Fixed profile only. No overwrite of an existing different file or link."""
+    import fcntl
+    import secrets
+    op.protected_dir(SSH_PROFILE.parent)
+    directory=os.open(SSH_PROFILE.parent, os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    name=SSH_PROFILE.name
+    try:
+        # Coordination for enable/disable never takes GF3 operational locks.
+        fcntl.flock(directory,(fcntl.LOCK_SH if mode=="check" else fcntl.LOCK_EX)|fcntl.LOCK_NB)
+        parent=os.fstat(directory)
+        need(parent.st_uid==parent.st_gid==0 and not parent.st_mode&0o022 and
+             not {"system.posix_acl_access","system.posix_acl_default"}.intersection(os.listxattr(directory))
+             and os.path.samestat(parent,SSH_PROFILE.parent.lstat()))
+        exists=os.path.lexists(SSH_PROFILE)
+        if exists:need(op.read(SSH_PROFILE,len(SSH_ALIASES),0o644)==SSH_ALIASES)
+        if mode=="check":
+            need(exists)
+        elif mode=="disable":
+            if exists:
+                os.unlink(name,dir_fd=directory);os.fsync(directory)
+        elif mode=="enable":
+            if not exists:
+                temp=".gfctl-ssh-entry-"+secrets.token_hex(16)
+                fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600,dir_fd=directory)
+                try:
+                    with os.fdopen(fd,"wb") as stream:
+                        stream.write(SSH_ALIASES);stream.flush();os.fchmod(stream.fileno(),0o644);os.fsync(stream.fileno())
+                    # Atomic appearance after durable write, never replace a stranger.
+                    rename=ctypes.CDLL(None,use_errno=True).renameat2
+                    if rename(directory,os.fsencode(temp),directory,os.fsencode(name),1)!=0:
+                        raise OSError(ctypes.get_errno(),"SSH entry not published")
+                    os.fsync(directory)
+                    need(op.read(SSH_PROFILE,len(SSH_ALIASES),0o644)==SSH_ALIASES)
+                finally:
+                    try:os.unlink(temp,dir_fd=directory)
+                    except FileNotFoundError:pass
+        else:raise ValueError("foreign SSH entry operation")
+    finally:os.close(directory)
+
+
+def ssh_target(k,c,op,ctrl,parts,mode):
+    state=ctrl.load()  # reviewed controller, complete durable history, current owner
+    reviewed=ctrl.reviewed_tools()[1]
+    k.need(all(reviewed[r]==parts["hooks-"+r] for r in ("control","prepare","engine"))
+           and reviewed["menu"]==c.MENU_WRAPPER,"ssh-installed-stock-differs-from-kit")
+    c.checked_alias(c.LEGACY_ALIAS,ctrl.files["menu"],ctrl.uid,(c.MENU_WRAPPER,))
+    k.need(state["owner"] in {"v1","v2"} and (mode!="v1" or state["owner"]=="v1")
+           and (mode!="enable" or state["owner"]=="v2"),"ssh-command-not-current-owner")
+    if mode=="enable" or state["owner"]=="v1":
+        k.need(state["active"] is None,"ssh-owner-busy-read-native-status")
+    if state["owner"]=="v1":return "v1"
+    k.need(op.checked_command() and op.read(op.ENTRY,32768,0o700)==parts["operator-entry"],
+           "ssh-installed-v2-entry-differs")
+    return "v2"
+
+
+def ssh_release_enrollment(k,op,parts):
+    # Enable only for this actual signed installed slot, not the old multi-step
+    # tool. Local enrollment proof only: no registry/CI calls/changes.
+    import importlib
+    name="gfctl.adapters.ssh_release_consumer"
+    with op.view_lease():
+        _,_,(slot,meta)=op.active_binding(parts["operator-entry"],read_only=True)
+        suffix="lib/gfctl/adapters/ssh_release_consumer.py"
+        k.need(suffix in meta["library_hashes"],"ssh-release-consumer-not-in-signed-slot")
+        lib=op.verified_runtime(slot,meta)
+        k.need(not any(key=="gfctl" or key.startswith("gfctl.") for key in sys.modules),
+               "ssh-unexpected-runtime-already-loaded")
+        sys.path.append(str(lib))
+        try:
+            mod=importlib.import_module(name)
+            k.need(Path(mod.__file__)==slot/suffix and mod.configured() is True,"ssh-release-trust-not-enrolled")
+        finally:sys.path.remove(str(lib))
+
+
+def ssh_entry(k,action,parts):
+    k.need(ssh_console_tty(),"ssh-interactive-root-tty-required")
+    k.need(action in {"ssh-menu","ssh-v1","ssh-enable","ssh-disable"},"unknown-ssh-entry-operation")
+    mods=(("gfctl_ssh_control",parts["hooks-control"]),("gfctl_ssh_operator",parts["operator-entry"]))
+    with k.captured_modules(mods) as (c,op):
+        if action=="ssh-disable":
+            ssh_profile(op,"disable")
+            print("SSH-вхід вимкнено. Перепідключіться. Власник керування не змінився.")
+            return 0
+        ctrl=c.Control()
+        if action=="ssh-enable":
+            # Use native locks and require a completed existing-v1 cold handover.
+            # Nothing here can establish/replace the approval, keys or owner.
+            with ctrl.both_locks(switching=True):
+                ssh_target(k,c,op,ctrl,parts,"enable")
+                ctrl.maintenance_idle();ctrl.current_v2_ingress()
+                ssh_release_enrollment(k,op,parts)
+                ssh_profile(op,"enable")
+            print("SSH-вхід увімкнено. У новому SSH-сеансі: gfctl. Стан релізу перевіряє пункт 11; застосунок не змінено.")
+            return 0
+        ssh_profile(op,"check")  # old login aliases cannot survive an explicit disable.
+        target=ssh_target(k,c,op,ctrl,parts,"v1" if action=="ssh-v1" else "auto")
+        if target=="v1":
+            # Native menu takes its own nonblocking lease / boot / generation
+            # fence AFTER this routing decision; no raw saved legacy executable.
+            return ctrl.legacy_menu([])
+        # Fixed argv only. Native v2 independently verifies site signatures,
+        # slot, generation, owner and operation admission at the appropriate gates.
+        # Its status screen remains available during an interrupted operation.
+        python="/usr/bin/python3"
+        os.execve(python,[python,"-I","-S","-B",str(op.ALIAS)],{**op.ENV,"TERM":os.environ.get("TERM","")})

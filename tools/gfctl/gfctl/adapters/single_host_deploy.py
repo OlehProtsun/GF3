@@ -30,7 +30,7 @@ PLAN = {"kind", "request", "action", "owner", "generation", "review", "ledger_sh
 RECEIPT = {"action", "target", "generation", "boot", "issued", "approval", "status"}
 STATUS = {"kind", "owner", "generation", "active", "operation_state"}
 PENDING = {"running", "live-intent"}
-TERMINAL = {"release-completed", "no-live-intent", "refused-before-live-intent"}
+TERMINAL = {"deploy-recovered","release-completed", "no-live-intent", "refused-before-live-intent"}
 RESULT = TERMINAL | PENDING
 
 

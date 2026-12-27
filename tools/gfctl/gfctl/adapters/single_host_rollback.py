@@ -273,13 +273,17 @@ class Installed:
         need(stock.exact(native["request"],32))
         return self.r.STATE/("release-"+native["target"][:12]+"-rollback"+native["request"])
     def db(self): return self.r.maintenance_database("gf3-data")
+    def claim(self,request,native=None):
+        return _read_claim(self.ctrl)
+    def recent_point(self,witness,source,target,request):
+        return _latest_backup(self.ctrl,witness,source,target)
     def qualified(self,native):
-        q,sha=_read_claim(self.ctrl)
+        q,sha=self.claim(native["request"],native)
         need(sha==native["qualification"] and q["source"]["release"]==native["source"] and q["target"]["release"]==native["target"])
         return q
     def plan(self,request):
         r=self.r; source=self.prep.check_checkout(); original,manifest=self.prep.active_release()
-        q,sha=_read_claim(self.ctrl)
+        q,sha=self.claim(request)
         cur,prev=images._released(self.ctrl)
         need(cur==(source,q["source"]["runtime_image_id"]) and cur[0]==q["source"]["release"] and prev[0]==q["target"]["release"])
         target=prev[0]
@@ -299,7 +303,7 @@ class Installed:
         db=self.db(); r.docker_data_users(db,vol,{app["Id"]})
         witness=data.proof(db)
         need(witness["schema"]==q["schema"] and witness["history_sha256"]==q["history_sha256"])
-        proof=_latest_backup(self.ctrl,witness,source,target)
+        proof=self.recent_point(witness,source,target,request)
         return {"kind":"gfctl-observed-image-only-rollback/1","request":request,"source":source,"target":target,
                 "source_bundle":name,"source_manifest_sha256":_hash(trusted_file(original/"release.json",32768)),
                 "source_compose_sha256":q["current_compose_sha256"],"source_container":app["Id"],"source_started":app["State"]["StartedAt"],"source_id":cur[1],
@@ -452,7 +456,17 @@ def _step(p,review,entries,phase,payload=None):
     entries.append(rec)
 
 
-def plan(ctrl,*,runtime=Installed):
+def _installed(ctrl):
+    # The mutually exclusive new route requires its own dual purpose consent and two independently
+    # verified landed subjects. No fallback from invalid material to unqualified rollback.
+    from gfctl.adapters.ssh_managed_site import enabled
+    if enabled():
+        from gfctl.adapters.ssh_managed_reverse import Managed
+        return Managed(ctrl)
+    return Installed(ctrl)
+
+
+def plan(ctrl,*,runtime=_installed):
     with ctrl.app_locks() as fds:
         st=ctrl.load(); need(st["owner"]=="v2" and st["active"] is None)
         ctrl.current_v2_ingress()
@@ -529,7 +543,7 @@ def _drive(ctrl,review,rt,fds,entries):
         else: raise Recovery("unknown rollback journal phase")
 
 
-def apply(ctrl,review,typed,*,runtime=Installed):
+def apply(ctrl,review,typed,*,runtime=_installed):
     c,n,req=_valid(review); need(typed=="ROLLBACK "+n["target"])
     with ctrl.app_locks() as fds:
         old=ctrl.load()["requests"].get(req)
@@ -565,7 +579,7 @@ def _before_stop_result(ctrl,rev,row,entries,rt,fds,*,commit=False):
     return {**rec,"result_sha256":sha,"committed":commit or row["status"]=="rollback-no-live-effect"}
 
 
-def inspect_request(ctrl,req,*,typed="",runtime=Installed):
+def inspect_request(ctrl,req,*,typed="",runtime=_installed):
     need(stock.exact(req,32) and typed in ("","RECONCILE "+req,"RESUME "+req,"CANCEL "+req))
     with ctrl.app_locks() as fds:
         state=ctrl.load(); row=state["requests"].get(req)

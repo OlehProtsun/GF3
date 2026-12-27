@@ -22,3 +22,19 @@ This is **offline packaging source** for the operator's preparation bundle. It i
    ```
 
    The test fixture keys are disposable; nothing in these tests is a production signature or restore receipt. A shallow clone which cannot prove ancestry is correctly rejected. Verify packaged helper hashes again **after** extracting the final outer delivery; a green source test is not a complete installation rehearsal or permission to serve traffic. The host's preflight observes lock state, **not an acquired fence**. An accepted containerd-store marker is **not** proof of the target OCI descriptor.
+
+### Single-host SSH, one-time first grant (not a production approval)
+
+For an integrated TOOL containing the supported SSH entry, build a **new** ordinal kit with the normal existing-v1 `build.py` and its locked wheels. Do not copy the archived kit to a server. From a complete trusted local repo (real ancestry from `1a8d5da` to `566390e` is required), run:
+
+```sh
+python3 -ISB tools/gfctl-existing-v1/preparation/build-ssh-first.py \
+  --historical-install "$VERIFIED_5ED42CE_REFERENCE_ZIP" --repo "$COMPLETE_LOCAL_REPO" \
+  --kit "$NEW_ACTUAL_KIT" --expect-tool "$EXACT_FINAL_TOOL" --expect-app "$EXACT_FIRST_APP" --out "$NONEXISTENT_OWNER_OUTPUT"
+python3 -ISB "$NONEXISTENT_OWNER_OUTPUT/first-ssh-owner.py" inspect --repo "$COMPLETE_LOCAL_REPO" --kit "$NEW_ACTUAL_KIT"
+python3 tools/gfctl-existing-v1/preparation/test-ssh-first.py "$NONEXISTENT_OWNER_OUTPUT/first-ssh-owner.py"
+```
+
+Source reference SHA256: `ccd6a985d2e62a12652817a2bc0db28892d6f068b809865a7e1e29556853c9d0`. The output is pinned to the NEW TOOL's actual Git commit, tree, kit and hooks. This template extracts just the reviewed Git/CI/SSH signing primitives for the separate first-grant helper. It does not import historical permits or manufacture legacy qualification/site profiles. It also emits management-owner.py for a distinct, purpose-bound, once-per-enrollment dual signature for retained same-schema rollback, and regenerates the normal 25-member inner installer, actual owner signer/draft pins and restore checker; verify `owner-sign.py check --zip PREVIEW-INSTALL-<NEW SHORT>.zip`, the 24-entry checksum manifest and the outer file checksum list. Neither building nor inspecting the kit creates keys, grants or permissions.
+
+On Windows the new first-grant helper uses the native non-elevated terminal, Git for Windows and the system OpenSSH agent; **no WSL is required to issue the one-time signature**. Only the exact release-packaged first APP is accepted: unchanged 13-path reference except the byte-identical current reviewed control hook. A normal GitHub merge SHA must be re-sealed at first onboarding with an exact code/inventory comparison and its own canonical push CI. A live proof of external restore and any non-Windows rescue tools required for actual first commissioning remain separate conditions, not claims about the Windows signer. See [the Ukrainian operator instructions](SSH-DEPLOY.uk.md).

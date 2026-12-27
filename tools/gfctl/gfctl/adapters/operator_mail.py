@@ -346,11 +346,11 @@ def tick(signals,off,*,wall=None):
 
 def deploy(request,sha,result,elapsed=None):
     """Local enqueue only; the transaction result is never changed by notification errors."""
-    if result not in ('release-completed','refused-before-live-intent','unknown'):return 'no-notification'
+    if result not in ('release-completed','deploy-recovered','refused-before-live-intent','unknown'):return 'no-notification'
     try:
         cfg=policy()
         if not cfg:return 'disabled'
-        phase={'release-completed':'completed','refused-before-live-intent':'refused','unknown':'unknown'}[result]
+        phase={'release-completed':'completed','deploy-recovered':'recovery','refused-before-live-intent':'refused','unknown':'unknown'}[result]
         e=event(host_name(),'deploy',phase,int(time.time()),request,sha=sha,request=request,duration=elapsed)
         with store(STATE) as (doc,save):
             if put(doc,e):save()

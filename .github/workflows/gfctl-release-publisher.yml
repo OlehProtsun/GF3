@@ -1,0 +1,154 @@
+name: GF3 qualified release publisher
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [PROD2]
+    types: [completed]
+permissions: {}
+concurrency:
+  group: gfctl-single-host-release-publisher
+  cancel-in-progress: false
+jobs:
+  qualify:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/master' && vars.GFCTL_PUBLISHER_ENABLED == 'true' && github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'PROD2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: gfctl-private-publisher
+    permissions: {contents: read, actions: read, packages: read}
+    outputs:
+      artifact_id: ${{ steps.box.outputs.artifact-id }}
+      manifest: ${{ steps.qual.outputs.manifest }}
+      config: ${{ steps.qual.outputs.config }}
+      cipher: ${{ steps.qual.outputs.cipher }}
+      ef_catalog: ${{ steps.qual.outputs.ef_catalog }}
+      ef_history: ${{ steps.qual.outputs.ef_history }}
+      ef_count: ${{ steps.qual.outputs.ef_count }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {path: trust, ref: '${{ github.sha }}', persist-credentials: false}
+      # Safety kernel: this inline check must precede EVERY fetched executable in each job.
+      # The site pins this workflow's bytes. A repo-only change cannot authorize a different policy tree.
+      - name: Require owner-scoped environment enrollment and exact publisher code before any helper
+        env: {ENROLLMENT_READER: '${{ secrets.GFCTL_ENV_READER || github.token }}'}
+        run: |
+          python3 -I - <<'PYTHON'
+          import json, os, re, subprocess, urllib.request
+          def require(b):
+              if not b: raise SystemExit('Issuer environment enrollment unavailable, invalid or changed')
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args):raise ValueError('Issuer enrollment redirect refused')
+          def unique(xs):
+              d=dict(xs);require(len(d)==len(xs));return d
+          def obj(raw):return json.loads(raw,object_pairs_hook=unique)
+          url='https://api.github.com/repos/OlehProtsun/GF3/environments/gfctl-private-publisher/variables/GFCTL_ISSUER_ENROLLMENT'
+          req=urllib.request.Request(url,headers={'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','Authorization':'Bearer '+os.environ['ENROLLMENT_READER']})
+          with urllib.request.build_opener(NoRedirect()).open(req,timeout=25) as f:raw=f.read(65537)
+          require(len(raw)<=65536);outer=obj(raw);require(outer['name']=='GFCTL_ISSUER_ENROLLMENT');e=obj(outer['value'])
+          require(e['schema']==1 and re.fullmatch('[a-f0-9]{40}',e['policy_tree']) and re.fullmatch('gf3-release(?:-[a-z0-9]+)*',e['package']) and len(e['package'])<=70 and type(e['package_id']) is int and 0<e['package_id']<2**53 and re.fullmatch('age1[023456789acdefghjklmnpqrstuvwxyz]{58}',e['recipient']))
+          def git(ref):return subprocess.check_output(['git','-C','trust','rev-parse',ref],text=True).strip()
+          require(git('HEAD')==os.environ['GITHUB_SHA']==os.environ['GITHUB_WORKFLOW_SHA']);measured=git('HEAD:.github/gfctl_publisher');require(measured==e['policy_tree'])
+          with open(os.environ['GITHUB_ENV'],'a') as f:
+              for k,v in {'MEASURED_POLICY_TREE':measured,'ENROLLED_POLICY_TREE':e['policy_tree'],'RELEASE_PACKAGE':e['package'],'RELEASE_PACKAGE_ID':e['package_id'],'AGE_RECIPIENT':e['recipient']}.items():f.write(f'{k}={v}\n')
+          PYTHON
+      - id: identity
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: python3 trust/.github/gfctl_publisher/publisher.py preflight
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {path: app, ref: '${{ steps.identity.outputs.sha }}', persist-credentials: false}
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {path: baseline, ref: '${{ steps.identity.outputs.baseline }}', persist-credentials: false}
+      - name: Install Ubuntu archive transports on disposable runner
+        run: sudo -n apt-get update -qq && sudo -n apt-get install -y --no-install-recommends age skopeo
+      - id: qual
+        env:
+          APP_SHA: ${{ steps.identity.outputs.sha }}
+          APP_TREE: ${{ steps.identity.outputs.tree }}
+          BASELINE_SHA: ${{ steps.identity.outputs.baseline }}
+          RELEASE_BUILD_ID: ${{ steps.identity.outputs.sha }}-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+        run: bash trust/.github/gfctl_publisher/build-qualify.sh
+      - id: box
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: encrypted-gf3-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release.oci.age
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+  publish:
+    needs: qualify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    environment: gfctl-private-publisher
+    permissions: {actions: read, contents: read, packages: write, id-token: write, attestations: write}
+    env:
+      TESTED_MANIFEST: ${{ needs.qualify.outputs.manifest }}
+      TESTED_CONFIG: ${{ needs.qualify.outputs.config }}
+      QUALIFIED_EF_SHA256: ${{ needs.qualify.outputs.ef_catalog }}
+      QUALIFIED_EF_HISTORY: ${{ needs.qualify.outputs.ef_history }}
+      QUALIFIED_EF_COUNT: ${{ needs.qualify.outputs.ef_count }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {path: trust, ref: '${{ github.sha }}', persist-credentials: false}
+      # Safety kernel: this inline check must precede EVERY fetched executable in each job.
+      # The site pins this workflow's bytes. A repo-only change cannot authorize a different policy tree.
+      - name: Require owner-scoped environment enrollment and exact publisher code before any helper
+        env: {ENROLLMENT_READER: '${{ secrets.GFCTL_ENV_READER || github.token }}'}
+        run: |
+          python3 -I - <<'PYTHON'
+          import json, os, re, subprocess, urllib.request
+          def require(b):
+              if not b: raise SystemExit('Issuer environment enrollment unavailable, invalid or changed')
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args):raise ValueError('Issuer enrollment redirect refused')
+          def unique(xs):
+              d=dict(xs);require(len(d)==len(xs));return d
+          def obj(raw):return json.loads(raw,object_pairs_hook=unique)
+          url='https://api.github.com/repos/OlehProtsun/GF3/environments/gfctl-private-publisher/variables/GFCTL_ISSUER_ENROLLMENT'
+          req=urllib.request.Request(url,headers={'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','Authorization':'Bearer '+os.environ['ENROLLMENT_READER']})
+          with urllib.request.build_opener(NoRedirect()).open(req,timeout=25) as f:raw=f.read(65537)
+          require(len(raw)<=65536);outer=obj(raw);require(outer['name']=='GFCTL_ISSUER_ENROLLMENT');e=obj(outer['value'])
+          require(e['schema']==1 and re.fullmatch('[a-f0-9]{40}',e['policy_tree']) and re.fullmatch('gf3-release(?:-[a-z0-9]+)*',e['package']) and len(e['package'])<=70 and type(e['package_id']) is int and 0<e['package_id']<2**53 and re.fullmatch('age1[023456789acdefghjklmnpqrstuvwxyz]{58}',e['recipient']))
+          def git(ref):return subprocess.check_output(['git','-C','trust','rev-parse',ref],text=True).strip()
+          require(git('HEAD')==os.environ['GITHUB_SHA']==os.environ['GITHUB_WORKFLOW_SHA']);measured=git('HEAD:.github/gfctl_publisher');require(measured==e['policy_tree'])
+          with open(os.environ['GITHUB_ENV'],'a') as f:
+              for k,v in {'MEASURED_POLICY_TREE':measured,'ENROLLED_POLICY_TREE':e['policy_tree'],'RELEASE_PACKAGE':e['package'],'RELEASE_PACKAGE_ID':e['package_id'],'AGE_RECIPIENT':e['recipient']}.items():f.write(f'{k}={v}\n')
+          PYTHON
+      - name: Recheck trusted event and run-attempt-bound encrypted artifact before using writer credentials
+        env: {GH_TOKEN: '${{ github.token }}', QUALIFIED_ARTIFACT_ID: '${{ needs.qualify.outputs.artifact_id }}'}
+        run: python3 trust/.github/gfctl_publisher/publisher.py archive-input
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with: {artifact-ids: '${{ needs.qualify.outputs.artifact_id }}', merge-multiple: true, path: '${{ runner.temp }}/sealed'}
+      - run: sudo -n apt-get update -qq && sudo -n apt-get install -y --no-install-recommends age skopeo
+      - name: Open only the measured encrypted artifact; never run it
+        env:
+          EXPECTED_CIPHER: ${{ needs.qualify.outputs.cipher }}
+          TRANSFER_IDENTITY: ${{ secrets.GFCTL_TRANSFER_IDENTITY }}
+        run: |
+          set -euo pipefail; umask 077
+          cd "$RUNNER_TEMP"; [[ "$EXPECTED_CIPHER" =~ ^[a-f0-9]{64}$ && -f sealed/release.oci.age && ! -L sealed/release.oci.age ]]
+          test "$(find sealed -mindepth 1 | wc -l)" = 1
+          printf '%s  %s\n' "$EXPECTED_CIPHER" sealed/release.oci.age | sha256sum --strict -c -
+          identity=$(mktemp); trap 'rm -f -- "$identity"' EXIT
+          printf '%s\n' "$TRANSFER_IDENTITY" > "$identity"; unset TRANSFER_IDENTITY
+          age --decrypt -i "$identity" -o image.oci sealed/release.oci.age
+      - id: gate
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: python3 trust/.github/gfctl_publisher/publisher.py prepare --archive "$RUNNER_TEMP/image.oci" --predicate "$RUNNER_TEMP/predicate.json"
+      - name: Stage tested bytes by digest only (no discovery tag yet)
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: |
+          set -euo pipefail; umask 077
+          printf '%s' "$GH_TOKEN" | skopeo login --authfile "$RUNNER_TEMP/registry-auth.json" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          python3 trust/.github/gfctl_publisher/publisher.py stage --archive "$RUNNER_TEMP/image.oci" --predicate "$RUNNER_TEMP/predicate.json" --auth "$RUNNER_TEMP/registry-auth.json"
+      - name: GitHub-issued signature over the qualified OCI and exact canonical CI evidence
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-name: ${{ steps.gate.outputs.name }}
+          subject-digest: ${{ steps.gate.outputs.digest }}
+          predicate-type: https://github.com/OlehProtsun/GF3/attestations/single-host-release/v1
+          predicate-path: ${{ runner.temp }}/predicate.json
+          push-to-registry: false
+          create-storage-record: false
+      - name: Advertise signed digest only after one last canonical source gate
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: python3 trust/.github/gfctl_publisher/publisher.py discover --predicate "$RUNNER_TEMP/predicate.json" --auth "$RUNNER_TEMP/registry-auth.json"

@@ -34,7 +34,7 @@ STARTUP_NAMES = ("enrolled-generation","enrolled-volume","profile.json","profile
 
 # Tool-only updater code is part of the installed bootstrap trust boundary, not just inbox release material.
 TOOL_PINS=("transactions","hooks-builder","hooks-stage","hooks-control","operator-entry","operator-installer")
-TOOL_TX = "96158b36bebd9b4313817d4812ea852853ff8951f89d97d7ccd52ebdeecccfde"
+TOOL_TX = "687a3958b5f1a356ca553806dd5bf978668ed09982f123bcded130417a71e404"
 KIT_NS = "gfctl-existing-v1-kit-manifest-v1"
 WHO = "gfctl-live-release"
 RELEASE_NS = "gfctl-live-placement-release-v1"
@@ -493,6 +493,7 @@ def main():
         if not verb.startswith("operator-"): x.add_argument("--request",required=True)
         if verb in ("passive-plan","passive-place"): x.add_argument("--expires",type=int,required=verb=="passive-place")
         if verb in ("passive-place","stage","cold-publish","operator-place"): x.add_argument("--confirm",required=True)
+    for verb in ("ssh-menu","ssh-v1","ssh-enable","ssh-disable"):subs.add_parser(verb,allow_abbrev=False)
     for verb in ("startup-enroll-plan","startup-enroll"):
         x=subs.add_parser(verb,allow_abbrev=False);x.add_argument("--request",required=True)
         if verb=="startup-enroll":x.add_argument("--confirm",required=True)
@@ -517,6 +518,9 @@ def main():
             need(not any(os.path.lexists(p) for p in MARKERS),"disposable-identity-refused")
             index,subject,parts=captured_kit()
             need(read(SETUP,PARTS["setup"][2])==parts["setup"],"different-setup-bootstrap")
+            if a.action.startswith("ssh-"):
+                with captured_modules((("ssh_entry",parts["operator-installer"]),)) as (s,):
+                    return s.ssh_entry(sys.modules[__name__],a.action,parts)
             if a.action.startswith(("self-","managed-self-")):
                 current=captured_kit(INBOX.parent/"tool-previous")
                 need(sha(canonical({r:sha(parts[r]) for r in TOOL_PINS}))==TOOL_TX and current[2]["setup"]==parts["setup"] and current[2]["transactions"]==parts["transactions"],

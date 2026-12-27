@@ -42,7 +42,7 @@ STORAGE = "storage-clean-one"
 ROLLBACK = "rollback-image"
 REQUESTS = {*SWITCH, *APPS, BACKUP, STORAGE, ROLLBACK, "deploy", "legacy-prepare", "legacy-engine"}
 PHASES = {"running", "live-intent", "applied", "release-completed", "lifecycle-completed", "backup-completed", "backup-not-published", "cache-completed", "cache-refused", "rollback-completed", "rollback-no-live-effect",
-          "no-live-intent", "refused-before-live-intent"}
+          "no-live-intent", "refused-before-live-intent", "deploy-recovered"}
 RUNTIME = {"running", "live-intent"}
 MUTATIONS = {"deploy", "maintenance-deploy", "rollback"}
 MAX_RECEIPTS = 4096
@@ -1052,6 +1052,10 @@ class Control:
             fields = {"action", "target", "generation", "boot", "issued", "approval", "status"}
             if action in {*APPS, BACKUP, STORAGE, ROLLBACK}:
                 fields.add("result_sha256")
+            if row.get("status")=="deploy-recovered":
+                fields.update(("before","recovery_sha256"))
+                require(action=="deploy" and matches(row.get("before"),40) and row["before"]!=row.get("target")
+                        and matches(row.get("recovery_sha256"),64),"invalid verified incumbent recovery receipt")
             if action == BACKUP:
                 fields.add("backup_site")
                 site = row.get("backup_site")
@@ -1153,6 +1157,8 @@ class Control:
             require(matches(sha, 40) and (target is None or sha == target)
                     and all(type(i) is int and 0 < i < 2**63 for i in (run, attempt)),
                     "canonical PROD2 and exact CI attestation unavailable")
+            require(not any(row["action"]=="deploy" and row["status"]=="deploy-recovered" and row["target"]==sha
+                            for row in data["requests"].values()), "previously recovered release may not be retried; use a corrected release")
             plan.update(target=sha, ci={"run": run, "attempt": attempt})
         return plan
 
@@ -1249,6 +1255,60 @@ class Control:
             else "refused-before-live-intent"
         state["active"] = None
         write_state(self.state, state)
+        return row
+
+    def finish_recovered(self, request, bundle, *, fds):
+        """One proven previous live release, not a successful Deploy and not an uncertain retry.
+
+        Only the exact native fenced transaction can publish RECOVERED. After writers
+        reopen newer user data is allowed: verify the preserved DB identity and live
+        schema/health, never compare or restore production rows from the older backup.
+        """
+        self._app_locks_held(fds)
+        state,row=self._owned(request)
+        require(state["owner"]=="v2" and row["action"]=="deploy" and row["status"]=="live-intent"
+                and row["generation"]==state["generation"] and row["ingress_sha256"]==self.current_v2_ingress(),
+                "no active exact managed recovery request")
+        target=row["target"]
+        require(type(bundle) is type(self.state) and bundle.parent==self.state.parent
+                and re.fullmatch(r"maintenance-"+target[:12]+r"-[A-Za-z0-9_]+",bundle.name),"unknown recovery bundle")
+        # A live or ambiguous journal is never terminal even if a stale archive exists.
+        self.maintenance_idle()
+        consent=decode(sealed_read(bundle/"daily-review.json",self.uid,4096,private=True))
+        ended=decode(sealed_read(bundle/"transaction.json",self.uid,65536,private=True))
+        require(type(consent) is dict and consent.get("kind")=="gf3-ssh-daily-consent/1"
+                and consent.get("native")==row["approval"] and consent.get("request")==request and consent.get("target")==target
+                and consent.get("restore_verified") is True and matches(consent.get("details_sha256"),64)
+                and matches(consent.get("before"),40) and consent["before"]!=target
+                and all(matches(consent.get(n),64) for n in ("before_schema","before_history"))
+                and type(ended) is dict and ended.get("phase")=="RECOVERED"
+                and ended.get("writes_may_resume") is True and ended.get("bundle")==bundle.name
+                and ended.get("before")==consent["before"] and ended.get("target")==target and ended.get("volume")=="gf3-data"
+                and not ended.get("restore_progress") and ended.get("database_restored") is not True
+                and ended.get("failed_in") in {"FENCED","BACKED_UP","MIGRATING","VERIFYING","ACTIVATING_GIT"},
+                "no exact physical previous-release completion without database replacement")
+        helper=self.stock_preparer();r=helper.release
+        before=consent["before"]
+        def witness():
+            self._app_locks_held(fds);self.maintenance_idle()
+            require(self._owned(request)==(state,row) and row["ingress_sha256"]==self.current_v2_ingress()
+                    and helper.check_checkout()==before,"recovery authority or checked-out release changed")
+            active,manifest=helper.active_release()
+            baseline=r.topology()
+            db=r.maintenance_database("gf3-data")
+            require(db==STARTUP_DB and baseline[2]=="gf3-data" and str(active)==consent["source_bundle"]
+                    and manifest["sha"]==before and r.container("gf3-app")["Image"]==consent["source_image"]
+                    and [db.stat().st_dev,db.stat().st_ino]==consent["source_db"]
+                    and _startup_catalog(db)==(consent["before_schema"],consent["before_history"]),
+                    "original image, manifest, database or schema is not active")
+            helper.verify_health(before,baseline,helper.read_approval()[2])
+            return self.workload()
+        initial=witness()
+        require(matches(initial,64) and witness()==initial,"previous workload changed while confirming recovery")
+        proof=digest({"approval":row["approval"],"consent":digest(consent),"journal":digest(ended),"workload":initial})
+        row.update(status="deploy-recovered",before=before,recovery_sha256=proof)
+        state["active"]=None
+        write_state(self.state,state)
         return row
 
     @contextmanager
@@ -1551,7 +1611,7 @@ def cli():
             result["operation_state"] = "running-or-unresolved" if state["active"] is not None else "idle"
             if args.request is not None:
                 receipt = state["requests"][args.request]
-                result["request"] = {k:v for k,v in receipt.items() if not (receipt["action"]=="deploy" and k=="ingress_sha256")}
+                result["request"] = {k:v for k,v in receipt.items() if not (receipt["action"]=="deploy" and k in {"ingress_sha256","recovery_sha256","before"})}
         elif args.verb == "plan":
             with control.both_locks(switching=args.action in SWITCH):
                 result = control.plan(control.load(), args.action, args.request, args.target)
