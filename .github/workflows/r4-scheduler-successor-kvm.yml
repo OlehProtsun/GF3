@@ -1,0 +1,45 @@
+# Only on the reviewed LAB branch. No source CI, package write, production secrets, releases or deploys.
+name: GFCTL scheduler successor - isolated native reboot
+on:
+  push:
+    branches: [codex/gfctl-scheduler-successor-kvm-lab]
+    paths:
+      - .github/workflows/r4-scheduler-successor-kvm.yml
+      - tools/gfctl/lab/scheduler_successor/**
+permissions:
+  contents: read
+jobs:
+  native-boot:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gfctl-scheduler-successor-kvm-lab'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      # Integration must replace the placeholder with actual final TOOL; do not use github.sha
+      # because the separate isolated harness commit has a different Git tree.
+      TOOL_SOURCE: 1ef7428b6b425883a736ab536de5812dc4dfd6b7
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require actual ordinary hosted KVM before preparing
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REPOSITORY" = OlehProtsun/GF3
+          test "$GITHUB_REF" = refs/heads/codex/gfctl-scheduler-successor-kvm-lab
+          test -c /dev/kvm && test ! -e /opt/gf
+          /usr/bin/python3 -ISB tools/gfctl/lab/scheduler_successor/run.py verify-source
+          git cat-file -e "c83ffed259fce347d84163a9217dc59373238e6d^{commit}"
+          sudo apt-get -q update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils ubuntu-keyring acl
+          sudo setfacl -m "u:$(id -un):rw" -- /dev/kvm
+      - name: Actual no-network Ubuntu boot scheduler comparison and synthetic data retention
+        run: /usr/bin/python3 -ISB tools/gfctl/lab/scheduler_successor/run.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: isolated-scheduler-native-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gfctl-scheduler-kvm-receipts/*.json
+          retention-days: 7
+          if-no-files-found: warn
