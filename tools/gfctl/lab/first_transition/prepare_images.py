@@ -8,7 +8,7 @@ MIGRATIONS = "a9e55199cd6af8a3f0c021a7aa9deb6865433b1c"
 FIXTURE_RUN, FIXTURE_ID, FIXTURE_SIZE = 51613364173,17778803467,879682
 FIXTURE_DIGEST = "4dab7c683effca46844b5a90b4dae25210fd32c2a017c3bc3a2ceff954703c5c"
 ASSET = "FrontEnd/public/gfctl-next-lab.txt"; ASSET_BYTES=b"Disposable next release: installed gfctl v2 daily deploy.\n"
-REF="refs/heads/codex/gf3-single-server-simplified-lab-1225"
+REF="refs/heads/codex/gf3-ssh-only-native-lab-1227"
 def need(ok,msg):
     if not ok: raise ValueError(msg)
 def cmd(*args, capture=True, timeout=90, env=None, data=None):
@@ -134,7 +134,19 @@ ROSTER_SHA256="4e75712084ef2e613d0df3f4c5bf0f905e20268dd2bac709d039a9b5aaf56f64"
 HERO_TEST="deploy/security/tests/rehearse_release.py"
 HERO_ROW=":100644 100644 4a7a75eb30a05e681337ee8d4e56e98b78938f03 3a66ed9308ba6f3be9b0be586045feea6664da33 M"
 def roster_args(target):return ("diff","--raw","--no-abbrev","--no-renames","--no-ext-diff","-z",BASE,target,"--")
-def checked_roster(raw):
+def checked_roster(raw,*,reviewed=None,new_control=None):
+    if reviewed is not None:
+        # Recognize the original exact 13-path bridge and ONLY the newly installed TOOL's control blob.
+        checked_roster(reviewed)
+        key="deploy/security/gf3_same_host_control.py"
+        a,b=reviewed.split("\0"),raw.split("\0")
+        need(len(a)==len(b) and a.count(key)==b.count(key)==1 and b.index(key)==a.index(key),"invalid control delta")
+        i=a.index(key)-1
+        need(h(new_control) and re.fullmatch(r":000000 100644 0{40} [a-f0-9]{40} A",a[i]) and
+             b[i]==":000000 100644 "+"0"*40+" "+new_control+" A" and a[:i]+a[i+1:]==b[:i]+b[i+1:],"unreviewed paths beside installed exact control")
+        return {"paths":13,"raw_diff_sha256":digest(raw.encode("ascii")),"historical_ci_fixture":HERO_TEST,
+                "reference_13_path_roster_sha256":ROSTER_SHA256,"installed_control_blob":new_control}
+
     parts=raw.split("\0")
     need(len(parts)==27 and parts[-1]=="","not exactly thirteen product paths")
     entries=list(zip(parts[:-1:2],parts[1::2],strict=True))
@@ -149,25 +161,31 @@ def main():
     for path,sha in ((old,BASE),(repo,a.target),(tool,a.tool_sha)):
         need(h(sha) and git(path,"rev-parse","HEAD")==sha and not git(path,"status","--porcelain"),"wrong/dirty fixed checkout")
     need(git(repo,"merge-base",BASE,a.target)==BASE and git(repo,"rev-parse",BASE+":DataAccessLayer/Migrations")==git(repo,"rev-parse","HEAD:DataAccessLayer/Migrations")==MIGRATIONS,"changed EF migration tree or ancestry")
-    roster=checked_roster(git(repo,*roster_args(a.target)))
+    roster=checked_roster(git(repo,*roster_args(a.target)),reviewed=git(repo,*roster_args("566390e0ac3be1c75311c712b7a52234b904e24f")),
+                         new_control=git(tool,"rev-parse","--verify",a.tool_sha+":deploy/security/gf3_same_host_control.py"))
     path="GF3.WebApi/Infrastructure/GfctlEfCatalog.cs";need(git(repo,"rev-parse",a.target+":"+path)==git(tool,"rev-parse",FROZEN+":"+path),"runtime catalog reader is not checkpoint code")
     fixture(Path(a.fixture).read_bytes(),w);child=w/"child-src";nxt=make_child(repo,child)
-    from daily_native import make_second,stage_publisher_subject,exact_ordinary
-    second=w/"child2-src";nxt2=make_second(repo,nxt,second)
+    from daily_native import exact_ordinary
+    import ssh_migration as migration
+    second=w/"child2-src";nxt2=migration.corrected(repo,nxt,second)
     exact_ordinary(child,a.target,nxt,"next")
     subjects={k:image(k,p,s,w) for k,p,s in (("v1",old,BASE),("v2",repo,a.target))}
     raw_v2=current_catalog_raw(subjects["v2"]["image"])
     (w/"catalog-v2.json").write_bytes(raw_v2)
     for slot,checkout,revision in (("next",child,nxt),("next2",second,nxt2)):
-        subjects[slot]=stage_publisher_subject(checkout,revision,tool,w,slot)
+        subjects[slot]=image(slot,checkout,revision,w)
+        (w/("catalog-"+slot+".json")).write_bytes(current_catalog_raw(subjects[slot]["image"]))
     legacy,dll_hash=old_catalog(subjects["v1"],repo/path,w)
     new=json.loads(raw_v2);after=json.loads((w/"catalog-next.json").read_bytes())
-    need(after==json.loads((w/"catalog-next2.json").read_bytes()),"second ordinary compiled catalog differs from first")
+    corrected=json.loads((w/"catalog-next2.json").read_bytes())
+    need({k:v for k,v in after.items() if k!="migrations"}=={k:v for k,v in corrected.items() if k!="migrations"} and
+         corrected["migrations"][:-1]==after["migrations"] and corrected["migrations"][-1]["id"]==migration.MID,
+         "corrected image must append exactly the reviewed nullable migration to unchanged compiled catalog")
     from compiled_contract import compare, h as catalog_digest
     candidates=(legacy,new,after)
     diagnostic={"status":"not-qualified","scope":"raw observations only","canonical_raw_sha256":[catalog_digest(v) for v in candidates],
                 "row_counts":[len(v["migrations"]) for v in candidates],"runtime_seed":[v.get("hasRuntimeSeed") for v in candidates],
-                "additional_ordinary_successor":{"compiled_sha256":catalog_digest(json.loads((w/"catalog-next2.json").read_bytes())), "matches_first_successor":True}}
+                "additional_ordinary_successor":{"compiled_sha256":catalog_digest(json.loads((w/"catalog-next2.json").read_bytes())), "prefix_matches_first_successor":True,"pending":[migration.MID]}}
     target_report=w/"ef-catalog-contract.json";target_report.write_text(json.dumps(diagnostic,sort_keys=True)+"\n")
     proof=compare(legacy,new,after,repo,tool,a.target)
     target_report.write_text(json.dumps({**diagnostic,"status":"qualified","proof":proof},sort_keys=True)+"\n")
@@ -175,5 +193,5 @@ def main():
              compiled_sha256=catalog_digest(new),legacy_compiled_sha256=catalog_digest(legacy),compiled_contract_sha256=file_digest(target_report),ids=[m["id"] for m in legacy["migrations"]],
              old_data_access_assembly_sha256=dll_hash,fixture_zip_sha256=FIXTURE_DIGEST,product_delta=roster)
     (w/"subjects.json").write_text(json.dumps(doc,sort_keys=True,indent=2)+"\n")
-    print("Four actual OCI subjects: legacy and bootstrap on site primary, two archive-built ordinary successors imported only to separate clean publisher daemons. Both actual compiled successors match all 90 enrolled rows.")
+    print("Four actual GF3 subjects independently digest-checked at Docker import on one disposable clean site daemon; active/legacy/ordinary retain EF90, corrected candidate has exactly 91 with one tested nullable column. No publisher, remote registry or PROD2 qualification.")
 if __name__=="__main__":main()

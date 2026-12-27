@@ -55,7 +55,7 @@ def make_ca():
     cmd("openssl","req","-x509","-nodes","-newkey","rsa:2048","-days","2","-subj","/CN="+DOMAIN,
         "-addext","subjectAltName=DNS:"+DOMAIN,"-keyout",R/"privkey.pem","-out",R/"fullchain.pem",timeout=30)
     (R/"fullchain.pem").chmod(0o644)
-def init(meta,tool,product,pyz):
+def init(meta,tool,product,pyz,*,ssh=False):
     runtime_source();need(not R.exists() and not os.path.lexists("/opt/gf") and not connected(),"runner port or isolated directory occupied")
     for p in ("/etc/systemd/system/gf3-guard.service","/etc/systemd/system/gf3-guard.timer","/etc/gfctl-disposable.json"):
         need(not os.path.lexists(p),"foreign GF3 marker/unit")
@@ -153,7 +153,10 @@ def init(meta,tool,product,pyz):
     with ctrl.both_locks(switching=True):plan=ctrl.plan(ctrl.load(),"activate-v2",secrets.token_hex(16))
     ctrl.apply("activate-v2",plan["request"],plan["issued"],c.digest(plan))
     need(ctrl.load()["generation"]==1 and ctrl.load()["owner"]=="v2","cold analogue is not v2 owner")
-    seal_startup("v2");readonly_discriminator()
+    if ssh:
+        import ssh_native
+        ssh_native.seed_initial()
+    else:seal_startup("v2");readonly_discriminator()
     grant=CTX["pp"].first_transition_delta(r.git,BASE,s["v2"]["revision"]);now=int(time.time())
     signed(REG/"first-transition.json",{**grant,"machine_sha256":machine_sha(),"ci":{"run":m_ci()[0],"attempt":m_ci()[1]},"issued":now,"expires":now+1800},"approval","gf3-single-host-first-transition-v1")
     append("BASELINE",before=BASE,git_tree=s["v1"]["tree"],physical_app=s["v1"]["image"],ef=90,stock_installer_admission=False,
@@ -188,7 +191,7 @@ def volume():
     need(v["Name"]==VOL and v["Driver"]=="local" and not v.get("Options") and v["Labels"].get(LABEL)=="yes" and
          p==Path("/var/lib/docker/volumes/gf3-data/_data") and p.is_dir() and not p.is_symlink(),"foreign Docker volume");return p
 def create_canary(tag,root):
-    need(tag in ("first","next","next2") and root==volume(),"canary outside disposable volume")
+    need(tag in ("first","next","next2","pre-rollback") and root==volume(),"canary outside disposable volume")
     import uuid
     key=uuid.uuid5(uuid.NAMESPACE_URL,"https://gfctl-first.invalid/"+tag);file=root/"communication-gifs"/(key.hex+".gif")
     with file.open("xb") as out:out.write(GIF)
@@ -357,7 +360,7 @@ def wire():
     r.same_host_module=lambda:c
     native_consume=r.first_consume
     def meter(path,record):
-        if path.exists():return native_consume(path,record)
+        if path.exists() or path.name!=pp.FIRST_USED or not (STATE/record["transaction"]/"capability.json").is_file():return native_consume(path,record)
         bundle=STATE/record["transaction"];permit=data(bundle/"capability.json");now=int(time.time())
         native_consume(path,record)
         append("durable-first-spend",expiry_margin_seconds=permit["expires"]-now,grant_sha256=record["grant_sha256"],ci=record["ci"],request=record["request"])
