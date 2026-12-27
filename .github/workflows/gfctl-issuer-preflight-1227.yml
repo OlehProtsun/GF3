@@ -1,0 +1,38 @@
+name: GFCTL issuer enrollment access preflight
+on:
+  push:
+    branches: [codex/gfctl-ghcr-bootstrap-1227]
+    paths: ['.github/workflows/gfctl-issuer-preflight-1227.yml']
+permissions: {}
+jobs:
+  verify:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gfctl-ghcr-bootstrap-1227'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {contents: read, actions: read, packages: read}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PUBLISHER_ENABLED: ${{ vars.GFCTL_PUBLISHER_ENABLED }}
+    steps:
+      - name: Verify the exact qualify-job token privileges without publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$(mktemp -d)"
+          trap 'rm -rf -- "$dir"' EXIT
+          test "$PUBLISHER_ENABLED" != true
+          echo 'PUBLISHER=DISABLED'
+          base='https://api.github.com'
+          header="Authorization: Bearer $GH_TOKEN"
+          curl --silent --show-error --fail --header "$header" --header 'Accept: application/vnd.github+json' "$base/users/OlehProtsun/packages/container/gf3-release" > "$dir/package.json"
+          jq -e 'select(.id==18434920 and .name=="gf3-release" and .visibility=="private" and .repository.full_name=="OlehProtsun/GF3") | {id,name,visibility}' "$dir/package.json"
+          code="$(curl --silent --show-error --output "$dir/enrollment.json" --write-out '%{http_code}' --header "$header" --header 'Accept: application/vnd.github+json' "$base/repos/OlehProtsun/GF3/environments/gfctl-private-publisher/variables/GFCTL_ISSUER_ENROLLMENT")"
+          echo "ENROLLMENT_HTTP=$code"
+          if [[ "$code" == 200 ]]; then
+            jq -e '.name=="GFCTL_ISSUER_ENROLLMENT" and (.value|fromjson|.schema==1 and .policy_tree=="2a301075e982451951353793054555c628b1df6b" and .package=="gf3-release" and .package_id==18434920 and (.recipient|test("^age1[023456789acdefghjklmnpqrstuvwxyz]{58}$")))' "$dir/enrollment.json" >/dev/null
+            echo 'ENROLLMENT_TOKEN_ACCESS=OK'
+          else
+            echo 'ENROLLMENT_TOKEN_ACCESS=HOLD'
+            exit 1
+          fi
