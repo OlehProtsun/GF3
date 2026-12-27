@@ -26,7 +26,7 @@ class Landed(unittest.TestCase):
         lab.bp.Backup.init(self)
         class Physical(lab.Physical):
             def plan(s,req):
-                return {**super().plan(req), 'baseline': ['bridge', '172.28.0.0/16', 'gf3-data']}
+                return {**super().plan(req), 'source_bundle':s.old.name,'baseline': ['bridge', '172.28.0.0/16', 'gf3-data']}
             def candidate(s,n):
                 return s.root/('release-'+s.prior[:12]+'-rollback'+n['request'])
             def db(s): return s.data
@@ -61,6 +61,23 @@ class Landed(unittest.TestCase):
         self.assertEqual(self.rt.calls,events);self.assertEqual(self.rt.protected(),protected)
         self.assertEqual(self.live.execute("SELECT COUNT(*) FROM records WHERE token='employee entered after rollback'").fetchone(),(1,))
         self.assertEqual((self.media/self.gif).read_bytes(),self.payload)
+
+    def test_C_retained_rollback_target_is_original_attested_A_not_a_new_approval(self):
+        from gfctl.adapters import ssh_managed_site as s,ssh_managed_reverse as rev
+        from gfctl.core import backup_fs as fs
+        rt=self.rt;prep=SimpleNamespace(release=SimpleNamespace(STATE=rt.root))
+        priorA=rt.root/('release-'+rt.prior[:12]+'-original');priorA.mkdir(mode=0o700)
+        fs.write_json(priorA/'release.json',{'sha':rt.prior})
+        physicalA=rt.candidate(self.n);fs.write_json(physicalA/'release.json',self.manifest)
+        A={'landed':{'site':{'image':{'runtime_image_id':rt.priorid}}}}
+        B={'before':{'bundle':priorA.name,'release':rt.prior},'landed':{'site':{'image':{'runtime_image_id':rt.oldid}}}}
+        def authority(ctrl,p,folder,g): return {rt.old:B,priorA:A}[folder]
+        events=list(rt.calls);before=self.ledger.read_bytes()
+        with patch.object(s,'read',side_effect=lambda f,*_:fs.read_json(f)),patch.object(s,'subject',side_effect=authority),patch.object(rb,'Installed',return_value=rt):
+            self.assertEqual(rev.historical_prior(self.control,prep,physicalA,rt.prior,{}),A)
+            A['landed']['site']['image']['runtime_image_id']='sha256:'+'1'*64
+            with self.assertRaises(Blocked):rev.historical_prior(self.control,prep,physicalA,rt.prior,{})
+        self.assertEqual(self.ledger.read_bytes(),before);self.assertEqual(rt.calls,events)
 
     def test_B_cannot_be_retried_by_pressing_11_again(self):
         with self.assertRaisesRegex(Blocked,'withheld'): self.check(self.rt.head)

@@ -23,6 +23,29 @@ def projection(r,subject):
         'id_semantics':p['id_semantics'],'config_digest':p['config_digest'],'rootfs_chain_sha256':'sha256:'+p['rootfs_sha256']}
 
 
+def historical_prior(ctrl,prep,folder,release,grant):
+    """Follow a prior *landed* stock rollback to its original attested image. Never select Git or replay."""
+    root=prep.release.STATE; path=s._m(folder,root,'release',release)
+    seen=set();image=None
+    for _ in range(32):
+        m=s.read(path/'release.json');s.need(m['sha']==release and path.name not in seen);seen.add(path.name)
+        if 'managed_image_rollback' not in m:
+            prior=s.subject(ctrl,prep,path,grant)
+            s.need(image is None or prior['landed']['site']['image']['runtime_image_id']==image)
+            return prior
+        rid=m['managed_image_rollback'];state=ctrl.load();row=state['requests'].get(rid,{})
+        s.need(rb.stock.exact(rid,32) and row.get('action')==rb.ACTION and row.get('status')=='rollback-completed' and
+               row['generation']==state['generation'] and state['owner']=='v2')
+        rv,entries=rb._read(ctrl,row,rid);_,n,_=rb._valid(rv);out=rb._finish(ctrl,rv,row,entries,None,None,commit=False)
+        rt=rb.Installed(ctrl)
+        s.need(path==rt.candidate(n) and out['target']==release and m['source_sha']==out['source'] and
+               m['qualification_sha256']==n['qualification'] and (image is None or image==out['image_id']))
+        rt.verify_candidate(n);image=out['image_id']
+        source=s.subject(ctrl,prep,s._m(root/n['source_bundle'],root,'release',out['source']),grant)
+        s.need(source['before']['release']==release and source['landed']['site']['image']['runtime_image_id']==n['source_id'])
+        path=s._m(root/source['before']['bundle'],root,'release',release)
+    raise s.Blocked('unbounded historical rollback chain; no live action')
+
 def current_pair(ctrl,prep,grant,review=None):
     r=prep.release
     if review is None:
@@ -30,7 +53,7 @@ def current_pair(ctrl,prep,grant,review=None):
             'no new reverse prior after a completed rollback; deploy a corrected release instead')
     else: folder=s._m(r.STATE/review['source_bundle'],r.STATE,'release',review['source'])
     source=s.subject(ctrl,prep,folder,grant)
-    before=source['before'];target=s.subject(ctrl,prep,s._m(r.STATE/before['bundle'],r.STATE,'release',before['release']),grant)
+    before=source['before'];target=historical_prior(ctrl,prep,r.STATE/before['bundle'],before['release'],grant)
     a,b=source['source'],target['source'];s.need(source['transaction']['previous']==s.read(folder/'release.json')['previous'])
     prev=Path(source['transaction']['previous']);s.need(prev.parent==r.STATE and rb.images.match(rb.images.TAG,prev.name)
         and r.protected_json(prev/'release.json')['sha']==b['target_sha'] and source['review']['before']==b['target_sha'])
