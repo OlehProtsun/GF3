@@ -221,7 +221,7 @@ COLD_NAMESPACE = "gf3-same-host-operator-commission-v1"
 COLD_PRINCIPAL = "gf3-operator-cold"
 COLD_KEY = Path("/etc/gfctl-v2-managed-hooks/trust/operator-cold")
 LEGACY_ALIAS = Path("/usr/local/bin/gfctl")
-COLD_KIND = "gf3-same-host-cold-commission/3"
+COLD_KIND = "gf3-same-host-cold-commission/4"
 COLD_SCOPE = "full-v1-entry;interactive-operators-only;no-deferred-writers"
 SCHED_DIRS = tuple(Path(p) for p in (
     "/etc/systemd/system", "/usr/local/lib/systemd/system", "/usr/lib/systemd/system", "/run/systemd/system",
@@ -307,7 +307,7 @@ SYSTEM_SLICE = Path('/sys/fs/cgroup/system.slice')
 DOCKER_SOCKET = Path('/run/docker.sock')
 DOCKER_GROUP = re.compile(r'docker-([0-9a-f]{64})\.scope')
 COMPOSE_SERVICES = {'/gf3-gf3-app-1':'gf3-app','/gf3-nginx-1':'nginx'}
-SCHEDULER_PROFILE = 'gf3-same-host-scheduler/3'
+SCHEDULER_PROFILE = 'gf3-same-host-scheduler/4'
 # Measured on the stock Ubuntu 26.04 Docker/systemd pair. A differing or future
 # normalized fragment or drop-in is unsupported, never automatically trusted.
 # KVM 51340141868, artifact 17665926025, exact ZIP SHA256 310746a8f9b03c296baee3c6ce0a280317dc1c7385f6c0d9d56da93037cba74b.
@@ -348,6 +348,114 @@ def _quiet_scheduler(at_spools,jobs,*,rescue):
 
 def scheduler_profile_digest(rows):
     return digest([SCHEDULER_PROFILE,rows])  # an old cold receipt is never an authority on this projection
+
+
+# Two measured Ubuntu boot-time effects. The raw inventory remains byte-exact and reportable.
+# No other alias, unit, drop-in, generator output, snap revision or target hash is normalized.
+SNAP_RENEW_TIMER = Path('/etc/systemd/system/snap.certbot.renew.timer')
+GETTY_GENERATED = Path('/run/systemd/generator')
+GETTY_TEMPLATE = Path('/usr/lib/systemd/system/serial-getty@.service')
+GETTY_GENERATOR = Path('/usr/lib/systemd/system-generators/systemd-getty-generator')
+GETTY_OVERRIDES = tuple(Path(root)/'systemd-getty-generator' for root in
+                       ('/run/systemd/system-generators','/etc/systemd/system-generators','/usr/local/lib/systemd/system-generators'))
+BOOT_CMDLINE = Path('/proc/cmdline')
+ACTIVE_CONSOLES = Path('/sys/class/tty/console/active')
+_RENEW = re.compile(
+    rb'\[Unit\]\n# Auto-generated, DO NOT EDIT\nDescription=Timer renew for snap application certbot\.renew\n'
+    rb'Requires=snap-certbot-(?P<revision>[1-9][0-9]{0,9})\.mount\nAfter=snap-certbot-(?P=revision)\.mount\nX-Snappy=yes\n\n'
+    rb'\[Timer\]\nUnit=snap\.certbot\.renew\.service\nOnCalendar=\*-\*-\* (?P<am>(?:0[0-9]|1[01]):[0-5][0-9])\n'
+    rb'OnCalendar=\*-\*-\* (?P<pm>(?:1[2-9]|2[0-3]):[0-5][0-9])\n\n\[Install\]\nWantedBy=timers\.target\n')
+
+
+def _boot_words(path, limit):
+    with path.open('rb') as f:raw=f.read(limit+1)
+    require(0<len(raw)<=limit and raw.endswith(b'\n') and b'\x00' not in raw,'incomplete kernel console observation')
+    return raw.decode('ascii').split()
+
+
+def _boot_effective(expected):
+    keys=('Id','LoadState','FragmentPath','DropInPaths','NeedDaemonReload','Triggers','UnitFileState')
+    output=_scope_query(('/usr/bin/systemctl','--system','show','--all',*('--property='+k for k in keys),'--',*sorted(expected)))
+    seen=set()
+    for block in output.strip().split('\n\n'):
+        d=pairs(line.split('=',1) for line in block.splitlines());n=d.get('Id')
+        require(n in expected and n not in seen and set(d)==set(keys) and d['LoadState']=='loaded' and
+                d['FragmentPath']==str(expected[n]) and d['DropInPaths']=='' and d['NeedDaemonReload']=='no',
+                'unverified effective generated unit or pending daemon reload')
+        required={SNAP_RENEW_TIMER.name:('snap.certbot.renew.service','enabled'),
+                  'snap.certbot.renew.service':('','static'),'serial-getty@ttyS0.service':('','enabled-runtime')}
+        require((d['Triggers'],d['UnitFileState'])==required[n],'unexpected generated unit trigger or enable state')
+        seen.add(n)
+    require(seen==set(expected),'incomplete effective generated unit inventory')
+
+
+def _scheduler_file_bytes(path, uid, st):
+    # Packaged files may have hard links. Re-read only bounded bytes of the inspected root-owned inode.
+    require(stat.S_ISREG(st.st_mode) and st.st_uid in (0,uid) and not st.st_mode&0o022 and st.st_size<=2<<20,
+            'unsafe scheduler configuration file')
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+    with os.fdopen(fd,'rb') as f:
+        require(stamp(os.fstat(fd))==stamp(st),'scheduler file changed')
+        raw=f.read((2<<20)+1)
+        require(len(raw)==st.st_size and stamp(os.fstat(fd))==stamp(path.lstat())==stamp(st),
+                'scheduler inventory changed during inspection')
+        return raw
+
+
+def _boot_bound_source(path,row,uid):
+    st=path.lstat()
+    require(row==[str(path),'file',stat.S_IMODE(st.st_mode),hashlib.sha256(_scheduler_file_bytes(path,uid,st)).hexdigest()],
+            'generated unit source changed after raw observation')
+
+
+def _stock_boot_slots(rows, *, uid, rescue):
+    by_path={r[0]:r for r in rows};replace={};drop=set();expected={};guards={}
+    require(len(by_path)==len(rows),'duplicate scheduler observation path')
+    def row(path):return by_path.get(str(path))
+    def watch(path):
+        try:guards[path]=stamp(path.lstat())
+        except FileNotFoundError as e:raise Refused("generated unit input is missing") from e
+    # A clock change is equivalent only for this exact template, with one execution in each half-day.
+    t=SNAP_RENEW_TIMER
+    if row(t) is not None:
+        w=t.parent/'timers.target.wants'/t.name;s=t.with_suffix('.service')
+        watch(t);watch(w);watch(s);raw=sealed_read(t,uid,2048);hashed=hashlib.sha256(raw).hexdigest();m=_RENEW.fullmatch(raw)
+        require(m and row(t)==[str(t),'file',0o644,hashed] and row(s) and row(s)[1:3]==['file',0o644] and
+                row(w) in ([str(w),'link',str(t),hashed],[str(w),'link','../'+t.name,hashed]) and
+                os.readlink(w)==row(w)[2] and w.resolve(strict=True)==t,'unreviewed snap renewal template, service or enable link')
+        _boot_bound_source(s,row(s),uid)
+        # Preserve *every* byte other than the two five-byte clock values, including the snap revision.
+        a,b=m.span('am');x,y=m.span('pm')
+        typed=digest(['snap-certbot-renew-clock/1',(raw[:a]+b'<AM>'+raw[b:x]+b'<PM>'+raw[y:]).decode('ascii')])
+        for path in (t,w):replace[str(path)]=row(path)[:-1]+[typed]
+        expected.update({t.name:t,s.name:s})
+    # Qualify the exact generated console edge. Other console configurations remain raw, not aliased.
+    g=GETTY_GENERATED;d=g/'getty.target.wants';l=d/'serial-getty@ttyS0.service';v=GETTY_TEMPLATE;gen=GETTY_GENERATOR
+    if row(g) and row(g)[1]=='directory' and row(v) and row(gen):
+        cmd=_boot_words(BOOT_CMDLINE,8192)
+        con=[e for e in cmd if e.startswith('console=')];unit=[e for e in cmd if e.startswith('systemd.unit=')]
+        closed=rescue and con==['console=tty1'] and unit in (['systemd.unit=rescue.target'],['systemd.unit=emergency.target'])
+        serial=not rescue and con==['console=tty1','console=ttyS0'] and not unit
+        if (closed or serial) and not any(x.startswith(('systemd.getty_auto=','rd.systemd.getty_auto=')) for x in cmd):
+            active=_boot_words(ACTIVE_CONSOLES,256)
+            require(active==(['tty1','ttyS0'] if serial else ['tty1']),'kernel active consoles disagree with boot')
+            require(row(g)==[str(g),'directory',0o755] and row(v)[1:3]==['file',0o644] and row(gen)[1:3]==['file',0o755],
+                    'unverified generated root, serial template or getty generator')
+            trusted_directory(g,uid);watch(g);watch(v);watch(gen)
+            _boot_bound_source(v,row(v),uid);_boot_bound_source(gen,row(gen),uid)
+            require(not any(os.path.lexists(p) for p in GETTY_OVERRIDES),'unreviewed getty generator override')
+            if closed:
+                require(not os.path.lexists(d) and row(d) is None,'unexpected console edge on closed tty1 boot')
+            else:
+                watch(d);watch(l);trusted_directory(d,uid)
+                require(row(d)==[str(d),'directory',0o755] and row(l)==[str(l),'link',str(v),row(v)[3]] and
+                        os.readlink(l)==str(v) and l.resolve(strict=True)==v and {p.name for p in d.iterdir()}=={l.name},
+                        'unverified generated ttyS0 edge, target or additional getty wants')
+                drop.update((str(d),str(l)));expected[l.name]=v
+            replace[str(g)]=row(g)+['measured-tty1-rescue-ttyS0-normal/1']
+    if expected and not rescue:_boot_effective(expected)
+    require(all(stamp(path.lstat())==st for path,st in guards.items()),'generated unit inputs changed during inspection')
+    return [replace.get(r[0],r) for r in rows if r[0] not in drop]
 
 
 def _scope_query(argv):
@@ -533,8 +641,9 @@ def _scheduler_inventory_rows(*, uid=0, roots=SCHED_DIRS, at_spools=AT_SPOOLS, j
     present=TRANSIENT in roots
     before=_transient_root_custody() if present else None
     raw=scheduler_raw_observation_rows(uid=uid,roots=roots,at_spools=at_spools,jobs=jobs,rescue=rescue)
-    if not present:return raw
-    rows=_stable_scheduler_rows(raw,rescue=rescue)
+    canonical_boot=_stock_boot_slots(raw,uid=uid,rescue=rescue)
+    if not present:return canonical_boot
+    rows=_stable_scheduler_rows(canonical_boot,rescue=rescue)
     path=str(TRANSIENT);root_rows=[r for r in raw if r[0]==path]
     require(len(root_rows)==1,'missing or repeated transient runtime root')
     # Real Ubuntu 26.04, systemd 259.9 (KVM run 51608229879, artifact
@@ -599,14 +708,7 @@ def scheduler_raw_observation_rows(*, uid=0, roots=SCHED_DIRS, at_spools=AT_SPOO
             for item in sorted(path.iterdir(),key=lambda x:x.name):
                 visit(item)
         elif stat.S_ISREG(a.st_mode):
-            require(not mode & 0o022 and a.st_size <= 2<<20, "unsafe scheduler configuration file")
-            # Packaged unit aliases may be hardlinks; read only bounded bytes of the inspected inode.
-            fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
-            with os.fdopen(fd,"rb") as f:
-                require(stamp(os.fstat(fd)) == stamp(a),"scheduler file changed")
-                raw=f.read((2<<20)+1)
-                require(len(raw)==a.st_size and stamp(os.fstat(fd)) == stamp(path.lstat()) == stamp(a),
-                        "scheduler inventory changed during inspection")
+            raw=_scheduler_file_bytes(path,uid,a)
             total+=len(raw);rows.append([str(path),"file",mode,hashlib.sha256(raw).hexdigest()])
         else:
             raise Refused("unknown scheduler file type")
@@ -776,6 +878,76 @@ def read_startup_site(control, request, target, db, vol, *, fds, before, stage,
             "release_tree":q["release_tree"],**{k:q[k] for k in ("release_image_id","platform_digest","config_digest","id_semantics","rootfs_sha256")},"site_sha256":hashlib.sha256(raw).hexdigest()}
 
 
+# The signed legacy cold record remains historical. This is a different, explicit successor authorization.
+SUCCESSOR_KIND = "gf3-same-host-normal-scheduler-successor/1"
+SUCCESSOR_SCOPE = "existing-v1-generation0;preserve-current-data-and-slot;no-handover"
+SUCCESSOR_NS = "gf3-same-host-normal-scheduler-successor-v1"
+SUCCESSOR_KEY_ID = "gf3-hook-site"
+PREDECESSOR_SOURCE = "c83ffed259fce347d84163a9217dc59373238e6d"
+PREDECESSOR_CONTROL = "7746d47b99165e766d23a7d841c9bf7fc3062b7cdf49349998fa302efb6d6126"
+PREDECESSOR_KIT = "86c23ab483157998073469f4eafd1cf06a927ee8f1d6ca80f80d9a05a44c5e21"
+PREDECESSOR_SLOT = "f455c6e60225f028ecb2bfd6e7659ef323896f80018d2a5b8c56fa37b2f6c7cf"
+
+def _successor_limits(d):
+    require(type(d.get("issued")) is int and type(d.get("expires")) is int and
+            0<d["issued"]<d["expires"]<=d["issued"]+300, "invalid signed successor/cold lease")
+
+def _successor_boot(v):
+    return type(v) is str and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",v) and any(c not in "0-" for c in v)
+
+def verify_normal_successor_signature(raw,sig,uid):
+    # Reuse the previously enrolled site key; never accept an input key, an operator key, or a stale cold signature.
+    key=sealed_read(COLD_KEY.parent/"site",uid,512)
+    prefix=b'gf3-hook-site namespaces="gf3-same-host-managed-hooks-site-v1" ssh-ed25519 '
+    require(key.startswith(prefix) and re.fullmatch(rb"[A-Za-z0-9+/]{68}\n",key[len(prefix):])
+            and sig.startswith(b"-----BEGIN SSH SIGNATURE-----\n"),"unsupported normal-successor authority")
+    authority=(SUCCESSOR_KEY_ID+' namespaces="'+SUCCESSOR_NS+'" ssh-ed25519 ').encode("ascii")+key[len(prefix):]
+    _verify_purpose_signature(raw,sig,authority,SUCCESSOR_KEY_ID,SUCCESSOR_NS)
+
+def normal_successor_ingress(control,review,menu_sha,old,raw):
+    # Caller has already verified the historical cold signature, wrapper, known original and protected alias.
+    require(type(old) is dict and set(old)=={"kind","scope","review","menu_sha256","scheduler_sha256","request","issued","expires","publishing_boot"}
+            and old["kind"]=="gf3-same-host-cold-commission/3" and old["scope"]==COLD_SCOPE and old["menu_sha256"]==menu_sha
+            and matches(old["scheduler_sha256"],64) and matches(old["request"],32) and old["request"]!="0"*32
+            and _successor_boot(old["publishing_boot"]) and canonical(old)+b"\n"==raw,
+            "unrecognized historical cold enrollment")
+    _successor_limits(old)
+    policy=decode(sealed_read(control.policy,control.uid,8192,private=True))
+    previous={**policy,"source":PREDECESSOR_SOURCE,"sha256":{**policy["sha256"],"control":PREDECESSOR_CONTROL}}
+    require(digest(policy)==review and policy["source"]!=PREDECESSOR_SOURCE and policy["sha256"]["control"]!=PREDECESSOR_CONTROL and
+            digest(previous)==old["review"],"not the exact single-hook c83 predecessor on this machine")
+    his=sealed_read(control.state.parent/"gfctl-operator-publication.json",control.uid,1024,private=True)
+    require(his==canonical({"kind":"gf3-one-host-publication/1","cold_sha256":hashlib.sha256(raw).hexdigest(),
+                  "publishing_boot":old["publishing_boot"],"request":old["request"]})+b"\n","missing exact historical completed publication")
+    p=control.state.parent/"gfctl-scheduler-successor.json"
+    subject=sealed_read(p,control.uid,8192,private=True)
+    sig=sealed_read(p.with_suffix(".json.sig"),control.uid,2048,private=True)
+    verify_normal_successor_signature(subject,sig,control.uid)
+    g=decode(subject)
+    # The signed startup permit is public evidence. Preserve its original root custody and read-only or private mode.
+    # Do not require rewriting a root:root 0400 historical input merely to read its independently signed bytes.
+    anchor=STARTUP_ROOT.parent/"inbox"/"startup-identity"/"initial.json";st=anchor.lstat()
+    require(st.st_gid in {0,control.uid} and not st.st_mode&0o7022 and
+            not {"system.posix_acl_access","system.posix_acl_default"}.intersection(os.listxattr(anchor,follow_symlinks=False)),
+            "untrusted startup-anchor custody")
+    initial=sealed_read(anchor,control.uid,8192)
+    require(stamp(st)==stamp(anchor.lstat()),"startup anchor changed during successor verification")
+    fixed={"kind":SUCCESSOR_KIND,"scope":SUCCESSOR_SCOPE,"from_source":PREDECESSOR_SOURCE,"to_source":policy["source"],
+        "from_review":old["review"],"to_review":review,"old_request":old["request"],"old_boot":old["publishing_boot"],
+        "old_cold_sha256":hashlib.sha256(raw).hexdigest(),"old_publication_sha256":hashlib.sha256(his).hexdigest(),
+        "old_scheduler_sha256":old["scheduler_sha256"],"scheduler_sha256":scheduler_inventory(uid=control.uid),
+        "from_kit":PREDECESSOR_KIT,"kept_slot":PREDECESSOR_SLOT,"startup_anchor":hashlib.sha256(initial).hexdigest(),
+        "machine":policy["machine_sha256"]}
+    require(type(g) is dict and set(g)==set(fixed)|{"request","repair_boot","observed_v3","to_kit","issued","expires"}
+            and canonical(g)+b"\n"==subject and all(g[k]==v for k,v in fixed.items()) and
+            matches(g["request"],32) and g["request"] not in {"0"*32,old["request"]} and
+            _successor_boot(g["repair_boot"]) and g["repair_boot"]!=old["publishing_boot"] and
+            matches(g["observed_v3"],64) and matches(g["to_kit"],64) and g["to_kit"]!=PREDECESSOR_KIT and
+            control.boot_id()!=old["publishing_boot"],"normal-successor scheduler or documented chain differs")
+    _successor_limits(g)
+    return hashlib.sha256(subject).hexdigest()
+
+
 def qualified_ingress(control):
     review,files=control.reviewed_tools()
     require(files["menu"] == MENU_WRAPPER, "stock menu does not use the protected operator entry")
@@ -788,6 +960,10 @@ def qualified_ingress(control):
     sig=sealed_read(p.with_suffix(".json.sig"),control.uid,2048,private=True)
     verify_cold_signature(raw,sig,COLD_KEY,uid=control.uid)
     d=decode(raw)
+    if type(d) is dict and d.get("kind")=="gf3-same-host-cold-commission/3":
+        return normal_successor_ingress(control,review,original_hash,d,raw)
+    alternate=control.state.parent/"gfctl-scheduler-successor.json"
+    require(not os.path.lexists(alternate) and not os.path.lexists(alternate.with_suffix(".json.sig")),"conflicting native and successor grants")
     expected={"kind":COLD_KIND,"scope":COLD_SCOPE,"review":review,"menu_sha256":original_hash,
               "scheduler_sha256":scheduler_inventory(uid=control.uid)}
     require(type(d) is dict and set(d)==set(expected)|{"publishing_boot","request","issued","expires"} and
