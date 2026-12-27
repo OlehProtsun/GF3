@@ -60,6 +60,9 @@ ACTIVITY_BASELINE_IMAGE = "gf3-web:prod2-app-activity-baseline"
 # CI-only qualification: these values do not authorize any host deployment.
 HERO_BASELINE = "465a2d840563583e237436472259354bd13bdf13"
 HERO_BASELINE_IMAGE = "gf3-web:prod2-employee-hero-baseline"
+# Immutable merged PR #207. Never treat a future candidate as the one-migration Hero pairing.
+HERO_TARGET = "610ba19eab2b342cd24775ee5290d70e1a39be00"
+HERO_TARGET_IMAGE = "gf3-web:prod2-employee-hero-target"
 HERO_MIGRATION = "20261219160000_AddEmployeeHeroThemes"
 HERO_BLOB = "2d432f0bdcd90cf3277b771230661794b7f09b03"
 HERO_SCHEMA_PREFIXES = (
@@ -996,6 +999,7 @@ def prepare_rehearsal_images(repo):
     build_rehearsal_image(repo, maintenance.WORKFLOW_RELEASE_BASELINE, WORKFLOW_BASELINE_IMAGE)
     build_rehearsal_image(repo, maintenance.ACTIVITY_BASELINE, ACTIVITY_BASELINE_IMAGE)
     build_rehearsal_image(repo, HERO_BASELINE, HERO_BASELINE_IMAGE)
+    build_rehearsal_image(repo, HERO_TARGET, HERO_TARGET_IMAGE)
 
 
 def verify_rehearsal_images(repo):
@@ -1004,6 +1008,7 @@ def verify_rehearsal_images(repo):
         (CANDIDATE_IMAGE, candidate), (CORRECTION_BASELINE_IMAGE, CORRECTION_BASELINE),
         (WORKFLOW_BASELINE_IMAGE, maintenance.WORKFLOW_RELEASE_BASELINE),
         (ACTIVITY_BASELINE_IMAGE, maintenance.ACTIVITY_BASELINE), (HERO_BASELINE_IMAGE, HERO_BASELINE),
+        (HERO_TARGET_IMAGE, HERO_TARGET),
         ("gf3-web:maintenance-prior", HISTORICAL_PRIOR),
         (HISTORICAL_TARGET_IMAGE, HISTORICAL_TARGET), (NOTEPAD_BASELINE_IMAGE, maintenance.NOTEPAD_RELEASE_BASELINE),
     ):
@@ -1132,10 +1137,10 @@ def verify_hero_copy(source, copy, before_ids, expected_ids):
 
 
 def rehearse_employee_hero(repo, root, fixture):
-    """Qualify the candidate and the v1 migration policy on disposable Docker."""
+    """Replay the pinned Hero migration and qualify the v1 policy in disposable Docker."""
     def git(*args):
         return release.git(*args, root=repo)
-    revision = git("rev-parse", "HEAD").strip()
+    revision = HERO_TARGET
     git("merge-base", "--is-ancestor", HERO_BASELINE, revision)
     paths = sorted(git("diff", "--no-renames", "--name-status", HERO_BASELINE, revision,
                        "--", maintenance.MIGRATIONS).splitlines())
@@ -1163,7 +1168,7 @@ def rehearse_employee_hero(repo, root, fixture):
     frozen = fixture / "SQLite.db"
     for index, ids in enumerate((before, target)):
         verify_hero_copy(frozen, fixture / "prefixes" / f"prefix-{index}.db", before, ids)
-    candidate, = release.docker_json("image", "inspect", CANDIDATE_IMAGE)
+    candidate, = release.docker_json("image", "inspect", HERO_TARGET_IMAGE)
     assert candidate["Config"]["Labels"]["org.opencontainers.image.revision"] == revision
     root.mkdir(mode=0o700)
     clone = root / "SQLite.db"

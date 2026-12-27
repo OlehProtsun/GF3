@@ -37,6 +37,7 @@ APPROVAL = Path("/etc/gfctl/approved-release.conf")
 MAINTENANCE_REVIEW = Path("/etc/gfctl/maintenance-review.json")
 MAINTENANCE_TOOLING_REVIEW = Path("/etc/gfctl/maintenance-tooling-review.json")
 DEPLOY_LOCK = Path("/run/lock/gf3-prod-deploy.lock")
+_CONTROL_SESSION = None  # Populated only by main while it owns the existing stock prepare lock.
 SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 ALLOWED_ORIGINS = {
     f"{scheme}{REPOSITORY.lower()}{suffix}"
@@ -78,6 +79,26 @@ def github(path, **query):
             return json.load(response)
     except (URLError, OSError, ValueError, UnicodeError):
         raise release.ReleaseError("GitHub CI verification unavailable") from None
+
+
+def public_tip():
+    # The TUI discovers one canonical branch through an ordinary public read.
+    # No git fetch, credentials, proxy, redirects, owner-supplied URL or ref.
+    request = Request(f"https://api.github.com/repos/{REPOSITORY}/git/ref/heads/{BRANCH}",
+                      headers={"Accept": "application/vnd.github+json", "User-Agent": "gf3-prod2",
+                               "X-GitHub-Api-Version": "2022-11-28", "Cache-Control": "no-cache"})
+    try:
+        with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=15) as response:
+            raw = response.read(16385)
+        release.require(0 < len(raw) <= 16384, "Canonical PROD2 branch response is not bounded")
+        doc = json.loads(raw)
+        target = doc.get("object") if type(doc) is dict and doc.get("ref") == REF else None
+        release.require(type(target) is dict and target.get("type") == "commit"
+                        and type(target.get("sha")) is str and release.SHA.fullmatch(target["sha"]),
+                        "Canonical PROD2 branch identity is invalid")
+        return target["sha"]
+    except (URLError, OSError, ValueError, UnicodeError):
+        raise release.ReleaseError("Canonical PROD2 branch read is unavailable") from None
 
 
 def github_rows(document, key):
@@ -238,6 +259,122 @@ def critical_path(name, build_inputs=False):
                                   or path in {"nuget.config", "global.json"})))
 
 
+# Only the accepted, no-schema-change v1 handover. The reviewed tool kit and the
+# deployable application are distinct Git objects. The final target SHA is bound
+# by detached operator approval, not embedded in its own commit.
+FIRST_SOURCE = "1a8d5da3f2a1e874bba2a8e59232fee01cec880f"
+FIRST_MIGRATIONS = "a9e55199cd6af8a3f0c021a7aa9deb6865433b1c"
+FIRST_KIND = "gf3-single-host-first-transition/1"
+FIRST_USED = "first-transition-consumed.json"
+FIRST_PINNED = {
+    "DataAccessLayer/DataAccessLayer.csproj": "1714c115cb6d6b448ed5ff050a5bc9362e18e913",
+    "DataAccessLayer/Gf3LegacyMigrationSources.targets": "a3d5aa57407c92f91d94c9c149333e1c382eeb2e",
+    "DataAccessLayer/Models/DataBaseContext/Extensions.cs": "b5523dfa1fcedc031bd79c04b8cd17aa7e21ac1d",
+    "GF3.Tests/GfctlV2MigrationTests.cs": "a013280063fcd8e40dc0f0d0a6054dd3656192f2",
+    "GF3.WebApi/Infrastructure/DatabaseMigrationStartup.cs": "9a3e42cb36674effc3d1a533ff4e4e4918d1f46b",
+    "GF3.WebApi/Infrastructure/GfctlEfCatalog.cs": "cbb97171d42b63a6aefa8a372beeca18735759bf",
+    "GF3.WebApi/Infrastructure/GfctlV2Startup.cs": "07ff389ae727c67c87af3dd6b7c99453592ff8d2",
+    "GF3.WebApi/Program.cs": "a214cf3923c01163e4b60e333b7112194363ee6d",
+    "deploy/security/tests/rehearse_release.py": "3a66ed9308ba6f3be9b0be586045feea6664da33",
+}
+FIRST_HOOKS = {"prepare": HELPER_PATH, "engine": ENGINE_PATH, "control": "deploy/security/gf3_same_host_control.py"}
+FIRST_TEST = "deploy/security/tests/test_first_transition.py"
+
+
+def first_transition_delta(git, before, target):
+    """Also used offline; never accepts a path filter, input manifest, or candidate-supplied code."""
+    release.require(before == FIRST_SOURCE and release.SHA.fullmatch(target) and before != target,
+                    "first transition must begin at the exact reviewed v1 release")
+    git("merge-base", "--is-ancestor", before, target)
+    tree = git("rev-parse", "--verify", target + "^{tree}").strip()
+    release.require(release.SHA.fullmatch(tree) and all(
+        git("rev-parse", "--verify", rev + ":DataAccessLayer/Migrations").strip() == FIRST_MIGRATIONS
+        for rev in (before, target)), "first transition changes the EF migration tree")
+    parts = git("diff", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff", "-z", before, target, "--").split("\0")
+    release.require(parts[-1] == "" and len(parts) % 2 == 1, "invalid first-transition Git delta")
+    allowed = set(FIRST_PINNED) | set(FIRST_HOOKS.values()) | {FIRST_TEST}
+    changes = []
+    for header, path in zip(parts[:-1:2], parts[1::2], strict=True):
+        m = re.fullmatch(r":(000000|100644) (100644) ([0-9a-f]{40}) ([0-9a-f]{40}) ([AM])", header)
+        release.require(m is not None and path in allowed, "unreviewed first-transition path, status or mode")
+        old, new, ob, nb, status = m.groups()
+        release.require((status == "A") == (old == "000000") == (ob == "0" * 40) and nb != "0" * 40
+                        and FIRST_PINNED.get(path, nb) == nb, "unexpected first-transition Git blob")
+        changes.append(dict(path=path, status=status, old_mode=old, new_mode=new, old_blob=ob, new_blob=nb))
+    release.require(len(changes) == len(allowed) and {r["path"] for r in changes} == allowed,
+                    "incomplete first-transition Git delta")
+    return dict(kind=FIRST_KIND, before=before, target=target, target_tree=tree, migrations_tree=FIRST_MIGRATIONS,
+                changes=sorted(changes, key=lambda x: x["path"]))
+
+
+def first_transition_required(current, target):
+    return current == FIRST_SOURCE and current != target and bool(release.git(
+        "diff", "--name-only", "--no-ext-diff", "--no-renames", "-z", current, target, "--", FIRST_HOOKS["control"]))
+
+
+def first_transition_grant(current, target, ci, control, module, request):
+    delta = first_transition_delta(release.git, current, target)
+    state, row = control._owned(request)
+    release.require(state["owner"] == "v2" and row["action"] == "deploy" and row["target"] == target
+                    and row["generation"] == state["generation"] and row["status"] in {"running","live-intent"}
+                    and row.get("ingress_sha256") == control.current_v2_ingress(), "first transition requires active v2 [11]")
+    # Source code must also match the independently enrolled, sealed installer.
+    _, hooks = control.reviewed_tools()
+    for role, name in FIRST_HOOKS.items():
+        raw = hooks[role]
+        target_bytes = release.git("cat-file", "blob", f"{target}:{name}").encode("utf-8", "surrogateescape")
+        release.require(target_bytes == raw,
+                        "first-transition hook differs from installed reviewed bytes")
+    machine = module.sealed_read(control.machine, control.uid, 64).decode("ascii").strip()
+    release.require(re.fullmatch(r"[a-f0-9]{32}", machine) and len(ci) == 2 and all(positive_number(x) for x in ci),
+                    "no current host or canonical CI for first transition")
+    raw = module.sealed_read(release.STARTUP_ROOT / "first-transition.json", control.uid, 16384, private=True)
+    sig = module.sealed_read(release.STARTUP_ROOT / "first-transition.json.sig", control.uid, 8192)
+    module.verify_first_approval(raw, sig, uid=control.uid)
+    d = module.decode(raw)
+    now = int(control.now())
+    release.require(type(d) is dict and type(d.get("issued")) is int and type(d.get("expires")) is int
+                    and 0 < d["issued"] <= now < d["expires"] <= d["issued"] + 86400,
+                    "first-transition approval expired or invalid")
+    expected = {**delta, "machine_sha256": hashlib.sha256(("gf3-same-host-release-v1:" + machine).encode()).hexdigest(),
+                "ci": {"run": ci[0], "attempt": ci[1]}, "issued": d["issued"], "expires": d["expires"]}
+    release.require(module.canonical(expected) + b"\n" == raw, "first-transition approval does not match exact release")
+    release.require(not os.path.lexists(release.STATE / FIRST_USED), "first-transition approval already consumed")
+    return hashlib.sha256(raw).hexdigest(), d["expires"]
+
+
+def first_transition_prepare(current, target, expected_ci):
+    release.require(_CONTROL_SESSION is not None and expected_ci is not None,
+                    "first transition requires the installed v2 [11] with current canonical CI")
+    control, module, request, _ = _CONTROL_SESSION
+    def state():
+        snapshot = maintenance_state(target, live=True)
+        release.require(snapshot[0] == current and snapshot[-1] == expected_ci, "first-transition release or CI changed")
+        return snapshot, first_transition_grant(current, target, expected_ci, control, module, request)
+    with release.lock(DEPLOY_LOCK):
+        reviewed, (grant, signed_until) = state()
+        release.maintenance_tool(target, Path(__file__).absolute())
+    with candidate(target, reviewed[4]) as source:
+        release.require(engine("preflight", source, target) == 0, "first-transition managed preflight failed")
+    print(f"One-time, same-schema handover: {current} -> {target}. CI {expected_ci[0]}/{expected_ci[1]}. "
+          "Traffic will be fenced for a verified full backup and read-only health. No live EF migration.", flush=True)
+    if not confirm(target):
+        return 0
+    with release.lock(DEPLOY_LOCK) as held:
+        release.require(state() == (reviewed, (grant, signed_until)), "first-transition inputs changed after review")
+        bundle = Path(tempfile.mkdtemp(prefix=f"maintenance-{target[:12]}-", dir=release.STATE))
+        nonce = secrets.token_hex(32)
+        now = int(control.now())
+        expires = min(now + 180, signed_until)
+        release.require(now < expires, "first-transition approval expired before preparing the handover")
+        control_write_intent(held, target)
+        release.store(bundle / "capability.json", dict(kind=FIRST_KIND, nonce=nonce, target=target, before=current,
+                      request=request, grant=grant, review=review_digest(reviewed), expires=expires))
+        sync_directory(bundle)
+        sync_directory(release.STATE)
+    return engine("maintenance-deploy", bundle, target, nonce)
+
+
 def changed_paths(before, target):
     try:
         release.git("merge-base", "--is-ancestor", before, target)
@@ -271,8 +408,13 @@ def changed_paths(before, target):
 
 def engine(*arguments):
     # Keep the engine's own stage, Git audit and rollback diagnostics on the operator's terminal.
+    params = {}
+    if _CONTROL_SESSION is not None:
+        _, module, request, fd = _CONTROL_SESSION
+        # The child retains this same open file description if SSH or the parent process disappears.
+        params = {"env": {**release.ENV, module.REQ_ENV: request, module.FD_ENV: str(fd)}, "pass_fds": (fd,)}
     with subprocess.Popen(("/usr/bin/python3", "-I", str(ENGINE), *map(str, arguments)),
-                          env=release.ENV, start_new_session=True, stdin=subprocess.DEVNULL) as process:
+                          start_new_session=True, stdin=subprocess.DEVNULL, **({"env": release.ENV} | params)) as process:
         interrupted = False
         while True:
             try:
@@ -339,13 +481,18 @@ def confirm(sha):
         return False
 
 
-def prepare(check_only):
+def prepare(check_only, expected_target=None, expected_ci=None):
+    stock_options = {"expected_ci": expected_ci} if expected_ci is not None else {}
     with release.lock(DEPLOY_LOCK):
         release.no_active_maintenance()
         current = check_checkout()
         target = fetch_tip()
+        release.require(expected_target is None or target == expected_target, "PROD2 tip differs from the reviewed request")
         migrations = release.git("diff", "--no-ext-diff", "--no-renames", "--diff-filter=A", "--name-only", "-z",
                                  current, target, "--", "DataAccessLayer/Migrations").split("\0")
+    if first_transition_required(current, target):
+        release.require(not check_only, "use the separately signed installed first-transition request")
+        return first_transition_prepare(current, target, expected_ci)
     if any(re.fullmatch(r"DataAccessLayer/Migrations/[0-9]{14}_[A-Za-z][A-Za-z0-9_]*(?:\.Designer)?\.cs", name)
            for name in migrations):
         if check_only:
@@ -363,11 +510,11 @@ def prepare(check_only):
             print(f"Pending migrations ({len(target_ids) - len(before_ids)}): {', '.join(target_ids[len(before_ids):])}")
             print(f"PROD2 {target} passed maintenance preflight. Interactive rehearsal and approval are required.")
             return 0
-        return maintenance_rehearse(target, deploy=True)
-    return prepare_ordinary(check_only, current, target)
+        return maintenance_rehearse(target, deploy=True, **stock_options)
+    return prepare_ordinary(check_only, current, target, **stock_options)
 
 
-def prepare_ordinary(check_only, initial_current, initial_target):
+def prepare_ordinary(check_only, initial_current, initial_target, *, expected_ci=None):
     with release.lock(DEPLOY_LOCK):
         current = check_checkout()
         bundle, manifest = active_release()
@@ -385,6 +532,7 @@ def prepare_ordinary(check_only, initial_current, initial_target):
         verify_health(current, baseline, approval[2])
         rollback = rollback_status(manifest)
     ci = verify_ci(target)
+    release.require(expected_ci is None or ci == expected_ci, "Canonical CI run/attempt differs from the reviewed request")
     with candidate(target, environment) as worktree:
         release.require(engine("preflight", worktree, target) == 0, "Release engine preflight failed")
 
@@ -405,7 +553,7 @@ def prepare_ordinary(check_only, initial_current, initial_target):
         print("Deployment declined.")
         return 0
 
-    with release.lock(DEPLOY_LOCK):
+    with release.lock(DEPLOY_LOCK) as held:
         release.require(check_checkout() == current and active_release() == (bundle, manifest),
                         "Production release changed after review")
         release.require(read_approval() == approval and source_env() == environment,
@@ -416,6 +564,7 @@ def prepare_ordinary(check_only, initial_current, initial_target):
         release.require(fetch_tip() == target, "Remote PROD2 tip changed after review")
         # Fetch is a Git write; check local state again before committing the approval.
         release.require(check_checkout() == current, "Production checkout changed after review")
+        control_write_intent(held, target)
         approve(approval, target)
 
     status = engine("deploy", target, approval[2])
@@ -477,7 +626,7 @@ def maintenance_changes(tool, current, target, review, live):
     return paths, before_ids, target_ids, columns
 
 
-def maintenance_rehearse(target, deploy=False):
+def maintenance_rehearse(target, deploy=False, *, expected_ci=None):
     release.require(sys.stdin.isatty() and release.SHA.fullmatch(target),
                     "Maintenance rehearsal requires an interactive terminal and the full target SHA")
     def state():
@@ -491,6 +640,8 @@ def maintenance_rehearse(target, deploy=False):
         if target != tool.WORKFLOW_RELEASE_BASELINE:
             reviewed_baselines += (tool.WORKFLOW_DIRECT_BASELINE,)
         reviewed = state()
+        release.require(expected_ci is None or reviewed[-1] == expected_ci,
+                        "Canonical CI run/attempt differs from the reviewed maintenance request")
         current, _, _, _, environment, review, baseline, *_ = reviewed
         reviewed_transition = current in reviewed_baselines
         try:
@@ -567,8 +718,9 @@ def maintenance_rehearse(target, deploy=False):
         release.require(input("Enter the full target SHA to authorize live migration: ").strip() == target,
                         "Maintenance deployment SHA confirmation did not match")
         nonce = secrets.token_hex(32)
-        with release.lock(DEPLOY_LOCK):
+        with release.lock(DEPLOY_LOCK) as held:
             release.require(state() == reviewed, "Maintenance review changed before deployment")
+            control_write_intent(held, target)
             release.store(bundle / "capability.json", {"nonce": nonce, "target": target, "before": current,
                           "review": review_digest(reviewed), "image": audit["image"],
                           "migrations": release.migration_fingerprint(release.ROOT, target),
@@ -579,12 +731,69 @@ def maintenance_rehearse(target, deploy=False):
     return 0
 
 
+def control_write_intent(held, target):
+    if _CONTROL_SESSION is not None:
+        control, _, request, prepare_fd = _CONTROL_SESSION
+        control.effect(request, held.fileno(), target, prepare_fd=prepare_fd)
+
+
+def run_preparer(options, *, expected_ci=None):
+    if options.maintenance_rehearse is not None:
+        release.safe_path(release.RUNTIME / "state/guard.lock", private=True)
+        return maintenance_rehearse(options.maintenance_rehearse)
+    if expected_ci is not None:
+        return prepare(options.check_only, options.same_host_deploy, expected_ci)
+    return prepare(options.check_only, options.same_host_deploy)
+
+
+def controlled_preparer(options, module, lock_handle):
+    global _CONTROL_SESSION
+    control = module.Control()
+    managed = options.same_host_deploy is not None
+    expected_ci = None
+    with release.lock(DEPLOY_LOCK) as held:
+        if managed:
+            # This admits only an exact request reviewed separately from the native stock TTY prompt.
+            release.require(sys.stdin.isatty(), "Same-host deployment requires the native interactive confirmation")
+            created, receipt = control.apply("deploy", options.request, options.issued, options.confirm,
+                                            target=options.same_host_deploy, prepare_fd=lock_handle.fileno(),
+                                            deploy_fd=held.fileno())
+            if not created:
+                print(json.dumps({"request": options.request, "receipt": receipt, "replayed_readback": True}))
+                return 0 if receipt["status"] in {"release-completed", "no-live-intent"} else 3
+            request = options.request
+            expected_ci = tuple(receipt["approved_ci"])
+        else:
+            request = control.legacy("legacy-prepare", held.fileno(), lock_handle.fileno())
+    _CONTROL_SESSION = (control, module, request, lock_handle.fileno())
+    result = 1
+    try:
+        result = run_preparer(options, expected_ci=expected_ci)
+    finally:
+        _CONTROL_SESSION = None
+        with release.lock(DEPLOY_LOCK) as held:
+            receipt = control.finish(request, held.fileno(), success=result == 0)
+        if managed:
+            print(json.dumps({"request": request, "receipt": receipt, "replayed_readback": False}), flush=True)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check-only", action="store_true", help="Verify CI and preflight without approving or deploying")
     mode.add_argument("--maintenance-rehearse", metavar="SHA", help="Rehearse an explicitly reviewed migration on a copy")
+    mode.add_argument("--same-host-deploy", metavar="SHA", help="Run the reviewed same-host deploy request")
+    parser.add_argument("--request")
+    parser.add_argument("--issued", type=int)
+    parser.add_argument("--confirm")
     options = parser.parse_args()
+    control = None
+    review_args = (options.request, options.issued, options.confirm)
+    if ((options.same_host_deploy is None and any(x is not None for x in review_args))
+            or (options.same_host_deploy is not None and
+                (release.SHA.fullmatch(options.same_host_deploy) is None or any(x is None for x in review_args)))):
+        parser.error("--same-host-deploy requires an exact SHA and all of --request, --issued and --confirm")
     os.umask(0o077)
     signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
     release.ENV.update(PATH=SYSTEM_PATH, HOME="/root")
@@ -594,14 +803,24 @@ def main():
         release.safe_path(ENGINE)
         release.safe_path(release.ROOT)
         release.safe_path(release.STATE, private=True)
-        with release.lock(release.STATE / "gfctl-prepare.lock"):
-            if options.maintenance_rehearse is not None:
-                release.safe_path(release.RUNTIME / "state/guard.lock", private=True)
-                return maintenance_rehearse(options.maintenance_rehearse)
-            return prepare(options.check_only)
+        # Intake precedes any blocking stock lock: an old waiter cannot become a new generation.
+        control = release.same_host_module()
+        if control is None:
+            release.require(options.same_host_deploy is None, "No reviewed same-host control is installed")
+            with release.lock(release.STATE / "gfctl-prepare.lock"):
+                return run_preparer(options)
+        if options.same_host_deploy is not None:
+            # This route has an exact boot/generation/expiry/ledger approval. Never issue a v1 ticket.
+            with release.lock(release.STATE / "gfctl-prepare.lock") as held:
+                return controlled_preparer(options, control, held)
+        owner = control.Control()
+        with owner.legacy_session(os.environ, terminal=all(os.isatty(fd) for fd in (0,1,2))):
+            with release.lock(release.STATE / "gfctl-prepare.lock") as held:
+                return controlled_preparer(options, control, held)
     except (release.ReleaseError, OSError, ValueError, KeyError, AttributeError, TypeError,
             subprocess.TimeoutExpired, sqlite3.Error, EOFError, KeyboardInterrupt) as error:
-        detail = str(error) if isinstance(error, release.ReleaseError) else f"{type(error).__name__}; inspect local release state"
+        known = isinstance(error, release.ReleaseError) or (control is not None and isinstance(error, control.Refused))
+        detail = str(error) if known else f"{type(error).__name__}; inspect local release state"
         print(f"GF3 deployment preparation: {detail}", file=sys.stderr)
         return 1
 

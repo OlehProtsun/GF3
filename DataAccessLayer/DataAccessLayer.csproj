@@ -21,4 +21,11 @@
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.3" />
   </ItemGroup>
 
+  <!-- Docker restores from project manifests before copying the source tree.
+       Actual compilation must always have the checked-in reproducibility target. -->
+  <Import Project="Gf3LegacyMigrationSources.targets" Condition="Exists('Gf3LegacyMigrationSources.targets')" />
+  <Target Name="RequireGf3LegacyMigrationInputs" BeforeTargets="CoreCompile"
+          Condition="'$(Gf3LegacyMigrationTargetLoaded)' != 'true'">
+    <Error Text="Missing checked-in GF3 historical migration compiler-input target." />
+  </Target>
 </Project>
