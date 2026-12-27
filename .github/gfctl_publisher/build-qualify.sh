@@ -23,4 +23,4 @@ sudo -n env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # Report is only non-secret measured sizes/hashes. The only inter-job archive is encrypted before upload.
 age --encrypt --recipient "$AGE_RECIPIENT" --output "$root/release.oci.age" "$root/image.oci"
 install -m 0600 "$root/release.oci.age" "$RUNNER_TEMP/release.oci.age"
-{ printf 'manifest=%s\n' "$(jq -er .manifest_digest "$root/tested.json")"; printf 'config=%s\n' "$(jq -er .config_digest "$root/tested.json")"; printf 'cipher=%s\n' "$(sha256sum "$RUNNER_TEMP/release.oci.age" | cut -d' ' -f1)"; } >> "$GITHUB_OUTPUT"
+{ printf 'manifest=%s\n' "$(jq -er .manifest_digest "$root/tested.json")"; printf 'config=%s\n' "$(jq -er .config_digest "$root/tested.json")"; printf 'ef_catalog=%s\n' "$(jq -er .ef_catalog_sha256 "$root/tested.json")"; printf 'ef_history=%s\n' "$(jq -er .ef_history_sha256 "$root/tested.json")"; printf 'ef_count=%s\n' "$(jq -er .ef_count "$root/tested.json")"; printf 'cipher=%s\n' "$(sha256sum "$RUNNER_TEMP/release.oci.age" | cut -d' ' -f1)"; } >> "$GITHUB_OUTPUT"

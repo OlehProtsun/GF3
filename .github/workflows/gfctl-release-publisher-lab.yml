@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      APP_SHA: 566390e0ac3be1c75311c712b7a52234b904e24f
-      APP_TREE: 7ac0982e4c1369a6f57ecd8e51f4e83401fc3d09
+      APP_SHA: 601a970da601cff98f45ad719b9521361bb7572b
+      APP_TREE: fc41c79ec219c4ba944dae2e35462a229496612b
       BASELINE_SHA: 1a8d5da3f2a1e874bba2a8e59232fee01cec880f
       RELEASE_BUILD_ID: disconnected-lab-${{ github.run_id }}-${{ github.run_attempt }}
     steps:

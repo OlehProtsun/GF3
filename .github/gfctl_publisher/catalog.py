@@ -1,10 +1,14 @@
 """Frozen portable SQLite catalog framing from gfctl SUPPORT 2f4b1ba / ef-evidence.py."""
+
 import hashlib
 import struct
+
 CATALOG = "gfctl-sqlite-catalog-v1"
 CATALOG_SQL = """SELECT type,name,tbl_name,sql FROM main.sqlite_schema
  WHERE substr(lower(name),1,7) <> 'sqlite_' AND name <> '__EFMigrationsLock'
  ORDER BY type COLLATE BINARY,name COLLATE BINARY"""
+
+
 def _frame(hash_, data):
     if data is None:
         hash_.update(struct.pack(">i", -1))
@@ -31,14 +35,17 @@ def _ddl_newlines(sql):
         if closer:
             if c == closer:
                 if i + 1 < len(sql) and sql[i + 1] == closer and closer != "]":
-                    chunks.append(c); i += 1
+                    chunks.append(c)
+                    i += 1
                 else:
                     closer = ""
         elif c in ("'", '"', chr(96), "["):
             closer = "]" if c == "[" else c
         elif c == "\r" and i + 1 < len(sql) and sql[i + 1] == "\n":
-            i += 1; c = "\n"
-        chunks.append(c); i += 1
+            i += 1
+            c = "\n"
+        chunks.append(c)
+        i += 1
     return "".join(chunks)
 
 
@@ -51,6 +58,9 @@ def schema_stamp(db):
 
 
 def read_history(db):
-    return [r[0] for r in db.execute('SELECT MigrationId FROM "__EFMigrationsHistory" ORDER BY MigrationId COLLATE BINARY')]
-
-
+    return [
+        r[0]
+        for r in db.execute(
+            'SELECT MigrationId FROM "__EFMigrationsHistory" ORDER BY MigrationId COLLATE BINARY'
+        )
+    ]
