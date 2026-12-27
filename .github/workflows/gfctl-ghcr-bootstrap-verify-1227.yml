@@ -1,0 +1,49 @@
+name: Private GHCR bootstrap verification (read-only)
+on:
+  push:
+    branches: [codex/gfctl-ghcr-bootstrap-1227]
+    paths: ['.github/workflows/gfctl-ghcr-bootstrap-verify-1227.yml']
+permissions: {}
+jobs:
+  verify:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gfctl-ghcr-bootstrap-1227'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {packages: read}
+    env:
+      IMAGE: ghcr.io/olehprotsun/gf3-release:bootstrap-only-not-deployable
+    steps:
+      - name: Confirm actual package identity, private access, and anonymous denial
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$(mktemp -d)"
+          export DOCKER_CONFIG="$dir/auth"
+          mkdir "$DOCKER_CONFIG"
+          trap 'rm -rf -- "$dir"' EXIT
+          url='https://api.github.com/users/OlehProtsun/packages/container/gf3-release'
+          curl --silent --show-error --fail --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/vnd.github+json' "$url" > "$dir/meta.json"
+          jq -e 'select(.name=="gf3-release" and .visibility=="private" and .package_type=="container" and .repository.full_name=="OlehProtsun/GF3") | {id,name,visibility,package_type,repository:.repository.full_name}' "$dir/meta.json"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          docker manifest inspect "$IMAGE" >/dev/null
+          echo 'AUTHENTICATED_MANIFEST=OK'
+          docker logout ghcr.io
+          unset GH_TOKEN
+          export DOCKER_CONFIG="$dir/anon"
+          mkdir "$DOCKER_CONFIG"
+          if docker manifest inspect "$IMAGE" >"$dir/out" 2>"$dir/err"; then
+            echo 'ERROR: anonymous manifest access succeeded'; exit 1
+          fi
+          code="$(curl --silent --show-error --output "$dir/anonymous.json" --write-out '%{http_code}' 'https://ghcr.io/token?service=ghcr.io&scope=repository:olehprotsun/gf3-release:pull')"
+          echo "ANONYMOUS_TOKEN_HTTP=$code"
+          if [[ "$code" == 200 ]]; then
+            token="$(jq -er '.token // .access_token' "$dir/anonymous.json")"
+            code="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --header "Authorization: Bearer $token" --header 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' 'https://ghcr.io/v2/olehprotsun/gf3-release/manifests/bootstrap-only-not-deployable')"
+            unset token
+            echo "ANONYMOUS_MANIFEST_HTTP=$code"
+          fi
+          [[ "$code" == 401 || "$code" == 403 ]] || { echo 'Anonymous denial not conclusively established'; exit 1; }
+          echo 'ANONYMOUS_ACCESS=DENIED'
