@@ -1,0 +1,41 @@
+# Copy into .github/workflows/ ONLY on the explicitly isolated branch. Never cherry-pick into the frozen APP.
+name: GF3 isolated exact OCI qualification (no publish)
+on:
+  push:
+    branches: [codex/gfctl-ssh-only-lab-1227]
+    paths: ['.github/workflows/gfctl-release-publisher-lab.yml', '.github/gfctl_publisher/**']
+permissions: {contents: read}
+jobs:
+  qualify-only:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gfctl-ssh-only-lab-1227'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      APP_SHA: 566390e0ac3be1c75311c712b7a52234b904e24f
+      APP_TREE: 7ac0982e4c1369a6f57ecd8e51f4e83401fc3d09
+      BASELINE_SHA: 1a8d5da3f2a1e874bba2a8e59232fee01cec880f
+      RELEASE_BUILD_ID: disconnected-lab-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {path: trust, ref: '${{ github.sha }}', persist-credentials: false}
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {path: app, ref: '${{ env.APP_SHA }}', persist-credentials: false}
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {path: baseline, ref: '${{ env.BASELINE_SHA }}', persist-credentials: false}
+      - run: sudo -n apt-get update -qq && sudo -n apt-get install -y --no-install-recommends age skopeo
+      - id: recipient
+        run: |
+          umask 077; age-keygen -o "$RUNNER_TEMP/lab-secret"; printf 'recipient=%s\n' "$(age-keygen -y "$RUNNER_TEMP/lab-secret")" >> "$GITHUB_OUTPUT"
+      - id: qual
+        env: {AGE_RECIPIENT: '${{ steps.recipient.outputs.recipient }}'}
+        run: bash trust/.github/gfctl_publisher/build-qualify.sh
+      - name: Independently reopen encrypted bytes and remeasure digest (no publish token, no registry)
+        env: {EXPECTED: '${{ steps.qual.outputs.manifest }}', CONFIG: '${{ steps.qual.outputs.config }}', CIPHER: '${{ steps.qual.outputs.cipher }}'}
+        run: |
+          set -euo pipefail; umask 077
+          printf '%s  %s\n' "$CIPHER" "$RUNNER_TEMP/release.oci.age" | sha256sum --strict -c -
+          age -d -i "$RUNNER_TEMP/lab-secret" -o "$RUNNER_TEMP/open.oci" "$RUNNER_TEMP/release.oci.age"
+          python3 trust/.github/gfctl_publisher/inspect_oci.py --sha "$APP_SHA" "$RUNNER_TEMP/open.oci" > "$RUNNER_TEMP/image-witness.json"
+          jq -e --arg d "$EXPECTED" --arg c "$CONFIG" '.platform_digest==$d and .config_digest==$c and .verified_unpacked_bytes>0' "$RUNNER_TEMP/image-witness.json"
+          echo 'Disposable baseline → checkpoint → candidate → data-preserving predecessor fallback: passed. No signed release issued, no image published.' >> "$GITHUB_STEP_SUMMARY"
+          rm -f -- "$RUNNER_TEMP/lab-secret" "$RUNNER_TEMP/open.oci" "$RUNNER_TEMP/release.oci.age"
