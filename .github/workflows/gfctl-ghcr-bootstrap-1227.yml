@@ -1,0 +1,55 @@
+name: Private GHCR bootstrap (one time)
+on:
+  push:
+    branches: [codex/gfctl-ghcr-bootstrap-1227]
+    paths: ['.github/workflows/gfctl-ghcr-bootstrap-1227.yml']
+permissions: {}
+jobs:
+  bootstrap:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/codex/gfctl-ghcr-bootstrap-1227' && github.event.before == '67f308178e45b6e7c5bd10425c17bc931633dabc' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions: {packages: write}
+    env:
+      IMAGE: ghcr.io/olehprotsun/gf3-release:bootstrap-only-not-deployable
+    steps:
+      - name: Publish inert marker only (no application checkout)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$(mktemp -d)"
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true; rm -rf -- "$dir" "$DOCKER_CONFIG"' EXIT
+          printf 'GFCTL registry bootstrap marker; not an application or release.\n' > "$dir/marker.txt"
+          printf 'FROM scratch\nCOPY marker.txt /bootstrap-only.txt\nLABEL org.opencontainers.image.title="GFCTL bootstrap only"\n' > "$dir/Dockerfile"
+          docker build --network=none --tag "$IMAGE" "$dir"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          docker push "$IMAGE"
+          docker manifest inspect "$IMAGE" >/dev/null
+          echo 'AUTHENTICATED_MANIFEST=OK'
+          # API metadata is authoritative when the repository token is permitted to read it.
+          code="$(curl --silent --show-error --output "$dir/metadata.json" --write-out '%{http_code}' --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/vnd.github+json' 'https://api.github.com/users/OlehProtsun/packages/container/gf3-release')"
+          echo "PACKAGE_METADATA_HTTP=$code"
+          if [[ "$code" == 200 ]]; then
+            jq -e 'select(.name=="gf3-release" and .visibility=="private") | {id,name,visibility}' "$dir/metadata.json"
+          fi
+          docker logout ghcr.io
+          unset GH_TOKEN
+          export DOCKER_CONFIG="$(mktemp -d "$dir/anonymous.XXXXXX")"
+          if docker manifest inspect "$IMAGE" >"$dir/anon.out" 2>"$dir/anon.err"; then
+            echo 'ERROR: anonymous manifest access unexpectedly succeeded'
+            exit 1
+          fi
+          code="$(curl --silent --show-error --output "$dir/anonymous.json" --write-out '%{http_code}' 'https://ghcr.io/token?service=ghcr.io&scope=repository:olehprotsun/gf3-release:pull')"
+          echo "ANONYMOUS_TOKEN_HTTP=$code"
+          if [[ "$code" == 200 ]]; then
+            token="$(jq -er '.token // .access_token' "$dir/anonymous.json")"
+            code="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --header "Authorization: Bearer $token" --header 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' 'https://ghcr.io/v2/olehprotsun/gf3-release/manifests/bootstrap-only-not-deployable')"
+            unset token
+            echo "ANONYMOUS_MANIFEST_HTTP=$code"
+          fi
+          [[ "$code" == 401 || "$code" == 403 ]] || { echo 'Anonymous denial not conclusively established'; exit 1; }
+          echo 'ANONYMOUS_ACCESS=DENIED'
