@@ -1,0 +1,54 @@
+name: Check TOOL registry upload response format
+on:
+  push:
+    branches: [ops/gfctl-tool-registry-213]
+    paths: ['.github/workflows/gfctl-tool-upload-probe.yml']
+permissions: {}
+jobs:
+  inspect:
+    if: github.repository == 'OlehProtsun/GF3' && github.actor == 'OlehProtsun' && github.triggering_actor == 'OlehProtsun' && github.event.before == '854b13fa7b278ef7d1fd6d9becfc2d4e20702f17' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions: {packages: write}
+    steps:
+      - name: Inspect an empty upload session without storing a blob
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B - <<'PY'
+          import base64
+          import json
+          import os
+          import re
+          from urllib.parse import parse_qsl, urlencode, urlsplit
+          from urllib.request import build_opener, HTTPRedirectHandler, Request
+
+          class RejectRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          opener = build_opener(RejectRedirect)
+          host = "https://ghcr.io"
+          path = "/v2/olehprotsun/gfctl-tool/blobs/uploads/"
+          secret = os.environ["GH_TOKEN"]
+          api = Request("https://api.github.com/users/OlehProtsun/packages/container/gfctl-tool",
+                        headers={"Authorization":"Bearer " + secret, "Accept":"application/vnd.github+json"})
+          package = json.load(opener.open(api, timeout=15))
+          assert package["id"] == 18466330 and package["visibility"] == "private"
+          basic = base64.b64encode((os.environ["GITHUB_ACTOR"] + ":" + secret).encode()).decode()
+          query = urlencode(dict(service="ghcr.io",scope="repository:olehprotsun/gfctl-tool:pull,push"))
+          req = Request(host + "/token?" + query,headers={"Authorization":"Basic " + basic})
+          token = json.load(opener.open(req, timeout=15))["token"]
+          req = Request(host + path, method="POST", data=b"", headers={"Authorization":"Bearer " + token})
+          with opener.open(req, timeout=15) as result:
+              assert result.status == 202
+              url = urlsplit(result.headers["Location"])
+              known = {"v2","olehprotsun","gfctl-tool","blobs","uploads","upload"}
+              shape = "/".join(x if x in known or not x else "<opaque>" for x in url.path.split("/"))
+              print(json.dumps({"http":result.status,"https":url.scheme=="https",
+                  "has_authority":bool(url.netloc),"same_authority":url.netloc=="ghcr.io",
+                  "known_blob_authority":url.netloc=="pkg-containers.githubusercontent.com",
+                  "path":shape,"uuid_paths":sum(bool(re.fullmatch(r"[a-fA-F0-9-]{36}", x)) for x in url.path.split("/")),
+                  "has_query":bool(url.query),"has_fragment":bool(url.fragment),
+                  "query_state":any(k=="_state" for k,v in parse_qsl(url.query,keep_blank_values=True))}))
+          PY
