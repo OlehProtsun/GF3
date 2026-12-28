@@ -55,8 +55,10 @@ def upload(token, raw):
         return
     _, headers, _ = request(token, "POST", BASE + "/blobs/uploads/", data=b"", status={202})
     url = urlsplit(headers["Location"])
+    prefix, _, session = url.path.rpartition("/")
     need((not url.scheme and not url.netloc or url.scheme == "https" and url.netloc == "ghcr.io") and
-         url.path.startswith(BASE + "/blobs/uploads/") and not url.fragment,
+         prefix in {BASE + "/blobs/uploads", BASE + "/blobs/upload"} and
+         match(r"[A-Za-z0-9._~=-]{1,512}", session) and session not in {".", ".."} and not url.fragment,
          "unexpected-tool-registry-upload-location")
     params = parse_qsl(url.query, strict_parsing=True)
     need(not any(key == "digest" for key, _ in params), "unexpected-tool-registry-digest")
