@@ -1,0 +1,163 @@
+name: GFCTL trusted TOOL publisher
+
+on:
+  workflow_run:
+    workflows: [GFCTL TOOL checks]
+    branches: [gfctl-tool/release]
+    types: [completed]
+
+permissions: {}
+env:
+  GFCTL_TOOL_FIRST_SHA: ${{ vars.GFCTL_TOOL_FIRST_SHA }}
+concurrency:
+  group: gfctl-tool-stable
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  qualify:
+    if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/master' && vars.GFCTL_TOOL_PUBLISHER_ENABLED == 'true' && github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == 'OlehProtsun/GF3'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions: {contents: read, actions: read}
+    outputs:
+      artifact: ${{ steps.check.outputs.artifact }}
+      sha256: ${{ steps.check.outputs.sha256 }}
+      trust_sha: ${{ steps.check.outputs.trust_sha }}
+    steps:
+      - name: Require independently enrolled publisher and source baseline
+        env:
+          TRUST_SHA: ${{ vars.GFCTL_TOOL_TRUST_SHA }}
+          REVIEWED_BASE: ${{ vars.GFCTL_TOOL_SOURCE_BASE }}
+        run: |
+          [[ "$TRUST_SHA" =~ ^[0-9a-f]{40}$ && "$REVIEWED_BASE" =~ ^[0-9a-f]{40}$ ]]
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: trust
+          ref: ${{ vars.GFCTL_TOOL_TRUST_SHA }}
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: source
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the exact checked TOOL artifact and source inventory
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRUST_SHA: ${{ vars.GFCTL_TOOL_TRUST_SHA }}
+          REVIEWED_BASE: ${{ vars.GFCTL_TOOL_SOURCE_BASE }}
+        run: |
+          [[ "$(git -C trust rev-parse HEAD)" == "$TRUST_SHA" ]]
+          python3 -m pip download --only-binary=:all: --require-hashes \
+            -r trust/tools/gfctl/requirements-tui.lock -d "$RUNNER_TEMP/tool-wheels"
+          python3 -I trust/.github/gfctl_tool_publisher/qualify.py check \
+            --trust trust --source source --wheelhouse "$RUNNER_TEMP/tool-wheels" \
+            --reviewed-base "$REVIEWED_BASE" --output "$RUNNER_TEMP/gfctl-tool.zip"
+
+  sign:
+    needs: qualify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions: {contents: read, actions: read}
+    strategy:
+      matrix:
+        role: [core, release]
+    environment: gfctl-tool-${{ matrix.role }}-signer
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: trust
+          ref: ${{ needs.qualify.outputs.trust_sha }}
+          persist-credentials: false
+      - name: Recheck qualification and immutable artifact before loading signing key
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRUST_SHA: ${{ needs.qualify.outputs.trust_sha }}
+          ARTIFACT: ${{ needs.qualify.outputs.artifact }}
+          SHA256: ${{ needs.qualify.outputs.sha256 }}
+        run: |
+          [[ "$TRUST_SHA" =~ ^[0-9a-f]{40}$ && "$(git -C trust rev-parse HEAD)" == "$TRUST_SHA" ]]
+          python3 -I trust/.github/gfctl_tool_publisher/qualify.py take \
+            --artifact "$ARTIFACT" --expected-sha256 "$SHA256" --output "$RUNNER_TEMP/gfctl-tool.zip"
+      - name: Sign only the qualified exact subject for this role
+        env:
+          KEY: ${{ secrets.GFCTL_TOOL_SIGNING_KEY }}
+          RELEASE_ALLOWED: ${{ vars.GFCTL_TOOL_RELEASE_ALLOWED }}
+          CORE_ALLOWED: ${{ vars.GFCTL_TOOL_CORE_ALLOWED }}
+          ROLE: ${{ matrix.role }}
+          SHA256: ${{ needs.qualify.outputs.sha256 }}
+        run: |
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s\n' "$KEY" > "$key"
+          unset KEY
+          printf '%s\n' "$RELEASE_ALLOWED" > "$RUNNER_TEMP/release.allowed"
+          printf '%s\n' "$CORE_ALLOWED" > "$RUNNER_TEMP/core.allowed"
+          python3 -I trust/.github/gfctl_tool_publisher/publisher.py "sign-$ROLE" \
+            --archive "$RUNNER_TEMP/gfctl-tool.zip" --expected-sha256 "$SHA256" \
+            --release-allowed "$RUNNER_TEMP/release.allowed" --core-allowed "$RUNNER_TEMP/core.allowed" \
+            --key "$key" --output "$RUNNER_TEMP/$ROLE.sig"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: tool-${{ matrix.role }}-signature-${{ github.run_id }}-${{ needs.qualify.outputs.sha256 }}
+          path: ${{ runner.temp }}/${{ matrix.role }}.sig
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [qualify, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: gfctl-tool-private-registry
+    permissions: {contents: read, actions: read, packages: write}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: trust
+          ref: ${{ needs.qualify.outputs.trust_sha }}
+          persist-credentials: false
+      - name: Retake the exact qualified artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRUST_SHA: ${{ needs.qualify.outputs.trust_sha }}
+          ARTIFACT: ${{ needs.qualify.outputs.artifact }}
+          SHA256: ${{ needs.qualify.outputs.sha256 }}
+        run: |
+          [[ "$TRUST_SHA" =~ ^[0-9a-f]{40}$ && "$(git -C trust rev-parse HEAD)" == "$TRUST_SHA" ]]
+          python3 -I trust/.github/gfctl_tool_publisher/qualify.py take \
+            --artifact "$ARTIFACT" --expected-sha256 "$SHA256" --output "$RUNNER_TEMP/gfctl-tool.zip"
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          pattern: tool-*-signature-${{ github.run_id }}-${{ needs.qualify.outputs.sha256 }}
+          path: ${{ runner.temp }}/tool-signatures
+          merge-multiple: true
+      - name: Verify both independent signatures and assemble the OCI artifact
+        env:
+          SHA256: ${{ needs.qualify.outputs.sha256 }}
+          RELEASE_ALLOWED: ${{ vars.GFCTL_TOOL_RELEASE_ALLOWED }}
+          CORE_ALLOWED: ${{ vars.GFCTL_TOOL_CORE_ALLOWED }}
+        run: |
+          umask 077
+          printf '%s\n' "$RELEASE_ALLOWED" > "$RUNNER_TEMP/release.allowed"
+          printf '%s\n' "$CORE_ALLOWED" > "$RUNNER_TEMP/core.allowed"
+          python3 -I trust/.github/gfctl_tool_publisher/publisher.py assemble \
+            --archive "$RUNNER_TEMP/gfctl-tool.zip" --expected-sha256 "$SHA256" \
+            --release-allowed "$RUNNER_TEMP/release.allowed" --core-allowed "$RUNNER_TEMP/core.allowed" \
+            --release-signature "$RUNNER_TEMP/tool-signatures/release.sig" \
+            --core-signature "$RUNNER_TEMP/tool-signatures/core.sig" --oci-layout "$RUNNER_TEMP/tool-oci"
+      - name: Publish to the protected TOOL stable channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGISTRY_TOKEN: ${{ github.token }}
+          GFCTL_TOOL_PACKAGE_ID: ${{ vars.GFCTL_TOOL_PACKAGE_ID }}
+        run: |
+          python3 -I trust/.github/gfctl_tool_publisher/registry.py --oci-layout "$RUNNER_TEMP/tool-oci"
