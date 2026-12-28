@@ -3,6 +3,7 @@ from contextlib import redirect_stdout, redirect_stderr
 import hashlib
 import importlib.util
 import io
+import json
 from pathlib import Path
 import sys
 import time
@@ -245,11 +246,11 @@ class MonitorPresentation(unittest.IsolatedAsyncioTestCase):
                     if key=='4': self.assertIn('ОКРЕМИЙ ЗВІТ BX11 v2',sink.getvalue())
                 for w,h in ((80,24),(40,24),(116,32)):
                     await pilot.resize_terminal(w,h);await pilot.pause()
-                    logs=app.screen.query_one('#monitor-tab-6')
+                    logs=app.screen.query_one('#monitor-tab-7')
                     self.assertLessEqual(logs.region.right,w);self.assertLessEqual(logs.region.bottom,h)
-                    self.assertIn('Журнали / Logs',logs.label.plain)
+                    self.assertIn('GF3 Logs',logs.label.plain)
                     frame='\n'.join(line.text for line in app.screen._compositor.render_strips())
-                    self.assertIn('Журнали',frame);self.assertIn('Logs',frame)
+                    self.assertIn('GF3 Logs',frame);self.assertIn('Nginx Logs',frame)
                     await pilot.click('#monitor-tab-1');self.assertEqual(app.screen.tab,0)
                     await pilot.click('#monitor-tab-6');self.assertEqual(app.screen.tab,5)
                 await pilot.resize_terminal(40,24)
@@ -257,6 +258,72 @@ class MonitorPresentation(unittest.IsolatedAsyncioTestCase):
                 sink=io.StringIO(); Console(file=sink,width=40,force_terminal=False).print(app.screen.query_one('#summary-details').content)
                 self.assertIn('Немає свіжого спостереження',sink.getvalue())
                 await pilot.press('escape')
+
+    async def test_real_runtime_log_tabs_are_explicit_and_never_auto_refresh(self):
+        logs=console.runtime_logs
+        app=console._Monitor(Mock(return_value=OWNER))
+        row=logs.LogLine('2026-12-28T10:00:00Z','stdout','Synthetic diagnostic')
+        result=logs.LogView('ok',(row,),observed_at='2026-12-28T10:00:01Z')
+        with patch.object(console,'_observe',return_value=None),patch.object(logs,'capture',return_value=result) as capture:
+            async with app.run_test(size=(80,24)) as pilot:
+                await pilot.pause(.2);capture.assert_not_called()
+                await pilot.press('7');await pilot.pause(.2)
+                capture.assert_called_once();self.assertEqual(capture.call_args.args[0],'backend')
+                self.assertEqual(app.screen.runtime_result,result)
+                app.show_data(None);await pilot.pause();self.assertEqual(capture.call_count,1)
+                await pilot.click('#monitor-tab-8');await pilot.pause(.2)
+                self.assertEqual(capture.call_count,2);self.assertEqual(capture.call_args.args[0],'nginx')
+                await pilot.press('r');await pilot.pause(.2);self.assertEqual(capture.call_count,3)
+                await pilot.press('1');await pilot.pause();self.assertIsNone(app.screen.runtime_result)
+                await pilot.press('escape')
+
+
+class RuntimeLogs(unittest.TestCase):
+    def setUp(self):
+        self.logs=console.runtime_logs
+        self.prefix=b'2026-12-28T10:00:00.000000000Z '
+        self.containers=(('a'*64,'/gf3-gf3-app-1','running'),('b'*64,'/gf3-nginx-1','running'))
+
+    def test_exact_fixed_container_id_bounded_argv_and_stale_refusal(self):
+        run=Mock(return_value=(self.prefix+b'fail: ExampleException\n',b''))
+        inventory=Mock(return_value=self.containers);check=Mock(return_value=OWNER)
+        view=self.logs.capture('backend',check,inventory=inventory,runner=run)
+        self.assertEqual(view.state,'ok');self.assertIn('ExampleException',view.rows[0].text)
+        self.assertEqual(run.call_args.args[0],['/usr/bin/docker','-H','unix:///var/run/docker.sock','container','logs','--since','30m','--tail','60','--timestamps','--','a'*64])
+        self.assertEqual(check.call_count,2);self.assertEqual(inventory.call_count,2)
+        run.reset_mock();check.return_value={**OWNER,'owner':'v1'}
+        self.assertEqual(self.logs.capture('backend',check,inventory=inventory,runner=run).state,'unavailable')
+        self.assertEqual(self.logs.capture('arbitrary-target',check,inventory=inventory,runner=run).state,'unavailable');run.assert_not_called()
+        check.return_value=OWNER;inventory.side_effect=[self.containers,(('c'*64,'/gf3-gf3-app-1','running'),self.containers[1])]
+        self.assertEqual(self.logs.capture('backend',check,inventory=inventory,runner=run).state,'unavailable')
+
+    def test_backend_controls_credentials_and_unverified_lines_hidden(self):
+        data=b'\n'.join([self.prefix+b'fail: ExampleException \x1b[31mred\x1b[0m /api/health?x=abc 192.0.2.1',
+             self.prefix+b'Authorization: Bearer synthetic-secret', self.prefix+b'SELECT data FROM demo',
+             b'UNVERIFIED-RAW-TEXT', self.prefix+b'info: example@example.test id=12345678'])
+        result=self.logs.project('backend',data,b'')
+        shown='\n'.join(x.text for x in result.rows)
+        for secret in ('\x1b','[31m','synthetic-secret','UNVERIFIED-RAW-TEXT','SELECT data','192.0.2.1','?x=abc','example@example.test','12345678'):
+            self.assertNotIn(secret,shown)
+        self.assertIn('ExampleException',shown);self.assertIn('/api/health',shown);self.assertEqual(result.hidden,3)
+
+    def test_nginx_exact_schema_preserves_method_status_route_and_no_ip(self):
+        event={'ts':'2026-12-28T10:00:00+00:00','ip':'192.0.2.1','method':'GET','path':'/api/employees/123456789?secret=hidden',
+               'status':503,'probe':0,'vhost':'app-gf.com','request_time':0.125}
+        raw=self.prefix+json.dumps(event).encode()+b'\n'+self.prefix+json.dumps({**event,'extra':'bad'}).encode()
+        view=self.logs.project('nginx',raw,self.prefix+b'2026/12/28 [crit] connect() failed, client: 192.0.2.7, request: GET /secret')
+        out='\n'.join(x.text for x in view.rows)
+        self.assertIn('503  GET /api/employees/…',out);self.assertIn('0.125',out);self.assertIn('[crit] connect() failed',out)
+        for value in ('192.0.2.1','192.0.2.7','123456789','secret=hidden','app-gf.com','/secret','extra'):self.assertNotIn(value,out)
+        self.assertEqual(view.hidden,1)
+
+    def test_bounded_pipe_reader_stops_on_cap_and_deadline(self):
+        with self.assertRaisesRegex(self.logs.LogUnavailable,'limit'):
+            self.logs._bounded_read([sys.executable,'-c','import sys; sys.stdout.write("x"*4096)'],cap=128,seconds=1)
+        with self.assertRaisesRegex(self.logs.LogUnavailable,'timeout'):
+            self.logs._bounded_read([sys.executable,'-c','import time; time.sleep(2)'],cap=128,seconds=.1)
+        self.assertEqual(self.logs.project('backend',b'',b'').state,'empty')
+        self.assertEqual(self.logs.project('backend',b'x'*(self.logs.MAX_BYTES+1),b'').state,'limit')
 
 
 class OverviewRoutes(unittest.TestCase):

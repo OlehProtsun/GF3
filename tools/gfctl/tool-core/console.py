@@ -16,6 +16,7 @@ from textual.css.query import NoMatches
 from textual.events import Key, Resize
 from textual.widgets import Button, Footer, Static
 import gfctl_overview as overview
+import gfctl_runtime_logs as runtime_logs
 
 from gfctl.adapters import operator_summary as summary
 from gfctl.adapters import single_host_deploy as stock
@@ -323,17 +324,25 @@ class StyledMonitorPanel(MonitorPanel):
     CSS = """
     StyledMonitorPanel { background: #101923; color: #e2ecf6; }
     #monitor-heading { background: #20394c; color: #a0edf1; text-style: bold; height: auto; padding: 0 1; }
-    #summary-tabs { height: auto; grid-size: 6; grid-columns: 1fr; grid-rows: 2; grid-gutter: 0 1; background: #192734; padding: 0 1; }
+    #summary-tabs { height: auto; grid-size: 8; grid-columns: 1fr; grid-rows: 2; grid-gutter: 0 1; background: #192734; padding: 0 1; }
     #summary-tabs Button { width:100%; min-width:0; height:2; border:none; color:#93bbff; background:#192734; content-align:center middle; text-style:bold; padding:0; }
     #summary-tabs Button:focus { background:#374a60; color:#e2ecf6; }
     #summary-tabs Button.selected, #summary-tabs Button.selected:focus { background:#badff4; color:#101923; }
     #summary-container { height: 1fr; padding: 0 1; scrollbar-size-vertical: 1; }
     #summary-details { height: auto; }
     """
+    RUNTIME_TABS={7:'backend',8:'nginx'}
+
+    def __init__(self):
+        super().__init__()
+        self.runtime_result=None
+        self.runtime_busy=False
+        self.runtime_fetching=None
+
     def compose(self):
         yield Static("GF3 CONTROL  /  МОНІТОРИНГ  ·  Лише читання  ·  Esc назад", id="monitor-heading", markup=False)
         with Grid(id="summary-tabs"):
-            for index,label in enumerate(("Хост", "GF3", "Guard", "Копії", "Після reboot", "Журнали / Logs"),1):
+            for index,label in enumerate(("Хост", "GF3", "Guard", "Копії", "Reboot", "Події gfctl", "GF3 Logs", "Nginx Logs"),1):
                 yield Button(f"[{index}] {label}",id=f"monitor-tab-{index}")
         with VerticalScroll(id="summary-container"):
             yield Static(id="summary-details", markup=False)
@@ -342,11 +351,9 @@ class StyledMonitorPanel(MonitorPanel):
     def resize_tabs(self,width):
         try:
             grid=self.query_one('#summary-tabs',Grid)
-            logs=self.query_one('#monitor-tab-6',Button)
         except NoMatches:
             return
-        grid.styles.grid_size_columns=2 if width<60 else 3 if width<110 else 6
-        logs.styles.column_span=2 if width<60 else 1
+        grid.styles.grid_size_columns=2 if width<60 else 4 if width<150 else 8
 
     def on_mount(self):
         self.resize_tabs(self.app.size.width)
@@ -358,25 +365,90 @@ class StyledMonitorPanel(MonitorPanel):
     def _select_tab(self,index):
         self.tab=index-1
         self.query_one('#summary-container',VerticalScroll).scroll_home(animate=False)
+        self.runtime_result=None  # log bodies are not retained across navigation
+        if index in self.RUNTIME_TABS:
+            self._start_runtime(index)
         self.show_data()
 
     def on_key(self,event:Key):
-        if event.key in ('1','2','3','4','5','6'):
+        if event.key in ('1','2','3','4','5','6','7','8'):
             event.stop();event.prevent_default()
             self._select_tab(int(event.key))
+        elif event.key=='r' and self.tab+1 in self.RUNTIME_TABS:
+            event.stop();event.prevent_default()
+            self._start_runtime(self.tab+1)
+            self.show_data()
 
     def on_button_pressed(self,event:Button.Pressed):
-        for index in range(1,7):
+        for index in range(1,9):
             if event.button.id == f'monitor-tab-{index}':
                 self._select_tab(index)
                 return
 
+    def _start_runtime(self,index):
+        if self.runtime_busy:
+            return  # never spawn concurrent or queued raw-log requests
+        self.runtime_result=None
+        self.runtime_busy=True
+        self.runtime_fetching=index
+        self.run_worker(lambda:self._fetch_runtime(index),thread=True,exit_on_error=False,group='owner-local-runtime-logs')
+
+    def _fetch_runtime(self,index):
+        result=runtime_logs.capture(self.RUNTIME_TABS[index],self.app.check)
+        try:
+            self.app.call_from_thread(self._ready_runtime,index,result)
+        except RuntimeError:
+            pass
+
+    def _ready_runtime(self,index,result):
+        self.runtime_busy=False
+        self.runtime_fetching=None
+        if self.app.screen is self and self.tab+1 in self.RUNTIME_TABS:
+            if self.tab+1==index:
+                self.runtime_result=result
+            self.show_data()
+
+    def _runtime_cards(self,index):
+        title='GF3 Backend · консоль контейнера' if index==7 else 'Nginx · access / error контейнера'
+        head=Text.assemble(('Останні до 60 рядків · 30 хв · лише читання', 'bold '+AQUA),
+              '\n[R] Оновити · Esc назад · тільки локальна консоль власника. Не надсилайте журнали в чат.\n',
+              ('Частину чутливих полів та рядків приховуємо; абсолютну відсутність чутливого тексту не гарантуємо. ',DIM),
+              ('Адреси, довільні URL-параметри та ідентифікатори приховано. ' if index==8 else '',DIM),
+              ('Немає записів ≠ доказ справності.',GOLD))
+        result=self.runtime_result
+        if self.runtime_busy:
+            message='Перевіряю локальний контейнер…' if self.runtime_fetching==index else 'Інший запит ще виконується. Натисніть [R] після завершення.'
+        elif result is None:
+            message='Натисніть [R] для перевірки локального журналу цього контейнера.'
+        else:
+            message={'ok':'Показано перевірену локальну вибірку.', 'empty':'У вибраному вікні немає записів.',
+                     'hidden':'Є записи, але їхній тип або вміст не допущено до показу.',
+                     'limit':'Обсяг перевищив безпечну межу; журнал не показано.',
+                     'timeout':'Час локального зчитування вичерпано; журнал не підтверджено.',
+                     'unavailable':'Журнал або поточну прив’язку контейнера не підтверджено.'}.get(result.state,'Журнал недоступний.')
+        body=Text(message+'\n',style='bold '+(BLUE if result is not None and result.state=='ok' and not self.runtime_busy else GOLD))
+        if result is not None and not self.runtime_busy:
+            if result.observed_at:
+                body.append('Зчитано UTC: '+result.observed_at+'\n',DIM)
+            body.append(f'Рядків показано: {len(result.rows)} · приховано: {result.hidden} · скорочено: {result.clipped}\n',DIM)
+            for row in result.rows:
+                # All rows originate from the bounded sanitized Core reader.
+                label='access' if index==8 and row.stream=='stdout' else 'error/stderr' if row.stream=='stderr' else 'stdout'
+                body.append(row.at+'  ',DIM)
+                body.append(label+'  ',CORAL if row.stream=='stderr' else BLUE)
+                body.append(row.text+'\n')
+        return Group(Panel(head,title=title,title_align='left',border_style=AQUA),
+                     Panel(body,title='ЛОКАЛЬНИЙ ЖУРНАЛ',title_align='left',border_style=LILAC))
+
     def show_data(self):
-        super().show_data()
-        for index in range(1,7):
+        for index in range(1,9):
             self.query_one(f'#monitor-tab-{index}',Button).set_class(index==self.tab+1,'selected')
         detail = self.query_one("#summary-details", Static)
-        detail.update(monitor_cards(self.tab, detail.content))
+        if self.tab+1 in self.RUNTIME_TABS:
+            detail.update(self._runtime_cards(self.tab+1))
+        else:
+            super().show_data()
+            detail.update(monitor_cards(self.tab, detail.content))
 
 
 class _Monitor(App):
