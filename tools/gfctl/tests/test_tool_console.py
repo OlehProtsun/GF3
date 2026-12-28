@@ -325,6 +325,14 @@ class RuntimeLogs(unittest.TestCase):
         self.assertEqual(self.logs.project('backend',b'',b'').state,'empty')
         self.assertEqual(self.logs.project('backend',b'x'*(self.logs.MAX_BYTES+1),b'').state,'limit')
 
+    def test_overlong_hostile_rows_and_standalone_query_are_withheld(self):
+        raw=self.prefix+b'a-'*12000+b'\n'+self.prefix+b'info: query ?other=opaque-value\n'+self.prefix+b'code=short-secret'
+        view=self.logs.project('backend',raw,b'')
+        self.assertEqual(view.clipped,1);self.assertEqual(view.hidden,2)
+        self.assertEqual(len(view.rows),1)
+        self.assertNotIn('opaque-value',view.rows[0].text)
+        self.assertIn('query приховано',view.rows[0].text)
+
 
 class OverviewRoutes(unittest.TestCase):
     def test_storage_overview_only_reads_and_native_handoff_is_explicit(self):

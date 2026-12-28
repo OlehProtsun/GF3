@@ -19,6 +19,7 @@ SINCE='30m'
 MAX_BYTES=64*1024
 MAX_SECONDS=3
 MAX_LINE=1024
+MAX_RAW_LINE=4096
 SOURCES={'backend':(0,obs.APP), 'nginx':(1,obs.NGINX)}
 ENV={'LC_ALL':'C.UTF-8','PATH':'/usr/bin:/bin','HOME':'/','DOCKER_CONFIG':'/nonexistent'}
 STAMP=re.compile(r'^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z) (.*)$')
@@ -26,12 +27,14 @@ CSI=re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
 OSC=re.compile(r'\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)')
 SECRETS=re.compile(r'(?i)\b(?:authorization|bearer|cookie|password|passwd|secret|token|api[-_ ]?key|private[-_ ]?key|connection[-_ ]?string|pin|session[-_ ]?id|set-cookie|credential)s?\b|\b(?:gh[pousr]_|github_pat_)|\bBasic\s+[A-Za-z0-9+/=]{4,}|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b|-----BEGIN .* KEY-----')
 SQL=re.compile(r'(?i)\b(?:SELECT\s+|INSERT\s+INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM|DbCommand|Parameters=)')
+ID_ASSIGNMENT=re.compile(r'(?i)\b(?:code|key|auth_code|username|user_name|userid|employeeid|managerid)\s*[:=]\s*\S+')
 IPV4=re.compile(r'\b(?:\d{1,3}\.){3}\d{1,3}\b')
 IPV6=re.compile(r'(?i)(?<![\w:])(?:[a-f0-9]{0,4}:){2,}[a-f0-9:]{0,39}(?![\w:])')
-EMAIL=re.compile(r'\b[^\s<>()@,;]+@[^\s<>()@,;]+\.[A-Za-z]{2,}\b')
+EMAIL=re.compile(r'(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,128}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}\b')
 OPAQUE=re.compile(r'(?<![A-Za-z0-9])(?:[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}|[A-Za-z0-9_+/=-]{24,})(?![A-Za-z0-9])')
 LONG_ID=re.compile(r'\b\d{5,}\b')
 URL=re.compile(r'(?i)https?://[^\s<>"\']+')
+QUERY=re.compile(r'\?[^\s<>"\']+')
 PATH=re.compile(r'(?<![\w/])/(?:[^\s<>"\',;)]*)')
 QUOTED=re.compile(r'"[^"\n]*"|\'[^\'\n]*\'')
 NGINX_KEYS=frozenset({'ts','ip','method','path','status','probe','vhost','request_time'})
@@ -133,10 +136,11 @@ def _path(raw):
 
 def _backend(body):
     body=_literal(body)
-    if SECRETS.search(body) or SQL.search(body) or body.startswith('{'):
+    if SECRETS.search(body) or SQL.search(body) or ID_ASSIGNMENT.search(body) or body.startswith('{'):
         return None
     body=URL.sub('[URL приховано]',body)
     body=PATH.sub(lambda m:_path(m.group()),body)
+    body=QUERY.sub('[query приховано]',body)
     body=QUOTED.sub('[значення приховано]',body)
     body=EMAIL.sub('[email приховано]',body)
     body=IPV4.sub('[IP приховано]',body)
@@ -185,6 +189,10 @@ def project(source,stdout,stderr):
     for channel,raw in (('stdout',stdout),('stderr',stderr)):
         for line in raw.decode('utf8','replace').split('\n'):
             if not line: continue
+            # Withhold an oversized attacker-influenced row before any regex
+            # or JSON work, never truncate raw input into partially redacted text.
+            if len(line)>MAX_RAW_LINE:
+                hidden+=1;clipped+=1;continue
             match=STAMP.fullmatch(line)
             if not match:
                 hidden+=1;continue
