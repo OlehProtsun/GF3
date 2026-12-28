@@ -1,0 +1,26 @@
+name: Check dedicated TOOL package metadata
+on:
+  push:
+    branches: [ops/gfctl-tool-registry-213]
+    paths: ['.github/workflows/check-package.yml']
+permissions: {packages: read}
+jobs:
+  metadata:
+    if: github.repository == 'OlehProtsun/GF3' && github.actor == 'OlehProtsun' && github.triggering_actor == 'OlehProtsun'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Confirm repository identity and visibility without downloading package contents
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for name in gf3-release gfctl-tool; do
+            result="$RUNNER_TEMP/$name.json"
+            code=$(curl --silent --show-error --output "$result" --write-out '%{http_code}' --header "Authorization: Bearer $GH_TOKEN" "https://api.github.com/users/OlehProtsun/packages/container/$name")
+            echo "$name HTTP $code"
+            if [[ "$name" == gfctl-tool && "$code" == 404 ]]; then echo "Unresolved or absent TOOL package"; exit 1; fi
+            [[ "$code" == 200 ]]
+            jq -e --arg name "$name" 'select(.name==$name and .visibility=="private" and .package_type=="container" and .repository.id==1086715477 and .repository.full_name=="OlehProtsun/GF3" and (.name!="gf3-release" or .id==18434920)) | {id,name,visibility,repository:.repository.full_name}' "$result"
+          done
