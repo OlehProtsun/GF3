@@ -192,3 +192,22 @@ class ToolDashboardTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(app.query("#tool-history")), int(history is not None))
                 self.assertLessEqual(app.query_one("#quit").region.bottom, 24)
                 await pilot.press("q")
+
+    async def test_rounded_roomy_narrow_critical_status_and_monochrome_bars(self):
+        app=dashboard.Dashboard({'disk':'96%','disk_free':'3.14 GiB','ram':'27%',
+                                 'ram_used':'1.00 GiB','ram_total':'3.70 GiB','cpu':'0%',
+                                 'health':'GF3 справний','guard':'unverified · останній завершений 2026-12-28T11:10:00Z'})
+        async with app.run_test(size=(100,32)) as pilot:
+            for w,h in ((100,32),(148,36),(80,24),(72,24),(40,24),(80,24)):
+                await pilot.resize_terminal(w,h); await pilot.pause()
+                self.assertIn('критично',self.rendered(app))
+                self.assertLessEqual(app.query_one('#metric-disk').region.right,w)
+                self.assertIn('░',str(app.query_one('#metric-cpu').content))
+                self.assertNotIn('▌',str(app.query_one('#metric-cpu').content))
+                self.assertIn('▌',str(app.query_one('#metric-disk').content))
+                if w>=80:
+                    self.assertLessEqual(app.query_one('#quit').region.bottom,h)
+            await pilot.press('t')
+            self.assertIn('3.14 GiB', str(app.query_one('#details').content))
+            self.assertIn('1.00 GiB / 3.70 GiB', str(app.query_one('#details').content))
+            await pilot.press('q')

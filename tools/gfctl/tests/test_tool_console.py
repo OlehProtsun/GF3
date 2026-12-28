@@ -8,8 +8,10 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
+from rich.console import Console
 from gfctl.adapters import operator_mail
 from gfctl.core.lab import Blocked
+from gfctl.monitor_signals import utc
 
 
 spec = importlib.util.spec_from_file_location(
@@ -83,6 +85,10 @@ class TrustedDispatch(unittest.TestCase):
         self.assertIn(TARGET, self.output.getvalue())
         self.assertIn("20260101000000_SyntheticMigration", self.output.getvalue())
         self.assertIn("release-completed", self.output.getvalue())
+        self.assertIn("02  БАЗА ДАНИХ І ЗАХИСТ", self.output.getvalue())
+        self.assertIn("HTTPS і SignalR", self.output.getvalue())
+        self.assertIn("Це єдине підтвердження", self.output.getvalue())
+        self.confirm.assert_called_once_with("Введіть Y для встановлення або Enter для скасування: ")
 
     def test_legacy_route_leaves_consent_with_the_native_preparer(self):
         self.native_apply.return_value = "release-completed"
@@ -156,6 +162,78 @@ class TrustedDispatch(unittest.TestCase):
         with self.assertRaises(Blocked):
             self.dispatch()
         self.plan.assert_not_called()
+
+    def test_native_dialog_dispatch_keeps_exact_handler_and_confirmation(self):
+        self.confirm.return_value = "SYNTHETIC"
+        for intent in console.DIALOGS:
+            with self.subTest(intent=intent):
+                def handler(*, admit, confirm):
+                    admit()
+                    self.assertEqual(confirm("Existing exact prompt: "), "SYNTHETIC")
+                    return 17
+                native = Mock(side_effect=handler)
+                with patch.dict(console.DIALOGS, {intent: native}):
+                    self.assertEqual(self.dispatch(intent), 17)
+                native.assert_called_once()
+        self.plan.assert_not_called()
+        self.apply.assert_not_called()
+        self.assertEqual(self.confirm.call_count, len(console.DIALOGS))
+
+    def test_lifecycle_actions_and_back_keep_native_routes(self):
+        with patch.object(console.lifecycle, 'run_review', return_value=19) as native, \
+             patch.object(console.lifecycle, 'run_receipt', return_value=18) as receipt:
+            for key, action in [('1','app-start'),('2','app-stop'),('3','app-restart')]:
+                self.confirm.return_value = key
+                self.assertEqual(self.dispatch('lifecycle'),19)
+                native.assert_called_with(action,1,self.admit,confirm=console.action_confirm)
+            self.confirm.return_value = 'i'
+            self.assertEqual(self.dispatch('lifecycle'),18)
+            receipt.assert_called_once_with(1,self.admit,None)
+            self.confirm.return_value = ''
+            self.assertEqual(self.dispatch('lifecycle'),1)
+            self.assertEqual(native.call_count,3)
+
+    def test_snapshot_uses_existing_observation_timestamp_and_fresh_byte_units(self):
+        now = time.time()
+        def rec(value): return {'value': value, 'observed_at': utc(now)}
+        view = {'at': now, 'host':'gf-lab-01', 'current': TARGET, 'offsite':{}, 'signals': {
+            'ram_total_bytes':rec(4*2**30), 'ram_available_bytes':rec(3*2**30),
+            'ram_used_percent':rec(25), 'disk_available_bytes':rec(40*2**30), 'disk_free_percent':rec(50)}}
+        with patch.object(console,'_observe',return_value=view):
+            card = console.snapshot()
+        self.assertEqual(card['observed_at'],utc(now))
+        self.assertEqual((card['ram_used'],card['ram_total'],card['disk_free']), ('1.00 GiB','4.00 GiB','40.00 GiB'))
+        del view['signals']['ram_available_bytes']
+        with patch.object(console,'_observe',return_value=view):
+            card = console.snapshot()
+        self.assertEqual(card['ram_used'],console.summary.UNKNOWN)
+
+
+class MonitorPresentation(unittest.IsolatedAsyncioTestCase):
+    async def test_real_monitor_menu_navigation_and_stale_observation(self):
+        now = time.time()
+        def rec(v): return {'value': v,'observed_at':utc(now)}
+        view = {'at':now,'signals':{'cpu_percent':rec(12),'gf3_db_health':rec('ok'),
+                'guard_cycle':rec('unverified'),'guard_last_completed_at':rec(utc(now-240)),
+                'auto_backup_count':rec(3),'kernel_active':rec('7.0.0-48-generic')},'offsite':{}}
+        app=console._Monitor(Mock())
+        with patch.object(console,'_observe',return_value=view), \
+             patch.object(operator_mail,'status',return_value={'state':'unknown'}):
+            async with app.run_test(size=(80,24)) as pilot:
+                await pilot.pause(.2)
+                for key,expected in [('1','12 %'),('2','Справно (ok)'),('3','Не підтверджено (unverified)'),
+                                     ('4','Кількість'),('5','7.0.0-48-generic'),('6','Пошта: невідомо')]:
+                    await pilot.press(key); await pilot.pause()
+                    self.assertEqual(app.screen.tab,int(key)-1)
+                    sink=io.StringIO(); printer=Console(file=sink,width=80,force_terminal=False)
+                    printer.print(app.screen.query_one('#summary-details').content)
+                    self.assertIn(expected,sink.getvalue())
+                    if key=='4': self.assertIn('ОКРЕМИЙ ЗВІТ BX11 v2',sink.getvalue())
+                await pilot.resize_terminal(40,24)
+                app.show_data({'at':now-1000,'signals':{},'offsite':{}})
+                sink=io.StringIO(); Console(file=sink,width=40,force_terminal=False).print(app.screen.query_one('#summary-details').content)
+                self.assertIn('Немає свіжого спостереження',sink.getvalue())
+                await pilot.press('escape')
 
 
 if __name__ == "__main__":

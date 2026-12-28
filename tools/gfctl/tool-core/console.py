@@ -6,7 +6,13 @@ import secrets
 import sys
 import time
 
+from rich.console import Console, Group
+from rich.panel import Panel
+from rich.table import Table
+from rich.text import Text
 from textual.app import App
+from textual.containers import VerticalScroll
+from textual.widgets import Footer, Static
 
 from gfctl.adapters import operator_summary as summary
 from gfctl.adapters import single_host_deploy as stock
@@ -28,6 +34,17 @@ DIALOGS = {
 }
 APP_INTENTS = IDLE_ONLY | MONITOR | DIALOGS.keys() | {"lifecycle", "deploy-receipt"}
 
+# Only established display strings cross these presentation helpers. No plan, gate,
+# permission or confirmation token is interpreted here.
+AQUA, BLUE, LILAC, GOLD, CORAL, DIM = "#6bdce8", "#93bbff", "#c5a5ff", "#ffd080", "#ff9b98", "#afbfcd"
+DIALOG_HEADINGS = {
+    "storage": ("ДИСК І СХОВИЩЕ", "Огляд використання диска · захищені дані · кеші gfctl", BLUE),
+    "backup": ("ЛОКАЛЬНА РЕЗЕРВНА КОПІЯ", "SQLite · WAL · медіа · маніфест", BLUE),
+    "backup-status": ("СТАН КОПІЇ ТА RESTORE", "Перевірка конкретного запиту · пробне відновлення, якщо доступно", BLUE),
+    "app-rollback": ("ВІДКАТ GF3", "Попередній перевірений образ · без повернення бази даних у минуле", CORAL),
+    "app-rollback-status": ("КВИТАНЦІЯ ВІДКАТУ", "Звірка конкретного запиту", LILAC),
+}
+
 
 def _observe():
     try:
@@ -39,6 +56,41 @@ def _observe():
 
 def _safe(value):
     return "".join(ch for ch in value if ch.isprintable() or ch == "\n")
+
+
+def terminal_card(title, body, accent=AQUA):
+    """Use the real terminal's negotiated colours; keep complete literal text."""
+    out = Console(file=sys.stdout, markup=False, highlight=False, emoji=False)
+    out.print(Panel(Text(_safe(body)), title=Text(title, style="bold " + accent),
+                    title_align="left", border_style=accent, padding=(0, 1)))
+
+
+def deploy_summary(text):
+    """Format the existing reviewed summary without hiding or changing a fact."""
+    rows = _safe(text).splitlines()
+    # Keep every original line, including full SHAs, EF list, and interruption warning.
+    sections = []
+    start = []
+    for row in rows:
+        if row.startswith("Міграції EF (") and start:
+            sections.append(("01  РЕЛІЗ І ДОКАЗИ", start, AQUA)); start = []
+        if row.startswith("Запит: ") and len(sections) == 1:
+            sections.append(("02  БАЗА ДАНИХ І ЗАХИСТ", start, GOLD)); start = []
+        start.append(row)
+    if len(sections) != 2:
+        terminal_card("GF3 · DEPLOY", text)
+        return
+    sections.append(("03  ПІДТВЕРДЖЕННЯ", start, LILAC))
+    for title, lines, accent in sections:
+        terminal_card(title, "\n".join(lines).strip("\n"), accent)
+
+
+def action_confirm(prompt):
+    # The existing _confirm still flushes input, reads exactly one line and
+    # interprets it exactly as before. There is no new confirmation path.
+    Console(file=sys.stdout, markup=False, highlight=False, emoji=False).rule(
+        Text("ПІДТВЕРДЖЕННЯ ДІЇ", style="bold " + GOLD), style=GOLD, align="left")
+    return _confirm(prompt)
 
 
 def tool_summary(rows):
@@ -72,6 +124,9 @@ def snapshot():
     failed = any(state in ("fail", "unhealthy", "exited", "dead") for state in source)
     healthy = source == ["healthy", "running", "ok", "ok"]
     disk = value("disk_free_percent")
+    total_ram, available_ram = value("ram_total_bytes"), value("ram_available_bytes")
+    ram_sizes = (type(total_ram) is int and type(available_ram) is int
+                 and 0 <= available_ram <= total_ram and total_ram > 0)
     cycle = value("guard_cycle")
     last = value("guard_last_completed_at")
     guard = ("очікує першого запуску" if cycle in ("first_scheduled", "first_dispatch") and last is None
@@ -82,11 +137,14 @@ def snapshot():
         host=host if type(host) is str and summary.HOST.fullmatch(host) else summary.UNKNOWN,
         release=release[:12] if stock.exact(release, 40) else summary.UNKNOWN,
         health="несправність GF3" if failed else "GF3 справний" if healthy else "стан GF3 неповний",
-        observed_at=summary.stamp(view["at"]),
+        observed_at=summary.utc(view["at"]),
         cpu=summary.number(value("cpu_percent"), "%"),
         ram=summary.number(value("ram_used_percent"), "%"),
+        ram_used=summary.size(total_ram - available_ram if ram_sizes else None),
+        ram_total=summary.size(total_ram if ram_sizes else None),
         disk=summary.number(100 - disk if disk is not None else None, "%"),
-        guard=_safe(f"{guard} · останній {summary.stamp(last)} · наступний {summary.stamp(value('guard_next_at'))}"),
+        disk_free=summary.size(value("disk_available_bytes")),
+        guard=_safe(f"{guard} · останній завершений {summary.stamp(last)} · наступний {summary.stamp(value('guard_next_at'))}"),
         local_backup=summary.stamp(value("auto_backup_latest_at")),
         offsite=_safe(" · ".join(summary.site_lines(view.get("offsite"))[:2])),
     )
@@ -121,20 +179,20 @@ def _deploy(check, generation):
         check(idle=True)
         if type(review) is daily.DailyReview:
             screen = ConfirmDaily(review)
-            print(_safe(screen._summary))
-            if _confirm("Введіть Y для встановлення або Enter для скасування: ").lower() != "y":
+            deploy_summary(screen._summary)
+            if action_confirm("Введіть Y для встановлення або Enter для скасування: ").lower() != "y":
                 print("Скасовано. Деплой не розпочато.")
                 return 1
         else:
-            print(f"Розгортання PROD2 · SHA {doc['target']}\nЗапит: {request}\n"
-                  f"Канонічний push CI: запуск {doc['ci']['run']}, спроба {doc['ci']['attempt']}")
+            terminal_card("GF3 · DEPLOY", f"Розгортання PROD2 · SHA {doc['target']}\nЗапит: {request}\n"
+                          f"Канонічний push CI: запуск {doc['ci']['run']}, спроба {doc['ci']['attempt']}")
         check(idle=True)
         stock.reviewed_plan({"plan": doc, "confirmation": native.approval}, request, int(time.time()))
     except daily.DailyHold as error:
-        print(f"HOLD: {DAILY_HOLD.get(error.step, DAILY_HOLD['unknown'])}. Деплой не розпочато.")
+        terminal_card("HOLD · DEPLOY", f"HOLD: {DAILY_HOLD.get(error.step, DAILY_HOLD['unknown'])}. Деплой не розпочато.", GOLD)
         return 3
     except (Exception, KeyboardInterrupt):
-        print("Не підтверджено реліз, CI або право керування. Деплой не розпочато.")
+        terminal_card("DEPLOY · НЕ ДОПУЩЕНО", "Не підтверджено реліз, CI або право керування. Деплой не розпочато.", CORAL)
         return 3
 
     began = time.monotonic()
@@ -152,7 +210,8 @@ def _deploy(check, generation):
             result = "unknown"
     result = result if type(result) is str and result in MESSAGES else "unknown"
     elapsed = max(0, int(time.monotonic() - began))
-    print(f"{MESSAGES[result]}\nЗапит: {request} · {result} · {elapsed} с (не простій)")
+    terminal_card("РЕЗУЛЬТАТ DEPLOY", f"{MESSAGES[result]}\nЗапит: {request} · {result} · {elapsed} с (не простій)",
+                  "#78dfac" if result == "release-completed" else GOLD)
     try:
         from gfctl.adapters import operator_mail
         notice = operator_mail.deploy(request, doc["target"], result, elapsed)
@@ -166,6 +225,7 @@ def _deploy(check, generation):
 
 
 def _receipt(check, hint):
+    terminal_card("КВИТАНЦІЯ DEPLOY", "Лише читання · перевірка конкретного запиту", LILAC)
     if hint is not None:
         print("Активний запис із меню (тип ще не перевірено):", hint)
     request = _confirm("Номер запиту Deploy (Enter вибирає показаний ID): ") or hint
@@ -180,8 +240,107 @@ def _receipt(check, hint):
     except (Blocked, OSError, ValueError, TypeError):
         print("Квитанцію Deploy не підтверджено. Не запускайте повторно.")
         return 3
-    print(deploy_receipt_text(receipt))
+    terminal_card("ЗВІРЕНИЙ ЗАПИС КОНТРОЛЕРА", deploy_receipt_text(receipt), LILAC)
     return 0
+
+
+MONITOR_SECTIONS = (
+    (("Час роботи", "CPU", "RAM доступно", "Swap", "Вільний диск", "Вільний диск %"), "01  РЕСУРСИ СЕРВЕРА"),
+    (("Мережа RX", "Мережа TX"), "02  МЕРЕЖА"),
+    (("Потрібен reboot",), "03  СТАН ОС"),
+)
+MONITOR_GROUPS = (
+    MONITOR_SECTIONS,
+    ((("Контейнер", "Docker health", "Nginx"), "01  КОНТЕЙНЕРИ"),
+     (("HTTPS", "GF3 health", "З’єднання з БД"), "02  ДОСТУП І ДАНІ"),
+     (("Автозапуск", "Рестарти"), "03  ПОЛІТИКА ЗАПУСКУ")),
+    ((("systemd", "Failed units", "Docker", "SSH", "Ядро"), "01  СИСТЕМНІ СЛУЖБИ"),
+     (("Стан Guard", "Останній Guard", "Наступний Guard"), "02  GUARD · ЦИКЛ І ОСТАННІЙ ЗАПИС")),
+    ((("Метадані", "Кількість", "Остання копія", "Давність"), "01  ЛОКАЛЬНІ АВТОМАТИЧНІ КОПІЇ v1"),),
+    ((("Активне ядро", "Встановлено ядер", "Встановлені версії", "Потрібен reboot"), "01  ЯДРО ОС"),
+     (("systemd", "Failed units", "Служби у стані failed", "Docker зараз", "Автозапуск Docker", "Автозапуск containerd", "SSH socket зараз", "Автозапуск SSH socket", "SSH service зараз", "Автозапуск SSH service"), "02  СЛУЖБИ"),
+     (("GF3 зараз", "Політика запуску GF3", "Nginx зараз", "HTTPS", "БД"), "03  GF3"),
+     (("Стан Guard", "Останній Guard", "Наступний Guard", "Остання локальна копія v1"), "04  ЗАХИСТ І КОПІЇ"),
+     (("CPU", "RAM доступно", "Swap усього", "Вільний диск /"), "05  РЕСУРСИ")),
+    (),
+)
+
+DISPLAY_STATES = {
+    "running": ("Працює", "#78dfac"), "active": ("Активний", "#78dfac"),
+    "ok": ("Справно", "#78dfac"), "healthy": ("Справний", "#78dfac"),
+    "fail": ("Помилка", CORAL), "failed": ("Помилка", CORAL), "unhealthy": ("Несправний", CORAL),
+    "missed": ("Пропущено", CORAL), "degraded": ("Погіршено", CORAL), "required": ("Потрібно", GOLD),
+    "stopped": ("Зупинено", CORAL), "unverified": ("Не підтверджено", GOLD),
+    "not_requested": ("Не запитано", DIM), "present": ("Наявні", BLUE), "partial": ("Неповні", GOLD),
+    "absent": ("Відсутній", GOLD), "enabled": ("Увімкнено", BLUE), "disabled": ("Вимкнено", DIM),
+    "completed": ("Завершено", "#78dfac"), "first_scheduled": ("Заплановано", BLUE),
+    "first_dispatch": ("Очікує", BLUE), "skipped": ("Пропущено", GOLD), "unknown": ("Невідомо", GOLD),
+}
+
+
+def monitor_cards(tab, body):
+    """Group the exact typed renderer output; if its format changes, show it whole."""
+    if not isinstance(body, Text):
+        return body
+    lines = body.split("\n", allow_blank=True)
+    sections = MONITOR_GROUPS[tab]
+    if len(lines) < 2 or not lines[0].plain.startswith("GF3 · "):
+        return Panel(body, border_style=GOLD, title="Дані ще не підтверджено", title_align="left")
+    cards = [lines[0], lines[1]]
+    offset = 2
+    for labels, title in sections:
+        table = Table.grid(expand=True, padding=(0, 1))
+        table.add_column(style="bold", ratio=2)
+        table.add_column(ratio=3, overflow="fold")
+        for label in labels:
+            if offset >= len(lines) or not lines[offset].plain.startswith(label + "  "):
+                return Panel(body, border_style=BLUE, title="Спостереження", title_align="left")
+            value = lines[offset][len(label) + 2:]
+            if value.plain in DISPLAY_STATES:
+                caption, color = DISPLAY_STATES[value.plain]
+                value = Text(f"{caption} ({value.plain})", style=color)
+            table.add_row(Text(label), value)
+            offset += 1
+        cards.append(Panel(table, title=Text(title, style="bold " + AQUA), title_align="left", border_style=BLUE, padding=(0, 0)))
+    extra = Text("\n").join(lines[offset:])
+    if extra.plain.strip():
+        # Preserve the existing history and separate v2 offsite report, without
+        # implying that the latter validates the separate legacy job.
+        divider = extra.plain.find("Окреме offsite-спостереження\n") if tab == 3 else -1
+        if divider >= 0:
+            cards.append(Panel(extra[:divider], title=Text("02  ІСТОРІЯ КОПІЙ v1", style="bold " + LILAC), title_align="left", border_style=LILAC, padding=(0, 1)))
+            extra = extra[divider:]
+        title = {2: "03  ІСТОРІЯ GUARD", 3: "03  ОКРЕМИЙ ЗВІТ BX11 v2" if divider >= 0 else "02  ІСТОРІЯ КОПІЙ І ОКРЕМИЙ ЗВІТ BX11", 5: "01  ЖУРНАЛИ І ПОШТА"}.get(tab, "ДЕТАЛІ ТА ОБМЕЖЕННЯ")
+        cards.append(Panel(extra, title=Text(title, style="bold " + LILAC), title_align="left", border_style=LILAC, padding=(0, 1)))
+    return Group(*cards)
+
+
+class StyledMonitorPanel(MonitorPanel):
+    """Same observer, refresh and keyboard handler, with the Dashboard visual system."""
+    CSS = """
+    StyledMonitorPanel { background: #101923; color: #e2ecf6; }
+    #monitor-heading { background: #20394c; color: #a0edf1; text-style: bold; height: auto; padding: 0 1; }
+    #summary-tabs { height: auto; background: #192734; padding: 0 1; }
+    #summary-container { height: 1fr; padding: 0 1; scrollbar-size-vertical: 1; }
+    #summary-details { height: auto; }
+    """
+    def compose(self):
+        yield Static("GF3 CONTROL  /  МОНІТОРИНГ  ·  Лише читання  ·  Esc назад", id="monitor-heading", markup=False)
+        yield Static(id="summary-tabs", markup=False)
+        with VerticalScroll(id="summary-container"):
+            yield Static(id="summary-details", markup=False)
+        yield Footer()
+
+    def show_data(self):
+        super().show_data()
+        nav = Text()
+        for index, label in enumerate(("Хост", "GF3", "Guard", "Копії", "Після reboot", "Журнали")):
+            if index:
+                nav.append("  ")
+            nav.append(f"[{index + 1}] {label}", "bold black on #badff4" if index == self.tab else "bold " + BLUE)
+        self.query_one("#summary-tabs", Static).update(nav)
+        detail = self.query_one("#summary-details", Static)
+        detail.update(monitor_cards(self.tab, detail.content))
 
 
 class _Monitor(App):
@@ -193,7 +352,7 @@ class _Monitor(App):
         self.summary = None
 
     def on_mount(self):
-        self.push_screen(MonitorPanel(), lambda _: self.exit())
+        self.push_screen(StyledMonitorPanel(), lambda _: self.exit())
         self.refresh_data()
         self.set_interval(30, self.refresh_data)
 
@@ -236,9 +395,11 @@ def dispatch(intent, admit, generation):
         _Monitor(check).run(mouse=False)
         return 0
     if intent == "lifecycle":
+        terminal_card("КЕРУВАННЯ GF3", "[1] Start   · Запустити\n[2] Stop    · Зупинити\n[3] Restart · Перезапустити\n[I] Квитанція · Перевірити запис\n[Enter] Назад", AQUA)
         choice = _confirm("Застосунок GF3 · 1 Start · 2 Stop · 3 Restart · I Квитанція · Enter Назад: ").lower()
         if choice == "i":
             return lifecycle.run_receipt(generation, admit, state["active"])
         action = {"1": "app-start", "2": "app-stop", "3": "app-restart"}.get(choice)
-        return lifecycle.run_review(action, generation, admit, confirm=_confirm) if action else 1
-    return DIALOGS[intent](admit=check, confirm=_confirm)
+        return lifecycle.run_review(action, generation, admit, confirm=action_confirm) if action else 1
+    terminal_card(*DIALOG_HEADINGS[intent])
+    return DIALOGS[intent](admit=check, confirm=action_confirm)

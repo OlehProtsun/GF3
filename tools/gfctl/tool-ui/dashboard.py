@@ -66,12 +66,17 @@ def percent(raw):
             re.fullmatch(r"(?:100|[1-9]?[0-9])%", raw) else None)
 
 
+def gib(raw):
+    return raw.removesuffix(" GiB") if type(raw) is str and re.fullmatch(r"[0-9]{1,8}\.[0-9]{2} GiB", raw) else None
+
+
 class Metric(Static):
     """Render the already-observed integer percentage, never probe the host."""
-    def __init__(self, field, title, raw, accent):
+    def __init__(self, field, title, raw, accent, *, details=None):
         super().__init__(id=f"metric-{field}", classes="metric", markup=False)
         self.field, self.caption, self.accent = field, title, accent
         self.percent = percent(raw)
+        self.details = details or {}
         self.draw(12)
 
     def draw(self, width):
@@ -87,39 +92,54 @@ class Metric(Static):
                 tone, hint = CORAL, hint + " · критично"
             elif free <= 15:
                 tone, hint = GOLD, hint + " · мало"
+            elif (size := gib(self.details.get("disk_free"))) is not None:
+                full = f"{free}% · {size} GiB вільно"
+                if len(full) <= width:
+                    hint = full
         else:
             value = f"{n}%"
             hint = f"{100-n}% доступно" if self.field == "ram" else "завантаження"
+            if self.field == "ram":
+                used, total = gib(self.details.get("ram_used")), gib(self.details.get("ram_total"))
+                if used is not None and total is not None and float(used) <= float(total):
+                    full = f"{used}/{total} GiB зайнято"
+                    if len(full) <= width:
+                        hint = full
         width = max(1, min(64, width))
         row = Text.assemble((self.caption + "  ", "bold"), (value, "bold " + (tone if n is not None else DIM)), "\n")
         if n is None:
             row.append("┄" * width, TRACK)
         else:
             filled = round(n * width / 100)
-            row.append("━" * filled, tone)
-            row.append("─" * (width - filled), TRACK)
+            row.append("▌" * filled, tone)
+            row.append("░" * (width - filled), TRACK)
         row.append("\n" + hint, tone if tone in {GOLD, CORAL} else DIM)
         self.update(row)
 
     def on_resize(self, event: Resize):
-        self.draw(self.content_size.width)
+        self.draw(min(self.content_size.width, max(1, self.app.size.width - 6)))
 
 
 class Dashboard(App[str]):
     TITLE = TITLE
     AUTO_FOCUS = None
     CSS = """
-    Screen { background: #101923; color: #e2ecf6; align-horizontal: center; }
-    #dashboard { width: 100%; max-width: 156; height: 100%; padding: 0 1;
+    Screen { background: #10151d; color: #e2ecf6; align-horizontal: center; }
+    #dashboard { width: 100%; max-width: 122; height: 100%; padding: 0 1;
                  scrollbar-size-vertical: 1; }
     #top { height: 1; background: #20394c; }
     #heading { width: 1fr; padding: 0 1; color: #a0edf1; text-style: bold; }
+    #top-spacer { display: none; width: 1fr; }
     #health { width: auto; padding: 0 1; background: #1b2a34; }
+    #health.healthy-status { color: #78dfac; }
+    #health.warning-status { color: #ffd080; }
+    #health.error-status { color: #ff9b98; }
+    #health.unknown-status { color: #afbfcd; }
     #overview, #ownership { color: #b6c8d8; height: auto; }
     .section { margin-top: 1; height: 1; color: #c9dbea; text-style: bold; }
     #metrics, #protection, #menu { height: auto; }
-    .metric, .signal, .action-group { width: 1fr; margin-right: 1; padding: 0 1; }
-    .metric { height: 3; background: #1a2c39; border-left: thick #395868; }
+    .metric, .signal, .action-group { width: 1fr; min-width: 0; margin-right: 1; padding: 0 1; }
+    .metric { height: auto; min-height: 3; background: #1a2c39; border-left: thick #395868; }
     #metric-disk { width: 1.15fr; border-left: thick #6bdce8; }
     #metric-ram { border-left: thick #ad95dc; }
     #metric-cpu { border-left: thick #769bd0; }
@@ -143,14 +163,40 @@ class Dashboard(App[str]):
     #help { color: #acbdcc; height: auto; }
     .short .section { margin-top: 0; }
     .roomy #dashboard { padding: 1 2; }
-    .roomy .action-group { height: 8; padding: 1 2; }
-    .roomy .metric { height: 5; padding: 1 2; }
-    .roomy .signal { height: 4; padding: 1 2; }
+    .roomy #top { background: #10151d; }
+    .roomy #heading { width: auto; background: #6bdce8; color: #101923; }
+    .roomy #top-spacer { display: block; }
+    .roomy #health.healthy-status { background: #78dfac; color: #101923; }
+    .roomy #health.error-status { background: #ff9b98; color: #101923; }
+    .roomy #health.warning-status { background: #ffd080; color: #101923; }
+    .roomy .action-group { height: 8; padding: 0 1; border: round #6985ad; background: #18212c; }
+    .roomy #group-app { border: round #6bdce8; background: #172a35; }
+    .roomy #group-app Button { background: #172a35; }
+    .roomy #group-app Button:focus { background: #badff4; color: #101923; }
+    .roomy #group-app Button:disabled { background: #172a35; color: #8d9dab; }
+    .roomy .metric { height: 5; padding: 0 1; border: round #495565; background: #18212c; }
+    .roomy #metric-disk { border: round #6bdce8; background: #172a35; }
+    .roomy #metric-ram { border: round #495565; }
+    .roomy #metric-cpu { border: round #495565; }
+    .roomy .signal { height: 4; padding: 0 1; border: round #495565; background: #18212c; }
+    .roomy #details { border: round #ad95dc; padding: 0 1; background: #18212c; }
     .narrow #top { layout: vertical; height: auto; }
     .narrow #heading, .narrow #health { width: 100%; height: auto; }
+    .narrow #top-spacer { display: none; }
     .narrow #metrics, .narrow #protection, .narrow #menu { layout: vertical; }
     .narrow .metric, .narrow .signal, .narrow .action-group { width: 100%; margin-right: 0; }
+    .narrow #metric-disk { width: 100%; }
     .narrow .action-group { height: auto; margin-bottom: 1; }
+    /* A neutral fallback for shells that cannot render the full RGB palette. */
+    .limited #top { background: #393939; }
+    .limited #health, .limited .metric, .limited .signal, .limited .action-group, .limited #details { background: #252525; }
+    .limited .action-group Button { background: #252525; }
+    .limited .action-group Button:disabled { background: #252525; }
+    .limited .action-group Button:focus { background: #badff4; color: #101923; }
+    .limited #group-app, .limited #metric-disk { background: #252525; }
+    .limited #group-app Button { background: #252525; }
+    .limited #group-app Button:disabled { background: #252525; }
+    .limited #group-app Button:focus { background: #badff4; color: #101923; }
     """
     def __init__(self, snapshot):
         super().__init__()
@@ -174,11 +220,13 @@ class Dashboard(App[str]):
         self.screen.set_class(w < 80, "narrow")
         self.screen.set_class(h < 27, "short")
         self.screen.set_class(w >= 100 and h >= 32, "roomy")
+        self.screen.set_class(self.console.color_system != "truecolor", "limited")
 
     def compose(self):
         host, release, owner = self._value("host", 63), self._value("release", 40), self._value("owner", 32)
         health_state = self.snapshot.get("health")
         health, tone = HEALTH.get(health_state if type(health_state) is str else "", ("? Стан GF3 невідомий", DIM))
+        health_class = {MINT: "healthy-status", GOLD: "warning-status", CORAL: "error-status"}.get(tone, "unknown-status")
         guard, offsite = self._value("guard", 160), self._value("offsite", 200)
         guard_state = guard.partition(" · ")[0] if self.snapshot.get("guard") == guard else None
         site_state = offsite.partition(" · ")[0] if self.snapshot.get("offsite") == offsite else None
@@ -186,7 +234,8 @@ class Dashboard(App[str]):
         with VerticalScroll(id="dashboard"):
             with Horizontal(id="top"):
                 yield Static(f"{TITLE} · gfctl {self._value('version', 24)}", id="heading", markup=False)
-                yield Static(Text(health, style="bold " + tone), id="health")
+                yield Static("", id="top-spacer", markup=False)
+                yield Static(Text(health, style="bold"), id="health", classes=health_class)
             yield Static(Text.assemble(("Сервер  ", DIM), (host, "bold"), "   ·   Реліз GF3  ", release), id="overview")
             who = Text.assemble(("Керує  ", DIM), owner, "   ·   Знімок  ", observed)
             if type(self.snapshot.get("active")) is str and self.snapshot["active"]:
@@ -194,21 +243,24 @@ class Dashboard(App[str]):
             yield Static(who, id="ownership")
             yield Static("01  РЕСУРСИ СЕРВЕРА  /  використання", classes="section", markup=False)
             with Horizontal(id="metrics"):
-                for field, title, accent in (("disk", "Диск /", AQUA), ("ram", "RAM", LILAC), ("cpu", "CPU", BLUE)):
-                    yield Metric(field, title, self.snapshot.get(field), accent)
+                for field, title, accent in (("disk", "Диск /", AQUA), ("ram", "RAM сервера", LILAC), ("cpu", "CPU", BLUE)):
+                    yield Metric(field, title, self.snapshot.get(field), accent, details=self.snapshot)
             yield Static("02  ЗАХИСТ І КОПІЇ", classes="section")
             with Horizontal(id="protection"):
                 for label, (value, color) in (
                     ("Локальна копія · UTC", (saved.removesuffix(" UTC"), BLUE if saved != "Немає даних" else DIM)),
-                    ("Віддалена копія · BX11", OFFSITE.get(site_state, MISSING)),
-                    ("Guard · захист", GUARD.get(guard_state, MISSING)),
+                    ("BX11 · звіт v2", OFFSITE.get(site_state, ("Немає даних v2", DIM))),
+                    ("Guard · цикл", GUARD.get(guard_state, MISSING)),
                 ):
                     yield Static(Text.assemble((label, "bold"), "\n", (value, color)), classes="signal")
             details = Static(Text.assemble(("Показники: ", "bold"),
                                            " · ".join(f"{label} {self.query_metric(field)}" for field, label in
                                                      (("disk", "Диск /"), ("ram", "RAM"), ("cpu", "CPU"))),
+                                           "\n", ("Диск доступно: ", "bold"), self._value("disk_free"),
+                                           " · RAM зайнято / усього: ", self._value("ram_used"), " / ", self._value("ram_total"),
                                            "\n", ("Guard: ", "bold"), guard,
-                                           "\n", ("Сховище: ", "bold"), offsite), id="details")
+                                           "\n", ("Сховище: ", "bold"), offsite,
+                                           "\n", ("BX11: ", "bold"), "Окремі legacy-копії цим звітом не перевіряються."), id="details")
             details.display = False
             yield details
             yield Static("03  ДІЇ  /  обери за призначенням", classes="section", markup=False)
