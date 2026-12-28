@@ -88,6 +88,8 @@ def read(p,limit,*,allow_empty=False):
 
 
 def key_role(role):
+    if role in ("tool-release", "tool-core"):
+        return "gfctl-" + role, "gfctl-" + role + "-v1"
     need(role in ROLES,'unknown-live-authority')
     return 'gfctl-live-'+role,'gfctl-live-placement-'+role+'-v1'
 

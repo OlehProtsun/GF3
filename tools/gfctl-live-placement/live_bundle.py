@@ -19,12 +19,15 @@ def leaf(name):
     return name
 
 
-def files(raw, byte_limit, count):
+def files(raw, byte_limit, count, *, exact_mode=None):
     out={};fold=set();dirs=set()
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
         entries=z.infolist()
         need(len(entries)<=count and sum(i.file_size for i in entries)<=byte_limit and not z.comment,'bounded-live-package')
         for i in entries:
+            if exact_mode is not None:
+                need(i.create_system == 3 and i.external_attr == exact_mode << 16 and not i.is_dir(),
+                     "unexpected-tool-archive-mode")
             if i.is_dir():
                 d=leaf(i.filename.removesuffix('/')).casefold()
                 need(d not in fold and d not in dirs and i.file_size==0 and not i.flag_bits&1,'unexpected-archive-directory')

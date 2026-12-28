@@ -17,7 +17,7 @@ def _finish_on_hangup():
         signal.signal(signal.SIGHUP, old)
 
 
-def run_backup():
+def run_backup(*, admit=None, confirm=None):
     from gfctl.tui import _require_plain_terminal
     _require_plain_terminal()
     proposal = None
@@ -28,11 +28,12 @@ def run_backup():
         print("GF3 · Локальна резервна копія\nSQLite (з WAL), усі communication-gifs та backup-manifest.json.")
         print("Сховище: /var/lib/gf3-deploy/managed-local-backups/\n"
               "Погодинні копії v1 та зовнішнє сховище не змінюються.")
-        print(f"Реліз: {proposal['identity']['release']}\nЗапит: {p['request']}\n"
-              "Введіть BACKUP для підтвердження або Enter для скасування: ", end="", flush=True)
-        if input().strip() != "BACKUP":
+        print(f"Реліз: {proposal['identity']['release']}\nЗапит: {p['request']}")
+        if (confirm or input)("Введіть BACKUP для підтвердження або Enter для скасування: ").strip() != "BACKUP":
             print("Скасовано. Копію не створено.")
             return 0
+        if admit is not None:
+            admit(idle=True)
         with _finish_on_hangup():
             result = backup.apply(control, proposal, "BACKUP " + p["request"])
         print(f"Готову копію повторно відкрито й перевірено: {result['point']}\n"
@@ -51,7 +52,7 @@ def run_backup():
         return 3
 
 
-def run_backup_status():
+def run_backup_status(*, admit=None, confirm=None):
     from gfctl.tui import _require_plain_terminal
     _require_plain_terminal()
     try:
@@ -73,14 +74,18 @@ def run_backup_status():
                 if input("V: переглянути план пробного відновлення в окремий каталог; Enter завершує перегляд: ").strip().upper() == "V":
                     v = isolated.plan(ctrl, req)
                     print(f"Копія {req}, реліз {v['release']}, медіа {v['media_count']}. Робочі дані не замінюються.")
-                    if input("Підтвердіть RESTORE або натисніть Enter для скасування: ").strip() == "RESTORE":
+                    if (confirm or input)("Підтвердіть RESTORE або натисніть Enter для скасування: ").strip() == "RESTORE":
+                        if admit is not None:
+                            admit(idle=True)
                         with _finish_on_hangup():
                             out = isolated.materialize(ctrl, v, "RESTORE " + req)
                         print("Відновлені й перевірені SQLite, медіа та маніфест:", ctrl.state.parent / out["location"])
                         print("GF3 не перемикався. Запуск із цієї копії та стан зовнішнього сховища не перевірялися.")
         if info["status"] in {"not-published-pending", "verified-pending"}:
             print("RECONCILE закриває тільки цей запит за перевіреним результатом. Копію не запускає й не видаляє.")
-            if input("Введіть RECONCILE або Enter, щоб нічого не змінювати: ").strip() == "RECONCILE":
+            if (confirm or input)("Введіть RECONCILE або Enter, щоб нічого не змінювати: ").strip() == "RECONCILE":
+                if admit is not None:
+                    admit()
                 result = backup.inspect_request(ctrl, req, reconcile=True)
                 print(messages[result["status"]])
         return 0
@@ -117,7 +122,7 @@ def _storage_result(info):
     print("Різниця включає запис квитанції та паралельну активність диска.")
 
 
-def run_storage():
+def run_storage(*, admit=None, confirm=None):
     """Only this installed entry selects the backend. No argument, plugin, path or test flag."""
     from gfctl.tui import _require_plain_terminal
     from gfctl.adapters import single_host_storage as managed
@@ -127,10 +132,10 @@ def run_storage():
     except (Exception, KeyboardInterrupt):
         print("Не вдалося перевірити контролер. Змін не внесено.",file=sys.stderr)
         return 3
-    return _storage_dialog(ctrl,managed)
+    return _storage_dialog(ctrl, managed, admit=admit, confirm=confirm)
 
 
-def _storage_dialog(ctrl, managed):
+def _storage_dialog(ctrl, managed, *, admit=None, confirm=None):
     """Same foreground operator interaction for the installed broker and the separately isolated VM rehearsal."""
     req=None
     try:
@@ -153,7 +158,9 @@ def _storage_dialog(ctrl, managed):
             print("Стан:",out["state"])
             if out["state"]=="complete":_storage_result(out)
             if out.get("control_pending") and out["state"] in {"complete","refused-no-effect"}:
-                if input("RECONCILE закриває квитанцію без повторного очищення; Enter нічого не змінює: ").strip()=="RECONCILE":
+                if (confirm or input)("RECONCILE закриває квитанцію без повторного очищення; Enter нічого не змінює: ").strip()=="RECONCILE":
+                    if admit is not None:
+                        admit()
                     managed.inspect_request(ctrl,req,reconcile=True)
                     print("Квитанцію звірено й закрито.")
             return 0
@@ -161,7 +168,9 @@ def _storage_dialog(ctrl, managed):
             print("Доступний лише перегляд квитанції.")
             return 3
         if choice=="A":
-            if input("SCAN збереже один локальний звіт; нічого не буде очищено: ").strip()!="SCAN":return 0
+            if (confirm or input)("SCAN збереже один локальний звіт; нічого не буде очищено: ").strip()!="SCAN":return 0
+            if admit is not None:
+                admit(idle=True)
             info=managed.scan(ctrl)
             print("Збережено аналіз:",info["scan"])
             for fs in info["filesystems"]:
@@ -209,7 +218,9 @@ def _storage_dialog(ctrl, managed):
         print("Запит:",req)
         print(f"Об’єкт: {key}\nРозміщено: {review['native']['amount_allocated_bytes']} Б. "
               "Це оцінка, а не гарантований приріст вільного місця.")
-        if input("Введіть CLEAN, щоб видалити тільки цей кеш; Enter скасовує: ").strip()!="CLEAN":return 0
+        if (confirm or input)("Введіть CLEAN, щоб видалити тільки цей кеш; Enter скасовує: ").strip()!="CLEAN":return 0
+        if admit is not None:
+            admit(idle=True)
         with _finish_on_hangup():
             result=managed.apply(ctrl,review,"CLEAN "+key)
         if result["state"]=="complete":
@@ -226,7 +237,7 @@ def _storage_dialog(ctrl, managed):
         return 3
 
 
-def run_rollback():
+def run_rollback(*, admit=None, confirm=None):
     """Fixed single-host managed image rollback, without any command or path input."""
     from gfctl.tui import _require_plain_terminal
     from gfctl.adapters import single_host_rollback as managed
@@ -239,9 +250,11 @@ def run_rollback():
         print("Поточний Git:",n["source"],"\nЦільовий Git:",n["target"],"\nЦільовий образ:",n["target_id"])
         print("Погоджена схема EF:",n["data"]["schema"],"\nОстання перевірена копія:",n["backup"]["request"])
         print("Номер запиту:",req,"\nНа час переходу застосунок буде коротко недоступний. Nginx і Guard залишаються запущеними.")
-        token=input("Введіть ROLLBACK і повний цільовий SHA через пробіл; Enter = скасувати: ").strip()
+        token=(confirm or input)("Введіть ROLLBACK і повний цільовий SHA через пробіл; Enter = скасувати: ").strip()
         if token!="ROLLBACK "+n["target"]:
             print("Скасовано. Перехід не розпочато."); return 1
+        if admit is not None:
+            admit(idle=True)
         out=managed.apply(ctrl,review,token)
         print("Rollback перевірено: Git, маніфест, контейнер, HTTPS/БД, дані й медіа збігаються.")
         print("SHA-256 квитанції:",out["result_sha256"]); return 0
@@ -253,7 +266,7 @@ def run_rollback():
         return 3
 
 
-def run_rollback_status():
+def run_rollback_status(*, admit=None, confirm=None):
     from gfctl.tui import _require_plain_terminal
     from gfctl.adapters import single_host_rollback as managed
     _require_plain_terminal()
@@ -267,8 +280,10 @@ def run_rollback_status():
             print("Стан застосунку після дозволу на запис невизначений. Повторний запуск заборонено."); return 3
         if result["state"]=="no-live-effect":
             if not result["committed"]:
-                if input("Запит скасовано до зупинки. Для запису квитанції введіть RECONCILE та номер запиту: ").strip()!="RECONCILE "+req:
+                if (confirm or input)("Запит скасовано до зупинки. Для запису квитанції введіть RECONCILE та номер запиту: ").strip()!="RECONCILE "+req:
                     return 1
+                if admit is not None:
+                    admit()
                 result=managed.inspect_request(ctrl,req,typed="RECONCILE "+req)
             print("Цей Rollback не запускав зупинку, заміну Git або контейнера. Квитанція:",result["result_sha256"]); return 0
         if result.get("committed") is True:
@@ -278,12 +293,14 @@ def run_rollback_status():
             print("Операцію зупинено до запуску цільового образу. Етап:",result["phase"])
             if result.get("cancel_before_stop"):
                 print("До зупинки можна звірити наявний здоровий застосунок і скасувати запит: CANCEL та номер запиту.")
-            token=input("Для окремо погодженого продовження введіть RESUME та номер запиту; Enter = лише перегляд: ").strip()
+            token=(confirm or input)("Для окремо погодженого продовження введіть RESUME та номер запиту; Enter = лише перегляд: ").strip()
             if token not in ({"RESUME "+req,"CANCEL "+req} if result.get("cancel_before_stop") else {"RESUME "+req}): return 1
         else:
             print("Цільовий стан перевірено, але квитанцію ще не закрито.")
-            token=input("Введіть RECONCILE та номер запиту, щоб записати квитанцію без повторного запуску: ").strip()
+            token=(confirm or input)("Введіть RECONCILE та номер запиту, щоб записати квитанцію без повторного запуску: ").strip()
             if token!="RECONCILE "+req: return 1
+        if admit is not None:
+            admit()
         final=managed.inspect_request(ctrl,req,typed=token)
         if final.get("committed") is not True: return 3
         if final["state"]=="no-live-effect": print("Скасовано до зупинки. Квитанція:",final["result_sha256"])

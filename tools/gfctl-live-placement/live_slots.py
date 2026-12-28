@@ -108,7 +108,7 @@ def full_tree(p, wanted):
 
 def tree(p, wanted, *, checkpoint=lambda _label:None):
     if not os.path.lexists(p):
-        stage=Path(tempfile.mkdtemp(prefix='.stage-',dir=HOME));dirs={stage}
+        stage=Path(tempfile.mkdtemp(prefix='.stage-',dir=p.parent));dirs={stage}
         made=stage.lstat()
         try:
             for name,(raw,mode) in sorted(wanted.items()):
@@ -121,7 +121,7 @@ def tree(p, wanted, *, checkpoint=lambda _label:None):
             stage.chmod(0o755);sync(stage)
             checkpoint('before-directory-publish')
             full_tree(stage,wanted)  # Do not publish a tree that the protected reader would refuse.
-            os.rename(stage,p);sync(HOME)
+            os.rename(stage,p);sync(p.parent)
         finally:
             if os.path.lexists(stage):
                 need(os.path.samestat(made,stage.lstat()),'unpublished-live-stage-identity-changed')
@@ -200,6 +200,14 @@ def exclusive_view():
         yield fd
 
 
+def publish_current(generation, *, request=None):
+    """Publish a verified generation while holding the exclusive view lease."""
+    need(match(GEN,generation),'invalid-live-generation')
+    need(request is None or match(HEX32,request),'invalid-switch-request')
+    ptr=HOME/('.switch-'+(request or uuid.uuid4().hex))
+    os.symlink(generation,ptr);os.replace(ptr,HOME/'current');sync(HOME)
+
+
 def apply(initial,approval_blob,approval_sig,confirm,recheck,now,checkpoint=lambda _label:None,*,retained_view=None):
     """No authority to touch v1/application paths exists in this transaction."""
     need(os.geteuid()==0 and match(HEX64,confirm),'live-root-and-explicit-confirmation-required')
@@ -258,8 +266,7 @@ def apply(initial,approval_blob,approval_sig,confirm,recheck,now,checkpoint=lamb
         tree(HOME/gen,generation_files,checkpoint=checkpoint)
         checkpoint('before-pointer-publish')
         again()
-        ptr=HOME/('.switch-'+uuid.uuid4().hex)
-        os.symlink(gen,ptr);os.replace(ptr,HOME/'current');sync(HOME)
+        publish_current(gen)
         checkpoint('after-pointer-publish')
         need(inspect_current()==(gen,state),'live-pointer-outcome-unknown-read-status')
         return {'result':{'place':'LIVE_TOOL_PLACED','upgrade':'LIVE_TOOL_UPGRADED','tool-rollback':'LIVE_TOOL_ROLLED_BACK',

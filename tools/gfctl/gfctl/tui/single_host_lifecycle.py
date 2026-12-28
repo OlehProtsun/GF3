@@ -164,11 +164,11 @@ def _exact_preview(envelope, action, generation):
     return doc, native["before"]
 
 
-def run_review(action, generation, admit):
-    return review_at_terminal(stock_session(generation, admit), action)
+def run_review(action, generation, admit, *, confirm=None):
+    return review_at_terminal(stock_session(generation, admit), action, confirm=confirm)
 
 
-def review_at_terminal(session, action):
+def review_at_terminal(session, action, *, confirm=None):
     from gfctl.tui import _require_plain_terminal
     from gfctl.tui.single_host_ops import _finish_on_hangup
     _require_plain_terminal()
@@ -186,7 +186,7 @@ def review_at_terminal(session, action):
         word = COMMANDS[action]
         print(f"{session.caption} · {word}\n{IMPACT[action]}\nРеліз: {before['revision']}\n"
               f"Контейнер: {before['container']}\nОбраз: {before['image']}\nЗапит: {request}")
-        if input(f"Введіть {word}, щоб виконати цю дію один раз; Enter скасовує: ").strip() != word:
+        if (confirm or input)(f"Введіть {word}, щоб виконати цю дію один раз; Enter скасовує: ").strip() != word:
             print("Скасовано. Контейнер не змінено.")
             return 0
         session.verify_owner(idle=True)
