@@ -13,6 +13,7 @@ from rich.text import Text
 from textual.app import App
 from textual.containers import VerticalScroll
 from textual.widgets import Footer, Static
+import gfctl_overview as overview
 
 from gfctl.adapters import operator_summary as summary
 from gfctl.adapters import single_host_deploy as stock
@@ -371,6 +372,107 @@ class _Monitor(App):
             self.screen.show_data()
 
 
+def _storage_report(check, managed):
+    # This is the existing bounded metadata-only V operation. Never invoke it
+    # on the Dashboard or while a writer is active; a report is not a grant.
+    try:
+        check(idle=True)
+        report = managed.usage(ops.backup.open_controller())
+        check(idle=True)
+        return report
+    except Exception:
+        return None
+
+
+def _storage_home(check):
+    from gfctl.adapters import single_host_storage as managed
+
+    initial = check()
+    report = _storage_report(check, managed) if initial['active'] is None else None
+    while True:
+        state = check()
+        idle = state['owner']=='v2' and state['active'] is None
+        cards = overview.storage_cards(report)
+        cards.append(overview.card('Межі очищення',
+            'Можна видалити лише один прострочений власний кеш аналізу gfctl. БД, GIF, логи, образи й бекапи не є кандидатами.\n'
+            'Перегляд нічого не очищає. Штатна перевірка та підтвердження залишаються окремими.', overview.BLUE))
+        stamp = summary.utc(report['sampled_utc']) if report is not None else 'невідомо'
+        actions = (
+            ('i','Квитанція попереднього запиту','Відкрити штатну звірку конкретного ID',True),
+            ('o','Offsite / історія / Restore','Лише локальний звіт; не контакт із BX11',True),
+            ('v','Використання диска й кеші','Докладний read-only огляд, без запису',idle),
+            ('a','Зберегти новий аналіз','Штатне меню · окреме підтвердження SCAN',idle),
+            ('c','Переглянути очищення','Штатне меню · один допустимий кеш · CLEAN',idle),
+        )
+        choice = overview.page('ДИСК І СХОВИЩЕ', 'Лише читання · знімок '+stamp, cards, actions)
+        if choice == 'back':
+            return None
+        if choice == 'o':
+            check()
+            rows = summary.site_lines(summary.offsite_status(),True)
+            check()
+            overview.page('ЗОВНІШНІ КОПІЇ · BX11', 'Локальний звіт v2 · доступ до BX11 не перевіряємо',
+                [overview.card('Окреме offsite-спостереження', '\n'.join(rows),overview.LILAC),
+                 overview.card('Обмеження', 'Розклад і результат legacy-копій цим звітом не перевіряються. Невідомий стан не є доказом збою чи успіху.',overview.GOLD)],stack=True)
+            continue
+        if choice == 'v':
+            check(idle=True)
+            if report is None or not 0 <= time.time()-report['sampled_utc'] <= 30:
+                report = _storage_report(check, managed)
+            try:
+                catalog = managed.view(ops.backup.open_controller())
+                check(idle=True)
+            except Exception:
+                catalog = None
+            stamp = summary.utc(report['sampled_utc']) if report is not None else 'невідомо'
+            overview.page('ВИКОРИСТАННЯ ДИСКА', 'Знімок '+stamp+' · без запису · спільний розділ лише один раз',
+                          overview.storage_cards(report,detailed=True,catalog=catalog),stack=True)
+            continue
+        if choice in ('i','a','c'):
+            check(idle=choice in ('a','c'))
+            return choice
+        return None
+
+
+ACTION_OVERVIEWS = {
+    'backup': ('ЛОКАЛЬНА РЕЗЕРВНА КОПІЯ', 'SQLite (з WAL), усі communication-gifs та backup-manifest.json.\nПогодинні копії v1 і зовнішнє сховище не змінюються.',
+               'b','Підготувати Backup','Штатна перевірка та окреме підтвердження BACKUP'),
+    'backup-status': ('СТАН КОПІЇ І RESTORE', 'Перевірка конкретного ID. Пробне відновлення виконується лише в окремий каталог після окремого підтвердження; робочі дані не замінюються.',
+                      'i','Перевірити запис','Штатний ввід номера запиту; RESTORE / RECONCILE лише як дозволено'),
+    'app-rollback': ('ВІДКАТ GF3', 'Штатний контролер перевірить попередній образ, сумісність схеми EF та копію. База не повертається в минуле. На час переходу можливий короткий простій.',
+                     'x','Підготувати Rollback','Штатна перевірка цілі; повний SHA та точний ROLLBACK'),
+    'app-rollback-status': ('КВИТАНЦІЯ ВІДКАТУ','Перевірка конкретного запиту; жодного повтору чи відновлення без окремого штатного підтвердження.',
+                            'v','Перевірити запис','Штатний ввід ID; окреме погодження, якщо воно потрібне'),
+}
+
+
+def _action_home(intent, check):
+    # Opening an overview is not a plan. The native operation alone creates a
+    # proposal, validates all prerequisites and obtains the exact token.
+    title, safety, key, label, description = ACTION_OVERVIEWS[intent]
+    state = check(idle=intent in IDLE_ONLY)
+    view = _observe() if intent in ('backup','app-rollback') and state['active'] is None else None
+    check(idle=intent in IDLE_ONLY)
+    useful = []
+    if intent in ('backup','app-rollback'):
+        if view is not None:
+            sha = view.get('current')
+            release = sha if stock.exact(sha,40) else summary.UNKNOWN
+            stamp = summary.stamp(summary.value(view,'auto_backup_latest_at'))
+            count = summary.number(summary.value(view,'auto_backup_count'))
+        else:
+            release=stamp=count=summary.UNKNOWN
+        useful.append(overview.card('Поточний реліз · знімок',release,overview.AQUA))
+        useful.append(overview.card('Автоматичні копії v1 · метадані',
+            'Остання UTC: '+stamp+'\nКількість: '+count+'\nНе є доказом цілісності або відновлення копії.',overview.BLUE))
+    else:
+        useful.append(overview.card('Активний запис із меню · тип ще не перевірено',state['active'] or 'Немає активного запиту',overview.LILAC))
+    useful.append(overview.card('Що буде виконано',safety, overview.GOLD if intent=='app-rollback' else overview.BLUE))
+    pick=overview.page(title,'Огляд · право виконання й точний план перевіряє штатний контролер',useful,
+                       ((key,label,description,True),),enter=key)
+    return pick==key
+
+
 def dispatch(intent, admit, generation):
     """Handle a selected APP intent after the unprivileged UI has left the terminal."""
     if type(intent) is not str or intent not in APP_INTENTS:
@@ -401,5 +503,19 @@ def dispatch(intent, admit, generation):
             return lifecycle.run_receipt(generation, admit, state["active"])
         action = {"1": "app-start", "2": "app-stop", "3": "app-restart"}.get(choice)
         return lifecycle.run_review(action, generation, admit, confirm=action_confirm) if action else 1
+    if intent == 'storage':
+        selected = _storage_home(check)
+        if selected is None:
+            return 0
+        terminal_card('ПЕРЕХІД ДО ШТАТНОГО МЕНЮ', f'Обрано [{selected.upper()}]. Натисніть [{selected.upper()}] у штатному меню нижче. Усі перевірки й підтвердження залишаються без змін.', BLUE)
+    elif not _action_home(intent, check):
+        return 0
+    # A card may have been open indefinitely. Fail closed if its owning
+    # session/ledger was superseded before entering any native handler.
+    try:
+        check(idle=intent in IDLE_ONLY)
+    except (Blocked, OSError, ValueError, TypeError):
+        terminal_card('ДІЮ НЕ РОЗПОЧАТО', 'Поточне право керування або стан запиту не підтверджено. Відкрийте gfctl повторно.', GOLD)
+        return 3
     terminal_card(*DIALOG_HEADINGS[intent])
     return DIALOGS[intent](admit=check, confirm=action_confirm)

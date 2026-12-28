@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import io
 from pathlib import Path
+import sys
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -18,7 +19,8 @@ spec = importlib.util.spec_from_file_location(
     "tool_console", Path(__file__).resolve().parents[1] / "tool-core" / "console.py"
 )
 console = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(console)
+with patch.object(sys, 'path', [str(Path(spec.origin).parent), *sys.path]):
+    spec.loader.exec_module(console)
 stock = console.stock
 daily = console.daily
 
@@ -72,6 +74,8 @@ class TrustedDispatch(unittest.TestCase):
         self.native_apply = self.enterContext(patch.object(stock, "apply"))
         self.readback = self.enterContext(patch.object(stock, "readback"))
         self.confirm = self.enterContext(patch.object(console, "_confirm", return_value="y"))
+        self.enterContext(patch.object(console,'_storage_home',return_value='i'))
+        self.enterContext(patch.object(console,'_action_home',return_value=True))
 
     def dispatch(self, intent="deploy"):
         return console.dispatch(intent, self.admit, 1)
@@ -150,6 +154,16 @@ class TrustedDispatch(unittest.TestCase):
                 patch.object(backend, "apply") as write:
             self.assertEqual(self.dispatch("backup"), 3)
             write.assert_not_called()
+
+    def test_native_route_not_entered_when_card_lease_is_superseded(self):
+        for intent in ('backup','backup-status','app-rollback','app-rollback-status','storage'):
+            with self.subTest(intent=intent):
+                self.status.side_effect=[OWNER,{**OWNER,'generation':2}]
+                self.admit.side_effect=None
+                native=Mock()
+                with patch.dict(console.DIALOGS,{intent:native}):
+                    self.assertEqual(self.dispatch(intent),3)
+                native.assert_not_called()
 
     def test_stale_writes_hidden_while_receipts_available(self):
         self.status.return_value = {**OWNER, "active": REQUEST, "operation_state": "running-or-unresolved"}
@@ -234,6 +248,72 @@ class MonitorPresentation(unittest.IsolatedAsyncioTestCase):
                 sink=io.StringIO(); Console(file=sink,width=40,force_terminal=False).print(app.screen.query_one('#summary-details').content)
                 self.assertIn('Немає свіжого спостереження',sink.getvalue())
                 await pilot.press('escape')
+
+
+class OverviewRoutes(unittest.TestCase):
+    def test_storage_overview_only_reads_and_native_handoff_is_explicit(self):
+        from gfctl.adapters import single_host_storage as managed
+        report={'sampled_utc':int(time.time()),'filesystems':[],'unavailable_roles':[], 'categories':{},'sampled_entries':0,'entry_limit':2400}
+        catalog={'items':[],'candidate_count':0,'candidate_allocated_bytes':0}
+        with patch.object(console.overview,'page',side_effect=['v','back','o','back','a']) as page, \
+             patch.object(console.ops.backup,'open_controller') as open_ctrl, \
+             patch.object(managed,'usage',return_value=report) as usage, patch.object(managed,'view',return_value=catalog) as view, \
+             patch.object(console.summary,'offsite_status',return_value={}) as offsite, \
+             patch.object(managed,'scan') as scan, patch.object(managed,'plan') as plan, patch.object(managed,'apply') as apply:
+            self.assertEqual(console._storage_home(Mock(return_value=OWNER)),'a')
+            usage.assert_called_once(); view.assert_called_once(); offsite.assert_called_once()
+            scan.assert_not_called(); plan.assert_not_called(); apply.assert_not_called()
+            self.assertEqual(page.call_count,5)
+
+    def test_busy_storage_does_not_measure_or_offer_mutations(self):
+        from gfctl.adapters import single_host_storage as managed
+        with patch.object(console.overview,'page',return_value='back') as page, patch.object(managed,'usage') as usage, patch.object(managed,'view') as view:
+            self.assertIsNone(console._storage_home(Mock(return_value={**OWNER,'active':REQUEST})))
+            usage.assert_not_called(); view.assert_not_called()
+            offered=page.call_args.args[3]
+            self.assertEqual([k for k,_,_,yes in offered if yes],['i','o'])
+
+    def test_filesystem_exact_capacity_and_reserved_bytes(self):
+        GiB=2**30
+        card=console.overview.filesystem_card(dict(roles=['system','data'],capacity_bytes=100*GiB,used_bytes=30*GiB,available_bytes=60*GiB))
+        for expected in ('30.00 GiB / 100.00 GiB','60.00 GiB','60.0%','Резерв / інше: 10.00 GiB'):
+            self.assertIn(expected,card.plain)
+        bad=console.overview.filesystem_card(dict(roles=['system'],capacity_bytes=100,used_bytes=80,available_bytes=50))
+        self.assertIn(console.overview.UNKNOWN,bad.plain)
+        self.assertNotIn('0%',bad.plain)
+        self.assertEqual(console.overview.amount(274432),'268.00 KiB')
+        self.assertEqual(console.overview.amount(20*2**20),'20.00 MiB')
+        self.assertEqual(console.overview.amount(None),'невідомо')
+
+
+class OverviewNavigation(unittest.IsolatedAsyncioTestCase):
+    async def test_escape_exits_with_or_without_focus_and_enter_is_not_an_effect(self):
+        ov=console.overview
+        for focused in (False,True):
+            app=ov.OverviewPage('ПЕРЕВІРКА','Лише читання',[ov.card('Дані','Невідомо')],(('b','Backup','Штатна перевірка',True),),enter='b')
+            async with app.run_test(size=(80,24)) as pilot:
+                if focused: app.query_one('#choice-b').focus(); await pilot.pause()
+                await pilot.press('escape');await pilot.pause()
+                self.assertEqual(app.return_value,'back')
+        app=ov.OverviewPage('ПЕРЕВІРКА','Лише читання',[ov.card('Дані','Невідомо')],(('b','Backup','Штатна перевірка',True),),enter='b')
+        async with app.run_test() as pilot:
+            await pilot.press('enter');await pilot.pause()
+            self.assertEqual(app.return_value,'b')
+
+    async def test_native_handoff_disabled_actions_and_responsive_cards(self):
+        ov=console.overview
+        actions=(('i','Квитанція','Штатна перевірка',True),('o','Offsite','Тільки звіт',True),
+                 ('v','Диск','Read only',False),('a','Аналіз','SCAN',False),('c','Очищення','CLEAN',False))
+        app=ov.OverviewPage('ДИСК І СХОВИЩЕ','Лише читання',[ov.card('Дані','Невідомо'),ov.card('Захист','Нічого не видалено')],actions)
+        async with app.run_test(size=(80,24)) as pilot:
+            for w,h in ((80,24),(120,34),(40,24),(80,24)):
+                await pilot.resize_terminal(w,h); await pilot.pause()
+                self.assertLessEqual(app.query_one('#choice-i').region.right,w)
+                self.assertTrue(app.query_one('#choice-v').disabled)
+            await pilot.press('v','a','c')
+            self.assertIsNone(app.return_value)
+            await pilot.press('o')
+        self.assertEqual(app.return_value,'o')
 
 
 if __name__ == "__main__":
