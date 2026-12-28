@@ -1,0 +1,126 @@
+name: GFCTL TOOL checks
+
+on:
+  push:
+    branches: ['codex/gfctl-v2-1-*', 'gfctl-tool/**']
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: Exact ancestor commit to compare with the selected branch
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tool-checks:
+    name: tool-checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: tools/gfctl
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify exact Git range
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.before || inputs.base_sha }}
+        run: |
+          python3 tools/gfctl-live-placement/tool_ci.py --base="$BASE_SHA" --head="$GITHUB_SHA" \
+            | tee "$RUNNER_TEMP/gfctl-tool-scope.json"
+      - name: Download locked TOOL wheels
+        run: |
+          python3 -m pip download --only-binary=:all: --require-hashes \
+            -r tools/gfctl/requirements-tui.lock -d "$RUNNER_TEMP/tool-wheels"
+      - name: Build unsigned TOOL package
+        id: package
+        env:
+          FIRST_SHA: ${{ vars.GFCTL_TOOL_FIRST_SHA }}
+        run: |
+          version=0.0.0 publisher=unsigned
+          if [[ "$GITHUB_REF" == refs/heads/gfctl-tool/release && "$GITHUB_EVENT_NAME" == push ]]; then
+            version="2.$((GITHUB_RUN_NUMBER + 1)).$GITHUB_RUN_ATTEMPT" publisher=gfctl-tool-publisher
+            if [[ "$GITHUB_SHA" == "$FIRST_SHA" ]]; then version=2.1.3; fi
+          fi
+          mkdir "$RUNNER_TEMP/tool-artifact"
+          jq -cSn --arg source "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" --arg event "$GITHUB_EVENT_NAME" \
+            --arg version "$version" --arg publisher "$publisher" \
+            '{kind:"gfctl-tool-release/1",channel:"stable",version:$version,source:$source,summary:"GFCTL TOOL update",
+              compatibility:{platform:"linux",launcher:1,api:1,config:1},
+              build:{repository:$repo,publisher:$publisher,workflow:"gfctl-tool.yml",event:$event,checks:["tool"]}}' \
+              > "$RUNNER_TEMP/tool.json"
+          python3 tools/gfctl-live-placement/build_tool_release.py --source-root . --runtime "$RUNNER_TEMP/tool-wheels" \
+            --metadata "$RUNNER_TEMP/tool.json" --output "$RUNNER_TEMP/tool-artifact/gfctl-tool.zip"
+      - name: Smoke-test exact TOOL package
+        id: smoke
+        run: |
+          sudo -n apt-get update -qq
+          sudo -n apt-get install -y --no-install-recommends bubblewrap
+          python3 -ISB .github/gfctl_tool_publisher/smoke.py "$RUNNER_TEMP/tool-artifact/gfctl-tool.zip"
+
+      - name: Record exact TOOL release build
+        if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/gfctl-tool/release' && github.event_name == 'push'
+        env:
+          BASE_SHA: ${{ github.event.before }}
+        run: |
+          cd "$RUNNER_TEMP/tool-artifact"
+          digest=$(sha256sum gfctl-tool.zip)
+          jq -cSn --arg base "$BASE_SHA" --arg source "$GITHUB_SHA" --arg sha256 "${digest%% *}" \
+            --argjson attempt "$GITHUB_RUN_ATTEMPT" --argjson run_id "$GITHUB_RUN_ID" \
+            '{$base,$source,$sha256,$attempt,$run_id}' > receipt.json
+      - name: Seal exact TOOL CI artifact
+        if: github.repository == 'OlehProtsun/GF3' && github.ref == 'refs/heads/gfctl-tool/release' && github.event_name == 'push'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: gfctl-tool-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tool-artifact/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Check TOOL
+        id: checks
+        env:
+          TOOL_CHECKS: ${{ steps.scope.outputs.tool_checks }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/gfctl-tool-venv"
+          python="$RUNNER_TEMP/gfctl-tool-venv/bin/python"
+          wheels="$RUNNER_TEMP/tool-wheels"
+          "$python" -m pip install --no-index --find-links="$wheels" --require-hashes -r tools/gfctl/requirements-tui.lock
+          "$python" -m unittest discover -s tools/gfctl/tests -p test_tool_dashboard.py -v
+          if [[ "$TOOL_CHECKS" == ui ]]; then
+            "$python" -m unittest discover -s tools/gfctl-live-placement/tests -p test_tool_ci.py -v
+            "$python" -m unittest discover -s tools/gfctl-live-placement/tests -p test_tool_release.py -v
+          else
+            "$python" -m unittest discover -s tools/gfctl-live-placement/tests -v
+            "$python" -m unittest discover -s tools/gfctl/tests -p test_tool_console.py -v
+          fi
+      - name: Record TOOL result bound to commit and attempt
+        if: always()
+        env:
+          TOOL_OUTCOME: ${{ steps.checks.outcome }}
+          PACKAGE_OUTCOME: ${{ steps.package.outcome }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+          SCOPE_OUTCOME: ${{ steps.scope.outcome }}
+        run: |
+          jq -cn --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg smoke "$SMOKE_OUTCOME" --arg package "$PACKAGE_OUTCOME" --arg scope "$SCOPE_OUTCOME" --arg checks "$TOOL_OUTCOME" \
+            '{kind:"gfctl-tool-ci-result/1",source:$sha,run_id:$run,run_attempt:$attempt,scope_outcome:$scope,tool_outcome:$checks,build_outcome:$package,smoke_outcome:$smoke}' \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ -s "$RUNNER_TEMP/gfctl-tool-scope.json" ]]; then
+            cat "$RUNNER_TEMP/gfctl-tool-scope.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Require independent APP CI for broader changes
+        if: steps.scope.outputs.app_ci_required == 'true'
+        run: |
+          echo '::error::APP CI is required for this range. Use the existing APP CI route.'
+          exit 1
