@@ -11,8 +11,10 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 from textual.app import App
-from textual.containers import VerticalScroll
-from textual.widgets import Footer, Static
+from textual.containers import Grid, VerticalScroll
+from textual.css.query import NoMatches
+from textual.events import Key, Resize
+from textual.widgets import Button, Footer, Static
 import gfctl_overview as overview
 
 from gfctl.adapters import operator_summary as summary
@@ -321,25 +323,58 @@ class StyledMonitorPanel(MonitorPanel):
     CSS = """
     StyledMonitorPanel { background: #101923; color: #e2ecf6; }
     #monitor-heading { background: #20394c; color: #a0edf1; text-style: bold; height: auto; padding: 0 1; }
-    #summary-tabs { height: auto; background: #192734; padding: 0 1; }
+    #summary-tabs { height: auto; grid-size: 6; grid-columns: 1fr; grid-rows: 2; grid-gutter: 0 1; background: #192734; padding: 0 1; }
+    #summary-tabs Button { width:100%; min-width:0; height:2; border:none; color:#93bbff; background:#192734; content-align:center middle; text-style:bold; padding:0; }
+    #summary-tabs Button:focus { background:#374a60; color:#e2ecf6; }
+    #summary-tabs Button.selected, #summary-tabs Button.selected:focus { background:#badff4; color:#101923; }
     #summary-container { height: 1fr; padding: 0 1; scrollbar-size-vertical: 1; }
     #summary-details { height: auto; }
     """
     def compose(self):
         yield Static("GF3 CONTROL  /  МОНІТОРИНГ  ·  Лише читання  ·  Esc назад", id="monitor-heading", markup=False)
-        yield Static(id="summary-tabs", markup=False)
+        with Grid(id="summary-tabs"):
+            for index,label in enumerate(("Хост", "GF3", "Guard", "Копії", "Після reboot", "Журнали / Logs"),1):
+                yield Button(f"[{index}] {label}",id=f"monitor-tab-{index}")
         with VerticalScroll(id="summary-container"):
             yield Static(id="summary-details", markup=False)
         yield Footer()
 
+    def resize_tabs(self,width):
+        try:
+            grid=self.query_one('#summary-tabs',Grid)
+            logs=self.query_one('#monitor-tab-6',Button)
+        except NoMatches:
+            return
+        grid.styles.grid_size_columns=2 if width<60 else 3 if width<110 else 6
+        logs.styles.column_span=2 if width<60 else 1
+
+    def on_mount(self):
+        self.resize_tabs(self.app.size.width)
+        super().on_mount()
+
+    def on_resize(self,event:Resize):
+        self.resize_tabs(event.size.width)
+
+    def _select_tab(self,index):
+        self.tab=index-1
+        self.query_one('#summary-container',VerticalScroll).scroll_home(animate=False)
+        self.show_data()
+
+    def on_key(self,event:Key):
+        if event.key in ('1','2','3','4','5','6'):
+            event.stop();event.prevent_default()
+            self._select_tab(int(event.key))
+
+    def on_button_pressed(self,event:Button.Pressed):
+        for index in range(1,7):
+            if event.button.id == f'monitor-tab-{index}':
+                self._select_tab(index)
+                return
+
     def show_data(self):
         super().show_data()
-        nav = Text()
-        for index, label in enumerate(("Хост", "GF3", "Guard", "Копії", "Після reboot", "Журнали")):
-            if index:
-                nav.append("  ")
-            nav.append(f"[{index + 1}] {label}", "bold black on #badff4" if index == self.tab else "bold " + BLUE)
-        self.query_one("#summary-tabs", Static).update(nav)
+        for index in range(1,7):
+            self.query_one(f'#monitor-tab-{index}',Button).set_class(index==self.tab+1,'selected')
         detail = self.query_one("#summary-details", Static)
         detail.update(monitor_cards(self.tab, detail.content))
 
@@ -356,6 +391,10 @@ class _Monitor(App):
         self.push_screen(StyledMonitorPanel(), lambda _: self.exit())
         self.refresh_data()
         self.set_interval(30, self.refresh_data)
+
+    def on_resize(self,event:Resize):
+        if isinstance(self.screen,StyledMonitorPanel):
+            self.screen.resize_tabs(event.size.width)
 
     def refresh_data(self):
         self.run_worker(self.observe, thread=True, exclusive=True, exit_on_error=False)
@@ -494,7 +533,7 @@ def dispatch(intent, admit, generation):
     if intent == "deploy-receipt":
         return _receipt(check, state["active"])
     if intent in MONITOR:
-        _Monitor(check).run(mouse=False)
+        _Monitor(check).run(mouse=True)
         return 0
     if intent == "lifecycle":
         terminal_card("КЕРУВАННЯ GF3", "[1] Start   · Запустити\n[2] Stop    · Зупинити\n[3] Restart · Перезапустити\n[I] Квитанція · Перевірити запис\n[Enter] Назад", AQUA)

@@ -76,7 +76,7 @@ def storage_cards(report, *, detailed=False, catalog=None):
         cards.append(card('Межа огляду',f"Переглянуто {report['sampled_entries']} записів із межі {report['entry_limit']}. Це не оцінка місця для очищення. Образи, томи Docker і BX11 не скануються й не видаляються."))
     if detailed:
         if catalog is None:
-            cards.append(card('Кеші gfctl', 'Каталог не підтверджено. Обсяг кандидатів невідомий.', GOLD))
+            cards.append(card('Кеші gfctl', 'Каталог очищення недоступний. Обсяг кандидатів невідомий; перевірте окремий дозвіл Storage.', GOLD))
         else:
             body=Text.assemble(('Кандидатів: ','bold'), str(catalog['candidate_count']),
                 ' · Виділені блоки: '+amount(catalog['candidate_allocated_bytes'])+'\n')
