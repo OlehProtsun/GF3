@@ -1,0 +1,34 @@
+name: Private GHCR bootstrap (one time)
+on:
+  push:
+    branches: [ops/gfctl-tool-registry-213]
+    paths: ['.github/workflows/gfctl-tool-init.yml']
+permissions: {}
+jobs:
+  bootstrap:
+    if: github.actor == 'OlehProtsun' && github.triggering_actor == 'OlehProtsun' && github.repository ==  'OlehProtsun/GF3' && github.ref == 'refs/heads/ops/gfctl-tool-registry-213' && github.event.before == '534b8f5c9b7951615e98a8c0b3665025fc7db1e8' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions: {packages: write}
+    env:
+      IMAGE: ghcr.io/olehprotsun/gfctl-tool:bootstrap-only-not-deployable
+    steps:
+      - name: Publish inert marker only (no application checkout)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$(mktemp -d)"
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true; rm -rf -- "$dir" "$DOCKER_CONFIG"' EXIT
+          status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --header "Authorization: Bearer $GH_TOKEN" 'https://api.github.com/users/OlehProtsun/packages/container/gfctl-tool')
+          [[ "$status" == 404 ]] || { echo "Stop, registry lookup returned $status"; exit 1; }
+          printf 'GFCTL registry bootstrap marker; not an application or release.\n' > "$dir/marker.txt"
+          printf 'FROM scratch\nCOPY marker.txt /bootstrap-only.txt\nLABEL org.opencontainers.image.source="https://github.com/OlehProtsun/GF3"\nLABEL org.opencontainers.image.title="GFCTL bootstrap only"\n' > "$dir/Dockerfile"
+          docker build --network=none --tag "$IMAGE" "$dir"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          docker push "$IMAGE"
+
+          echo 'Marker uploaded. Run the independent read-only check before allowing stable.'
